@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -312,15 +313,15 @@ func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
 // timeline names the components of each project whose issue a pull request in its window names.
 // The pull request's times are the case's own, so B and H store the same ones. The issue's create,
 // which no window holds, goes on obs as answer "delivery-issue" whole with the request sent for it,
-// and the issue's row as table "delivery-issue|issues" with every column. It answers the events
-// the create appended, which the create's answer names as its write's recipients, apart from the
-// project's creation before it and what the pull request's seeding writes after it.
+// and the issue's row as table "delivery-issue|issues" with every column. It answers the id of the
+// issue.created event the create appended, the one event a session's issue creation names and the
+// one value of its write_recipients the case cannot know before the write (r4NativeIssueCreatedPrediction).
 func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4PreparedStack, mergedAt time.Time) []int64 {
 	t.Helper()
 	s.ensureSeedProject(t, idRefProjectKey)
 	before := r4PreparedLastEventID(t, s)
 	key, ans, req, win := r4PreparedCreateIssueAnswered(t, s, "R4 delivery issue")
-	created := r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
+	created := r4PreparedEventIDsOfKind(t, s, "issue.created", before, r4PreparedLastEventID(t, s))
 	r4PreparedObserveAnswer(obs, "delivery-issue", req.Method, ans, win)
 	r4PreparedObserveSent(obs, "delivery-issue", s, req, "/api/v1/issues")
 	r4PreparedObserveRows(t, obs, "delivery-issue|issues", []string{"key"}, s, `
@@ -1121,12 +1122,10 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		if err := s.Pool.QueryRow(context.Background(), `select last_sync_at from architecture_sources where project_key=$1 and repo=$2`, r4PreparedArchTitleProject, r4PreparedArchTitleRepo).Scan(&firstSync); err != nil {
 			t.Fatal(err)
 		}
-		answerEvents["sync-1"] = r4PreparedEventIDsBetween(t, s, lastEvent, r4PreparedLastEventID(t, s))
 		var secondStep time.Time
 		second := func(commit, treeSHA, engineYAML string) {
 			gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{commit: commit, treeSHA: treeSHA, files: r4PreparedArchTitleFiles(engineYAML)})
 			secondStep = time.Now()
-			before := r4PreparedLastEventID(t, s)
 			factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
 			factsFound["sync-2"] = factsBefore
 			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, r4PreparedArchTitleSyncPath, r4PreparedArchTitleSyncPattern); ans.status != http.StatusOK {
@@ -1136,7 +1135,6 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			if err := s.Pool.QueryRow(context.Background(), `select last_sync_at from architecture_sources where project_key=$1 and repo=$2`, r4PreparedArchTitleProject, r4PreparedArchTitleRepo).Scan(&secondStep); err != nil {
 				t.Fatal(err)
 			}
-			answerEvents["sync-2"] = r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
 		}
 		switch name {
 		case "reprojection":
@@ -1262,13 +1260,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	}
 	var wToB r4ComparisonConfig
 	if wObs != nil {
-		// The project event reaches no session: the known-event, no-recipient pattern, each write
-		// naming the events W's comparison side appended for it.
-		recipients := map[string]expectedWriteRecipients{}
-		for answer, ids := range recipientEvents {
-			recipients[answer] = expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
-		}
-		wToB = r4WithWToB(wToB, func(c *identifierWToBObservationCase) { c.Fixture.AnswerRecipients = recipients })
+		wToB = r4PreparedArchTitleWToB(name, recipientEvents)
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: r4PreparedArchTitleDigestPermissions(baseline, hObs)}
 	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {
@@ -1284,6 +1276,38 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		}
 	}
 	r4PreparedCompareWitnessedFor(t, h, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
+}
+
+// r4PreparedArchTitleWToB is case name's W-to-B list configuration: each sync's write_recipients
+// follow its prediction (r4PreparedArchTitlePredictions), and the delivery issue's create, which no
+// window holds, names, by answer, the issue.created events created holds and nobody
+// (r4PreparedSeedDeliveryIssue).
+func r4PreparedArchTitleWToB(name string, created map[string][]int64) r4ComparisonConfig {
+	recipients := map[string]expectedWriteRecipients{}
+	for answer, ids := range created {
+		recipients[answer] = expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
+	}
+	return r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
+		c.Fixture.AnswerRecipients = recipients
+		c.Fixture.Predicted = r4PreparedArchTitlePredictions(name)
+	})
+}
+
+// r4PreparedArchTitlePredictions is, by sync answer, the write_recipients case name's syncs make B
+// name. The first sync imports the source and appends one architecture.synced event; a second sync
+// appends another where it brings a tree the import has not seen (reprojection, cr-lf-equivalent),
+// and none where the commit or the tree is the one already imported (same-commit, same-tree). A
+// project's event reaches no session.
+func r4PreparedArchTitlePredictions(name string) map[string]identifierWToBPrediction {
+	synced := wtobPredictEvents(wtobPredictedEventOf("architecture.synced"))
+	predicted := map[string]identifierWToBPrediction{"sync-1": synced}
+	switch name {
+	case "reprojection", "cr-lf-equivalent":
+		predicted["sync-2"] = synced
+	case "same-commit", "same-tree":
+		predicted["sync-2"] = wtobPredictNoEvent()
+	}
+	return predicted
 }
 
 func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observation) error {
@@ -1447,31 +1471,27 @@ func TestIdentifierR4ArchitectureTitleComparesEachFetch(t *testing.T) {
 // TestPreparedArchTitleSyncsReachTheListWithTheirRequest holds the architecture-title case's syncs
 // to reach the compatibility list with the request each was sent as (r4PreparedObserveCallAnswer):
 // the personal person's POST on the source's sync route. The list then places a sync whose B answer
-// appends write_recipients in the keyed-answer table's object row and gives it WB-1; a sync kept
-// without its request has no method, so no shape and no WB-1.
+// appends write_recipients in the keyed-answer table's object row and gives it WB-1, judged by the
+// case's own prediction (r4PreparedArchTitlePredictions) bound to the architecture.synced row each
+// sync's window appended; a sync kept without its request has no method, so no shape and no WB-1.
 func TestPreparedArchTitleSyncsReachTheListWithTheirRequest(t *testing.T) {
 	t.Parallel()
 	stack := &r4PreparedStack{identifierRoleStack: &identifierRoleStack{Process: &dispatchProcess{port: 1}}}
 	syncs := []string{"sync-1", "sync-2"}
 	const synced = `"project":"R4AT","repo":"acme/arch-title","status":"synced"`
-	observe := func(role, body string) *r4Observation {
+	observe := func(role, body string, side int) *r4Observation {
 		obs := r4PreparedNewObservation(role)
-		for _, name := range syncs {
-			ans := httpAnswer{status: http.StatusOK, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+		for index, name := range syncs {
+			ans := httpAnswer{status: http.StatusOK, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(strings.ReplaceAll(body, "EVENT", strconv.Itoa(index+1)))}
 			r4PreparedObserveCallAnswer(obs, name, stack, http.MethodPost, r4PreparedArchTitleSyncPath, r4PreparedArchTitleSyncPattern, ans, identifierTimeWindow{}, nil, nil)
+			r4ObserveWindow(obs, name, wtobTestDelta(side, map[string][]r4TableRow{"events": {wtobTestEvent(int64(index+1), "architecture.synced", nil)}}, nil))
 		}
 		return obs
 	}
-	w := observe("W", "{"+synced+"}\n")
-	b := observe("B", "{"+synced+`,"write_recipients":{"known":true,"items":[],"event_ids":[1]}}`+"\n")
+	w := observe("W", "{"+synced+"}\n", 0)
+	b := observe("B", "{"+synced+`,"write_recipients":{"known":true,"items":[],"event_ids":[EVENT]}}`+"\n", 1)
 	listCase := func(w, b *r4Observation) identifierWToBObservationCase {
-		cfg := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
-			c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{}
-			for _, name := range syncs {
-				c.Fixture.AnswerRecipients[name] = expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{1}}
-			}
-		})
-		cfg = r4WToBForCase("architecture-title/api-tree", cfg)
+		cfg := r4WToBForCase("architecture-title/reprojection", r4PreparedArchTitleWToB("reprojection", nil))
 		cfg.Mode = compareWToB
 		return identifierWToBObservationCaseOf(cfg, *w, *b)
 	}

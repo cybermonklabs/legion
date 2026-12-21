@@ -334,6 +334,11 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		// retryStubbed is, by status, whether the case's stub answered every interest read of that
 		// status's send_retry in place of the listener (r4NativeFaultProxy.StubbedInterestReads).
 		retryStubbed map[string]bool
+		// predicted is, by answer, the write_recipients the case's inputs predict for each seed
+		// message, and retryPlans and retryPredicted, by status, that status's send_retry's
+		// (r4NativeOutageRetry).
+		predicted, retryPredicted map[string]identifierWToBPrediction
+		retryPlans                map[string][]identifierWToBPlannedAttempt
 	}
 
 	runOutages := func(t *testing.T, role string, input identifierRoleInput) outageRunObs {
@@ -362,6 +367,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": seedCapabilities})
 		setups := map[string]identifierObservedAnswer{}
 		setupPlans := map[string][]identifierWToBPlannedAttempt{}
+		predicted := map[string]identifierWToBPrediction{}
 		seedMsg := func(tag string) string {
 			mb, _ := json.Marshal(map[string]any{"body": "D04 " + tag, "target": "session:" + cleanSid, "delivery": seedDelivery})
 			ma, observed := r4NativeSetupSend(t, eph.Stack, "seed "+tag+" message", http.StatusCreated, identifierBuiltRequest{
@@ -369,11 +375,14 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d04-seed-" + tag + "-" + role),
 			})
 			setups["setup:"+tag] = observed
-			setupPlans["setup:"+tag] = []identifierWToBPlannedAttempt{r4NativeListenerAttempt(1, seedDelivery, seedCapabilities)}
+			plan := r4NativeListenerAttempt(1, seedDelivery, seedCapabilities)
+			setupPlans["setup:"+tag] = []identifierWToBPlannedAttempt{plan}
 			var out struct {
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(ma.body, &out)
+			// B resolves the session the case registered, whose listener keeps the copy.
+			predicted["setup:"+tag] = r4NativeMessageWritePrediction(out.ID, true, "session:"+cleanSid, cleanSid, plan)
 			return out.ID
 		}
 		sendMsgID := seedMsg("send-target")
@@ -392,7 +401,12 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			setups:           setups,
 			setupPlans:       setupPlans,
 			retryStubbed:     map[string]bool{},
+			predicted:        predicted,
+			retryPredicted:   map[string]identifierWToBPrediction{},
+			retryPlans:       map[string][]identifierWToBPlannedAttempt{},
 		}
+		// Each status's send_retry opens the send-target message's next attempt.
+		retryAttempt := int64(1)
 
 		for _, tc := range outageStatuses {
 			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
@@ -477,6 +491,8 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				roleLogs = rLogs
 				side.logs["send_retry"] = rLog
 				out.retryStubbed[tc.name] = eph.ListenerProxy.StubbedInterestReads(callsBefore)
+				retryAttempt++
+				out.retryPlans[tc.name], out.retryPredicted[tc.name] = r4NativeOutageRetry(sendMsgID, cleanSid, retryAttempt, out.retryStubbed[tc.name])
 				sendCalls := int(eph.Stack.Probes.ListenerProxy.sendRequests.Load() - sendsBefore)
 				var dbErr *string
 				_ = eph.Stack.Pool.QueryRow(context.Background(),
@@ -627,13 +643,11 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			}
 			b := pick("B", *bRes)
 			bCmp = &b
-			stubbed := bRes.retryStubbed[tc.name]
-			wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
-				c.Fixture.AttemptPlans = bRes.setupPlans
-				if stubbed {
-					c.Fixture.InterestReadsFailed = map[string]bool{"send_retry": true}
-				}
-			})
+			plans, predicted := maps.Clone(bRes.setupPlans), maps.Clone(bRes.predicted)
+			if retry, ok := bRes.retryPredicted[tc.name]; ok {
+				plans["send_retry"], predicted["send_retry"] = bRes.retryPlans[tc.name], retry
+			}
+			wb = r4NativeOutageWToB(wb, plans, predicted, bRes.retryStubbed[tc.name])
 		} else {
 			for name, log := range hRes.sidesByStatus[tc.name].logs {
 				r4OutputsRequireRequestLog(t, "H r4/client-target/outage-"+tc.name+"/"+name, log)
@@ -839,9 +853,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		writeEnvoyLog  r4OutputsSideLogs
 		logs           []string
 		// The R4 windows of the message the reason reaches and of its retry, each through the
-		// attempt's stored error, and the answers of those two requests.
+		// attempt's stored error, the answers of those two requests, and by answer the
+		// write_recipients the case's inputs predict for them (r4NativeListenerReasonPredictions).
 		messageEffects, retryEffects *identifierRequestEffectDelta
 		messageObs, retryObs         identifierObservedAnswer
+		predicted                    map[string]identifierWToBPrediction
 	}
 	const (
 		rnkPrefL = "RNKOPAA"
@@ -880,8 +896,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		prcloseIssue r4NativeIssueRead
 		native       r4NativeLogs
 		// windows holds the R4 window of each request whose outcome the case compares by its
-		// stored text, each through the state the case waits for.
-		windows r4Observation
+		// stored text, each through the state the case waits for; predicted, by answer, the
+		// write_recipients the case's inputs predict for each window's write, and plans the
+		// attempts they plan for a window whose message goes to a session.
+		windows   r4Observation
+		predicted map[string]identifierWToBPrediction
+		plans     map[string][]identifierWToBPlannedAttempt
 	}
 
 	longCases := map[string]string{
@@ -937,6 +957,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			reasons:     map[string]reasonCaseObs{},
 			long500Errs: map[string]string{},
 			windows:     r4Observation{Role: role},
+			predicted:   map[string]identifierWToBPrediction{},
+			plans:       map[string][]identifierWToBPlannedAttempt{},
 		}
 
 		for _, tc := range cases {
@@ -1024,6 +1046,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				retryEffects:   retryEffects,
 				messageObs:     messageObs,
 				retryObs:       retryObs,
+				predicted:      r4NativeListenerReasonPredictions(created.ID, sid),
 			}
 		}
 
@@ -1117,7 +1140,10 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			return false
 		}))
 
-		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
+		// postAndWaitErr sends a message to target, a role whose claim the case seeded for holder,
+		// whose send the stub refuses: role_not_kept leaves attempt 1 waiting for a holder, pending
+		// and owing no receipt yet, and maybe_stored settles it failed.
+		postAndWaitErr := func(target, holder, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
 			bound := r4ListenerReasonMaybeStoredWindowBound
 			if roleNotKept {
@@ -1177,6 +1203,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
 			})
 			r4NativeObserveWindowAnswer(&out.windows, tag, aObs, window.end(t))
+			plan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"}
+			if roleNotKept {
+				plan.State = "pending"
+			}
+			out.predicted["window:"+tag] = r4NativeMessageWritePrediction(outID.ID, true, target, holder, plan)
 			if roleNotKept {
 				if !settledCreatedAt.Equal(aged.agedAt) {
 					t.Errorf("%s %s settled created_at=%s, want aged %s", role, tag, settledCreatedAt.UTC().Format(time.RFC3339Nano), aged.agedAt.UTC().Format(time.RFC3339Nano))
@@ -1196,11 +1227,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			return *errPtr, firstCalls, aged
 		}
 
-		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref", "route=rnk-pref", true, &rnkPrefCalls)
+		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", rnkPrefSid, "d27-rnk-pref", "route=rnk-pref", true, &rnkPrefCalls)
 		appStep("d27-rnk-bare")
-		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare", "route=rnk-bare", true, &rnkBareCalls)
+		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", rnkBareSid, "d27-rnk-bare", "route=rnk-bare", true, &rnkBareCalls)
 		appStep("d27-ms")
-		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", "d27-ms", "", false, &msCalls)
+		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", msSid, "d27-ms", "", false, &msCalls)
 		appStep("resumed")
 		resBody, _ := json.Marshal(map[string]any{"body": "resumed attempt", "target": "session:" + resumedSid, "delivery": "aside"})
 		resWindow := beginR4Window(t, eph.Stack.Pool, role+" resumed attempt")
@@ -1221,6 +1252,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				resID.ID).Scan(&out.resumedState, &out.resumedPinnedSess) == nil && out.resumedState == "sent"
 		})
 		r4NativeObserveWindowAnswer(&out.windows, "resumed", resObs, resWindow.end(t))
+		// The stub refuses the first try as no live session; the take-over's next try reaches the
+		// listener, which sends it to the session: attempt 1 sent for resumedSid.
+		resumedPlan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "sent"}
+		out.plans["window:resumed"] = []identifierWToBPlannedAttempt{resumedPlan}
+		out.predicted["window:resumed"] = r4NativeMessageWritePrediction(resID.ID, true, "session:"+resumedSid, resumedSid, resumedPlan)
 		out.resumedSendCalls = int(resumedCalls.Load())
 
 		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
@@ -1340,6 +1376,10 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			out.windows.Answers = map[string]identifierObservedAnswer{}
 		}
 		out.windows.Answers["setup:priority"], out.windows.Answers["setup:advance"] = prioObs, advObs
+		// A person's priority and the person's status change of an issue that has no route and no
+		// claim yet each reach nobody: one priority.updated and one issue.updated event.
+		out.predicted["setup:priority"] = wtobPredictEvents(wtobPredictedEventOf("priority.updated"))
+		out.predicted["setup:advance"] = wtobPredictEvents(wtobPredictedEventOf("issue.updated"))
 		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
 			UPDATE issues SET claimed_by = '{"kind":"session","id":"r4-d27-prclose-sess"}'::jsonb, claimed_at = now()
 			WHERE key = $1
@@ -1426,6 +1466,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				r4OutputsSideConfig(t, &wb, wOut.reasons[tc.name].writeEnvoyLog, l.writeEnvoyLog, false)
 				r4BindWindows(&wb, *wObs, lObs)
 				r4NativeBindAnswerValues(&wb, *wObs, lObs)
+				wb = r4NativeListenerReasonWToB(wb, l.predicted)
 			}
 		}
 		r4OutputsSideConfig(t, &bh, l.writeEnvoyLog, hd.writeEnvoyLog, true)
@@ -1670,7 +1711,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 	// windowsConfig compares r's windows with l's: what each window needs bound from each side's
 	// own capture (r4BindWindows); the created_at the fixture ages each role_not_kept attempt to,
-	// inside its window; and from B to H (toHead) each copy of a role_not_kept reason as the
+	// inside its window; W-to-B, the write_recipients r's own inputs predict for each window's write;
+	// and from B to H (toHead) each copy of a role_not_kept reason as the
 	// whole-identifier words. The prclose pass stamps the idle head the fixture seeded before its
 	// window (checked_at, attribution_rule), and that row binds as any row does: checked_at to each
 	// side's capture window, each time the pass left unchanged as the pass found it, and every other
@@ -1701,7 +1743,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			cfg.AnswerConfigs[name] = answer
 		}
 		if !toHead {
-			return cfg
+			return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+				c.Fixture.AttemptPlans, c.Fixture.Predicted = r.plans, r.predicted
+			})
 		}
 		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
 			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
@@ -1794,6 +1838,63 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 	for _, form := range r4NativeIdentifierForms("CLRID") {
 		t.Run(form.name, func(t *testing.T) { r4NativeClientRefusalLogConsumersForm(t, h, form) })
 	}
+}
+
+// r4NativeListenerReasonPlans is, by answer, the attempts a listener-reason tag's message to its
+// session and that message's Retry make B record. The stub answers the session's registry and
+// interests reads with the tag's reason, so B resolves no session and each attempt fails: the
+// message's attempt 1 and the Retry's attempt 2.
+func r4NativeListenerReasonPlans() map[string][]identifierWToBPlannedAttempt {
+	return map[string][]identifierWToBPlannedAttempt{
+		"message": {{Attempt: 1, Delivery: "aside", State: "failed"}},
+		"retry":   {{Attempt: 2, Delivery: "aside", State: "failed"}},
+	}
+}
+
+// r4NativeListenerReasonPredictions is the write_recipients B's answers to a listener-reason tag's
+// message messageID to session and to its Retry name for their plans (r4NativeListenerReasonPlans),
+// each attempt naming no session: the message's with its message.created event and its attempt's
+// receipt, and the Retry's with its own receipt.
+func r4NativeListenerReasonPredictions(messageID, session string) map[string]identifierWToBPrediction {
+	target, plans := "session:"+session, r4NativeListenerReasonPlans()
+	return map[string]identifierWToBPrediction{
+		"message": r4NativeMessageWritePrediction(messageID, true, target, "", plans["message"]...),
+		"retry":   r4NativeMessageWritePrediction(messageID, false, target, "", plans["retry"]...),
+	}
+}
+
+// r4NativeListenerReasonWToB is cfg, a listener-reason tag's W-to-B comparison, with the attempts
+// and write_recipients its inputs plan and predict (r4NativeListenerReasonPredictions).
+func r4NativeListenerReasonWToB(cfg r4ComparisonConfig, predicted map[string]identifierWToBPrediction) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		c.Fixture.AttemptPlans, c.Fixture.Predicted = r4NativeListenerReasonPlans(), predicted
+	})
+}
+
+// r4NativeOutageRetry is the plan and write_recipients of the outage case's send_retry of message
+// msgID, its attempt-th: B resolves session, whose registry the stub leaves to the listener, and
+// the stub answers the send with the outage status, so the attempt fails for session and its
+// receipt is the one event; where the stub answered every interest read (stubbed), the audience is
+// unknown.
+func r4NativeOutageRetry(msgID, session string, attempt int64, stubbed bool) ([]identifierWToBPlannedAttempt, identifierWToBPrediction) {
+	plan := identifierWToBPlannedAttempt{Attempt: attempt, Delivery: "aside", State: "failed"}
+	retry := r4NativeMessageWritePrediction(msgID, false, "session:"+session, session, plan)
+	if stubbed {
+		retry = retry.Unknown()
+	}
+	return []identifierWToBPlannedAttempt{plan}, retry
+}
+
+// r4NativeOutageWToB is cfg, the outage case's W-to-B comparison of one status, with what B's run
+// gives WB-1: plans and predicted, by answer, for the seed messages and the status's send_retry
+// (r4NativeOutageRetry), whose interest reads failed where the stub answered each one (stubbed).
+func r4NativeOutageWToB(cfg r4ComparisonConfig, plans map[string][]identifierWToBPlannedAttempt, predicted map[string]identifierWToBPrediction, stubbed bool) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		c.Fixture.AttemptPlans, c.Fixture.Predicted = plans, predicted
+		if stubbed {
+			c.Fixture.InterestReadsFailed = map[string]bool{"send_retry": true}
+		}
+	})
 }
 
 // r4NativeHandoverRecipients is the write_recipients the D31 handover comment's answer carries on
@@ -2179,6 +2280,12 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 				c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{
 					"setup:handover_comment": r4NativeHandoverRecipients(idRefSharedAgentSess, handoverRole, handoverHolder, d31Delivery, bOut.commentID, bOut.commentEvent),
 				}
+				// Both messages go to the holder the case registered, which B resolves to itself.
+				target := "session:" + handoverHolder
+				c.Fixture.Predicted = map[string]identifierWToBPrediction{
+					"setup:issue_message":  r4NativeMessageWritePrediction(bOut.messageID, true, target, handoverHolder, planned...),
+					"setup:direct_message": r4NativeMessageWritePrediction(bOut.directID, true, target, handoverHolder, planned...),
+				}
 			})
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
 			r4BindWindows(&wb, wOut.obs, bForW)
@@ -2384,9 +2491,16 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		res.attempts.obs.Answers = map[string]identifierObservedAnswer{
 			"comment_create": cObs, "comment_read": cReadObs, "message_create": mObs, "message_read": mReadObs,
 		}
+		commentPlan, messagePlan := r4NativeCommentAttempt(1, delivery, capabilities), r4NativeListenerAttempt(1, delivery, capabilities)
 		res.attempts.plans = map[string][]identifierWToBPlannedAttempt{
-			"comment_create": {r4NativeCommentAttempt(1, delivery, capabilities)},
-			"message_create": {r4NativeListenerAttempt(1, delivery, capabilities)},
+			"comment_create": {commentPlan},
+			"message_create": {messagePlan},
+		}
+		// B resolves the session the case registered, on an issue r4NativeCreateIssue made, whose
+		// creator a person's comment reaches as a routed session.
+		res.attempts.predicted = map[string]identifierWToBPrediction{
+			"comment_create": r4NativeCommentWritePrediction(cOut.ID, []string{idRefSharedAgentSess}, "session:"+sid, sid, commentPlan),
+			"message_create": r4NativeMessageWritePrediction(mOut.ID, true, "session:"+sid, sid, messagePlan),
 		}
 		res.registry, res.machine = regObs, "idref-"+strings.ToLower(s.Role)
 		res.registered = [2]int64{registeredAt.UnixMilli(), regObs.Window.End.UnixMilli()}
@@ -2606,9 +2720,17 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			side.id("messages.id", mOut.ID)
 			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 			attempts.obs.Answers = map[string]identifierObservedAnswer{"setup:seed": maObs, "retry": raObs}
+			seedPlan, retryPlan := r4NativeListenerAttempt(1, seedDelivery, seedCapabilities), r4NativeListenerAttempt(2, retryDelivery, stubCapabilities)
 			attempts.plans = map[string][]identifierWToBPlannedAttempt{
-				"setup:seed": {r4NativeListenerAttempt(1, seedDelivery, seedCapabilities)},
-				"retry":      {r4NativeListenerAttempt(2, retryDelivery, stubCapabilities)},
+				"setup:seed": {seedPlan},
+				"retry":      {retryPlan},
+			}
+			// The seed resolves the session the case registered; the retry resolves the session the
+			// stub's registry answer names, badID, which its attempt 2 records.
+			target := "session:" + cleanSid
+			attempts.predicted = map[string]identifierWToBPrediction{
+				"setup:seed": r4NativeMessageWritePrediction(mOut.ID, true, target, cleanSid, seedPlan),
+				"retry":      r4NativeMessageWritePrediction(mOut.ID, false, target, badID, retryPlan),
 			}
 			return driven{
 				err: *rOut.Error, attempts: attempts, logs: side,
@@ -2795,7 +2917,10 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		normal, _ := readAttemptReceipt(t, s, okOut.ID, 1, 0)
 		normalAttempts := r4NativeCaptureAttemptSet(t, s, "", okOut.ID, normalStart, normalSends)
 		normalAttempts.obs.Answers = map[string]identifierObservedAnswer{"create": okObs}
-		normalAttempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {r4NativeListenerAttempt(1, okDelivery, capabilities)}}
+		normalPlan := r4NativeListenerAttempt(1, okDelivery, capabilities)
+		normalAttempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {normalPlan}}
+		// Each send resolves the session the case registered.
+		normalAttempts.predicted = map[string]identifierWToBPrediction{"create": r4NativeMessageWritePrediction(okOut.ID, true, "session:"+sid, sid, normalPlan)}
 
 		failStart := time.Now().UTC()
 		failSends := s.Probes.ListenerProxy.sendRequests.Load()
@@ -2816,7 +2941,9 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		immFail, _ := readAttemptReceipt(t, s, failOut.ID, 1, 0)
 		immFailAttempts := r4NativeCaptureAttemptSet(t, s, "", failOut.ID, failStart, failSends)
 		immFailAttempts.obs.Answers = map[string]identifierObservedAnswer{"create": failObs}
-		immFailAttempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {r4NativeListenerAttempt(1, failDelivery, capabilities)}}
+		failPlan := r4NativeListenerAttempt(1, failDelivery, capabilities)
+		immFailAttempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {failPlan}}
+		immFailAttempts.predicted = map[string]identifierWToBPrediction{"create": r4NativeMessageWritePrediction(failOut.ID, true, "session:"+sid, sid, failPlan)}
 
 		// Stage a stranded attempt with a different mode so retry supersedes it via recordPendingMessageDelivery.
 		strandBody, _ := json.Marshal(map[string]any{"body": "stranded delivery " + tc.name, "target": "session:" + sid, "delivery": okDelivery})
@@ -2857,9 +2984,17 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		stranded, _ := readAttemptReceipt(t, s, strandOut.ID, 1, firstReceipt)
 		strandedAttempts := r4NativeCaptureAttemptSetPast(t, s, "", strandOut.ID, strandStart, strandSends, firstReceipt)
 		strandedAttempts.obs.Answers = map[string]identifierObservedAnswer{"create": strandObs, "retry": retryObs}
+		strandPlan := r4NativeListenerAttempt(1, okDelivery, capabilities)
+		retryPlans := []identifierWToBPlannedAttempt{r4NativeSupersededAttempt(1, stagedDelivery), r4NativeListenerAttempt(2, okDelivery, capabilities)}
 		strandedAttempts.plans = map[string][]identifierWToBPlannedAttempt{
-			"create": {r4NativeListenerAttempt(1, okDelivery, capabilities)},
-			"retry":  {r4NativeSupersededAttempt(1, stagedDelivery), r4NativeListenerAttempt(2, okDelivery, capabilities)},
+			"create": {strandPlan},
+			"retry":  retryPlans,
+		}
+		// The retry settles the staged attempt as superseded, with that attempt's receipt, then sends
+		// its own attempt 2.
+		strandedAttempts.predicted = map[string]identifierWToBPrediction{
+			"create": r4NativeMessageWritePrediction(strandOut.ID, true, "session:"+sid, sid, strandPlan),
+			"retry":  r4NativeMessageWritePrediction(strandOut.ID, false, "session:"+sid, sid, retryPlans...),
 		}
 
 		return receiptObs{
@@ -2968,7 +3103,14 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		side.logs["reply"] = repLog
 		attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", msgID, start, sendsBefore)
 		attempts.obs.Answers = map[string]identifierObservedAnswer{"create": msg.observed, "reply": repObs}
-		attempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {r4NativeAnsweredAttempt(1, delivery)}}
+		answeredPlan := r4NativeAnsweredAttempt(1, delivery)
+		attempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {answeredPlan}}
+		// The create resolves the session the case registered. The session's reply to the person's
+		// message appends message.answered and reaches the message's author, the person, in the Inbox.
+		attempts.predicted = map[string]identifierWToBPrediction{
+			"create": r4NativeMessageWritePrediction(msgID, true, "session:"+sid, sid, answeredPlan),
+			"reply":  wtobPredictEvents(wtobPredictedEventOf("message.answered")).Person(idRefPersonEmail),
+		}
 		r4ObserveWindow(&attempts.obs, "create", msgEffects)
 		payload, _ := readAttemptReceipt(t, eph.Stack, msgID, 1, 0)
 		return answeredObs{
