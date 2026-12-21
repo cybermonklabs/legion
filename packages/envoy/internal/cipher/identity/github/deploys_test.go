@@ -93,6 +93,8 @@ func TestADeployEntryRefusesEveryOtherRun(t *testing.T) {
 		names    string
 	}{
 		{name: "a job in another environment", token: deployToken("unlisted-environment"), want: exchange.ErrNoEntry, names: "unlisted-environment"},
+		{name: "a job in an environment extending a listed name", token: deployToken("production-eu"), want: exchange.ErrNoEntry, names: "production-eu"},
+		{name: "a job in an environment that is a prefix of a listed name", token: deployToken("prod"), want: exchange.ErrNoEntry, names: "prod"},
 		{name: "a job of another repository's workflow of that path", token: func() map[string]any {
 			other := "example-org/other-repo/" + deployWorkflow + "@" + ref
 			token := workflowToken("example-org/other-repo", other, other, ref)

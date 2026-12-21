@@ -34,8 +34,8 @@ type WorkflowEntry struct {
 // its token's environment claim, the GitHub environment its job names, is one of Environments,
 // compared exactly. The token a run is minted names the workflow, <Repository>/<Workflow>@<Ref>,
 // as its service, no person and no project, holds the OAuth scope oauthwire.ScopeDeploys and the
-// project scope exchange.ProjectScopeDeploys, and writes under Session. Dispatch serves it on the
-// routes its deploys list names and on its caller-introspection routes, and on no other route.
+// project scope exchange.ProjectScopeDeploys, and writes under Session. Dispatch serves it only
+// on POST /api/v1/deploys, POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 //
 // It is a list of its own for the reason ResultEntry is one: a broker of a build that predates
 // it reads none of its entries and mints such a run nothing, where an environment added to a

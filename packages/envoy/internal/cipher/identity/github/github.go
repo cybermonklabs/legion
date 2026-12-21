@@ -101,9 +101,9 @@ type Config struct {
 	// alone may carry one. The token minted for a run names the workflow,
 	// <repository>/<workflow path>@<ref>, as its service, no person and no project, holds the OAuth
 	// scope deploys and the project scope deploys, and writes under the entry's session. Dispatch
-	// serves it on the routes its deploys list names, POST /api/v1/deploys and its /api/v2
-	// successor, and on its caller-introspection routes; every other service that reads the
-	// broker's tokens, the Envoy listener among them, refuses it. Refused at start, naming the
+	// serves it only on POST /api/v1/deploys, POST /api/v2/deploys, GET /api/v1/whoami and
+	// GET /api/v2/me. Other services that read the broker's tokens, including the Envoy listener,
+	// refuse it. Refused at start, naming the
 	// setting and the entry: an entry not of that form or with a blank field or environment, a
 	// workflow listed twice, and a workflow BROKER_EXCHANGE_WORKFLOWS,
 	// BROKER_EXCHANGE_JOB_WORKFLOWS or BROKER_EXCHANGE_RESULT_WORKFLOWS lists too, since one

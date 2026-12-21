@@ -88,11 +88,10 @@ package api
 // reach their handlers, a gap left to row security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
-// (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
-// when its project scope is `named` or `public`: the two shapes of a job's token, which the
-// exchange mints from an entry that names the job's identity and its projects and no person, and
-// under `named` the token of an account entry that names no person and no project, whose service
-// is that account. Every other broker credential naming no person is refused SIGN_IN_REQUIRED. The
+// (writeNeedsASignedInPerson): a broker credential that names a service and no person may write
+// under the project scope `named` or `public`, or under `deploys` on a route with DeploysScope.
+// The broker mints the first two scopes for job entries and `named` for an account entry that
+// names no person. Other service credentials require a signed-in person. The
 // rule names the scopes that write rather than the one that does not, so it fails closed: today the
 // one other scope that reaches it is `person`, a machine nobody has signed in on, and a project
 // scope the broker answers later is refused until this rule names it.
@@ -685,8 +684,9 @@ func addressesOneSession(route apiRoute) bool {
 // The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
 // client reads it from Dispatch rather than guessing it from the shape of who it is.
 func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !route.DeploysScope && deploysOnlyRequest(r) {
+		if !deploysScope && deploysOnlyRequest(r) {
 			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
 			return
 		}

@@ -313,13 +313,13 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 ## Caller introspection
 
-A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
-`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+A caller-introspection route tells a caller what its own credential may do. Its row states `CallerIntrospection` (`routeRow.CallerIntrospection`).
+Delegated, results, approve-only and read-only tokens, including those with a cut, reach its handler. A deploy token does not: it has [its own route list](#deploy-tokens).
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
 The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
-The `/api/v2` document lists none of the limited-token codes on such a route's operation (`openAPIOperationCodes`).
+The `/api/v2` document lists `DEPLOYS_ONLY_TOKEN` for `GET /api/v2/openapi`, but none of the other limited-token codes (`openAPIOperationCodes`).
 
 ## Job tokens
 
@@ -434,8 +434,8 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 
 ## Sign-in required
 
-The sign-in check refuses writes by broker tokens that name a service but no person, unless their project scope is `named` or `public`.
-This exception admits both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
+The sign-in check admits service writes under `named` and `public`. It also admits `deploys` on routes that declare `DeploysScope`, which limits that token to the two deploy writes.
+The `named` and `public` exceptions admit both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it.
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.

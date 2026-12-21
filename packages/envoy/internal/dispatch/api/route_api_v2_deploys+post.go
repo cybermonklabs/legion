@@ -32,8 +32,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
 		Scope: scopeDeployment,
-		// A deploys token records a deploy here and on /api/v1's route, and calls no other route
-		// but the caller-introspection routes (refuseLimitedToken).
+		// Dispatch serves a deploys token only on POST /api/v1/deploys, POST /api/v2/deploys,
+		// GET /api/v1/whoami and GET /api/v2/me (refuseLimitedToken).
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

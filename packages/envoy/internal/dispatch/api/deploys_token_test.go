@@ -100,17 +100,16 @@ func deploysLimitedToken() limitedToken {
 	}
 }
 
-// TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler: a deploys token
-// reaches the handlers of the two deploy records and of the caller-introspection routes, and no
-// socket.
+// Dispatch lets a deploys token reach only POST /api/v1/deploys, POST /api/v2/deploys,
+// GET /api/v1/whoami and GET /api/v2/me. Neither socket admits it.
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, deploysLimitedToken())
 }
 
 // TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone: the mounted server answers a
-// deploys token 403 DEPLOYS_ONLY_TOKEN on every row but the deploy records and the
-// caller-introspection routes, whose handlers answer it.
+// deploys token 403 DEPLOYS_ONLY_TOKEN on every row but POST /api/v1/deploys,
+// POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, deploysLimitedToken())

@@ -2221,13 +2221,13 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 	}
 }
 
-// refuseLimitedToken is the one place a limited credential is held to what it may call: a
+// refuseLimitedToken holds a limited credential to what it may call: a
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, a deploys-only one
 // (model.Credential.DeploysOnly) to the routes that state DeploysScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
-// routes are the exception (routeRow.CallerIntrospection). register wraps every route
-// of the table in it, both versions' alike, with the mounted route, which carries all four: its
+// routes are an exception for limited credentials other than deploys-only credentials.
+// register wraps every route of the table in it, both versions' alike, with the mounted route:
 // read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
 // a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
 // which no /api/v2 row states), whether a deploys token may (routeRow.DeploysScope) and whether

@@ -14,8 +14,8 @@ body: |-
   mints those runs no token. The boot line `token exchange state=on` counts the entries as
   `deploy_workflows`.
 
-  Dispatch serves a deploys token on `POST /api/v1/deploys`, `POST /api/v2/deploys` and the
-  caller-introspection routes, and answers every other route and `GET /ws/live` 403
+  Dispatch serves a deploys token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`,
+  `GET /api/v1/whoami` and `GET /api/v2/me`. Every other route and `GET /ws/live` answers 403
   `DEPLOYS_ONLY_TOKEN` before the route does anything. The Envoy listener and the NATS auth
   service refuse the token. A Dispatch of an older build answers it 401, so move Dispatch to this
   release before a broker lists a deploy entry.
