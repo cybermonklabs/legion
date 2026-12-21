@@ -8387,6 +8387,130 @@ func TestIdentifierInventoryListsEachCompatRuleFailureWithItsText(t *testing.T) 
 	}
 }
 
+// TestIdentifierInventoryNamesAnUnpairedNotification holds the difference record of a notification
+// one side's window alone published, from the effect comparison's own fact to differences.jsonl:
+// the side that holds it names its subject, stream, sequence, Nats-Msg-Id and envelope event_id
+// and dedupe_key, on the left (W) and on the right (B); a name holding a protected value keeps only
+// its length and digest, and the file holds no protected value. The check that reads a record by
+// its notification fails, by name, on a copy of the record whose subject is dropped.
+func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
+	t.Parallel()
+	const (
+		protectedWord = "acmefixtureperson"
+		created       = "notifications.dispatch.issue.K-1.message.created"
+		lonely        = "notifications.dispatch.issue.K-1.message.delivery"
+		wake          = "legion.wake.agent.0195d1a0-3242-7000-8000-00000000e2e1"
+		wakeKey       = wake + ".dispatch-61"
+		secret        = "notifications.agent." + protectedWord
+	)
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	notification := func(seq int64, subject, event string) map[string]any {
+		data, err := json.Marshal(map[string]string{"event_id": event, "dedupe_key": event, "topic": subject})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{
+			"stream": "ENVOY_NOTIFICATIONS", "sequence": json.Number(strconv.FormatInt(seq, 10)), "subject": subject,
+			"headers": map[string]any{"Nats-Msg-Id": []any{event + ":" + subject}}, "data": identifierEffectPayload(data),
+		}
+	}
+	answer := func(win identifierTimeWindow, head int64, calls ...map[string]any) identifierObservedAnswer {
+		d := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{"nats": calls}, Window: win, StreamHead: head}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: d}
+	}
+	res := compareIdentifierAnswersUnrecorded(
+		answer(lWin, 10, notification(11, created, "dispatch-3"), notification(12, lonely, "dispatch-4")),
+		answer(rWin, 40, notification(41, wake, wakeKey), notification(42, created, "dispatch-3"), notification(43, secret, "dispatch-5")),
+		identifierComparisonConfig{Mode: compareWToB})
+	if res.Equal {
+		t.Fatal("notifications one side alone published must differ")
+	}
+	dir := t.TempDir()
+	inv, err := newIdentifierDifferenceInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.protect(protectedWord)
+	f := &fakeInventoryT{name: "TestIdentifierRefusalsLive/r4/delivery-title/resolve-error/ordinary", failed: true}
+	inv.recordComparison(inv.bind(f, "compare"), "r4-observations", "message_create", false, &res)
+	f.end()
+	raw, err := os.ReadFile(filepath.Join(dir, idRefInventoryDifferencesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(protectedWord)) {
+		t.Errorf("%s holds a protected value (sha256=%s)", idRefInventoryDifferencesFile, sha256HexString(protectedWord)[:16])
+	}
+	var recs []identifierDifferenceRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var rec identifierDifferenceRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, rec)
+	}
+	// named reports, naming what departs, whether rec names on side the notification of subject and
+	// event at stream sequence seq.
+	named := func(rec identifierDifferenceRecord, side string, subject, event string, seq json.Number) error {
+		n := rec.Right.NATS
+		if side == "left" {
+			n = rec.Left.NATS
+		}
+		switch {
+		case n == nil:
+			return fmt.Errorf("%s names no notification on the %s", rec.Location, side)
+		case n.Subject.Value != subject:
+			return fmt.Errorf("%s names subject %+v on the %s, want %s", rec.Location, n.Subject, side, subject)
+		case n.Stream.Value != "ENVOY_NOTIFICATIONS" || n.Sequence != seq:
+			return fmt.Errorf("%s names stream %+v sequence %s on the %s, want ENVOY_NOTIFICATIONS %s", rec.Location, n.Stream, n.Sequence, side, seq)
+		case n.MsgID.Value != event+":"+subject || n.EventID.Value != event || n.DedupeKey.Value != event:
+			return fmt.Errorf("%s names msg id %+v event id %+v dedupe key %+v on the %s, want %s", rec.Location, n.MsgID, n.EventID, n.DedupeKey, side, event)
+		}
+		return nil
+	}
+	unpaired := func(location string) identifierDifferenceRecord {
+		t.Helper()
+		for _, rec := range recs {
+			if rec.Kind == "effect-call" && strings.HasSuffix(rec.Location, location) {
+				return rec
+			}
+		}
+		t.Fatalf("no record of an unpaired call at %s in %d records", location, len(recs))
+		return identifierDifferenceRecord{}
+	}
+	left, wakeRec, secretRec := unpaired("effect:nats-calls-left[1]"), unpaired("effect:nats-calls-right[0]"), unpaired("effect:nats-calls-right[2]")
+	if err := named(left, "left", lonely, "dispatch-4", "12"); err != nil {
+		t.Error(err)
+	}
+	if err := named(wakeRec, "right", wake, wakeKey, "41"); err != nil {
+		t.Error(err)
+	}
+	if left.Right.NATS != nil || wakeRec.Left.NATS != nil {
+		t.Errorf("the side that holds no call must name no notification: %+v %+v", left.Right.NATS, wakeRec.Left.NATS)
+	}
+	if n := secretRec.Right.NATS; n == nil || n.Subject.Value != "" || n.Subject.Length != len(secret) || n.Subject.SHA256 != sha256HexString(secret)[:16] || n.EventID.Value != "dispatch-5" {
+		t.Errorf("a subject holding a protected value must keep only its length and digest: %+v", n)
+	}
+	source := slices.IndexFunc(recs, func(rec identifierDifferenceRecord) bool {
+		return rec.Kind == "stream-source" && strings.HasSuffix(rec.Location, "effect:nats-calls-right[0]")
+	})
+	if source < 0 {
+		t.Fatal("the wake of no source's form must be recorded as such")
+	}
+	if err := named(recs[source], "right", wake, wakeKey, "41"); err != nil {
+		t.Error(err)
+	}
+	dropped := wakeRec
+	n := *wakeRec.Right.NATS
+	n.Subject = identifierInventoryName{}
+	dropped.Right.NATS = &n
+	if err := named(dropped, "right", wake, wakeKey, "41"); err == nil || !strings.Contains(err.Error(), "names subject") {
+		t.Errorf("a record that drops the subject must fail naming it, got %v", err)
+	}
+}
+
 type fakeInventoryT struct {
 	name     string
 	failed   bool
@@ -10096,6 +10220,30 @@ type identifierInventorySide struct {
 	Length   int             `json:"length,omitempty"`
 	SHA256   string          `json:"sha256,omitempty"`
 	Keys     []string        `json:"keys,omitempty"`
+	// NATS names the notification of a difference whose side value is one whole NATS call
+	// (idRefInventoryNATSCallRe), so a notification one side alone published is read by what it
+	// was and not by its digest alone.
+	NATS *identifierInventoryNATS `json:"nats,omitempty"`
+}
+
+// identifierInventoryNATS is a notification as a difference record names it: its subject and
+// stream, its stream sequence, its Nats-Msg-Id header and its envelope's event_id and dedupe_key.
+type identifierInventoryNATS struct {
+	Subject   identifierInventoryName `json:"subject"`
+	Stream    identifierInventoryName `json:"stream"`
+	Sequence  json.Number             `json:"sequence,omitempty"`
+	MsgID     identifierInventoryName `json:"msg_id"`
+	EventID   identifierInventoryName `json:"event_id"`
+	DedupeKey identifierInventoryName `json:"dedupe_key"`
+}
+
+// identifierInventoryName is one name of a recorded notification: the name itself, or, where it
+// holds a protected value or a carriage return or is of no NATS name's characters
+// (idRefInventoryNATSNameRe), its length and SHA-256 prefix alone; empty where the call has none.
+type identifierInventoryName struct {
+	Value  string `json:"value,omitempty"`
+	Length int    `json:"length,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type identifierDifferenceRecord struct {
@@ -12194,8 +12342,51 @@ func (inv *identifierDifferenceInventory) sideLocked(role string, s identifierFa
 		if !slices.ContainsFunc(keys, func(k string) bool { return !idRefInventoryKeyRe.MatchString(k) || inv.holdsProtectedLocked(k) }) {
 			out.Keys = keys
 		}
+		if idRefInventoryNATSCallRe.MatchString(location) {
+			out.NATS = inv.natsLocked(tv)
+		}
 	}
 	out.SHA256 = sha256HexString(string(raw))[:16]
+	return out
+}
+
+var (
+	// idRefInventoryNATSCallRe is the location of a difference whose side value is one whole NATS
+	// call: one that pairs with no call of the other side (nats-calls-left[i], nats-calls-right[i])
+	// and one of no source's form (assignPublishes).
+	idRefInventoryNATSCallRe = regexp.MustCompile(`effect:nats-calls(-left|-right)?\[[0-9]+\]$`)
+	// idRefInventoryNATSNameRe is a name a notification's record may write as itself: the
+	// characters of NATS subjects, stream names and the msg ids, event ids and dedupe keys the
+	// outbox, the listener and the announcer give, and no free text.
+	idRefInventoryNATSNameRe = regexp.MustCompile(`^[A-Za-z0-9_.:*>$@+-]{1,256}$`)
+)
+
+// natsLocked names the notification call is (identifierInventoryNATS). A name holding a protected
+// value or a carriage return, or of other characters than idRefInventoryNATSNameRe's, keeps only
+// its length and SHA-256 prefix, as any other record's value of that kind does.
+func (inv *identifierDifferenceInventory) natsLocked(call map[string]any) *identifierInventoryNATS {
+	name := func(v any) identifierInventoryName {
+		if list, ok := v.([]any); ok && len(list) == 1 {
+			v = list[0]
+		}
+		s, _ := v.(string)
+		switch {
+		case s == "":
+			return identifierInventoryName{}
+		case strings.ContainsRune(s, '\r') || inv.holdsProtectedLocked(s) || !idRefInventoryNATSNameRe.MatchString(s):
+			return identifierInventoryName{Length: len(s), SHA256: sha256HexString(s)[:16]}
+		}
+		return identifierInventoryName{Value: s}
+	}
+	headers, _ := call["headers"].(map[string]any)
+	envelope := identifierPublishEnvelope(call)
+	out := &identifierInventoryNATS{
+		Subject: name(call["subject"]), Stream: name(call["stream"]), MsgID: name(headers["Nats-Msg-Id"]),
+		EventID: name(envelope["event_id"]), DedupeKey: name(envelope["dedupe_key"]),
+	}
+	if seq, ok := identifierInventoryNormalize(call["sequence"]).(json.Number); ok {
+		out.Sequence = seq
+	}
 	return out
 }
 
