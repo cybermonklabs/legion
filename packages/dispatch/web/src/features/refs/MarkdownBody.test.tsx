@@ -3198,66 +3198,6 @@ describe("A long body parsed in the worker", () => {
   });
 });
 
-function heldMark(container: HTMLElement): string | null {
-  return markdownElement(container).getAttribute("data-markdown-held");
-}
-
-/** A body whose surface holds its parse (`held`): its own text, owed a parse, while held, and
- *  formatted once a render lets go. */
-describe("A body whose surface holds its parse", () => {
-  beforeEach(async () => {
-    await warmMarkdownRenderer();
-  });
-
-  afterEach(restoreParseWorker);
-
-  test("shows its own text, held and pending, until the hold lets go, and then its formatted body", async () => {
-    const markdown = "A **held** step,\nthen another.";
-    const view = render(<MarkdownBody held markdown={markdown} taskComments={WHOLE_TEXT} />);
-    const element = markdownElement(view.container);
-    try {
-      await waitFor(() => expect(heldMark(view.container)).toBe("true"));
-      expect(pendingMark(view.container)).toBe("true");
-      expect(element.textContent).toBe(markdown);
-      expect(element.querySelector("strong")).toBeNull();
-      // The held text keeps the line breaks the formatted body draws.
-      expect(element).toHaveClass("whitespace-pre-wrap");
-
-      view.rerender(<MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} />);
-      await waitFor(() => expect(element.querySelector("strong")?.textContent).toBe("held"));
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-      expect(heldMark(view.container)).toBeNull();
-      expect(fallbackMark(view.container)).toBeNull();
-      expect(element).not.toHaveClass("whitespace-pre-wrap");
-    } finally {
-      view.unmount();
-    }
-  });
-
-  test("a long body posts nothing to the parse worker until the hold lets go", async () => {
-    const worker = installFakeParseWorker();
-    const markdown = longBody("A list held off the screen");
-    const view = render(<MarkdownBody held markdown={markdown} taskComments={WHOLE_TEXT} />);
-    const element = markdownElement(view.container);
-    try {
-      await waitFor(() => expect(heldMark(view.container)).toBe("true"));
-      await flushTasks();
-      expect(worker.requests).toHaveLength(0);
-      expect(element.textContent).toBe(markdown);
-
-      view.rerender(<MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} />);
-      await act(() => worker.waitForRequests(1));
-      expect(heldMark(view.container)).toBeNull();
-      expect(pendingMark(view.container)).toBe("true");
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-    } finally {
-      view.unmount();
-    }
-  });
-});
-
 /**
  * The task form's comment (`task-comments.ts`): a stored text's tree holds `<!-- -->` alone in a
  * task's first paragraph where the task's content is a block, and the body draws that comment as

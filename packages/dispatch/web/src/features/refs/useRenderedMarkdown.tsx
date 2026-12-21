@@ -144,10 +144,9 @@ export interface RenderedMarkdown {
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
   isFallback: boolean;
-  /** This body's formatting is still owed: by the parse worker (`markdown-engine.ts`), or by its
-   *  surface, which holds the parse for now (`held`). The element holds the body's own text, or
-   *  the paint it had before the source changed: readable and selectable, under nothing, either
-   *  way. */
+  /** The parse worker still owes this body's formatting (`markdown-engine.ts`). The element
+   *  holds the body's own text, or the paint it had before the source changed: readable and
+   *  selectable, under nothing, either way. */
   isPending: boolean;
   /** A `RefLink` portal into every reference anchor of the element, a `DispatchPicture` portal
    *  into every Dispatch picture's placeholder, and the provided decision card (`TextAskCard`)
@@ -284,10 +283,6 @@ export type RenderedMarkdownOptions = {
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
   tracksDrawnReferences?: boolean;
-  /** Whether the surface holds this body's parse for now: the body shows its own text, pending,
-   *  until a render without the hold. For a surface that opens more long bodies at once than a
-   *  reader is near (`AgentThread.tsx`'s reasoning). Off by default. */
-  held?: boolean;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
@@ -636,8 +631,6 @@ class PreservingPaintRunner {
  * and the picture anchors in the same callback, so no portal is left pointing into a page that
  * has been replaced; a kept paint replaces nothing and keeps the portals it has. `onRendered`
  * fires on the paint that formats the body, never on the pending one.
- * A surface that holds a body's parse (`held`) leaves it pending, holding its own text, until it
- * lets go: then it parses, on the page or in the worker as any body, and its paint is a late one.
  *
  * The wait for an answer belongs to this element, not to the render of one frame. A turn
  * streaming into the live view renders up to ten frames a second (`AgentThread.tsx`), and every
@@ -691,7 +684,6 @@ export function useRenderedMarkdown(
     softBreaks = "space",
     wholeText = false,
     tracksDrawnReferences = false,
-    held = false,
     taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
@@ -988,15 +980,6 @@ export function useRenderedMarkdown(
       retained.runner.start({ slices, inSlices, afterPageBatch: layoutBatch, abandon });
     }
 
-    if (held) {
-      // The surface holds the parse for now. The paint that formats the body once it lets go
-      // replaces a pending body, so it keeps the reader's place as a late paint does.
-      setIsPending(true);
-      wasPending.current = true;
-      showSource();
-      return;
-    }
-
     const cancelRender = renderWithEngine(
       markdown,
       tree,
@@ -1040,7 +1023,6 @@ export function useRenderedMarkdown(
     buildInSlices,
     decorate,
     host,
-    held,
     markdown,
     paint,
     paintInSlices,

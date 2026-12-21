@@ -181,9 +181,6 @@ function* replaceBlockInSlices(
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
   elementTiming?: string | undefined;
-  /** Holds the body's parse for now (`useRenderedMarkdown`'s `held`): it shows its own text, its
-   *  line breaks kept, marked `data-markdown-held` and pending, until a render without the hold. */
-  held?: boolean;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
    *  So it is this element's own text and no more of its field than that: a caller drawing one
@@ -308,7 +305,6 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
   elementTiming,
-  held = false,
   markdown,
   namesScrollers = true,
   onRendered,
@@ -357,7 +353,6 @@ function PaintedBody({
     inline ? paintInlineMarkdown : paintBlock,
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
-      held,
       pictures: variant,
       onRendered,
       ...sliceOptions,
@@ -383,7 +378,6 @@ function PaintedBody({
       <span
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
-        data-markdown-held={held || undefined}
         data-markdown-pending={isPending || undefined}
         {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
@@ -395,9 +389,8 @@ function PaintedBody({
   return (
     <>
       <div
-        className={`${markdownClassName} max-w-none${held ? " whitespace-pre-wrap" : ""}`}
+        className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
-        data-markdown-held={held || undefined}
         data-markdown-pending={isPending || undefined}
         {...{ elementtiming: elementTiming }}
         ref={blockRoot}

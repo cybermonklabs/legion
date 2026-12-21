@@ -403,12 +403,14 @@ test("reasoning far above the newest screenful keeps its own text until its turn
     if (turn === null) throw new Error("the reasoning is in no turn");
     await waitFor(() => expect(viewport.observed()).toContain(turn));
     expect(body).toHaveAttribute("data-markdown-held", "true");
+    expect(body).toHaveAttribute("data-markdown-pending", "true");
     expect(body.textContent).toBe("Weighing **both** paths.");
     expect(await screen.findByText("left", { selector: "strong" })).toBeInTheDocument();
 
     act(() => viewport.show(turn));
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
-    expect(body).not.toHaveAttribute("data-markdown-held");
+    const reasoning = screen.getByTestId("agent-reasoning");
+    expect(reasoning.querySelector("[data-markdown-held], [data-markdown-pending]")).toBeNull();
   } finally {
     cleanup();
     viewport.restore();
