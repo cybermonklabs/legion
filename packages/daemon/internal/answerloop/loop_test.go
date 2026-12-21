@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,7 +299,58 @@ func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("ordered_posts_do_not_hide_an_overlapping_start", func(t *testing.T) {
-		if err := a9StartsBeforeRelease(append(beforeRelease, "Second?"), postOrder); err == nil {
+		control := newRig(t)
+		control.conversation("ses_tester", testerToken, 0)
+		control.receive(messageHandoff("ses_tester", "m-1", 1, "First?"))
+		control.receive(messageHandoff("ses_tester", "m-2", 1, "Second?"))
+		firstID := QuestionID(project, "dispatch:m-1", string(testerToken))
+		queued := control.questions()
+		firstQ, secondQ := queued[firstID], queued[second]
+		if firstQ.ID == "" || secondQ.ID == "" {
+			t.Fatalf("control did not queue both deliveries: %+v", queued)
+		}
+		ctx, cancel := context.WithTimeout(control.ctx, 30*time.Second)
+		defer cancel()
+		starts := make(chan string, 2)
+		firstRelease, secondRelease := make(chan struct{}), make(chan struct{})
+		control.answer = func(req answer.Request) (answer.Reply, error) {
+			question := req.Question.Text
+			starts <- question
+			wait := firstRelease
+			if question == "Second?" {
+				wait = secondRelease
+			}
+			select {
+			case <-wait:
+				return answered(req, question), nil
+			case <-ctx.Done():
+				return answer.Reply{}, ctx.Err()
+			}
+		}
+		// Bypass the per-conversation worker assignment, but use the real question and
+		// post paths. Hold both answers so the second start cannot change the post order.
+		doneFirst, doneSecond := make(chan error, 1), make(chan error, 1)
+		go func() { doneFirst <- control.loop.process(ctx, firstQ) }()
+		firstStart := testwait.ReceiveWithin(t, 5*time.Second, "the first start", "the first answer must remain in flight", starts)
+		go func() { doneSecond <- control.loop.process(ctx, secondQ) }()
+		secondStart := testwait.ReceiveWithin(t, 5*time.Second, "the overlapping start", "the control must start the second before the first ends", starts)
+		close(firstRelease)
+		if err := testwait.ReceiveWithin(t, 5*time.Second, "the first completion", "post the first answer before releasing the second", doneFirst); err != nil {
+			t.Fatal(err)
+		}
+		close(secondRelease)
+		if err := testwait.ReceiveWithin(t, 5*time.Second, "the second completion", "both answers must post", doneSecond); err != nil {
+			t.Fatal(err)
+		}
+		var posted []string
+		for _, post := range control.dispatch.posts() {
+			text, _, _ := strings.Cut(fmt.Sprint(post.Body["body"]), "\n\n")
+			posted = append(posted, text)
+		}
+		if !reflect.DeepEqual(posted, postOrder) {
+			t.Fatalf("the control changed post order: got %q, want %q", posted, postOrder)
+		}
+		if err := a9StartsBeforeRelease([]string{firstStart, secondStart}, posted); err == nil {
 			t.Fatal("an overlapping second start passed with unchanged post order")
 		}
 	})
@@ -816,7 +868,9 @@ func (d a8PersistentThread) ReplyInThread(ctx context.Context, issue, commentID,
 func (d a8PersistentThread) Thread(ctx context.Context, id string) (dispatch.Thread, error) {
 	th, err := d.Dispatch.Thread(ctx, id)
 	if d.hide {
-		th.Replies = nil
+		th.Replies = slices.DeleteFunc(th.Replies, func(c dispatch.Comment) bool {
+			return strings.HasPrefix(c.ID, "accepted-")
+		})
 	}
 	return th, err
 }
@@ -861,7 +915,7 @@ func TestA8RestartAtSuccessfulPostBeforeCompletion(t *testing.T) {
 			r.restart()
 			r.receive(h)
 			r.drain()
-			if got := r.only(); got.State != store.QuestionPosted || got.ID != q.ID || r.answerCount() != 1 {
+			if got := r.only(); got.State != store.QuestionPosted || got.ID != q.ID || got.Deliveries != 2 || r.answerCount() != 1 {
 				t.Fatalf("after redelivery: %+v and %d model starts; want that same question completed without regenerating", got, r.answerCount())
 			}
 			count := readPosts()

@@ -4335,12 +4335,14 @@ a10_summary_fact_read() {
 }
 
 a10_read_summary_leg() {
-  local name=$1 id=$2 marker=$3 m=$4 label=$5 event=$6 fact=$7 calls resumed reply saved
+  local name=$1 id=$2 marker=$3 m=$4 label=$5 event=$6 fact=$7 calls resumed reply saved resumed_session
   saved=$(<"$evidence/sessions/$store/$name-summary-before-A10.jsonl")
   calls=$(answer_calls "daemon-$store" "$(question_suffix "$id" "$run_tag" "$marker")")
   resumed=$(first_request_after "$label" "$m")
   reply=$(inbox_reply "$event" 2>/dev/null) || reply=
-  if a10_summary_fact_read "$fact" "${agent["$store:$name.session"]}" "$saved" \
+  resumed_session=$(claim_json "${agent["$store:$name.token"]}" | jq -er .session) || resumed_session=
+  if [ "$resumed_session" = "${agent["$store:$name.session"]}" ] &&
+    a10_summary_fact_read "$fact" "${agent["$store:$name.session"]}" "$saved" \
       "$(jq -c '.[0].request_body // null' <<<"$calls")" "$resumed" && [[ $reply == *"$fact"* ]]; then
     read_said+="; summary-only fact in the stopped answer and both model requests"
   else
