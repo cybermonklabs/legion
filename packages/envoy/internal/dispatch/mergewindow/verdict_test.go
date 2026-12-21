@@ -108,6 +108,21 @@ func (r *verdictRig) issue(key, project string, priority int, rank string) {
 		on conflict (issue) do update set open = true, open_present = true`, key)
 }
 
+func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project string) {
+	t.Helper()
+	ctx, now := t.Context(), r.h.Clock.Now()
+	if err := pgx.BeginFunc(ctx, r.h.Store.Pool, func(tx pgx.Tx) error {
+		_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: issue, Project: new(project), Task: new("default"), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)),
+			StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: mergewindowtest.Repo, Number: n},
+		}, model.Actor{Kind: "session", ID: "legion-daemon:" + project, Proven: true}, now)
+		return err
+	}); err != nil {
+		t.Fatalf("record the daemon's step naming #%d: %v", n, err)
+	}
+}
+
 // open opens pull request n of issue on main at a new commit that writes each of files, with its
 // checks settled clean and GitHub answering it mergeable, and approves it at that head where
 // approved says so. It answers the head.
@@ -282,14 +297,18 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 
 	t.Run("a pull request that fails a fact of R1 at its head holds nothing", func(t *testing.T) {
 		t.Parallel()
+		closeGate := func(r *verdictRig) {
+			r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
+		}
 		for _, row := range []struct {
-			name string
-			fail func(r *verdictRig)
+			name   string
+			legion bool
+			holds  bool
+			fail   func(r *verdictRig)
 		}{
-			{"its issue's before_merge results fail", func(r *verdictRig) { r.results.fail("ACME-1") }},
-			{"its issue's design gate is not open", func(r *verdictRig) {
-				r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-			}},
+			{name: "its issue's before_merge results fail", fail: func(r *verdictRig) { r.results.fail("ACME-1") }},
+			{name: "its issue's design gate is not open", legion: true, fail: closeGate},
+			{name: "its issue's design gate is not open on a pull request no daemon names", holds: true, fail: closeGate},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -298,9 +317,16 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				r.issue("ACME-2", "ACME", 2, "M")
 				r.open(1, "ACME-1", true, "s.txt")
 				r.open(2, "ACME-2", true, "s.txt")
+				if row.legion {
+					r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
+				}
 				row.fail(r)
 				r.pass(true)
-				r.requireFree(t, "the pass", 2)
+				if row.holds {
+					r.requireHeld(t, "the pass", 2, 1)
+				} else {
+					r.requireFree(t, "the pass", 2)
+				}
 			})
 		}
 	})
@@ -477,6 +503,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.issue("ACME-2", "ACME", 2, "M")
 		holder := r.open(1, "ACME-1", true, "s.txt")
 		r.open(2, "ACME-2", true, "s.txt")
+		r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
 		r.pass(true)
 		r.requireHeld(t, "the first pass", 2, 1)
 		requireCompleted(t, r)
