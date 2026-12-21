@@ -1474,8 +1474,8 @@ func keyStatementTexts(texts map[string]string) map[string]bool {
 // builder's key statements to reading each filter its form needs and nothing of the others
 // (requireKeyStatementReads), and requires that a request with no priority=, advances= or own=
 // filter runs one whose plan reads neither filter. Its negative control lets a scratch hook
-// (continuationTrace) run the key statement on the connection of a request without continuation,
-// an ancestor= page's read of its candidates' routes, and requires requireNothingKept to fail,
+// (continuationTrace) run the key statement under a request without continuation, beside an
+// ancestor= page's read of its candidates' routes, and requires requireNothingKept to fail,
 // naming the statement.
 //
 // Base verdict: fails at the base commit (the builder writes no ancestor_continued text, the key
@@ -1606,15 +1606,17 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 		if !ok {
 			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
-		// An ancestor= page with route_status reads its candidates' keys and routes on the pool,
-		// outside the read-only transaction its page without route_status reads in, so the key
-		// statement's insert can run on that read's connection; both bind the list's parameters ($1
-		// to $19), then the anchor.
+		// An ancestor= page with route_status reads its candidates' keys and routes in a read-only
+		// transaction, which refuses the key statement's insert, so the hook runs the key statement
+		// beside that read on another connection of the server's pool. The request's context holds
+		// its connection, and the pool refuses a second one to it (poolguard.ErrNestedAcquire), so
+		// the statement runs under a counted context of its own, which the trace counts beside the
+		// request's statements; both bind the list's parameters ($1 to $19), then the anchor.
 		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot + "&route_status=" + model.RouteLive
 		routesText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true}, routes: true}]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
 		ran := false
-		rig.trace.setHook(func(hookCtx context.Context, connection *pgx.Conn, sql string, arguments []any) {
+		rig.trace.setHook(func(_ context.Context, _ *pgx.Conn, sql string, arguments []any) {
 			if sql != routesText {
 				return
 			}
@@ -1624,7 +1626,8 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 			var total int
 			var pageKeys []string
 			var expires *time.Time
-			if err := connection.QueryRow(hookCtx, keyText, keyArguments...).Scan(&total, &pageKeys, &expires); err != nil {
+			counted := context.WithValue(t.Context(), countedRead{}, true)
+			if err := rig.served.deps.Store.Pool.QueryRow(counted, keyText, keyArguments...).Scan(&total, &pageKeys, &expires); err != nil {
 				t.Errorf("the control's key statement: %v", err)
 				return
 			}
