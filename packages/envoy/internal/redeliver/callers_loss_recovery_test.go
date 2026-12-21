@@ -102,14 +102,17 @@ func stateRead(key string) string {
 // Every bucket call a sweep makes whose reply the drop of its connection lost is answered while the
 // connection is still down, and the sweep after the reconnect carries on what the lost call did
 // not: a lost read of the cursor (readState) or of the index marker (indexFresh) ends the sweep
-// with the loss, and the next sweep completes; a lost write of the index marker (backfillIndex)
-// and a lost delete of a stray index entry (dropPending) are logged at WARN, naming the loss, and
-// the next sweep completes; and a lost write of an index entry (putPending) or of a delivery's
-// claim, its create and its update (writeState), leaves the sweep incomplete and GitHub not asked,
-// and a later sweep asks for the delivery once: at once after a lost entry, and once the claim the
-// lost write landed has ended after a lost claim. Each row's hold withholds one reply, then cuts
-// the connection and refuses every reconnect until the sweep has answered, so a sweep that waited
-// for the reconnect never answers and the row gives up.
+// with the loss, and the next sweep completes; a lost write of the index marker (backfillIndex) is
+// logged at WARN, naming the loss, and the next sweep completes; a lost delete of a stray index
+// entry (dropPending) is logged at WARN, naming the loss, and the sweep then ends with the loss at
+// the read of its hold before its next request to GitHub (limitHeld), since no request goes out
+// while the hold cannot be read, and the next sweep completes and deletes the entry; and a lost
+// write of an index entry (putPending) or of a delivery's claim, its create and its update
+// (writeState), leaves the sweep incomplete and GitHub not asked, and a later sweep asks for the
+// delivery once: at once after a lost entry, and once the claim the lost write landed has ended
+// after a lost claim. Each row's hold withholds one reply, then cuts the connection and refuses
+// every reconnect until the sweep has answered, so a sweep that waited for the reconnect never
+// answers and the row gives up.
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
 	t.Parallel()
 	completes := func(t *testing.T, s *heldState) {
@@ -147,8 +150,8 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			if _, err := s.h.state.Put(stray, nil); err != nil {
 				t.Fatalf("write the stray index entry: %v", err)
 			}
-			if _, err := s.losing(t, stateWrite(stray)); err != nil {
-				t.Fatalf("the sweep whose stray entry's delete the drop lost answered %v, want the sweep carried on", err)
+			if _, err := s.losing(t, stateWrite(stray)); !errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+				t.Fatalf("the sweep whose stray entry's delete the drop lost answered %v, want it ended with the loss at its hold's read, before any request to GitHub", err)
 			}
 			if n := s.h.logs.count("webhook redelivery index entry not deleted", "level=WARN", lost); n != 1 {
 				t.Fatalf("the sweep whose stray entry's delete the drop lost logged it %d times naming the loss, want once:\n%s", n, s.h.logs)
