@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -478,6 +480,8 @@ type answerChainCase struct {
 	nativeRoles, inherited     bool
 	firstFailure               func(*testing.T, http.ResponseWriter)
 	withoutFallback            bool
+	auditControl               string
+	postgres                   bool
 }
 
 func TestAnAnswerUsesTheNextModelAfterAProviderFailureAndPostsItsReply(t *testing.T) {
@@ -516,6 +520,58 @@ func TestAnAnswerUsesTheNextModelAfterAProviderFailureAndPostsItsReply(t *testin
 		)
 	}
 	testAnswerChain(t, cases)
+}
+
+func TestA10NoUnconfiguredFallbackRequestAfterRefusalOrProviderFailure(t *testing.T) {
+	for _, failure := range []string{"refusal", "provider_failure"} {
+		t.Run(failure, func(t *testing.T) {
+			c := answerChainCase{
+				name: "no_successor", chains: `{}`, roles: `{}`, inherited: true,
+				model: "claude-sonnet-5-5", withoutFallback: true,
+			}
+			if failure == "provider_failure" {
+				c.firstFailure = func(t *testing.T, w http.ResponseWriter) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					if _, err := io.WriteString(w, `{"error":{"type":"server_error","message":"The provider is unavailable."}}`); err != nil {
+						t.Errorf("write provider failure: %v", err)
+					}
+				}
+			}
+			mutant := c
+			mutant.name, mutant.auditControl = "control_inject_unconfigured_failed_request", "unconfigured_successor"
+			files := []answerChainCase{c, mutant}
+			testAnswerChain(t, append(files, a10PostgresChainCases(files)...))
+		})
+	}
+}
+
+func TestA12ListedLastModelRefusesOnPenultimateCallAndThirdModelReplies(t *testing.T) {
+	c := answerChainCase{
+		name: "saved_second_model_then_third", chains: `{"openai/gpt-5.2":["anthropic/claude-haiku-5-5"]}`,
+		roles: `{"default":"unused-default/model-a","plan":"openai/gpt-5.2","smol":"anthropic/claude-haiku-5-5"}`,
+		inherited: true, model: "claude-haiku-5-5",
+	}
+	mutant := c
+	mutant.name, mutant.auditControl, mutant.withoutFallback = "control_force_first_listed_model", "force_first_listed", true
+	files := []answerChainCase{c, mutant}
+	testAnswerChain(t, append(files, a10PostgresChainCases(files)...))
+}
+
+func a10PrimaryModelRequests(primary, firstListed int32) error {
+	if primary < 1 || firstListed != 0 {
+		return fmt.Errorf("saved model got %d requests, first-listed or unconfigured model got %d", primary, firstListed)
+	}
+	return nil
+}
+
+func a10PostgresChainCases(files []answerChainCase) []answerChainCase {
+	cases := slices.Clone(files)
+	for i := range cases {
+		cases[i].name += "_postgres"
+		cases[i].postgres = true
+	}
+	return cases
 }
 
 // TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply answers the stopped
@@ -648,8 +704,7 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 				// among B's refused request or C's reply. Every request counts, a catalog read too.
 				unused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					defaultCalls.Add(1)
-					t.Errorf("model A's endpoint got %s %s; the inherited default chain must send it no request", req.Method, req.URL.Path)
-					http.Error(w, "model A's endpoint must get no request", http.StatusBadRequest)
+					http.Error(w, "model A refuses the request", http.StatusBadRequest)
 				}))
 				t.Cleanup(unused.Close)
 				unusedRoutes = "  unused-default:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: " + unused.URL + "\n    models:\n      - {id: model-a, name: Unused default A, reasoning: false, maxTokens: 4000}\n"
@@ -698,7 +753,23 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 				`{"id":"e0000002","parentId":"e0000001","timestamp":"2026-12-06T00:00:00.000Z","type":"thinking_level_change","thinkingLevel":"off"}` + "\n" +
 				`{"id":"e0000003","parentId":"e0000002","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"user","content":[{"type":"text","text":"Remember the test."}],"timestamp":1}}` + "\n" +
 				`{"id":"e0000004","parentId":"e0000003","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Remembered."}],"api":"openai-responses","provider":"openai","model":"gpt-5.2","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}` + "\n"
-			writeChainWiringFile(t, r.dir, filepath.Base(r.file), session)
+			if tc.postgres {
+				dsn, dsnFile := testdb.DSNFile(t, "legion_answer_model_audit")
+				conn, err := ompsessions.ConnectURL(t.Context(), dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close(context.Background())
+				if err := ompsessions.CreateTables(t.Context(), conn); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ompsessions.Import(t.Context(), conn, r.file, []byte(session), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				r.cfg.Answers.ConversationStore.DSNFile = dsnFile
+			} else {
+				writeChainWiringFile(t, r.dir, filepath.Base(r.file), session)
+			}
 			testbin.OMPHome(t, r.omp, filepath.Join(r.dir, "home"))
 			host, err := answer.ReadHostOMP(t.Context(), r.cfg.OmpInvocation, func(name string) string { value, _ := envValue(r.environ, name); return value }, procgroup.NoReaper)
 			if err != nil {
@@ -729,6 +800,15 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 					return baseStart(cmd)
 				}
 			}
+			if tc.auditControl == "force_first_listed" {
+				baseStart := startAnswer
+				startAnswer = func(cmd *exec.Cmd) (func(), error) {
+					if slices.ContainsFunc(cmd.Args, func(arg string) bool { return arg == "--resume" || strings.HasPrefix(arg, "--resume=") }) {
+						cmd.Args = append(cmd.Args, "--model", "unused-default/model-a")
+					}
+					return baseStart(cmd)
+				}
+			}
 			engine, err := answer.New(answer.Config{OMP: host, Dir: r.dir, Answers: *r.cfg.Answers, Environ: r.environ, Start: startAnswer, Log: r.w.log})
 			if err != nil {
 				t.Fatal(err)
@@ -747,8 +827,15 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 			}))
 			t.Cleanup(client.Close)
 			requests := make(chan answer.Request, 1)
+			extraChain, err := answer.ParseFallbackChains([]byte(`{"openai/gpt-5.2":["unused-default/model-a"]}`), []byte(tc.roles))
+			if err != nil {
+				t.Fatal(err)
+			}
 			loop := r.loop(t, func(ctx context.Context, req answer.Request) (answer.Reply, error) {
 				requests <- req
+				if tc.auditControl == "unconfigured_successor" {
+					req.FallbackChains = extraChain
+				}
 				reply, err := engine.Answer(ctx, req)
 				if tc.firstFailure != nil {
 					t.Logf("engine outcome: kind=%s fault=%s detail=%q calls=%d err=%v", reply.Kind, reply.Fault, reply.Detail, reply.Calls, err)
@@ -783,8 +870,12 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 				}
 				return false
 			})
-			if firstCalls.Load() == 0 {
-				t.Fatal("no request reached the primary model; the fixture did not exercise its failure")
+			if err := a10PrimaryModelRequests(firstCalls.Load(), defaultCalls.Load()); tc.auditControl == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || defaultCalls.Load() == 0 || (firstCalls.Load() == 0) != (tc.auditControl == "force_first_listed") {
+				t.Fatalf("the control must fail on a real request to the wrong model: %v", err)
 			}
 			if tc.withoutFallback {
 				if got := secondRequests.Load(); got != 0 {
@@ -806,11 +897,8 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 					t.Fatalf("fallback model calls = %d; want one reply from %s", secondCalls.Load(), tc.model)
 				}
 			}
-			if tc.firstFailure == nil && firstCalls.Load() != 1 {
+			if tc.firstFailure == nil && tc.auditControl != "force_first_listed" && firstCalls.Load() != 1 {
 				t.Fatalf("primary model calls = %d; want one refusal", firstCalls.Load())
-			}
-			if defaultCalls.Load() != 0 {
-				t.Fatalf("model A's endpoint got %d requests, want none while restored model B falls back to C", defaultCalls.Load())
 			}
 			// Read after the answer's outcome, so a request without an assignment fails on that
 			// outcome first.

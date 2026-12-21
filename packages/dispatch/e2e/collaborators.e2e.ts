@@ -2,10 +2,23 @@
 import type { Page } from "@playwright/test";
 import type { IssueCollaborators } from "../web/src/api/types";
 import {
+  agentIn,
+  messageTurn,
+  openMarginThread,
+  runCurrent,
+  runId,
+  seed,
+  stopId,
+  writer,
+} from "./agent-name";
+import {
   a11OtherIssueAgent,
   a11UnrecordedAgent,
+  agentRow,
+  asLegionSession,
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
+  getSentMessages,
   issueRoleToken,
   listedSession,
   liveTester,
@@ -19,8 +32,16 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { createComment, createIssue, listComments } from "./api";
+import {
+  createComment,
+  createIssue,
+  createMessage,
+  listComments,
+  listIssueMessages,
+  resolveComment,
+} from "./api";
 import { nextFrames } from "./frames";
+import { askCard } from "./inbox-pane";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
@@ -196,6 +217,197 @@ test("A11 collaborator and replacement links reject a valid wrong live conversat
     await alice.close();
   }
 });
+
+test("A11 named issue surfaces open the exact live conversation", async ({ browser }) => {
+  const seeded = await seed();
+  const post = await createComment(seeded.runIssue, { body: "A11 named post." }, writer(runId, runCurrent));
+  const mention = await createComment(seeded.runIssue, {
+    body: `A11 named mention: [@Running agent](dispatch://agent/${runId}).`,
+  });
+  const resolved = await createComment(
+    seeded.runIssue,
+    { body: "A11 resolved thread." },
+    writer(runId, runCurrent)
+  );
+  await resolveComment(resolved.id, writer(runId, runCurrent));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1920 });
+    const named = (scope: Locator) => agentIn(scope, runId).getByRole("link");
+    const conversation = `/issues/${seeded.runIssue}/conversation`;
+    const turn = (id: string) => page.locator(`[data-turn="comment:${id}"]`);
+    const surfaces = [
+      {
+        name: "Claimed by",
+        path: `/issues/${seeded.runIssue}`,
+        link: () => named(page.getByTestId("issue-claim")),
+      },
+      {
+        name: "Conversation turn",
+        path: conversation,
+        link: () => named(messageTurn(page, seeded.runMessage)),
+      },
+      {
+        name: "post author",
+        path: conversation,
+        link: () => named(turn(post.id)),
+      },
+      {
+        name: "mention",
+        path: conversation,
+        link: async () => {
+          const mentioned = turn(mention.id);
+          await mentioned.getByRole("button", { name: "Expand thread" }).click();
+          return named(mentioned.locator(".dispatch-markdown"));
+        },
+      },
+      {
+        name: "activity event",
+        path: `/issues/${seeded.runIssue}/activity`,
+        link: () =>
+          named(page.getByRole("list", { name: "Issue activity" }).getByRole("listitem").filter({
+            hasText: "claimed the issue",
+          })),
+      },
+      {
+        name: "resolution line",
+        path: conversation,
+        link: async () => {
+          const resolvedTurn = turn(resolved.id);
+          await resolvedTurn.getByRole("button", { name: "Expand thread" }).click();
+          return named(resolvedTurn.locator("p").filter({ hasText: /^Resolved by / }));
+        },
+      },
+      {
+        name: "Agents page",
+        path: "/agents",
+        link: () => named(agentRow(page, runId)),
+      },
+      {
+        name: "Inbox ask",
+        path: "/",
+        link: async () =>
+          (await askCard(page, seeded.runAsk)).getByRole("link", {
+            name: `Open live conversation with ${runCurrent}`,
+          }),
+      },
+      {
+        name: "margin comment",
+        path: `/issues/${seeded.runIssue}/spec`,
+        link: async () => named(await openMarginThread(page, seeded.runComment)),
+      },
+      ...[
+        { view: "List", selector: `[data-issue-row="${seeded.runIssue}"]` },
+        { view: "Board", selector: `[data-board-card="${seeded.runIssue}"]` },
+      ].map(({ view, selector }) => ({
+        name: view,
+        path: "/projects/AGT",
+        link: async () => {
+          await page.getByRole("button", { name: view }).click();
+          return named(page.locator(selector));
+        },
+      })),
+    ];
+    for (const { name, path, link } of surfaces) {
+      await test.step(name, async () => {
+        await page.goto(path);
+        expectA11LiveSession(await a11OpenAgentLink(page, await link(), runId), runId);
+        await page.goto(path);
+        const wrongLink = await link();
+        await wrongLink.evaluate((node, href) => {
+          node.setAttribute("href", href);
+          node.addEventListener("click", (event) => event.stopPropagation(), { once: true });
+        }, `/agents/${stopId}/live`);
+        const actual = await a11OpenAgentLink(page, wrongLink, stopId);
+        expect(() => expectA11LiveSession(actual, runId)).toThrow(/live conversation session/);
+      });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const kind of ["comments", "messages"] as const) {
+  test(`A11 closing an issue does not refuse only the person's ${kind}`, async ({ browser }) => {
+    const { issueKey } = await seedCollaboratorsFixture();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const target = `session:${liveTester}`;
+      const address = kind === "comments" ? { mentions: [{ target }] } : { target };
+      const path = `/api/v1/issues/${issueKey}/${kind}`;
+      const accepted = "A person's write on the closed issue.";
+      const rejected = "The person-only refusal control on the closed issue.";
+      const agent = "The agent's corresponding write on the closed issue.";
+      await page.goto(`/issues/${issueKey}/conversation`);
+      await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
+      const postAsPerson = (body: string) =>
+        page.evaluate(
+          async ({ path, input }) => {
+            const response = await fetch(path, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(input),
+            });
+            return response.status;
+          },
+          { path, input: { ...address, body, delivery: "btw" } }
+        );
+      const check = (actual: unknown, author: { kind: string; id: string }) =>
+        expect(actual, `A11 ${kind} stored authorship and delivery`).toEqual([
+          [{ id: author.id, kind: author.kind }],
+          [liveTester],
+        ]);
+      const read = async (body: string) => {
+        const records =
+          kind === "comments"
+            ? await listComments(issueKey)
+            : (await listIssueMessages(issueKey)).map(({ message }) => message);
+        const deliveries = (await getSentMessages()).filter((sent) => {
+          const wire = JSON.parse(String(sent.payload ?? "{}")) as {
+            event?: { payload?: { body?: string } };
+          };
+          return wire.event?.payload?.body === body;
+        });
+        return [
+          records.filter((record) => record.body === body).map(({ author }) => ({
+            id: author.id,
+            kind: author.kind,
+          })),
+          deliveries.map((sent) => sent.target_session),
+        ];
+      };
+      expect(await postAsPerson(accepted)).toBe(201);
+      const person = { kind: "user", id: "alice" };
+      await expect.poll(() => read(accepted)).toEqual([[person], [liveTester]]);
+      check(await read(accepted), person);
+
+      await page.route(`**${path}`, async (route) => {
+        if (route.request().method() === "POST") {
+          await route.fulfill({ status: 409, json: { code: "ISSUE_CLOSED" } });
+        } else {
+          await route.continue();
+        }
+      });
+      expect(await postAsPerson(rejected)).toBe(409);
+      const writer = asLegionSession(oldImplementer, "implementer", issueKey);
+      if (kind === "comments") {
+        await createComment(issueKey, { body: agent, mentions: [{ target }], delivery: "btw" }, writer);
+      } else {
+        await createMessage(issueKey, { body: agent, target, delivery: "btw" }, writer);
+      }
+      const authoredByAgent = { kind: "session", id: oldImplementer };
+      await expect.poll(() => read(agent)).toEqual([[authoredByAgent], [liveTester]]);
+      check(await read(agent), authoredByAgent);
+      const refused = await read(rejected);
+      expect(refused).toEqual([[], []]);
+      expect(() => check(refused, person)).toThrow(/stored authorship and delivery/);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 const holderSourceControls = [
   ["current", "current holders", "session:e2e-current-holder-only"],

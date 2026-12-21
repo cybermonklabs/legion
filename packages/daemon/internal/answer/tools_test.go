@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,6 +139,70 @@ type fakeSearch struct{}
 
 func (fakeSearch) Run(context.Context, websearch.Call) websearch.Result {
 	return websearch.Result{Output: "found"}
+}
+
+type a12DispatchExecutor struct{ calls *atomic.Int32 }
+
+func (d a12DispatchExecutor) Run(ctx context.Context, call dispatchtool.Call) dispatchtool.Result {
+	d.calls.Add(1)
+	return (fakeDispatch{}).Run(ctx, call)
+}
+
+type a12SearchExecutor struct{ calls *atomic.Int32 }
+
+func (s a12SearchExecutor) Run(ctx context.Context, call websearch.Call) websearch.Result {
+	s.calls.Add(1)
+	return (fakeSearch{}).Run(ctx, call)
+}
+
+func TestA12FinalNonReplyCallsNeverReachTheirExecutors(t *testing.T) {
+	for _, tool := range []toolUse{
+		ghView,
+		{id: "toolu_a12_dispatch", name: "dispatch", input: `{"args":["read","--ref","LEGION-9"]}`},
+		{id: "toolu_a12_search", name: "web_search", input: `{"query":"Where are the test records?"}`},
+	} {
+		t.Run(tool.name, func(t *testing.T) {
+			verify := func(calls int32) error {
+				if calls != 0 {
+					return fmt.Errorf("%s executor ran %d times on the forbidden call", tool.name, calls)
+				}
+				return nil
+			}
+			run := func(t *testing.T, bound int) (Reply, int32, int) {
+				r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = bound }))
+				before := len(r.stand.requests())
+				r.stand.then(step{body: anthropicMessages.calls(standInUsage, tool)},
+					step{body: anthropicMessages.calls(standInUsage, firstReply)})
+				req := r.request()
+				var dispatchCalls, searchCalls atomic.Int32
+				req.Dispatch = a12DispatchExecutor{&dispatchCalls}
+				req.WebSearch = a12SearchExecutor{&searchCalls}
+				reply := r.answer(req)
+				effects := map[string]int32{
+					"dispatch": dispatchCalls.Load(), "web_search": searchCalls.Load(), "gh": int32(len(r.gh.made())),
+				}
+				for name, calls := range effects {
+					if name != tool.name && calls != 0 {
+						t.Fatalf("unrequested %s executor ran %d times", name, calls)
+					}
+				}
+				return reply, effects[tool.name], len(r.stand.requests()) - before
+			}
+			reply, effects, calls := run(t, 1)
+			if err := verify(effects); err != nil {
+				t.Fatal(err)
+			}
+			if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != 1 || calls != 1 {
+				t.Fatalf("last-call result %+v after %d provider requests; want model_calls and no output", reply, calls)
+			}
+			t.Run("control_same_call_executes_with_one_call_left", func(t *testing.T) {
+				reply, effects, calls := run(t, 2)
+				if effects != 1 || verify(effects) == nil || reply.Kind != Answered || calls != 2 {
+					t.Fatalf("control must execute the same call once and reach the next model request: %+v, %d effects, %d requests", reply, effects, calls)
+				}
+			})
+		})
+	}
 }
 
 // TestAnswerOffersTheLoopToolsAndNoOther runs the pinned Oh My Pi with a stand-in Anthropic endpoint

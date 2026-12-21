@@ -132,6 +132,75 @@ func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 	}
 }
 
+func TestA8DoesNotAnswerItsOwnReplyEditResolutionOrNotice(t *testing.T) {
+	const target = "ses_tester"
+	sender := intake.DispatchActor{Kind: "session", ID: "ses_other"}
+	daemon := intake.DispatchActor{Kind: "session", ID: "legion-daemon:LEGION"}
+	targeted := map[string]any{"attempt": 1, "mode": "btw"}
+	issue := new("LEGION-9")
+	const body = "Why did the budget change?"
+	message := func(id, text string) map[string]any {
+		return map[string]any{"id": id, "issue_key": "LEGION-9", "body": text, "target": "session:" + target}
+	}
+	for _, c := range []struct {
+		name              string
+		original, control string
+	}{
+		{
+			"own_reply_without_its_answer_mark",
+			frame("message.created", sender, issue, message("a8-own", body+"\n\n<!-- legion-answer:0123456789abcdef0123456789abcdef -->"), targeted),
+			frame("message.created", sender, issue, message("a8-own", body), targeted),
+		},
+		{
+			"edit_misclassified_as_new_mention",
+			frame("comment.edited", person, issue, map[string]any{"id": "a8-edit", "issue_key": "LEGION-9", "body": body}, targeted),
+			frame("comment.created", person, issue, map[string]any{"id": "a8-edit", "issue_key": "LEGION-9", "body": body},
+				map[string]any{"attempt": 1, "mode": "btw", "comment_id": "a8-edit", "target": "session:" + target}),
+		},
+		{
+			"resolution_misclassified_as_new_message",
+			bare("ask.resolved", person, issue, map[string]any{"id": askID, "issue_key": "LEGION-9", "kind": "question", "state": "resolved"}),
+			frame("message.created", person, issue, message("a8-resolution", body), targeted),
+		},
+		{
+			"daemon_notice_misclassified_as_agent_message",
+			frame("message.created", daemon, issue, message("a8-notice", body), targeted),
+			frame("message.created", sender, issue, message("a8-notice", body), targeted),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(t *testing.T, payload string) (dropped bool, questions, calls, posts int) {
+				t.Helper()
+				r := newRig(t)
+				r.conversation(target, testerToken, 0)
+				h := dispatchHandoff(target, payload)
+				raw, err := json.Marshal(h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dropped, err = r.loop.Receive(r.ctx, h, raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.drain()
+				return dropped, len(r.questions()), r.answerCount(), len(r.dispatch.posts())
+			}
+			quiet := func(dropped bool, questions, calls, posts int) bool {
+				return dropped && questions == 0 && calls == 0 && posts == 0
+			}
+			if dropped, questions, calls, posts := run(t, c.original); !quiet(dropped, questions, calls, posts) {
+				t.Fatalf("event disposition: dropped %t, %d questions, %d calls, %d posts; want taken without an answer", dropped, questions, calls, posts)
+			}
+			t.Run("control_bypasses_this_filter", func(t *testing.T) {
+				dropped, questions, calls, posts := run(t, c.control)
+				if dropped || questions != 1 || calls != 1 || posts != 1 || quiet(dropped, questions, calls, posts) {
+					t.Fatalf("bypassed filter: dropped %t, %d questions, %d calls, %d posts; want the quiet check to reject the new answer", dropped, questions, calls, posts)
+				}
+			})
+		})
+	}
+}
+
 // A message to a session answers from that session's conversation, an older one a newer session
 // of the role replaced included; a message to the role answers from the role's newest.
 func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T) {
@@ -204,11 +273,7 @@ func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
 	}
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "First?"))
 	r.loop.schedule(r.ctx)
-	select {
-	case <-held:
-	case <-r.ctx.Done():
-		t.Fatal("the first answer did not start")
-	}
+	testwait.ReceiveWithin(t, 10*time.Second, "the first answer", "it must be held before the second hand-off", held)
 	r.receive(messageHandoff("ses_tester", "m-2", 1, "Second?"))
 	r.loop.schedule(r.ctx)
 	second := QuestionID(project, "dispatch:m-2", string(testerToken))

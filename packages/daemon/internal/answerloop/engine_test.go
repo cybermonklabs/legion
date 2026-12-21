@@ -116,6 +116,10 @@ func (e *engineRig) agentSession() (session, file string) {
 }
 
 func (e *engineRig) agentSessionIn(name string) (session, file string) {
+	return e.agentSessionFor(name, project, "LEGION-9", testerToken)
+}
+
+func (e *engineRig) agentSessionFor(name, projectKey, issue string, token claim.Token) (session, file string) {
 	t := e.t
 	t.Helper()
 	home := filepath.Join(e.dir, name, "agent-home")
@@ -175,7 +179,7 @@ func (e *engineRig) agentSessionIn(name string) (session, file string) {
 		t.Fatalf("session files = %v; want the agent's one, of %s", files, state.SessionID)
 	}
 	if _, err := e.st.RegisterConversation(e.ctx, store.AgentConversation{
-		Session: state.SessionID, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: testerToken,
+		Session: state.SessionID, Project: projectKey, Issue: issue, Role: claim.RoleTester, Token: token,
 		Harness: runtime.BackendOmp, Location: files[0], StartedAt: testNow, RecordedAt: testNow,
 	}); err != nil {
 		t.Fatal(err)
@@ -323,11 +327,7 @@ func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testi
 			bodiesBefore := len(e.endpoint.requestBodies())
 			e.receive(messageHandoff(heldSession, "held", 1, heldQuestion))
 			e.loop.schedule(e.ctx)
-			select {
-			case <-tool.started:
-			case <-e.ctx.Done():
-				t.Fatal("the first request did not reach its tool")
-			}
+			testwait.ReceiveWithin(t, 30*time.Second, "the first call's held tool", "the answer must be between model calls", tool.started)
 			if got := len(e.endpoint.requestBodies()) - bodiesBefore; got != 1 {
 				t.Fatalf("held answer made %d requests before tool release; want one", got)
 			}
@@ -423,6 +423,78 @@ func TestA14OhMyPiAdmissionAt49AndAtOrAbove50(t *testing.T) {
 			} else if q.State != store.QuestionPassedOn || !strings.HasPrefix(body, "I am over the project's daily limit of $50") ||
 				len(e.rec.passed) != 1 || e.rec.passed[0] != (passed{q.ID, "over_limit", "user:person@example.com", "dispatch://LEGION-9/message/a14-admission"}) {
 				t.Fatalf("refused answer = %+v, post %q, controller %+v", q, body, e.rec.passed)
+			}
+		})
+	}
+}
+
+func TestA14AnswerSpendIsIsolatedByProjectAndUTCDay(t *testing.T) {
+	const otherProject = "other"
+	const price = float64(10*5+30*25) / 1e6
+	for _, control := range []string{"none", "drop_project_key", "use_yesterdays_spend"} {
+		t.Run(control, func(t *testing.T) {
+			e := newEngineRig(t, agentNoted, agentNoted,
+				replyCall("toolu_a14_first", "answered", "A project with budget answered."),
+				replyCall("toolu_a14_second", "answered", "A project with budget answered."),
+			)
+			firstSession, _ := e.agentSession()
+			otherSession, _ := e.agentSessionFor("other", otherProject, "OTHER-9", "legion-other-other-9-tester")
+			day := time.Date(testNow.Year(), testNow.Month(), testNow.Day(), 23, 59, 59, 0, time.UTC)
+			at := day
+			e.cfg.Now = func() time.Time { return at }
+			otherConfig := e.cfg
+			otherConfig.Project = otherProject
+			if control == "drop_project_key" {
+				otherConfig.Store = a14SpendOverride{e.st, func(ctx context.Context, _ string, at time.Time) (float64, error) {
+					return e.st.AnswerSpend(ctx, project, at)
+				}}
+			}
+			if control == "use_yesterdays_spend" {
+				e.cfg.Store = a14SpendOverride{e.st, func(ctx context.Context, key string, _ time.Time) (float64, error) {
+					return e.st.AnswerSpend(ctx, key, day)
+				}}
+			}
+			if err := e.st.AddAnswerSpend(e.ctx, project, day, 50); err != nil {
+				t.Fatal(err)
+			}
+			e.restart()
+			first := e.loop
+			other, err := New(otherConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := func(loop *Loop, session, event string, want int, mustReject bool) {
+				t.Helper()
+				before := len(e.endpoint.requestBodies())
+				e.loop = loop
+				topic := "notifications.agent." + session
+				e.receive(envoyHandoff(topic, session, event, "a14-"+event, "Is there budget to answer?"))
+				e.drain()
+				calls := len(e.endpoint.requestBodies()) - before
+				if err := a14Admission(calls, want); (err != nil) != mustReject {
+					t.Fatalf("%s: %v, expected admission reader rejection %t", event, err, mustReject)
+				}
+				if mustReject && calls != 0 {
+					t.Fatalf("%s: control kept no budget, got %d model calls", event, calls)
+				}
+			}
+			ask(first, firstSession, "first-project-exhausted", 0, false)
+			ask(other, otherSession, "other-project-today", 1, control == "drop_project_key")
+			ask(first, firstSession, "first-project-still-exhausted", 0, false)
+			at = day.Add(time.Second)
+			ask(first, firstSession, "first-project-tomorrow", 1, control == "use_yesterdays_spend")
+			for _, read := range []struct {
+				key string
+				at time.Time
+				want float64
+			}{
+				{project, day, 50},
+				{otherProject, day, map[bool]float64{true: 0, false: price}[control == "drop_project_key"]},
+				{project, at, map[bool]float64{true: 0, false: price}[control == "use_yesterdays_spend"]},
+			} {
+				if spend, err := e.st.AnswerSpend(e.ctx, read.key, read.at); err != nil || math.Abs(spend-read.want) > 1e-9 {
+					t.Fatalf("spend for %s at %s = %v, %v; want %v", read.key, read.at, spend, err, read.want)
+				}
 			}
 		})
 	}

@@ -3654,6 +3654,7 @@ a8_own_send() {
 # resolution and notice legs read their `answers: hand-off is no question; not answered` lines by.
 a8_resolved_because='a ask.resolved event, which asks the agent nothing'
 a8_notice_because="the daemon's own post"
+a8_edit_because='a comment.edited event, which asks the agent nothing'
 # a8_untaken_read NAME QUESTIONS [LINES] is the part of A8's resolution and notice legs that says
 # the loop answers nothing of what reached NAME's agent: LINES, this boot's daemon log as one
 # listing (boot_listing; read now where not given), holds entries, and no question of NAME's
@@ -3746,10 +3747,67 @@ a8_resolution_send() {
 # the planner, saying the release gate moved, which names TAG. It prints the message's id, nothing
 # where Dispatch took none.
 a8_notice_send() { daemon_notice planner "The release gate moved to Friday. (a notice in the daemon's session, $1)"; }
+
+a8_post_boundary_guard() {
+  local key=$1 session=$2
+  [[ $daemon_db = "legion_${store}_$run_tag" && $key =~ ^[A-Za-z0-9-]+$ && $session =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  pg_sql "$daemon_db" "create function a8_hold_completion() returns trigger language plpgsql as
+    \$a8\$ begin
+      if old.state = 'appended' and new.state in ('posted','passed_on') and
+        new.session = '$session' and strpos(new.identity, '$key') > 0 then
+        raise exception 'A8 fixture refuses completion after the accepted post';
+      end if;
+      return new;
+    end \$a8\$" >/dev/null &&
+    pg_sql "$daemon_db" "create trigger a8_hold_completion before update of state on answer_questions
+      for each row execute function a8_hold_completion()" >/dev/null
+}
+
+a8_drop_post_boundary_guard() {
+  [[ $daemon_db = "legion_${store}_$run_tag" ]] || return 1
+  pg_sql "$daemon_db" "drop trigger if exists a8_hold_completion on answer_questions" >/dev/null &&
+    pg_sql "$daemon_db" "drop function if exists a8_hold_completion()" >/dev/null
+}
+
+a8_state_at_post() {
+  local q=$1
+  [[ $q =~ ^[0-9a-f]{32}$ ]] || return 1
+  pg_sql "$daemon_db" "select state from answer_questions where id = '$q'" |
+    jq -er 'select(length == 1) | .[0].state'
+}
+
+a8_crash_after_accepted_post() {
+  local key=$1 planner=$2 sent event q state_before control=0
+  if ! a8_post_boundary_guard "$key" "$planner"; then
+    a8_drop_post_boundary_guard || return 1
+    return 1
+  fi
+  sent=$(envoy_ask session "$planner" unanswerable "$key")
+  event=${sent#* }
+  if soft_wait 300 "the answer to post before the completion mark" inbox_reply "$event"; then
+    q=$(answer_question_id "$(inbox_reply "$event")")
+    state_before=$(a8_state_at_post "$q") || state_before=unread
+    if [ "$state_before" = appended ] && [ "$(inbox_replies "$event")" = 1 ] &&
+      freeze_if "$daemon_pid" "${started_at[$daemon_pid]:-}" KILL; then
+      daemon_pid=
+      control=1
+    fi
+  fi
+  a8_drop_post_boundary_guard || return 1
+  read_said="at the crash boundary: question ${q:-unread}, store state ${state_before:-unread}, exact daemon killed $control"
+  [ "$control" = 1 ] || return 1
+  note "$read_said"
+  start_daemon "$branch_daemon" "$daemon_config" "$daemon_log" "$branch_home" "$branch_profile"
+  envoy_ask session "$planner" unanswerable "$key" >/dev/null
+  a8_completion_seen() { [[ $(a8_state_at_post "$q") = posted || $(a8_state_at_post "$q") = passed_on ]]; }
+  soft_wait 60 "the same answer row to complete after restart" a8_completion_seen && a8_kill_read "$event"
+}
+
 check_a8() {
   criterion A8 "repeat questions get one answer; the listener keeps an answer for its stopped asker; edits, resolutions and notices get no answer" || return 0
-  local planner=${agent["$store:planner.session"]} key=a8-$run_tag key3=a8-kill-$run_tag sent resend resent event event3 stored_before posted_before own_before edit_before ok_twice=0 ok_kill=0 ok_own=0 ok_edit=0 ok_resolved=0 ok_notice=0 said=''
+  local planner=${agent["$store:planner.session"]} key=a8-$run_tag key3=a8-kill-$run_tag sent resend resent event stored_before posted_before own_before edit_before ok_twice=0 ok_kill=0 ok_own=0 ok_edit=0 ok_resolved=0 ok_notice=0 said=''
   local tester_old handed_before appended_before calls_before refused_before own_qid own_wait reviewer ask notice resolved_skipped resolved_questions notice_skipped notice_questions deadline
+  local edit_skipped
   # One envelope sent three times under one idempotency key, the third after a restart. The
   # listener hands each send off, and every hand-off carries the envelope's dedupe key as its
   # MsgId, so the stream stores one copy and answers each repeat with it: the second and third
@@ -3770,22 +3828,7 @@ check_a8() {
   a8_once_read "$stored_before" "$sent" "$resend" "$resent" "$(inbox_listing)" && ok_twice=1
   note "the third across a restart: $read_said"
   said+="$read_said; "
-  # A kill just after the answer posted: the asker's inbox is polled every tenth of a second and the
-  # daemon killed the moment the reply lands, then the same envelope is delivered again.
-  sent=$(envoy_ask session "$planner" unanswerable "$key3")
-  event3=${sent#* }
-  for _ in $(seq 1 3000); do
-    [ "$(inbox_replies "$event3")" = 0 ] || break
-    sleep 0.1
-  done
-  freeze_if "$daemon_pid" "${started_at[$daemon_pid]:-}" KILL || note "the daemon $daemon_pid was already gone before the kill"
-  daemon_pid=
-  note "killed the daemon $(inbox_replies "$event3") reply after its post; the question's last state before the kill: $(boot_log | jq -s -c --arg s "$planner" '[.[] | select(.msg == "answers: question" and .session == $s) | .state] | last')"
-  start_daemon "$branch_daemon" "$daemon_config" "$daemon_log" "$branch_home" "$branch_profile"
-  envoy_ask session "$planner" unanswerable "$key3" >/dev/null
-  sleep 60
-  note "after the kill and restart: this boot's lines for the planner: $(boot_log | jq -s -c --arg s "$planner" '[.[] | select((.msg | startswith("answers:")) and .session == $s) | {msg, state}]')"
-  a8_kill_read "$event3" && ok_kill=1
+  a8_crash_after_accepted_post "$key3" "$planner" && ok_kill=1
   note "$read_said"
   said+="$read_said; "
   # Ask as a stopped session. The daemon sends its resulting answer back with handoff false
@@ -3819,9 +3862,12 @@ check_a8() {
   # issue refuses every comment edit (409 ISSUE_CLOSED, comment_actions.go:19-31 lockedComment).
   if [ -n "${agent["$store:a1.comment"]:-}" ]; then
     edit_before=$(a8_question_count architect)
-    dispatch_human PATCH "comments/${agent["$store:a1.comment"]}" "$(jq -cn --arg b "$(question_text architect-decision) (edited)" '{body: $b}')" >/dev/null
-    sleep 60
-    a8_edit_unanswered_read "$edit_before" && ok_edit=1
+    edit_skipped=$(a8_skipped_count architect "$a8_edit_because")
+    if dispatch_human PATCH "comments/${agent["$store:a1.comment"]}" "$(jq -cn --arg b "$(question_text architect-decision) (edited)" '{body: $b}')" >/dev/null; then
+      a8_edit_taken() { more_than "$edit_skipped" a8_skipped_count architect "$a8_edit_because"; }
+      soft_wait 60 "the architect to take the edited comment as no question" a8_edit_taken &&
+        a8_quiet_read architect "$a8_edit_because" "$edit_skipped" "$edit_before" && ok_edit=1
+    fi
     note "after the person edited comment ${agent["$store:a1.comment"]}: $read_said"
     said+="$read_said; "
   fi
@@ -3876,20 +3922,48 @@ check_a8() {
 # NEEDLE, the task it was resumed with, quotes both answers (after-resume's keys). Every part
 # reads what followed those two questions alone: their events, their markers and their answers'
 # questions. INBOX is the inbox as A9's control read it once (inbox_listing), read now where not given.
+a9_original_exchange_read() {
+  local text=$1 session=$2 q1=$3 q2=$4 answer1=${5%%<!-- legion-answer:*} answer2=${6%%<!-- legion-answer:*}
+  jq -Rse --arg session "$session" --arg q1 "$q1" --arg q2 "$q2" \
+    --arg a1 "$answer1" --arg a2 "$answer2" '
+    def trimmed: sub("\\s+$"; "");
+    def q_entry($q):
+      .message.role == "user" and any(.message.content[]?; .type == "text" and
+        (.text | split("\n")[0]) == ("[Legion question " + ($q | tojson) + "]"));
+    def a_entry($a):
+      .message.role == "assistant" and any(.message.content[]?; .type == "toolCall" and
+        .name == "reply" and .arguments.text == ($a | trimmed));
+    [split("\n")[] | fromjson?] as $e
+    | [$e[] | select(.type == "session") | .id] == [$session]
+    and ($session != "" and $q1 != "" and $q2 != "" and $q1 != $q2 and ($a1 | trimmed) != "" and ($a2 | trimmed) != "")
+    and ([range($e | length) | select($e[.] | q_entry($q1))] as $firstQ
+      | [range($e | length) | select($e[.] | a_entry($a1))] as $firstA
+      | [range($e | length) | select($e[.] | q_entry($q2))] as $secondQ
+      | [range($e | length) | select($e[.] | a_entry($a2))] as $secondA
+      | all($firstQ, $firstA, $secondQ, $secondA; length == 1)
+      and $firstQ[0] < $firstA[0] and $firstA[0] < $secondQ[0] and $secondQ[0] < $secondA[0])
+  ' <<<"$text" >/dev/null
+}
+
 a9_read() {
-  local first q1 q2 request counts reply in_order=no
+  local first q1 q2 request counts reply reply1 reply2 saved persisted=no in_order=no
   first=$(first_reply_of "$1" "$2" "${6:-}" 2>/dev/null) || first=
   [ -n "$first" ] && grep -qF "In Reply To: $1" <<<"$first" && in_order=yes
-  q1=$(answer_question_id "$(inbox_reply "$1" "${6:-}" 2>/dev/null || true)")
-  q2=$(answer_question_id "$(inbox_reply "$2" "${6:-}" 2>/dev/null || true)")
+  reply1=$(inbox_reply "$1" "${6:-}" 2>/dev/null || true)
+  reply2=$(inbox_reply "$2" "${6:-}" 2>/dev/null || true)
+  q1=$(answer_question_id "$reply1")
+  q2=$(answer_question_id "$reply2")
+  saved=$(conversation_text architect) || saved=
+  a9_original_exchange_read "$saved" "${agent["$store:architect.session"]}" "$q1" "$q2" \
+    "$(reply_message "$reply1")" "$(reply_message "$reply2")" && persisted=yes
   request=$(first_request_after agents "$4")
   # shellcheck disable=SC2015 # printf 0 cannot fail
   counts="question 1 $(question_occurrences "$request" in-order-1 "$run_tag" "$3"), question 2 $(question_occurrences "$request" in-order-2 "$run_tag" "$3"), exchange 1 $([ -z "$q1" ] && printf 0 || appended_exchanges architect "$q1"), exchange 2 $([ -z "$q2" ] && printf 0 || appended_exchanges architect "$q2")"
   # Every reply the architect gave since the task was delivered, not its last one: on resume it may
   # also answer a person's earlier reply in the same turn, and its last words then answer that.
   reply=$(assistant_texts_after architect "$5" 2>/dev/null) || reply=
-  read_said="the first reply on the asker's topic answers question 1: $in_order; the resumed architect's first request (agents, after its first $4 model calls) and its conversation's exchanges (questions ${q1:-none} and ${q2:-none}): $counts; the resumed architect, since the task: $(said_text "$reply")"
-  [ "$in_order" = yes ] && [ -n "$q1" ] && [ -n "$q2" ] && [ "$counts" = "question 1 1, question 2 1, exchange 1 1, exchange 2 1" ] &&
+  read_said="the first reply on the asker's topic answers question 1: $in_order; the resumed architect's first request (agents, after its first $4 model calls) and its conversation's exchanges (questions ${q1:-none} and ${q2:-none}): $counts; exact original persisted exchanges: $persisted; the resumed architect, since the task: $(said_text "$reply")"
+  [ "$persisted" = yes ] && [ "$in_order" = yes ] && [ -n "$q1" ] && [ -n "$q2" ] && [ "$counts" = "question 1 1, question 2 1, exchange 1 1, exchange 2 1" ] &&
     answer_holds after-resume "$reply" >/dev/null
 }
 check_a9() {
@@ -4007,7 +4081,15 @@ a10_gpt() {
     verdict=1
   fi
   a10_gpt_detail+="$recording_detail"
-  suspend_agent gpt || true
+  suspend_agent gpt || return 1
+  if [ "$verdict" = 0 ]; then
+    if a10_gpt_live_prefix_control; then
+      a10_gpt_detail+="; $read_said"
+    else
+      a10_gpt_detail+="; live changed-prefix control failed ($read_said)"
+      verdict=1
+    fi
+  fi
   return "$verdict"
 }
 # a10_gpt_read PREFIX M ID:EVENT... INBOX is the read of A10's GPT-6.1 clause over the answers to the
@@ -4160,6 +4242,121 @@ a10_signed_leg() {
   return "$status"
 }
 
+a10_gpt_working_prefix_read() {
+  local first=$1 warm_min=$2 cached
+  cached=$(call_cached_tokens "$first")
+  [ "$warm_min" -gt 0 ] && [ "$cached" -ge "$warm_min" ]
+}
+
+# Change only the earliest saved working prompt. Leave opaque provider payloads alone.
+a10_gpt_live_prefix_control() {
+  local session=${agent["$store:gpt.session"]} id=gpt-repository-go marker=A10-gpt-changed-prefix
+  local nonce="A10 changed working prefix $run_tag" original changed warm calls min sent event first reply result=0
+  original=$(conversation_text gpt) || return 1
+  changed=$(jq -Rrs --arg nonce "$nonce" '
+    split("\n") | map(select(length > 0)) as $lines
+    | ($lines | map(fromjson)) as $e
+    | ([range($e | length) | select($e[.] | .type == "message" and .message.role == "user"
+      and (.message.content[0].text | strings))] | first) as $index
+    | if $index == null then error("no working user prompt") else
+        $lines | .[$index] = ($e[$index] | .message.content[0].text |= ($nonce + "\n" + .) | tojson) | .[] end
+  ' <<<"$original") || return 1
+  warm=$(answer_calls "daemon-$store" 'A10-gpt-2)' 'A10-gpt-3)' | jq -c '.[0] // null')
+  min=$(call_cached_tokens "$warm")
+  a10_gpt_working_prefix_read "$warm" "$min" || return 1
+  a10_write_fixture_session gpt "$changed" || return 1
+  sent=$(envoy_ask_text session "$session" "$(question_text "$id") $(question_suffix "$id" "$run_tag" "$marker")")
+  event=${sent#* }
+  soft_wait "$gpt_answer_wait" "the GPT changed-prefix answer" inbox_reply "$event" || result=1
+  reply=$(inbox_reply "$event" 2>/dev/null) || reply=
+  calls=$(answer_calls "daemon-$store" "$(question_suffix "$id" "$run_tag" "$marker")")
+  first=$(jq -c '.[0] // null' <<<"$calls")
+  if ! calls_on_model "$calls" /v1/responses "$gpt_model_id" ||
+    ! jq -e --arg nonce "$nonce" '.request_body.input | tostring | contains($nonce)' <<<"$first" >/dev/null ||
+    ! loop_answer_holds "$id" "$reply" >/dev/null ||
+    a10_gpt_working_prefix_read "$first" "$min"; then
+    result=1
+  fi
+  read_said="working prefix cached $min tokens; changed prefix cached $(call_cached_tokens "$first") tokens"
+  # Only restore after the answer ended; otherwise an in-flight writer could overwrite the fixture.
+  [ -n "$reply" ] && a10_write_fixture_session gpt "$original" && [ "$result" = 0 ]
+}
+
+# Plant one test-only fact in the real compaction summary of a stopped fixture session.
+# Keep all other JSONL entries, including provider payloads, byte for byte.
+a10_seed_summary_fact() {
+  local name=$1 fact=$2 text patched session=${agent["$store:$1.session"]}
+  text=$(conversation_text "$name") || return 1
+  patched=$(jq -Rrs --arg fact "$fact" --arg session "$session" '
+    split("\n") | map(select(length > 0)) as $lines
+    | ($lines | map(fromjson)) as $entries
+    | if [$entries[] | select(.type == "session") | .id] != [$session]
+        or any($lines[]; contains($fact)) then error("wrong session or fact already present") else . end
+    | ([range($entries | length) | select($entries[.] | .type == "compaction" and (.summary | strings | length > 0))] | last) as $index
+    | if $index == null then error("no saved summary") else
+        $lines | .[$index] = ($entries[$index] | .summary += ("\nFixture color code: " + $fact) | tojson) | .[] end
+  ' <<<"$text") || return 1
+  a10_write_fixture_session "$name" "$patched"
+}
+
+a10_write_fixture_session() {
+  local name=$1 patched=$2 file token session sql_path encoded
+  token=${agent["$store:$name.token"]}
+  session=${agent["$store:$name.session"]}
+  file=${agent["$store:$name.file"]}
+  [[ $file = /*_"$session".jsonl ]] && claim_is "$token" '.state == "suspended"' || return 1
+  [ -n "$patched" ] || return 1
+  if [ "$store" = postgres ]; then
+    sql_path=${file//\'/\'\'}
+    encoded=$(printf '%s\n' "$patched" | base64 -w0) || return 1
+    pg_sql "omp_sessions_$run_tag" "
+      with body as (select convert_from(decode('$encoded', 'base64'), 'UTF8') as text),
+      updated as (update public.omp_session_files f set content = body.text, byte_len = octet_length(body.text)
+        from body where f.path = '$sql_path' returning f.path),
+      removed as (delete from public.omp_session_files_parts p using updated where p.path = updated.path)
+      select count(*)::int as replaced from updated" | jq -e '.[0].replaced == 1' >/dev/null
+  else
+    [ -f "$file" ] && printf '%s\n' "$patched" >"$file"
+  fi
+}
+
+a10_summary_fact_read() {
+  local fact=$1 session=$2 saved=$3 answer=$4 resume=$5
+  [ -n "$fact" ] && [ -n "$session" ] || return 1
+  jq -Rse --arg fact "$fact" --arg session "$session" '
+    [split("\n")[] | fromjson?] as $lines
+    | [$lines[] | select(.type == "session") | .id] == [$session]
+    and ([$lines[] | select(tojson | contains($fact)) | .type] == ["compaction"])
+  ' <<<"$saved" >/dev/null &&
+    jq -es --arg text "Fixture color code: $fact" '
+      length == 2 and all(.[];
+        any(.messages[]?; .role == "user" and (.content | tostring | contains($text))))
+    ' <<<"$answer"$'\n'"$resume" >/dev/null
+}
+
+a10_read_summary_leg() {
+  local name=$1 id=$2 marker=$3 m=$4 label=$5 event=$6 fact=$7 calls resumed reply saved
+  saved=$(<"$evidence/sessions/$store/$name-summary-before-A10.jsonl")
+  calls=$(answer_calls "daemon-$store" "$(question_suffix "$id" "$run_tag" "$marker")")
+  resumed=$(first_request_after "$label" "$m")
+  reply=$(inbox_reply "$event" 2>/dev/null) || reply=
+  if a10_summary_fact_read "$fact" "${agent["$store:$name.session"]}" "$saved" \
+      "$(jq -c '.[0].request_body // null' <<<"$calls")" "$resumed" && [[ $reply == *"$fact"* ]]; then
+    read_said+="; summary-only fact in the stopped answer and both model requests"
+  else
+    read_said+="; missing summary-only fact in the original session, an answering request, the posted answer, or the resumed request"
+    return 1
+  fi
+}
+
+# Compact before the stopped answer, then give it a unique fact available only in the summary.
+a10_prepare_summary_leg() {
+  local name=$1 fact=$2 token=${agent["$store:$1.token"]}
+  resume_agent "$name" && compact_claim "$token" && suspend_agent "$name" &&
+    a10_seed_summary_fact "$name" "$fact" &&
+    conversation_text "$name" >"$evidence/sessions/$store/$name-summary-before-A10.jsonl"
+}
+
 a10_compaction_read() {
   local compactions status=0
   compactions=$(text_compactions architect) || compactions=0
@@ -4182,7 +4379,7 @@ a10_chat_spawn() {
 }
 
 a10_chat_leg() {
-  local name=$1 role issue status=0 id=$1-decision marker=A10-$1 sent event m output token json
+  local name=$1 role issue status=0 id=$1-decision marker=A10-$1 sent event m output token json fact="A10-COMPACT-$1-$run_tag"
   if [ -n "${chat_refusal[$name]}" ]; then read_said=${chat_refusal[$name]}; return 1; fi
   role=${chat_role[$name]}
   issue=$(new_rig_issue "Answer loop proof child: ${chat_model[$name]}" "${agent["$store:root"]}")
@@ -4196,21 +4393,25 @@ a10_chat_leg() {
   agent["$store:$name.token"]=$token
   agent["$store:$name.session"]=$(jq -er '.session' <<<"$json")
   agent["$store:$name.file"]=$(jq -er '.sessionFile' <<<"$json")
-  conversation_text "$name" >"$evidence/sessions/$store/$name-before-A10.jsonl"
-  sent=$(envoy_ask_text session "${agent["$store:$name.session"]}" "$(question_text "$id") $(question_suffix "$id" "$run_tag" "$marker")")
+  if ! a10_prepare_summary_leg "$name" "$fact"; then
+    read_said="the $name fixture did not save a compaction summary with its test fact"
+    return 1
+  fi
+  sent=$(envoy_ask_text session "${agent["$store:$name.session"]}" "$(question_text "$id") Include the fixture color code from the saved summary. $(question_suffix "$id" "$run_tag" "$marker")")
   event=${sent#* }
   soft_wait 240 "the $name answer" inbox_reply "$event" || true
   m=$(proxy_count agents-chat)
   resume_agent "$name" || true
   control_turn "$name" agents-chat "What did you answer while stopped?" "$m"
   a10_model_read "$name" "$id" "$marker" "$event" "$m" agents-chat /v1/chat/completions "${chat_model[$name]#model-gateway/}" || status=1
+  a10_read_summary_leg "$name" "$id" "$marker" "$m" agents-chat "$event" "$fact" || status=1
   suspend_agent "$name" || true
   return "$status"
 }
 
 check_a10() {
   criterion A10 "five Oh My Pi conversations answer on their own model and resume" || return 0
-  local verdict=PASS details='' leg result m e3 sent
+  local verdict=PASS details='' leg result m e3 sent fact="A10-COMPACT-architect-$run_tag"
   if [ -n "$gpt_refusal" ]; then
     verdict=FAIL
     details="GPT-6.1 FAIL ($gpt_refusal)"
@@ -4236,13 +4437,11 @@ check_a10() {
     stop_daemon
     start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   fi
-  resume_agent architect || true
-  compact_claim "${agent["$store:architect.token"]}" || true
-  note "legion claims compact: $(said_text "$compact_answer")"
-  compacted() { [ "$(text_compactions architect)" -gt 0 ]; }
-  soft_wait 300 "the architect's session to hold a compaction" compacted || true
-  suspend_agent architect || true
-  sent=$(envoy_ask_text session "${agent["$store:architect.session"]}" "$(question_text in-order-2) $(question_suffix in-order-2 "$run_tag" "A10 after compaction")")
+  if ! a10_prepare_summary_leg architect "$fact"; then
+    record_result A10 FAIL "$details; the architect fixture did not save a compaction summary with its test fact"
+    return 0
+  fi
+  sent=$(envoy_ask_text session "${agent["$store:architect.session"]}" "$(question_text in-order-2) Include the fixture color code from the saved summary. $(question_suffix in-order-2 "$run_tag" "A10 after compaction")")
   e3=${sent#* }
   soft_wait 240 "the answer from the compacted conversation" inbox_reply "$e3" || true
   m=$(proxy_count agents)
@@ -4250,6 +4449,7 @@ check_a10() {
   control_turn architect agents "Reply with one word: ready." "$m"
   result=PASS
   if ! a10_compaction_read "$e3" "A10 after compaction" "$m"; then result=FAIL; verdict=FAIL; fi
+  if ! a10_read_summary_leg architect in-order-2 "A10 after compaction" "$m" agents "$e3" "$fact"; then result=FAIL; verdict=FAIL; fi
   suspend_agent architect || true
   record_result A10 "$verdict" "$details; compaction $result ($read_said)"
 }
@@ -4336,9 +4536,40 @@ a12_provider_read() {
   esac
 }
 
+# The A12 ordinary stopped route is tied to the exact question and Envoy envelope.
+a12_ordinary_route_read() {
+  local fault=$1 qid=$2 event=$3 state=$4 log=$5 count
+  [ -n "$qid" ] && [ -n "$event" ] && [ -n "$asker_session" ] || return 1
+  count=$(jq -er --arg q "$qid" --arg fault "$fault" --arg ref "envoy:$event" --arg asker "session:$asker_session" '
+    .questionsForController | arrays | [.[] | select(.id == $q)] |
+    if length == 1 and .[0].reason == $fault and .[0].ref == $ref and
+       (.[0].asker | . == $asker or startswith($asker + " (")) then 1 else 0 end
+  ' <<<"$state") || return 1
+  read_said+="; exact controller route $count; checking for a wake of the same question"
+  [ "$count" = 1 ] && jq -es --arg q "$qid" '
+    length > 0 and all(.[]; .msg != "answers: the question goes to the released agent through its wake" or .question != $q)
+  ' <<<"$log" >/dev/null
+}
+
+a12_controller_delivery_read() {
+  local fault=$1 qid=$2 event=$3 expected=$4 inbox=$5
+  [ -n "$qid" ] && [ -n "$expected" ] || return 1
+  jq -e --arg q "$qid" --arg fault "$fault" --arg ref "envoy:$event" --arg session "$expected" \
+    --arg asker "session:$asker_session" '
+      [.[]? as $item | $item.text | split("\nMessage:\n") | (.[1] // .[0])
+       | ltrimstr("Message:\n") | sub("\n\nTopic: [^\n]*\n?$"; "") | fromjson?
+       | select(.kind == "agent-question" and .question.id == $q)
+       | {notice: ., session: $item.session}] as $matches
+      | ($matches | length) == 1 and ($matches[0] |
+          .session == $session and .notice.reason == $fault and .notice.question.ref == $ref
+          and (.notice.question.asker | . == $asker or startswith($asker + " (")))
+    ' <<<"$inbox" >/dev/null
+}
+
+
 check_a12() {
   criterion A12 "a reply past a bound or out of form is not posted; the daemon replies naming the fault and passes the question on" || return 0
-  local leg bounds fault sent event qid marker calls passed=0 ok_calls=0 said='' recording_detail
+  local leg bounds fault sent event qid marker calls controller_state inbox passed=0 ok_calls=0 said='' recording_detail
   for fault in no_reply model_calls answer_seconds length malformed over_limit; do
     leg=$(a12_leg "$fault")
     bounds=${leg%%|*}
@@ -4357,7 +4588,11 @@ check_a12() {
     qid=$(answer_question_id "$(inbox_reply "$event" || true)")
     recording_detail=$(proxy_recording_note "daemon-$store")
     calls=$(answer_calls "daemon-$store" "$marker")
-    if a12_leg_read "$fault" "$event" && passed_to_controller "$qid" "$fault" &&
+    controller_state=$(legion_cmd state --json) || controller_state=null
+    soft_wait 60 "the controller's agent-question notice for $fault" more_than 0 controller_notices agent-question "$qid" || true
+    inbox=$(inbox_listing)
+    if a12_leg_read "$fault" "$event" "$inbox" && a12_ordinary_route_read "$fault" "$qid" "$event" "$controller_state" "$(boot_log)" &&
+      a12_controller_delivery_read "$fault" "$qid" "$event" "${controller_sessions[$store]}" "$inbox" &&
       a12_provider_read "$fault" "$calls"; then
       passed=$((passed + 1))
     fi
@@ -4391,19 +4626,78 @@ a14_read() {
   read_said="cost lines $(grep -c . <<<"$1" || true), of them with web searches $(jq -s '[.[] | select((.webSearches // 0) > 0)] | length' <<<"$1" 2>/dev/null || printf 0); not recomputing: $bad; of a model with no price: $unpriced"
   [ -n "$1" ] && [ "$bad" = "[]" ] && [ "$unpriced" = "[]" ]
 }
+
+a14_recorded_usage_read() {
+  local calls=$1 line=$2
+  jq -en --argjson calls "$calls" --argjson line "$line" --argjson prices "$model_prices" '
+    def usage:
+      [.response_body | split("\n")[] | select(startswith("data: ")) | ltrimstr("data: ") | fromjson] as $events
+      | ([$events[] | select(.type == "message_start") | .message.usage] | first) as $start
+      | ([$events[] | select(.type == "message_delta") | .usage.output_tokens] | last) as $out
+      | [$start.input_tokens, $out, $start.cache_creation_input_tokens, $start.cache_read_input_tokens];
+    ($calls | map(usage)) as $used
+    | ([range(4) as $i | $used[0][$i] + $used[1][$i]]) as $sum
+    | ($prices[$line.model]) as $p
+    | ($calls | length == 2 and all(.[]; .mode == "stand-in" and .status == 200))
+    and ($used | all(.[][]; type == "number")) and (($used[0] | add) > 0)
+    and $line.calls == 2 and $line.fault == "" and $sum[2] > 0
+    and ([$line.inputTokens, $line.outputTokens, $line.cacheWriteTokens, $line.cacheReadTokens] == $sum)
+    and $p != null and
+      (((($sum[0] * $p.input + $sum[1] * $p.output + $sum[2] * $p.cache_write + $sum[3] * $p.cache_read) / 1e6)
+        - $line.costUSD) | fabs) < 0.000001
+  ' >/dev/null
+}
+
+a14_two_metered_calls() {
+  local label="daemon-$store" file="$work/proxy-stand-in/daemon-$store.json"
+  local model=${web_search_model#anthropic/} marker=A14-two-calls before held sent event reply qid calls line
+  local expected="A14 counted both model calls."
+  proxy_recording_settled "$label" || return 1
+  before=$(proxy_ordinal "$label")
+  held=$(held_count "$label")
+  jq -n --arg model "$model" --arg repo "$repo" '
+    {id:"msg_a14_first", type:"message", role:"assistant", model:$model, stop_reason:"tool_use",
+     content:[{type:"tool_use",id:"toolu_a14_read",name:"gh",input:{args:["api","repos/\($repo)/commits/main"]}}],
+     usage:{input_tokens:10,output_tokens:20,cache_creation_input_tokens:80,cache_read_input_tokens:5}}' >"$file"
+  hold_at "$label" "$((before + 1))"
+  sent=$(envoy_ask_text session "${agent["$store:planner.session"]}" "$(question_text repository-file) $(question_suffix repository-file "$run_tag" "$marker")")
+  event=${sent#* }
+  if ! soft_wait 60 "A14's second provider call to wait in the recording proxy" held_since "$label" "$held"; then
+    a12_stand_in none
+    release "$label"
+    return 1
+  fi
+  jq -n --arg model "$model" --arg reply "$expected" '
+    {id:"msg_a14_second", type:"message", role:"assistant", model:$model, stop_reason:"tool_use",
+     content:[{type:"tool_use",id:"toolu_a14_reply",name:"reply",input:{kind:"answered",text:$reply,needs:""}}],
+     usage:{input_tokens:3,output_tokens:15,cache_creation_input_tokens:0,cache_read_input_tokens:11}}' >"$file"
+  release "$label"
+  if ! soft_wait 60 "A14's reply after the two recorded provider calls" inbox_reply "$event"; then
+    a12_stand_in none
+    return 1
+  fi
+  a12_stand_in none
+  reply=$(inbox_reply "$event")
+  qid=$(answer_question_id "$reply")
+  calls=$(answer_calls "$label" "$(question_suffix repository-file "$run_tag" "$marker")")
+  line=$(answered_line "$qid") || line=null
+  [[ $reply == *"$expected"* ]] && a14_recorded_usage_read "$calls" "${line:-null}"
+}
+
 check_a14() {
   criterion A14 "a cost line per answer, cache writes and web searches included, recomputed from the captured usage and the prices" || return 0
-  local lines
+  local lines two_calls=no
+  a14_two_metered_calls && two_calls=yes
   # Every boot of the run, not this one: A12 restarts the daemon five times before this check, and
   # its own boot has answered nothing yet. A line of a model the read has no price for is one whose
   # cost nothing recomputes, and fails the criterion rather than passing unread. A23 runs before
   # it, so the lines hold answers that searched the web, whose webSearchUSD is part of the cost.
   lines=$(run_log | jq -c 'select(.msg == "answers: answered" and .fault == "")')
   note "cost lines this run: $(jq -s -c 'map({question, model, inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens, webSearches, webSearchUSD, costUSD})' <<<"$lines")"
-  if a14_read "$lines"; then
-    record_result A14 PASS "every answer's costUSD equals its tokens at the configured model prices, cache writes included, plus its web searches' cost, the per-search fee included ($read_said; every boot of the run)"
+  if a14_read "$lines" && [ "$two_calls" = yes ]; then
+    record_result A14 PASS "both recorded fixture calls and their nonzero cache writes match the daemon's cost line; every run cost line recomputes at its configured prices, including search fees ($read_said)"
   else
-    record_result A14 FAIL "no cost line, or a cost that does not recompute: $read_said"
+    record_result A14 FAIL "two recorded fixture calls with cache-write charges: $two_calls; run cost lines: $read_said"
   fi
 }
 
