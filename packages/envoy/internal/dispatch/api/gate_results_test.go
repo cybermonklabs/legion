@@ -716,9 +716,25 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 	}
 }
 
+func recordAssigneeGateAcceptance(t *testing.T, r gateRig, head string) {
+	t.Helper()
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	id := workflowstore.AcceptanceStepID(r.issue, r.repo, 70, head)
+	resp := dispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
+		"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
+		"result": "passed", "ended_at": at(15), "repo": r.repo, "pull_request": 70, "end_commit": head,
+	}, "alice")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("record assignee acceptance of #70: HTTP %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
 func TestABranchCheckThatMatchesNoPullRequestGatesNone(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/GATE-1-other\"}\nThe part passes at its own head.\n:::\n")
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at #70's head the gate answers %+v and the bot reads %+v; want no failing check and the pull request ready", results, readiness)
 	}
@@ -732,6 +748,7 @@ func TestTheGateLetsAPartMergeBeforeItsSiblingOpens(t *testing.T) {
 	r.head(t, 70, p1Branch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
 	r.pass(t, "p1", headCommit)
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the first part's head, before the second part's pull request opens, the gate answers %+v and the bot reads %+v; want p1 passing, p2 not required, and the pull request ready", results, readiness)
 	}
@@ -748,6 +765,7 @@ func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
 	r.head(t, 70, partBranch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
 	r.pass(t, "w1", newHeadCommit)
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the after_merge part's head the gate answers %+v and the bot reads %+v; want w1 not required and the pull request ready", results, readiness)
 	}
