@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -621,4 +622,110 @@ func TestPublishIfLastSubjectSequenceIsRefusedOnAReplicatedStreamWhileTheWriteIt
 	if !errors.Is(err, ErrWrongLastSequence) {
 		t.Fatalf("the write at %d beside a replicating write of %s = %v, want ErrWrongLastSequence", last, subject, err)
 	}
+}
+
+// A conditional write of a message past the server's max payload is ErrTooLarge, an ErrRefused, as
+// StoreMessage's and Send's are, and never ErrUnacknowledged: nats.go refuses it before anything
+// is sent, and the stream stores nothing.
+func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
+	t.Parallel()
+	const stream = "SUBJECT_TOO_LARGE"
+	const subject = "catchup.context.ses_a.ctx_1"
+	client, _ := subjectStream(t, stream, "catchup.>")
+	ctx := testwait.Context(t)
+	limit := client.MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("control: the client reads the server's max payload as %d, want a limit", limit)
+	}
+	msg := SubjectWrite{Subject: subject, Data: make([]byte, limit+1)}
+	writes := []struct {
+		what  string
+		write func() (uint64, error)
+	}{
+		{"PublishIfLastSubjectSequence", func() (uint64, error) {
+			return client.PublishIfLastSubjectSequence(ctx, stream, msg, "", 0)
+		}},
+		{"PublishIfLastSubjectAndStreamSequence", func() (uint64, error) {
+			return client.PublishIfLastSubjectAndStreamSequence(ctx, stream, msg, 0, 0)
+		}},
+	}
+	for _, write := range writes {
+		if seq, err := write.write(); seq != 0 || !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) {
+			t.Errorf("%s of %d bytes against a max payload of %d = %d, %v; want ErrTooLarge, an ErrRefused, and no ErrUnacknowledged", write.what, len(msg.Data), limit, seq, err)
+		}
+	}
+	if message, err := client.LastBySubject(ctx, stream, subject); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("%s holds %+v (%v) after the refused writes, want nothing", subject, message, err)
+	}
+}
+
+// A stream message get and a conditional write answer at their caller's bound while nats.go holds
+// its connection lock through a reconnect's handshake: nats.go waits for that lock with nothing of
+// ctx's to end the wait, so each request runs beside the caller's wait (Bounded). The read answers
+// ctx's end. The write answers ErrUnacknowledged beside it, since its send goes out once nats.go
+// lets the lock go: once the hold is released, the stream holds it. A StoreMessage reads the
+// connection's max payload within ctx before it sends (checkEnvelopePayload), so it too answers at
+// the bound, and since ctx has ended by then it sends nothing and answers no ErrUnacknowledged.
+//
+// The controls: the read answers the stored message before the hold, and each answer comes while
+// the lock is still held (testnats.RequireLockHeld). The negative control is each request of the
+// first two made on the caller's goroutine: neither answers until the hold is released.
+func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(t *testing.T) {
+	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
+	const stream = "SUBJECT_HELD"
+	const subject = "catchup.context.ses_a.ctx_1"
+	client, hold := heldHandshakeClient(t, answered(t)...)
+	conn := client.Connection()
+	own := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(own.Close)
+	js, err := jetstream.New(own, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if _, err := js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: stream, Subjects: []string{"catchup.>"}, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("create stream %s: %v", stream, err)
+	}
+	first := storeMessage(t, js, subject, nil, "first")
+	if message, err := client.LastBySubject(testwait.Context(t), stream, subject); err != nil || message.Sequence != first {
+		t.Fatalf("control: LastBySubject before the hold = %+v, %v; want the message at %d", message, err, first)
+	}
+
+	hold.HoldReconnectUntilEnded(t, conn)
+	bounded := func(call func(context.Context) error) func() error {
+		return func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+			defer cancel()
+			return call(ctx)
+		}
+	}
+	answers := testnats.AnswersWithin(t, heldBound+heldMargin, "a subject call during the held handshake",
+		bounded(func(ctx context.Context) error {
+			_, err := client.LastBySubject(ctx, stream, subject)
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("second")}, "", first)
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: "catchup.request.ses_a", Data: []byte("request")}, "held-request")
+			return err
+		}),
+	)
+	testnats.RequireLockHeld(t, conn)
+	if err := answers[0]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoMessage) {
+		t.Errorf("LastBySubject during the held handshake = %v, want its context's end", err)
+	}
+	if err := answers[1]; !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("PublishIfLastSubjectSequence during the held handshake = %v, want ErrUnacknowledged beside its context's end", err)
+	}
+	if err := answers[2]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnacknowledged) {
+		t.Errorf("StoreMessage during the held handshake = %v, want its context's end with nothing sent", err)
+	}
+
+	releaseUntilConnected(t, hold, conn)
+	testwait.Until(t, "the write its context ended in its lock wait to land once the lock is let go (the last read is the subject's newest message)", func() (string, bool) {
+		message, err := client.LastBySubject(testwait.Context(t), stream, subject)
+		return fmt.Sprintf("%q at %d (%v)", message.Data, message.Sequence, err), err == nil && string(message.Data) == "second"
+	})
 }

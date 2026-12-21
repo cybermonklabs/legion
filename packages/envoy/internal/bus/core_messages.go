@@ -1,8 +1,9 @@
 // Core messages a service sends and waits for on the client's connection, outside any stream:
-// Send hands one to the connection, Flush confirms every Send before it, MaxPayload is the
-// server's limit for one, and AwaitPublication waits for the next one published on a subject. The
-// catch-up service sends a run's frames back to back and confirms them with one flush before its
-// answer, and wakes a waiting read at the next notification on the subject it reads.
+// Send hands one to the connection, Flush confirms the Sends made before it on the connection it
+// flushes, MaxPayload is the server's limit for one, and AwaitPublication waits for the next one
+// published on a subject. The catch-up service sends a run's frames back to back and confirms them
+// with one flush before its answer, and wakes a waiting read at the next notification on the
+// subject it reads.
 
 package bus
 
@@ -16,11 +17,11 @@ import (
 )
 
 // Send hands msg, a core message with headers, to the connection and returns: it waits for no
-// flush, so a run of frames costs no round trip each. Flush confirms every Send made before it. A
-// subject NATS does not accept is ErrInvalidSubject or ErrTooLarge, and a message past the
-// server's max payload ErrTooLarge, each refused before anything is sent; a send nats.go refuses
-// while it reconnects the connection is ErrReconnecting, and nothing of it is sent later. msg is
-// left as it came.
+// flush, so a run of frames costs no round trip each. Flush confirms the Sends made before it on
+// the connection it flushes. A subject NATS does not accept is ErrInvalidSubject or ErrTooLarge,
+// and a message past the server's max payload ErrTooLarge, each refused before anything is sent; a
+// send nats.go refuses while it reconnects the connection is ErrReconnecting, and nothing of it is
+// sent later. msg is left as it came.
 func (c *Client) Send(msg SubjectWrite) error {
 	if err := checkSubject(msg.Subject); err != nil {
 		return fmt.Errorf("bus: send on %s: %w", msg.Subject, err)
@@ -36,11 +37,14 @@ func (c *Client) Send(msg SubjectWrite) error {
 	return nil
 }
 
-// Flush waits for the server to answer a ping sent after every message the connection holds, so
-// every Send made before it has reached the server once it returns nil. ctx bounds the wait; one
-// carrying no deadline is bounded by the client's request wait, or nats.go's own ten seconds
-// (flushWait) for a client that set none. A flush nats.go refuses while it reconnects the
-// connection is ErrReconnecting: a Send before it may not have reached the server.
+// Flush waits for the server to answer a ping sent after every message the client's connection
+// holds, so every Send made before it on that connection, since nats.go last reconnected it, has
+// reached the server once it returns nil. It confirms nothing of a Send made on a connection the
+// client has since replaced with one it dialled, or before nats.go reconnected the connection in
+// place: such a Send may have been lost with that connection. ctx bounds the wait; one carrying no
+// deadline is bounded by the client's request wait, or nats.go's own ten seconds (flushWait) for a
+// client that set none. A flush nats.go refuses while it reconnects the connection is
+// ErrReconnecting: a Send before it may not have reached the server.
 func (c *Client) Flush(ctx context.Context) error {
 	conn, err := c.liveConnection()
 	if err != nil {

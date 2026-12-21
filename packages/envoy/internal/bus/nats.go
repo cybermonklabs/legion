@@ -4049,9 +4049,9 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 }
 
 // StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
-// PublishAckWithin, StoreMessage): the stream that stored the copy, the stream sequence of the copy
-// the stream holds under the publish's message id, whether an earlier publish stored that copy, and
-// whether the acknowledgement answers a resend. A duplicate's Sequence is that earlier copy's, which
+// PublishAckWithin, StoreMessage): the stream sequence of the copy the stream holds under the
+// publish's message id, whether an earlier publish stored that copy, and whether the
+// acknowledgement answers a resend. A duplicate's Sequence is that earlier copy's, which
 // nats-server names in its answer, so a caller can read the copy the stream already holds
 // (MessageAt, or NextStoredMessage at that sequence).
 //
@@ -4064,7 +4064,6 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // the stream refused, as still in process, a send of the same call that nothing had answered
 // (ErrUnacknowledged). StoreMessage sends once, so it never sets it.
 type StoredAck struct {
-	Stream    string
 	Sequence  uint64
 	Duplicate bool
 	Resent    bool
@@ -4499,7 +4498,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
-	return StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
+	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }
 
 // ErrCursorMoved is wrapped by the error of a PublishCursorAt the stream refused because its
@@ -4917,7 +4916,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Stream: ack.Stream, Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
