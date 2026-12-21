@@ -31,7 +31,7 @@ var recordNonWriters = []string{
 	"CacheReady", "CacheSize", "CachedRegistration", "CachedWithRevision", "CopyRegistrations", "Delete", "DeleteIf",
 	"Disconnected", "EndWatch", "EntryState", "Get", "LastSeen", "List", "ListByIDs", "LiveCount",
 	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
-	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
+	"ReadErr", "ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
 	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StoredByWriter",
 	"TTL", "WaitForCacheReady", "WaitForCompleteRead", "WatchErr", "Windows",
 }
