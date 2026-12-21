@@ -219,13 +219,23 @@ func meaningCatalogStatements(text string) []string {
 // statement: neither a setting, a savepoint, a statement of the bm25 read nor the read of the
 // embeddings project_key fill's progress (embeddingProjectKeysFilled).
 func meaningCatalogMeaning(statement string) bool {
-	return !meaningCatalogUtility(statement) && !meaningCatalogBM25Read(statement) &&
+	return !meaningCatalogUtility(statement) && !meaningCatalogBoundSetting(statement) && !meaningCatalogBM25Read(statement) &&
 		statement != embeddingProjectKeysFilledQuery
 }
 
+// meaningCatalogBoundSetting reports whether statement is a setting EXPLAIN plans, as it plans
+// any select: the record of the end of the transaction's bound (searchDeadlineSetting) or the
+// bound of what is left of it (searchStatementLeft, searchReadLeft), which every search
+// transaction sends, keyword ones too.
+func meaningCatalogBoundSetting(statement string) bool {
+	return statement == searchStatementLeft || statement == searchReadLeft ||
+		strings.HasPrefix(statement, "select set_config('"+searchDeadlineParameter+"', ")
+}
+
 // meaningCatalogBoundOf is the statement_timeout that first, the settings a scan's transaction
-// starts with, sets first (searchScanSettings): the bound the transaction's meaning statement ran
-// under, which only the timeout shapes shorten.
+// starts with, sets first (searchScanSettings): the bound on the transaction's statements, which
+// only the timeout shapes shorten, and of which the meaning statement ran under what was left
+// (queryWithin).
 func meaningCatalogBoundOf(first string) (time.Duration, bool) {
 	const prefix = "set local statement_timeout = "
 	setting, _, _ := strings.Cut(first, "; ")
@@ -237,8 +247,8 @@ func meaningCatalogBoundOf(first string) (time.Duration, bool) {
 }
 
 // meaningCatalogNumbers takes the numbers out of a setting for the catalog's one entry of its
-// form: the statement_timeout readBM25 leaves the rest of a transaction is the bound less what
-// the read took, so its milliseconds differ in every transaction.
+// form: the timeout shapes shorten the bounds their transactions set, so the milliseconds of one
+// setting differ between transactions.
 var meaningCatalogNumbers = regexp.MustCompile(`[0-9]+`)
 
 // meaningCatalogBM25Texts is every text of the bm25 read (readBM25), in its exact form on each path
@@ -460,9 +470,9 @@ type meaningCatalogTransaction struct {
 // meaningCatalogTracer is the pgx tracer of the test's pool (storetest.Traced). For each
 // connection it follows the transaction a begin opens: where the begin's own frames hold
 // beginMeaningRead, beginMeaningScan or runKeywordSearch, it records the transaction and each
-// statement sent on it until its commit or rollback, and nothing of any other transaction. It also
-// keeps the statement each connection has in flight, which the live reading matches a waiting
-// backend to.
+// statement sent on it, alone or in the pipeline of what is left of its bound (TraceBatchStart),
+// until its commit or rollback, and nothing of any other transaction. It also keeps the statement
+// each connection has in flight, which the live reading matches a waiting backend to.
 type meaningCatalogTracer struct {
 	mu       sync.Mutex
 	open     map[*pgx.Conn]*meaningCatalogTransaction
@@ -508,6 +518,34 @@ func (r *meaningCatalogTracer) TraceQueryStart(ctx context.Context, conn *pgx.Co
 }
 
 func (r *meaningCatalogTracer) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inflight, conn)
+}
+
+// TraceBatchStart records a batch's statements on the transaction its connection has open where
+// the batch begins with the statement that transaction sent last: the setting of what is left of
+// the transaction's bound, which queryWithin sends alone and then again in the pipeline of the
+// statement it bounds, the batch's last, which is then in flight. Any other batch it leaves out:
+// the capped count's (countBM25) is no meaning statement, and the keyword-only control's form of
+// it, which counts the read's own candidates, no search by meaning sends.
+func (r *meaningCatalogTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	open, queued := r.open[conn], data.Batch.QueuedQueries
+	if open == nil || len(open.statements) == 0 || queued[0].SQL != open.statements[len(open.statements)-1] {
+		return ctx
+	}
+	for _, statement := range queued {
+		open.statements = append(open.statements, statement.SQL)
+	}
+	r.inflight[conn] = queued[len(queued)-1].SQL
+	return ctx
+}
+
+func (r *meaningCatalogTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *meaningCatalogTracer) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.inflight, conn)
@@ -1065,7 +1103,7 @@ type meaningCatalogDatabase struct {
 // transaction sends it: a caller of beginMeaningRead or beginMeaningScan, or for the keyword
 // fallback the search's runMeaningSearchWithFallback or runHedgedMeaningSearch, whose transaction
 // runKeywordSearch opens. Statement is one of meaningCatalogKinds. QueryID is its query id on the catalog's
-// database as decimal text, and null for a setting or a savepoint, which EXPLAIN cannot plan.
+// database as decimal text, and null for a `set local` setting or a savepoint, which EXPLAIN cannot plan.
 // KeywordOnlyShared says the keyword-only negative control sends the same query id.
 // OutsideExclusionShared says a transaction outside the exclusion of a search by meaning may send
 // it, so a sample of it ties no transaction alone: true for every statement but a meaning
@@ -1149,6 +1187,8 @@ func meaningCatalogEntries(
 			switch {
 			case meaningCatalogUtility(text):
 				entry.SharingEvidence = "a setting or a savepoint: EXPLAIN plans none, and transactions outside a search by meaning send the same ones"
+			case meaningCatalogBoundSetting(text):
+				entry.SharingEvidence = "a setting of the bound on the transaction's statements, which every search transaction sends"
 			case text == embeddingProjectKeysFilledQuery:
 				entry.SharingEvidence = "the background embeddings project_key fill's completion read sends the same statement"
 			case meaningCatalogBM25Read(text):
@@ -1667,7 +1707,7 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 				continue
 			}
 			for _, statement := range recorded.statements {
-				if meaningCatalogUtility(statement) || meaningCatalogBM25Read(statement) {
+				if meaningCatalogUtility(statement) || meaningCatalogBoundSetting(statement) || meaningCatalogBM25Read(statement) {
 					continue
 				}
 				id := strconv.FormatInt(plan.ids[statement], 10)
