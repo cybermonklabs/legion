@@ -379,6 +379,7 @@ MODULES = {
     ],
     "Cores.Daemon.TableProofs": [
         "Cores.Daemon.TableSpec",
+        "Cores.Daemon.TableTechnicalRead",
     ],
     "Cores.Daemon.TableRules": [
         "Cores.Daemon.Table",
@@ -621,9 +622,9 @@ MODULES = {
         "Cores.Workflow.Faults.StaleBroad",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
+        "Cores.Workflow.Faults.StaleJoinUnrejoined",
         "Cores.Workflow.Faults.StaleNarrowed",
         "Cores.Workflow.Faults.StaleReviewerDropped",
-        "Cores.Workflow.Faults.StaleJoinUnrejoined",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
@@ -748,8 +749,8 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
-        "Cores.Workflow.StartPasses",
         "Cores.Workflow.SettleWaits",
+        "Cores.Workflow.StartPasses",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1301,14 +1302,14 @@ MODULES = {
     "Cores.Workflow.Faults.StaleEntryReowes": [
         "Cores.Workflow.StartAgentStep",
     ],
+    "Cores.Workflow.Faults.StaleJoinUnrejoined": [
+        "Cores.Workflow.Witnesses.SettleAgain",
+    ],
     "Cores.Workflow.Faults.StaleNarrowed": [
         "Cores.Workflow.StaleGate",
     ],
     "Cores.Workflow.Faults.StaleReviewerDropped": [
         "Cores.Workflow.StaleGate",
-    ],
-    "Cores.Workflow.Faults.StaleJoinUnrejoined": [
-        "Cores.Workflow.Witnesses.SettleAgain",
     ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",
@@ -1729,6 +1730,7 @@ MODULES = {
     ],
     "Cores.Workflow.RoundObligation": [
         "Cores.Workflow.Rows.Frame",
+        "Cores.Workflow.SettleRepeat",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.RoundRules": [
@@ -1813,17 +1815,17 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
     ],
-    "Cores.Workflow.StaleGate": [
-        "Cores.Workflow.CaseRules",
-        "Cores.Workflow.Rows.EnterFields",
-        "Cores.Workflow.Witnesses.Round",
-    ],
     "Cores.Workflow.SettleStill": [
         "Cores.Workflow.SettleFinished",
     ],
     "Cores.Workflow.SettleWaits": [
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterFields",
+    ],
+    "Cores.Workflow.StaleGate": [
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.Rows.EnterFields",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",

@@ -97,7 +97,7 @@ of them (`table.go:33-34`: "The table takes no restart: no field lives only in m
 runner's restart gives it nothing"; R8: "A restart is an event that drops what lives only in
 memory"). -/
 def TableTakes (k : String) : Prop :=
-  k = "open" ∨ k = "close" ∨ k = "moot" ∨ k = "point" ∨ k = "owner_check"
+  k = "open" ∨ k = "close" ∨ k = "moot" ∨ k = "point" ∨ k = "owner_check" ∨ k = "retry_work"
 
 instance (k : String) : Decidable (TableTakes k) := by unfold TableTakes; infer_instance
 
@@ -164,6 +164,7 @@ the empty table, a run holds each identity at most once, and makes an entry of e
 once, also after the entry left. -/
 def Created (step : StepFn) : Prop :=
   (∀ l t e, e.kind = "open" → above t.highest (openID e.open_) = true → OpenValid l e.open_ →
+    ¬ WorkOnlyKind e.open_.kind →
     ∃ x, (step l t e).1.entries = t.entries ++ [x] ∧ x.id = openID e.open_ ∧
       x.owner = e.open_.owner ∧ x.created = e.at_ ∧
       x.workPoint =
@@ -225,11 +226,12 @@ Dispatch item from `outage_join` and `outage_end` (README, "What this copy does 
 def OutageHolds (step : StepFn) : Prop :=
   (∀ l evs, OutageInv (runOf step l Table.empty evs)) ∧
   (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
-    x.outagePoint ≤ e.at_ → x.outage = 0 →
+    ¬ WorkOnlyKind e.ref.kind → x.outagePoint ≤ e.at_ → x.outage = 0 →
     ∃ x', find? e.ref (step l t e).1.entries = some x' ∧ x'.outage ≠ 0 ∧
       x'.outage = (step l t e).1.outage ∧ (t.outage ≠ 0 → x'.outage = t.outage)) ∧
   (∀ l evs i ev x, evs[i]? = some ev → ev.kind = "point" → ev.point = pointOutage →
-    find? ev.ref (stateAt step l evs i).entries = some x → x.outagePoint ≤ ev.at_ →
+    find? ev.ref (stateAt step l evs i).entries = some x →
+    ¬ WorkOnlyKind ev.ref.kind → x.outagePoint ≤ ev.at_ →
     ∀ k y, i < k → find? ev.ref (stateAt step l evs k).entries = some y →
       y.outage ≠ 0 ∧ y.outage = (stateAt step l evs k).outage) ∧
   (∀ l t e id x x', find? id t.entries = some x → x.outage ≠ 0 →
@@ -346,7 +348,7 @@ def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffec
   (a.kind = "ask_point" ∧ e.kind = "open" ∧ above t.highest (openID e.open_) = true ∧
     OpenValid l e.open_ ∧ a.ref = openID e.open_) ∨
   (a.kind = "work_point" ∧ e.kind = "point" ∧ e.point = pointWork ∧ a.ref = e.ref ∧
-    ∃ x, find? e.ref t.entries = some x ∧ x.workDue = false ∧ x.workPoint ≤ e.at_) ∨
+    ∃ x, find? e.ref t.entries = some x ∧ x.workDue = false ∧ x.deliveryPoint ≤ e.at_) ∨
   (a.kind = "owner_notice" ∧ e.kind = "owner_check" ∧ a.ref = e.ref ∧
     ∃ x, find? e.ref t.entries = some x ∧ x.workDue = true ∧ x.ownerTold = false ∧ a.to = x.owner) ∨
   (a.kind = "issue_alert" ∧ e.kind = "point" ∧ e.point = pointAlert ∧ a.ref = e.ref ∧ a.to = "" ∧
@@ -366,7 +368,10 @@ def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffec
     ((e.kind = "close" ∧ a.ref = closeID e.close ∧
         R7Outcome e.close.kind e.close.outcome) ∨
       (e.kind = "moot" ∧ a.ref = mootID e.moot ∧ LeafWithdrawal e.moot.by_)) ∧
-    find? a.ref t.entries = none ∧ above t.highest a.ref = true)
+    find? a.ref t.entries = none ∧ above t.highest a.ref = true) ∨
+  (a.kind = "ask_point" ∧ e.kind = "retry_work" ∧ a.ref = e.ref ∧ WorkOnlyKind e.ref.kind ∧
+    a.point = pointWork ∧ a.at_ = e.at_ + 60000 ∧
+    ∃ x, find? e.ref t.entries = some x ∧ x.workDue = true)
 
 /-- `effects_emitted`: the step that acts on an entry emits the effect of its act, and emits no
 effect but those its rules give, each act once.
@@ -385,23 +390,23 @@ effect but those its rules give, each act once.
    `TestStepTable` "the alert point alerts the issue once, and tells no agent"). -/
 def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
-    x.workDue = false → x.workPoint ≤ e.at_ →
+    ¬ WorkOnlyKind e.ref.kind → x.retryPoint = 0 → x.workDue = false → x.workPoint ≤ e.at_ →
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "work_point", ref := e.ref }]) ∧
   (∀ l t e x, e.kind = "owner_check" → find? e.ref t.entries = some x →
-    x.workDue = true → x.ownerTold = false →
+    ¬ WorkOnlyKind e.ref.kind → x.workDue = true → x.ownerTold = false →
     (step l t e).2 =
       [{ id := t.lastEffect + 1, kind := "owner_notice", ref := e.ref, to := x.owner }]) ∧
   (∀ l t e x, e.kind = "point" → e.point = pointAlert → find? e.ref t.entries = some x →
-    x.alerted = false → x.alertPoint ≤ e.at_ →
+    ¬ WorkOnlyKind e.ref.kind → x.alerted = false → x.alertPoint ≤ e.at_ →
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "issue_alert", ref := e.ref }]) ∧
   (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
-    x.outage = 0 → x.outagePoint ≤ e.at_ →
+    ¬ WorkOnlyKind e.ref.kind → x.outage = 0 → x.outagePoint ≤ e.at_ →
     ∃ k, k ≠ 0 ∧ (step l t e).1.outage = k ∧
       (step l t e).2 = [{ id := t.lastEffect + 1, kind := "outage_join", ref := e.ref, item := k }]) ∧
   (∀ l t e a, a ∈ (step l t e).2 → EffectJustified l t (step l t e).1 e a) ∧
   (∀ l t e k, ActKind k → (step l t e).2.countP (fun a => a.kind == k) ≤ 1) ∧
   (∀ l evs i j a b, i < j → a ∈ effectsAt step l evs i → b ∈ effectsAt step l evs j →
-    ActKind a.kind → b.kind = a.kind → b.ref ≠ a.ref)
+    ActKind a.kind → (a.kind = "work_point" → ¬ WorkOnlyKind a.ref.kind) → b.kind = a.kind → b.ref ≠ a.ref)
 
 /-- The words of the table's effects (`table.go`, `TableEffectKind`). The controller's notice is
 none of them. -/
@@ -441,7 +446,8 @@ def AlertOnce (step : StepFn) : Prop :=
     a.to = "" ∧ e.kind = "point" ∧ e.point = pointAlert ∧ a.ref = e.ref ∧
     ∃ x, find? e.ref t.entries = some x ∧ x.alertPoint ≤ e.at_ ∧ x.alerted = false) ∧
   (∀ l evs i ev x, evs[i]? = some ev → ev.kind = "point" → ev.point = pointAlert →
-    find? ev.ref (stateAt step l evs i).entries = some x → x.alertPoint ≤ ev.at_ →
+    find? ev.ref (stateAt step l evs i).entries = some x →
+    ¬ WorkOnlyKind ev.ref.kind → x.alertPoint ≤ ev.at_ →
     ∃ k, k ≤ i ∧ alertsOf ev.ref (effectsAt step l evs k) = 1 ∧
       ∀ k', k' ≠ k → alertsOf ev.ref (effectsAt step l evs k') = 0)
 

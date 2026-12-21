@@ -220,12 +220,15 @@ def nextOutage (t : Table) : Table :=
     { t with lastOutage := n, outage := n }
   else t
 
+/-- The scheduled delivery, which can differ from a technical read's original work point. -/
+def Entry.deliveryPoint (e : Entry) : Time :=
+  if e.retryPoint = 0 then e.workPoint else e.retryPoint
+
 def stepPoint (t : Table) (at_ : Time) (id : ID) (p : String) : Table × List TableEffect :=
   match find? id t.entries with
   | some e =>
-    let work := if e.retryPoint = 0 then e.workPoint else e.retryPoint
     if id.kind = TechnicalReadBound ∧ p ≠ pointWork then (t, [])
-    else if p = pointWork ∧ at_ ≥ work ∧ e.workDue = false then
+    else if p = pointWork ∧ at_ ≥ e.deliveryPoint ∧ e.workDue = false then
       emit { t with entries := put id { e with workDue := true } t.entries } []
         { kind := "work_point", ref := id }
     else if p = pointAlert ∧ at_ ≥ e.alertPoint ∧ e.alerted = false then
