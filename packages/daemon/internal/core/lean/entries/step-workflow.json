@@ -9208,6 +9208,12 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "lean-unspent-dropped",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/lean_unspent_dropped",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "go-state-field",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/go_state_field",
