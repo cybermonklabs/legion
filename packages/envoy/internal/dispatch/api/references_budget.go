@@ -32,8 +32,9 @@ func (s *server) referencesClosureAllowance() time.Duration {
 }
 
 // inClosureRead runs refs.Closure, getIssueReferences's read, in a read transaction of its own
-// whose first statement sets jit off (inJITOffRead), on a context that ends a second past the
-// server's bound for the read (referencesClosureAllowance), which it takes once. The read is
+// whose first statement sets jit off and the generic plan (closureSettings, through
+// inSettingsRead), on a context that ends a second past the server's bound for the read
+// (referencesClosureAllowance), which it takes once. The read is
 // handed that context and the transaction as closureBudget, with that bound, so every statement it
 // sends - the out and in statements and each loader that names their nodes - runs under what is
 // left of the bound since the read started. One statement_timeout of the whole bound for the
@@ -53,10 +54,9 @@ func (s *server) referencesClosureAllowance() time.Duration {
 // the out statement was costed at up to 989,065 and the in statement at up to 976,409, and Postgres
 // compiled each on every read: JIT took a p50 of 1,328 ms of the out statement's 1,352 ms and
 // 1,283 ms of the in statement's 1,308 ms, so the read passed its 2 s bound and answered 503
-// REFERENCES_TIMEOUT. Production's database is Cloud SQL, which does
-// not support PostgreSQL's LLVM JIT (benchtime.Open says the same), so this setting makes the read
-// on any other database what it is in production. The setting starts with refs.ClosureTag, as
-// every other statement of the read does, so that pg_stat_activity names it as the read's.
+// REFERENCES_TIMEOUT. Production's database is Cloud SQL, which does not support PostgreSQL's
+// LLVM JIT (benchtime.Open says the same), so this setting makes the read on any other database
+// what it is in production.
 // TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan holds the route's read to it on a
 // session that starts at jit = on.
 func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
