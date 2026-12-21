@@ -507,7 +507,8 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.AttestationRead` (`attest.go`). -/
+/-- `workflow.AttestationRead` (`attest.go`). `entry` is the entry of the run the completion is of, as the route read
+it, not the entry the claim serves (`Report.entry`; Go cf729ac2, INFRA-9239). -/
 structure AttestationRead where
   task : String
   position : Int64

@@ -202,6 +202,7 @@
       "Cores.Workflow.Faults.HoldReasonDropped",
       "Cores.Workflow.Faults.CommentAppDecides",
       "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "Cores.Workflow.Faults.ReadEntryOfClaim",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -8510,6 +8511,26 @@
       "test": "TestLean_Faults_WaitingRerunUnlisted_control_here"
     },
     {
+      "name": "Workflow.Faults.ReadEntryOfClaim.fires",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_fires"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.refutes",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.control",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_control"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.control_here",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_control_here"
+    },
+    {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
       "module": "Cores.Workflow.UnmergedHeads",
       "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
@@ -12669,6 +12690,16 @@
       "test": "TestLean_Faults_WaitingRerunUnlisted_refutes",
       "valid": "Workflow.Faults.WaitingRerunUnlisted.control",
       "valid_test": "TestLean_Faults_WaitingRerunUnlisted_control"
+    },
+    {
+      "id": "read-held-to-claim-entry",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "refutes": "Workflow.Faults.ReadEntryOfClaim.CodeIsRule",
+      "witness": "Workflow.Faults.ReadEntryOfClaim.refutes",
+      "test": "TestLean_Faults_ReadEntryOfClaim_refutes",
+      "valid": "Workflow.Faults.ReadEntryOfClaim.control",
+      "valid_test": "TestLean_Faults_ReadEntryOfClaim_control"
     },
     {
       "id": "last-rerun-idles",
