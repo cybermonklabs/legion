@@ -94,6 +94,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	prompt, step := req.promptAndStep()
 	a := m.scenario.answer(req.Model, prompt, step)
+	var imageFault string
+	if _, checksImages := m.scenario.ImageLimits[req.Model]; checksImages {
+		imageFault = req.imageFault(m.scenario.ImageLimits)
+	}
 	if a.Do.DelayMS > 0 {
 		select {
 		case <-time.After(time.Duration(a.Do.DelayMS) * time.Millisecond):
@@ -102,6 +106,9 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case imageFault != "":
+		invalidRequest(w, imageFault)
+		a.Do.Fail = imageFault
 	case a.Do.Fail != "" && a.Do.Fail != "cut":
 		failure(w, a.Do.Fail)
 	case req.Stream:

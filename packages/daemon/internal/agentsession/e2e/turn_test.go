@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
@@ -288,6 +289,186 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 				t.Error("the model request did not carry the note with its URI")
 			}
 		})
+	})
+}
+
+func TestAcceptedInputsStaySendable(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.startAll()
+		c := r.dial()
+		session := func(t *testing.T, model string) uuid.UUID {
+			t.Helper()
+			req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\ncompaction: [shake]\n---\nAnswer briefly.\n"}
+			if err := req.Meta.Set(legionacp.KeyAgentDefinition, definition); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.conn.NewSession(r.ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sid := uuid.MustParse(string(resp.SessionId))
+			r.sessions = append(r.sessions, sid)
+			return sid
+		}
+		send := func(t *testing.T, sid uuid.UUID, content ...acp.ContentBlock) (legionacp.TurnEnded, error) {
+			t.Helper()
+			resp, err := c.conn.Prompt(r.ctx, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: content})
+			var end legionacp.TurnEnded
+			if err == nil {
+				if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Turn == 0 {
+					t.Fatalf("prompt has no turn end: %+v (%v)", resp, err)
+				}
+			}
+			return end, err
+		}
+		follow := func(t *testing.T, sid uuid.UUID, wantTurn int) {
+			t.Helper()
+			for i := range 2 {
+				got, err := send(t, sid, acp.TextBlock("An ordinary follow-up prompt."))
+				if err != nil || got.Code != string(event.CodeDone) || got.Turn != wantTurn+i {
+					t.Errorf("follow-up %d ended %+v (%v), want done on turn %d", i+1, got, err, wantTurn+i)
+				}
+			}
+		}
+		smallPNG := base64.StdEncoding.EncodeToString(pngFixture(t, 2, 1))
+		t.Run("unshrinkable text", func(t *testing.T) {
+			sid := session(t, "[mock/small-window, mock/large-window]")
+			huge := strings.Repeat("oversized body ", 2400)
+			end, err := send(t, sid, acp.TextBlock(huge))
+			refused := func(where string, err error) {
+				t.Helper()
+				var refusal *acp.RequestError
+				var data legionacp.ErrorData
+				if !errors.As(err, &refusal) || refusal.Code != -32602 ||
+					json.Unmarshal(refusal.Data, &data) != nil || data.Code != "prompt_too_large" {
+					t.Errorf("%s answered %v, want prompt_too_large (prompt turn: %+v)", where, err, end)
+				}
+			}
+			refused("over-window prompt", err)
+			blocks := []acp.ContentBlock{acp.TextBlock(huge)}
+			_, err = c.conn.CallExtension(r.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+				SessionID: sid.String(), DeliveryID: "fresh-oversized-input",
+				Prompt: []acp.ContentBlock{acp.TextBlock(strings.Repeat("text", 8190))},
+			})
+			refused("over-window submit", err)
+			_, err = c.conn.CallExtension(r.ctx, legionacp.MethodSteering, legionacp.SteeringParams{
+				SessionID: sid.String(), Prompt: blocks,
+			})
+			refused("over-window steering", err)
+			if n := len(ofKind(r.events(sid), event.KindInput)); n != 0 {
+				t.Errorf("refused prompt committed %d inputs, want zero", n)
+			}
+			follow(t, sid, 1)
+			first := c.submit(t, sid, "A sendable prompt.", "repeated-input")
+			raw, duplicateErr := c.conn.CallExtension(r.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+				SessionID: sid.String(), DeliveryID: "repeated-input",
+				Prompt: blocks,
+			})
+			var duplicate legionacp.SubmitResult
+			if duplicateErr != nil || json.Unmarshal(raw, &duplicate) != nil || !duplicate.Dup || duplicate.Seq != first.Seq {
+				t.Errorf("repeated delivery answered %s (%v), want duplicate seq %d", raw, duplicateErr, first.Seq)
+			}
+			if n := len(ofKind(r.events(sid), event.KindInput)); n != 3 {
+				t.Errorf("the duplicate appended an input: got %d, want the two follow-ups and one submit", n)
+			}
+		})
+		t.Run("text fits the larger fallback", func(t *testing.T) {
+			sid := session(t, "[mock/small-window, mock/large-window]")
+			end, err := send(t, sid, acp.TextBlock(strings.Repeat("fits the larger fallback ", 200)))
+			if err != nil || end.Code != string(event.CodeDone) || end.Model != "large-window" {
+				t.Errorf("prompt ended %+v (%v), want done by the larger fallback", end, err)
+			}
+		})
+		for _, tc := range []struct {
+			model string
+			want  int
+		}{{"plain", 0}, {"limited", 1}} {
+			t.Run(tc.model, func(t *testing.T) {
+				sid := session(t, "mock/"+tc.model)
+				label := "Read pictures on " + tc.model
+				end, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(smallPNG, "image/png"), acp.ImageBlock(smallPNG, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("image prompt ended %+v (%v), want done", end, err)
+				}
+				follow(t, sid, 2)
+				request := inputModelRequest(t, r, tc.model, label)
+				if got := bytes.Count(request, []byte(`"type":"image"`)); got != tc.want {
+					t.Errorf("model received %d images, want %d", got, tc.want)
+				}
+				if got := bytes.Count(request, []byte("[Image not sent:")); got != 2-tc.want {
+					t.Errorf("model received %d omission markers, want %d", got, 2-tc.want)
+				}
+				input := decode[event.Input](t, ofKind(r.events(sid), event.KindInput)[0])
+				if len(input.Items) != 1 || len(input.Items[0].Content) != 3 {
+					t.Fatalf("the log did not keep the prompt and both images: %+v", input.Items)
+				}
+				for _, block := range input.Items[0].Content[1:] {
+					if block.ImageURL != "data:image/png;base64,"+smallPNG {
+						t.Error("the log did not retain the client image")
+					}
+				}
+			})
+		}
+		t.Run("text-only window counts an image marker as text", func(t *testing.T) {
+			sid := session(t, "mock/tight-plain")
+			var b bytes.Buffer
+			if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 768, 768))); err != nil {
+				t.Fatal(err)
+			}
+			data := base64.StdEncoding.EncodeToString(b.Bytes())
+			label := "The image itself exceeds this model's context window."
+			end, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(data, "image/png"))
+			if err != nil || end.Code != string(event.CodeDone) {
+				t.Errorf("prompt with an image marker ended %+v (%v), want done", end, err)
+			}
+			follow(t, sid, 2)
+		})
+		t.Run("Anthropic many-image history", func(t *testing.T) {
+			sid := session(t, "mock/mock-model")
+			wide := base64.StdEncoding.EncodeToString(pngFixture(t, 3001, 1))
+			for i := range 21 {
+				data := smallPNG
+				if i == 0 {
+					data = wide
+				}
+				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Read picture %02d.", i+1)), acp.ImageBlock(data, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("image %d ended %+v (%v), want done", i+1, end, err)
+				}
+			}
+			follow(t, sid, 22)
+			req := inputModelRequest(t, r, "mock-model", "Read picture 21.")
+			if count := bytes.Count(req, []byte(`"type":"image"`)); count != 20 || !bytes.Contains(req, []byte(wide)) ||
+				!bytes.Contains(req, []byte("many-image")) {
+				t.Errorf("the 21st request carried %d images; want the original wide image among 20 images, and an omission marker", count)
+			}
+			inputs := ofKind(r.events(sid), event.KindInput)
+			if len(inputs) != 23 {
+				t.Fatalf("the log has %d inputs, want 21 image prompts and two follow-ups", len(inputs))
+			}
+			input := decode[event.Input](t, inputs[0])
+			if input.Items[0].Content[1].ImageURL != "data:image/png;base64,"+wide {
+				t.Error("the log did not retain the original wide image")
+			}
+			lastImage := decode[event.Input](t, inputs[20])
+			if lastImage.Items[0].Content[1].ImageURL != "data:image/png;base64,"+smallPNG {
+				t.Error("the log did not retain the image that was replaced by a marker")
+			}
+		})
+	})
+}
+
+func inputModelRequest(t *testing.T, r *rig, model, prompt string) json.RawMessage {
+	t.Helper()
+	return testwait.Until(t, "the model to record the prompt", func() (json.RawMessage, bool) {
+		for _, req := range r.model.requests(t) {
+			if req.Model == model && strings.HasPrefix(req.Prompt, prompt) {
+				return req.Request, true
+			}
+		}
+		return nil, false
 	})
 }
 

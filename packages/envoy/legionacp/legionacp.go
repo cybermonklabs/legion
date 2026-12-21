@@ -142,6 +142,8 @@ const (
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
 	ErrInvalidParams = "invalid_params"
+	// ErrPromptTooLarge means the prompt cannot fit in any of the session's configured model windows.
+	ErrPromptTooLarge = "prompt_too_large"
 	// ErrForbidden means the request's actor may not take the action on the session.
 	ErrForbidden = "forbidden"
 	// ErrDeliveryTaken means another actor or relay already used the delivery id.

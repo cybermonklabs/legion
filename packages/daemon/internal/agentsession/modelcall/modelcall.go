@@ -154,16 +154,22 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 	var out Outcome
 	for _, route := range routes {
 		window := route.Entry.ContextWindow
-		skip := window > 0 && inputTokens > window
+		size := inputTokens
+		req, err := build(route)
+		if err != nil {
+			return out, err
+		}
+		req, imagesChanged := routeImages(req, route)
+		if imagesChanged && window > 0 && size > window {
+			// The driver's estimate still counts images that became text on this route.
+			size = shapedTokens(req, route.Model.Endpoint.Kind)
+		}
+		skip := window > 0 && size > window
 		var a Attempt
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
-				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, inputTokens, window)}
+				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
 		} else {
-			req, err := build(route)
-			if err != nil {
-				return out, err
-			}
 			a = c.attempt(ctx, tracer, call, route, req)
 		}
 		out.Attempts = append(out.Attempts, a)

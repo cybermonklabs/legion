@@ -180,6 +180,13 @@ func newRig(t *testing.T, m mode) *rig {
     token_file: %s
     account: e2e
     api_version: "2023-06-01"
+    models:
+      mock-model: {vision: true}
+      plain: {vision: false}
+      tight-plain: {vision: false, context_window: 250}
+      limited: {vision: true, image_limit: 1}
+      small-window: {context_window: 1024}
+      large-window: {context_window: 8192}
 roles:
   default: [mock/mock-model]
 `, r.model.url, token))
@@ -286,7 +293,7 @@ func (r *rig) args(role string) []string {
 		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir, r.workDir)...), timing...)
 	case "gateway":
 		args := []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
-		return append(args, r.gatewayArgs...)
+		return append(append(args, r.gatewayArgs...), model...)
 	case "driver":
 		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)

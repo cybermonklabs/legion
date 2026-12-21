@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -44,12 +45,18 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, error)
 }
 
 // Options configure a Gateway.
 type Options struct {
 	// Agent is the agent definition of a session that session/new names none for.
 	Agent string
+	// Use the same definition and model table as the driver to refuse inputs that can never fit.
+	Agents     func(name string) ([]byte, error)
+	Deployment agentdef.Deployment
+	SkillDirs  []string
+	Rules      []string
 	// Executor names the executor whose machine holds the cwd of session/new: a session/new that
 	// names no workspace gets that directory on that executor.
 	Executor string
@@ -64,8 +71,9 @@ type Options struct {
 // Gateway serves sessions over ACP. Each connection, over stdio or a network listener, gets its
 // own ACP agent; every connection of one Gateway shares its log and its listener of commits.
 type Gateway struct {
-	log  Log
-	opts Options
+	log             Log
+	opts            Options
+	checkPromptSize bool
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]map[*stream]struct{}
@@ -82,6 +90,11 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
 	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
+	for _, provider := range opts.Deployment.Providers {
+		for _, model := range provider.Models {
+			g.checkPromptSize = g.checkPromptSize || model.ContextWindow > 0
+		}
+	}
 	go g.follow(ctx, notices)
 	return g, nil
 }

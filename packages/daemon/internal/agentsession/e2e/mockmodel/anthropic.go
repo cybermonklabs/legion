@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/png"
 	"net/http"
 	"strings"
 )
@@ -20,8 +23,12 @@ type message struct {
 }
 
 type block struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type   string `json:"type"`
+	Text   string `json:"text"`
+	Source struct {
+		Data string `json:"data"`
+	} `json:"source"`
+	Content json.RawMessage `json:"content"`
 }
 
 // blocks is a message's content as blocks: a plain string is one text block.
@@ -44,6 +51,43 @@ func (m message) text() string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// imageFault models the provider's limits on a complete Messages request, including history.
+func (r request) imageFault(limits map[string]int) string {
+	var count int
+	var wide bool
+	var visit func([]block)
+	visit = func(blocks []block) {
+		for _, b := range blocks {
+			switch b.Type {
+			case "image":
+				count++
+				cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(b.Source.Data)))
+				if err == nil && (cfg.Width > 3000 || cfg.Height > 3000) {
+					wide = true
+				}
+			case "tool_result":
+				visit((message{Content: b.Content}).blocks())
+			}
+		}
+	}
+	for _, m := range r.Messages {
+		visit(m.blocks())
+	}
+	if limit, ok := limits[r.Model]; ok && count > limit {
+		return fmt.Sprintf("image count %d exceeds this model's limit of %d", count, limit)
+	}
+	if count > 20 && wide {
+		return "an image exceeds 3000 pixels in a many-image request"
+	}
+	return ""
+}
+
+func invalidRequest(w http.ResponseWriter, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": detail}})
 }
 
 // promptAndStep is the request's prompt, the text of its newest user message that holds text, and

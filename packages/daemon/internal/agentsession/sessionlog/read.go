@@ -49,6 +49,23 @@ func forbidden(sid uuid.UUID, actor event.Actor, relation access.Relation, actio
 	return fmt.Errorf("%s, %s to session %s, may not %s: %w", actor, relation, sid, action, ErrForbidden)
 }
 
+// InputAgent reads the immutable agent reference and its inline definition, if any, without
+// loading any event. AppendInput separately authorizes the actor before using an admission result.
+func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte, error) {
+	var spec SessionSpec
+	var body []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, d.body from sessions s
+			left join agent_definitions d on d.digest = s.agent_digest where s.id = $1`, sid)).
+			Scan(&spec.Agent, &spec.AgentDigest, &body)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoSession
+		}
+		return err
+	})
+	return spec, body, err
+}
+
 // Load reads a session's snapshot in one REPEATABLE READ transaction, so the head row, the
 // checkpoint and the tail are one moment of the log. Each read goes by the primary key or the call
 // index: the newest checkpoint by its seq, the tail by a seq range, the unfinished inputs and calls

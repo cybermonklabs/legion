@@ -1,6 +1,11 @@
 # The mock model's answers for the harness's end-to-end tests (mockmodel's Scenario). A rule
 # answers each prompt that contains its match; the first rule that matches wins, so a rule whose
 # match contains another rule's match comes first.
+image_limits:
+  plain: 0
+  tight-plain: 0
+  limited: 1
+  mock-model: 600
 rules:
   - name: tool-identity
     match: e2e-tool-identity

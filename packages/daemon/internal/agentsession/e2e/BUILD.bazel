@@ -155,3 +155,27 @@ go_control_test(
     library = "//packages/daemon/internal/agentsession/gateway",
     patch = "controls/authenticate-first-caller.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_e2e_accept_oversized_prompt",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/accept-oversized-prompt.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_route_image_limits",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-route-image-limits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_anthropic_many_image_limit",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-anthropic-many-image-limit.patch",
+)

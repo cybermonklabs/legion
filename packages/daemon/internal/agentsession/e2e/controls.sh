@@ -18,21 +18,27 @@ root=$(cd "$daemon/../.." && pwd)
 # The tests each control must fail, and the messages their failure must hold, separated by |:
 # the log must hold each one.
 declare -A runs=(
+	[accept-oversized-prompt]='^TestAcceptedInputsStaySendable$/^(run|split)$/^unshrinkable_text$'
 	[authenticate-first-caller]='^TestActorsAcceptance$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory$'
 	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
+	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
+	[ignore-route-image-limits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^(plain|limited)$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
 )
 declare -A messages=(
+	[accept-oversized-prompt]='want prompt_too_large|refused prompt committed|Code:context_overflow'
 	[authenticate-first-caller]="the peer must not read the owner's session"
 	[driver-ignores-gone-executors]='the call never ended'
 	[driver-ignores-record]="want the tool's own result"
 	[driver-keeps-history]='an idle session must cost it nothing'
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 	[executor-ignores-lost-records]='the executor kept running without its records'
+	[ignore-anthropic-many-image-limit]='image 21 ended|Code:provider_error|an image exceeds 3000 pixels in a many-image request'
+	[ignore-route-image-limits]='model received 2 images, want 0|model received 2 images, want 1|Code:provider_error'
 	[log-permits-every-actor]="the peer must not read the owner's session"
 )
 
