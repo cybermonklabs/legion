@@ -684,10 +684,10 @@ go_test_part(
 # from the declared Bun install, and the checkout and source files remain available for those
 # controls. It builds nothing, but runs its person-order cases at once: on a 4-CPU arm64 pod, its
 # process tree held at most 2,595 MB by summed PSS (each shared page split among the up to 407
-# processes that map it; their summed RSS, which counts it in each, read 15.1 GB), sampled every
-# 0.1 s (runs 20261221T060716Z-e429098076a0-f008 and 20261221T060719Z-e429098076a0-eff0), and
-# averaged 1.66 and 1.65 CPUs. So it reserves 2,900 MB, that peak with a tenth more rounded up, and
-# two CPUs.
+# processes that map it; their summed RSS, which counts it in each, read 15.1 GB), sampled with a
+# 0.1 s pause between readings (runs 20261221T060716Z-e429098076a0-f008 and
+# 20261221T060719Z-e429098076a0-eff0), and averaged 1.66 and 1.65 CPUs. So it reserves 2,900 MB,
+# that peak with a tenth more rounded up, and two CPUs.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",

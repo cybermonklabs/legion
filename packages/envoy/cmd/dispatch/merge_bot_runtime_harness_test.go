@@ -249,6 +249,7 @@ func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
 	}
 	return path, true
 }
+
 func runtimeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")
