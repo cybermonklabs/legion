@@ -34,7 +34,7 @@ func settleOneSourceAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id str
 // bare in a code span is an edge of the comment and of the block holding it, beside the address it
 // writes in prose. Its edit owes the forms queue the comment, and its settle clears every forms
 // queue it knows. Only the one source queue keeps the comment owed, through the relay of the
-// forms queue's delete (migration 20261221013738). A write of this build and that queue's drain
+// forms queue's delete (migration 20261221081136). A write of this build and that queue's drain
 // each index the comment again by this build's rule (text.Indexed), which deletes the code key's
 // edge and its block's, keeps the address's, and leaves every queue empty.
 //

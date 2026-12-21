@@ -1,4 +1,4 @@
--- 20261221013737_refs_one_source_owed.up.sql
+-- 20261221081135_refs_one_source_owed.up.sql
 -- The queues of text owed an index by the rule that gives each mention one source (INFRA-7366's
 -- R2). This release indexes a mention written inside an ask block once, under the document: an
 -- ask a document block holds indexes only its answer (refs.AskIndexedText), and a document reads
@@ -8,8 +8,8 @@
 -- release deletes it.
 --
 -- Two queues, with the same columns and the same ordered index, the order the drain reads in:
---   - refs_one_source_owed, the live queue, which only 20261221013738's relay writes;
---   - refs_one_source_seed_owed, the bootstrap queue, which only 20261221013739's seed writes,
+--   - refs_one_source_owed, the live queue, which only 20261221081136's relay writes;
+--   - refs_one_source_seed_owed, the bootstrap queue, which only 20261221081137's seed writes,
 --     for the text stored before this release.
 -- They are two tables so that no key is written by both, as 20261126040000's two are: the seed
 -- inserts its rows in one transaction, and a writer of the release before whose settle the relay

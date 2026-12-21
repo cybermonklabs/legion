@@ -1,4 +1,4 @@
--- 20261221013740_document_blocks_asks_refs_forms_trigger.up.sql
+-- 20261221081138_document_blocks_asks_refs_forms_trigger.up.sql
 -- Owe refs_forms_owed each ask whose block a document's block index adds or drops.
 --
 -- An ask a document block holds writes no reference of its own for its question: the document's
@@ -23,7 +23,7 @@
 -- move is a row trigger, which a write that sets neither column never fires.
 --
 -- The release before writes document_blocks too: what this owes for its writes it drains and
--- settles by its own rule, and that settle is relayed to refs_one_source_owed (20261221013738),
+-- settles by its own rule, and that settle is relayed to refs_one_source_owed (20261221081136),
 -- which this build drains. This migration takes document_blocks' SHARE ROW EXCLUSIVE trigger lock
 -- alone, bounded by the migration runner's lock timeout. It rewrites no stored row.
 -- Each function owes only the asks of rows typed 'ask': a block of another type carrying the same

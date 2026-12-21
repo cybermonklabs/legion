@@ -217,7 +217,7 @@ func AskBlockHeldSQL(alias string) string {
 // block's own edges (block_refs): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
 // owes each ask whose block it adds or drops a new index of its own (migration
-// 20261221013740's trigger), so the ask's stored edges follow it. The block must be an ask block
+// 20261221081138's trigger), so the ask's stored edges follow it. The block must be an ask block
 // (AskBlockType): an id a block of another type carries holds no ask's question, and the same test
 // runs here, in SQL (AskBlockHeldSQL) and in the trigger.
 //

@@ -23,7 +23,7 @@ func indexOwedAsk(t *testing.T, tx pgx.Tx, askID string) {
 // The document's block index decides whether a block holds an ask (AskBlockHeld): an ask whose
 // block the index holds writes no edge for its question, the document's index owning it, and one
 // whose block the index dropped writes its question's edge again. A change of the index owes the
-// ask a new index (migration 20261221013740): the delete of the block's row owes it, and so does
+// ask a new index (migration 20261221081138): the delete of the block's row owes it, and so does
 // the insert that puts the row back, and the forms drain then writes the edges the rule gives. The
 // ask's row keeps its block_id throughout; only the index moves. The rebuild's read of the ask's
 // text (sourceRead) reads the same rule.
@@ -115,7 +115,7 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 
 // A block of another type carrying the ask's block id does not hold the ask: the rule reads the
 // index for an ask block (AskBlockType), in Go (AskBlockHeld), in SQL (AskBlockHeldSQL)
-// and in the trigger (migration 20261221013740), so the ask writes its question's edge while its
+// and in the trigger (migration 20261221081138), so the ask writes its question's edge while its
 // own block is gone, whatever block took its id, and the trigger owes the ask nothing for that
 // block's write. The control is the rule that reads the index by id alone: it leaves the ask
 // writing no edge for a question no ask block holds.
