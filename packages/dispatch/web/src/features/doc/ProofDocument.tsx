@@ -270,6 +270,12 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  /** The Element Timing identifier the document's first text block that holds words carries,
+   *  where its paint is a view's first screen (`lib/first-load.ts`). Fixed for the life of a
+   *  mount. */
+  firstTextTiming?: string;
+  /** Told whether the document holds words, with `firstTextTiming` (`firstTextTimingPlugin`). */
+  onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
@@ -391,6 +397,8 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  firstTextTiming,
+  onFirstText,
   highlight,
   highlightTerm = "",
   insertMenus = false,
@@ -409,6 +417,9 @@ export function ProofDocument({
   user,
   version,
 }: ProofDocumentProps): ReactNode {
+  // The editor is built once for a mount, and tells the latest callback.
+  const onFirstTextRef = useRef(onFirstText);
+  onFirstTextRef.current = onFirstText;
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
   // The editor effect's construction, for the close below: the editor from its construction on,
@@ -1369,6 +1380,8 @@ export function ProofDocument({
                     ? null
                     : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
+                firstTextTiming,
+                onFirstText: (hasWords: boolean) => onFirstTextRef.current?.(hasWords),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onDefine: definable ? define : undefined,
@@ -1505,6 +1518,7 @@ export function ProofDocument({
     createEditor,
     define,
     definable,
+    firstTextTiming,
     documentRef,
     focusInEditor,
     followBlockHash,

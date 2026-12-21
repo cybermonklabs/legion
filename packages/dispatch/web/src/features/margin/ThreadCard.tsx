@@ -5,6 +5,7 @@ import type { Actor, Suggestion } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useSending } from "../../hooks/useSending";
 import {
@@ -240,6 +241,8 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  // In the Conversation tab's first card, the byline is the tab's first screen.
+  const firstScreen = useTurnFirstScreen();
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -306,7 +309,8 @@ function CommentBody({
         </div>
       ) : null}
       <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
+        {/* A flex item, so the box that holds the byline's text. */}
+        <span {...firstScreen}>
           <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={deleted} />
         </span>

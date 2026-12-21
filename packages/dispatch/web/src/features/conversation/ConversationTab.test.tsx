@@ -949,7 +949,7 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
         name: "Copy reference dispatch://CORE-1/comment/comment-1",
       })
     ).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/artifacts/supporting-document?comment=comment-1"
     );
@@ -1035,7 +1035,7 @@ test("a comment on the primary document links to the Spec route, not its artifac
 
   try {
     await screen.findByText("Please revise this.");
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec?comment=comment-1"
     );

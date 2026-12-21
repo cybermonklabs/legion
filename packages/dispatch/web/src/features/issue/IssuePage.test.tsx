@@ -2458,7 +2458,7 @@ test("a document's new version draws no card of the Conversation, and its new ad
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
-  const documentLink = () => screen.getByRole("link", { name: "View in document" });
+  const documentLink = () => screen.getByRole("link", { name: "Open in document" });
 
   try {
     await screen.findByText("Anchored note.");

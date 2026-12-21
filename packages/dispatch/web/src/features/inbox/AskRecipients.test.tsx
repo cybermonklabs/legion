@@ -8,6 +8,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
+import { capitalClasses } from "../../__tests__/sentence-case";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
@@ -90,6 +91,21 @@ test("AskRecipients names followers by registry title, else by shortened id, wit
     expect(stopped.dataset.agentState).toBe("not-running");
     expect(within(stopped).getByRole("img", { name: "Not running" })).toBeTruthy();
     expect(within(stopped).getByRole("link", { name: "session:fedcba98…" })).toBeTruthy();
+  } finally {
+    page.unmount();
+  }
+});
+
+// The card's heading ("Reaches 2", or "Recipients" before the count) is drawn as written, as
+// the Inbox's other headings are, not in capitals.
+test("AskRecipients' heading shows its words as written, not in capitals", async () => {
+  const page = await renderRecipients({});
+  try {
+    const heading = within(screen.getByRole("region", { name: "Recipients" })).getByRole(
+      "heading",
+      { name: /^(?:Reaches \d|Recipients)/ }
+    );
+    expect(capitalClasses(heading)).toEqual([]);
   } finally {
     page.unmount();
   }

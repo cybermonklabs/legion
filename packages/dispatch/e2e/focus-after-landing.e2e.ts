@@ -102,7 +102,7 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");
   await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3_600_000).toISOString());
   await page.goto("/");
-  const later = page.getByRole("button", { name: /^Later \(1\)/ });
+  const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
   const state = await settledState("Later band", [
     ["open", later.and(page.locator('[aria-expanded="true"]'))],
     ["closed", later.and(page.locator('[aria-expanded="false"]'))],
@@ -236,7 +236,7 @@ for (const [write, title] of inboxWrites) {
         await expectInboxLanding(page, ask.id, next?.ask.id, width);
         if (write === "snooze") {
           await expect(
-            inboxList(page).getByRole("button", { includeHidden: true, name: /^Later \(1\)/ })
+            inboxList(page).getByRole("button", { includeHidden: true, name: /^Snoozed \(1\)/ })
           ).toHaveAttribute("aria-expanded", "false");
         }
       });

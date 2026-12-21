@@ -681,7 +681,7 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
   const { ask, issue } = await seedAsk();
   await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3600_000).toISOString());
   await page.goto("/");
-  await button(page, /^Later \(1\)/).press("Enter");
+  await button(page, /^Snoozed \(1\)/).press("Enter");
   await expect(inboxRow(page, ask.id), "Un-snooze: Later contains the seeded ask").toBeVisible();
   const head = await askControls(page, ask.id);
   await checkPress(

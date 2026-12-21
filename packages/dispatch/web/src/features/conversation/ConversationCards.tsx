@@ -19,6 +19,7 @@ import type {
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -30,6 +31,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { deliveryAttempts, replyRetry } from "../agents/attempts";
+import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
@@ -403,10 +405,12 @@ function MessageByline({
   layout: string;
 }): ReactNode {
   const message = item.root;
+  const firstScreen = useTurnFirstScreen();
   return (
     <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
       <AgentName actor={message.author} className="font-semibold" inline />
-      <span>
+      {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+      <span {...firstScreen}>
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
       </span>
@@ -912,7 +916,7 @@ export function CommentTurn({
           className={`ml-3 text-sm ${linkText}`}
           to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
         >
-          View in document
+          {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
       <div className="flex justify-end gap-1">

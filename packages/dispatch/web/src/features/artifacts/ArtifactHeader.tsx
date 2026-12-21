@@ -75,6 +75,7 @@ export function ArtifactHeader({
   artifact,
   children,
   highlight,
+  nameTiming,
   isClosed = false,
   onShowDiffChange,
   showDiff = false,
@@ -85,6 +86,9 @@ export function ArtifactHeader({
   artifact: Artifact;
   children: ReactNode;
   highlight: boolean;
+  /** The Element Timing mark of the artifact's name, where it is the page's first screen: on a
+   *  document's page whose document holds no words. */
+  nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
   showDiff?: boolean;
@@ -177,7 +181,12 @@ export function ArtifactHeader({
               button (44 px, 32 px from `md`) is taller than one `text-lg` line (28 px), so a
               negative margin of half the difference centres its icon on that first line. */}
           <div className="flex min-w-0 items-start gap-1">
-            <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
+            <h2
+              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              {...{ elementtiming: nameTiming }}
+              // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+              key={nameTiming === undefined ? "unmarked" : "marked"}
+            >
               {artifact.name}
             </h2>
             <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
@@ -319,11 +328,16 @@ export function ArtifactHeader({
 
 export function ArtifactBlobView({
   artifact,
+  elementTiming,
   version,
 }: {
   artifact: Artifact;
+  /** The Element Timing mark of what the view draws first: the image, the download link of a
+   *  file, or the line that says there is no such version. */
+  elementTiming?: string;
   version: number | undefined;
 }): ReactNode {
+  const timing = { elementtiming: elementTiming };
   const latest = versionsNewestFirst(artifact.versions)[0];
   const selected =
     version === undefined
@@ -332,9 +346,11 @@ export function ArtifactBlobView({
 
   if (selected === undefined) {
     return version === undefined ? (
-      <p className={`text-sm ${textMutedOnCanvas}`}>No versions have been uploaded.</p>
+      <p className={`text-sm ${textMutedOnCanvas}`} {...timing}>
+        No versions have been uploaded.
+      </p>
     ) : (
-      <p className={`text-sm ${dangerText}`}>
+      <p className={`text-sm ${dangerText}`} {...timing}>
         Version {version} is not available for this artifact.
       </p>
     );
@@ -347,6 +363,7 @@ export function ArtifactBlobView({
           alt={`${artifact.name} version ${selected.number}`}
           className={`h-auto w-full rounded-lg border ${borderDefault}`}
           src={artifactVersionUrl(artifact.id, selected.number)}
+          {...timing}
         />
       ) : null}
       <dl className="grid grid-cols-2 gap-3 text-sm">
@@ -368,6 +385,7 @@ export function ArtifactBlobView({
         className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
         download=""
         href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+        {...(artifact.kind === "image" ? {} : timing)}
       >
         Download version {selected.number}
       </a>
