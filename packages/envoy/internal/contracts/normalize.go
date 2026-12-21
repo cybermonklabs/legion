@@ -799,11 +799,9 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI are the filter subjects of a reader of every GitHub subject under prefix
-// but the CI copies (GithubCIKind): prefix.<kind> and prefix.<kind>.> for each other kind of
-// GithubTopicKinds, in its order. prefix is a repository's (GithubRepositoryPrefix), or
-// GithubTopicPrefix followed by `*.*` for every repository's. A reader that filters on prefix.>
-// instead is handed the body of every CI delivery whole, the busiest kinds of GitHub's lane.
+// GithubFiltersWithoutCI returns the exact and subtree filters for each GitHub kind except
+// GithubCIKind, so an intake keeps receiving normalized events without reading the raw CI copies.
+// prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
 	filters := make([]string, 0, 2*len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {

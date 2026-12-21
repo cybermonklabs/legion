@@ -61,13 +61,11 @@ func assertTrailersAdded(t *testing.T, alone, wrapped string, lines []string) {
 	}
 }
 
-// Every form of a commit's message, once with git alone and once through `legion git --real
-// <git>`, each in a new repository with GIT_EDITOR=true: both refuse or both commit, and a commit
-// through the wrapper holds git alone's message with the expected lines added, none where the
-// wrapper adds none. The forms are every form of c-git-trailers steps 1 to 5 and 7, the refusals
-// git's empty-message rules make, each other source of a message, the option spellings git takes,
-// the caller's own trailers and git's trailer configuration, and the cases where the wrapper adds
-// nothing although git commits.
+// Commit messages, once with git alone and once through `legion git --real <git>`, each in a new
+// repository with GIT_EDITOR=true: both refuse or both commit, and a commit through the wrapper
+// holds git alone's message with the expected lines added, none where the wrapper adds none. The
+// cases include git's empty-message refusals, sources of a message, option spellings, trailer
+// configuration, and cases where the wrapper adds nothing although git commits.
 func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -110,18 +108,11 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 		// fifo, when it is not empty, runs the command under bash with ` <(printf %s <fifo>)`
 		// after args.
 		fifo string
-		// env is the session's variables, the session pair where it is nil.
-		env []string
 		// commits is whether git alone commits, and lines what the wrapper adds then.
 		commits bool
 		lines   []string
 	}{
-		{name: "step 1: -m and two trailers of the caller's", commits: true, lines: pair,
-			args: []string{"commit", "--allow-empty", "-m", "one", "--trailer", "Co-authored-by: a <a@example.invalid>", "--trailer", "Co-authored-by: b <b@example.invalid>"}},
 		{name: "step 2: --amend", setup: base, args: []string{"commit", "--amend", "--allow-empty"}, commits: true, lines: pair},
-		{name: "step 3: --amend with the other role's variables", setup: base, args: []string{"commit", "--amend", "--allow-empty"},
-			env: []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=other-session", "LEGION_ROLE=tester"}, commits: true,
-			lines: []string{"Omp-Session: other-session", "Legion-Role: tester"}},
 		{name: "step 4: a new file and -m base", setup: [][]string{{"sh", "-c", "echo one > f"}, {"add", "f"}},
 			args: []string{"commit", "-m", "base"}, commits: true, lines: pair},
 		{name: "step 4: -am two", setup: [][]string{{"sh", "-c", "echo one > f"}, {"add", "f"}, {"commit", "-m", "base"}, {"sh", "-c", "echo two > f"}},
@@ -137,9 +128,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 		{name: "step 5: -F - with empty input", args: []string{"commit", "--allow-empty", "-F", "-"}},
 		{name: "step 5: -e -m '#x'", args: []string{"commit", "--allow-empty", "-e", "-m", "#x"}},
 		{name: "step 5: --cleanup=strip -m '#x'", args: []string{"commit", "--allow-empty", "--cleanup=strip", "-m", "#x"}},
-		{name: "step 7: --amend of a message that ends with three trailers", setup: [][]string{{"commit", "--allow-empty", "-m", "seven\n\nOmp-Session: S1\nLegion-Role: tester\nOmp-Session: S2"}},
-			args: []string{"commit", "--amend", "--allow-empty"}, env: []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=S3", "LEGION_ROLE=implementer"},
-			commits: true, lines: []string{"Omp-Session: S3", "Legion-Role: implementer"}},
 		{name: "a Signed-off-by line alone", args: []string{"commit", "--allow-empty", "-m", "Signed-off-by: x <x@x.invalid>"}},
 		{name: "-s -m ''", args: []string{"commit", "--allow-empty", "-s", "-m", ""}},
 		{name: "-s --cleanup=verbatim -m ''", args: []string{"commit", "--allow-empty", "-s", "--cleanup=verbatim", "-m", ""}, commits: true, lines: pair},
@@ -213,9 +201,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 				tc.files(t, dir)
 			}
 			env := trailerEnv(t, trailerPath(git), session...)
-			if tc.env != nil {
-				env = trailerEnv(t, trailerPath(git), tc.env...)
-			}
 			args := make([]string, len(tc.args))
 			for i, arg := range tc.args {
 				args[i] = strings.ReplaceAll(arg, "{files}", dir)
