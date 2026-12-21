@@ -535,6 +535,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
+		plan.childWaitHolds = workflow.childWaitHolds
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.worksCurrentRun = workflow.worksCurrentRun

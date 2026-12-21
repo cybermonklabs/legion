@@ -42,6 +42,62 @@ func TestChildStopMigrationKeepsHeldStartsAndFinishesOnlyObsoleteEffects(t *test
 	}
 }
 
+func TestChildStopMigrationRetiresOnlyTheStoppedDelivery(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, 20261221075151)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_owner)
+		values ('LEGION-806', 'LEGION-806', 'LEGION', 'Parent', 'awaiting_children', 1, 'in_progress', 'A', 1,
+		'implementing', 'Finish integration', 'child open', now(), 'default')`)
+	execAll(t, st, defaultPlanSQL("LEGION-806")...)
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, locator,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		select 'legion-' || project || '-legion-806-' || agent, project, 'LEGION-806', 'LEGION-806', role, 5,
+			agent, agent || '.jsonl', 'working', '{}'::jsonb, 0, 0, 0, 0
+		from (values ('legion', 'implementer', 'implementer'), ('legion', 'implementer-2', 'implementer'),
+			('legion', 'implementer-3', 'implementer'), ('legion', 'implementer-4', 'implementer'),
+			('legion', 'implementer-5', 'implementer'), ('legion', 'implementer-6', 'implementer'),
+			('other', 'implementer', 'implementer'), ('legion', 'reviewer', 'reviewer')) as a(project, agent, role)`,
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, role, generation, entry, queued_at, confirmed_at)
+		select token, 'delivery', 'Do the step', case
+			when role = 'reviewer' then '' when session in ('implementer-5', 'implementer-6') then 'step'
+			else 'implementing' end,
+			case session when 'implementer-5' then 'new-check' when 'implementer-6' then 'old-check' else '' end,
+			case when session = 'implementer-4' then 2 else 1 end,
+			case when session = 'implementer-3' then 3 else 2 end, now(), now()
+		from claims where issue = 'LEGION-806'`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'supervise', 'LEGION-806', p, 0, now(), '' from (values
+			('{"op":"retire_task","role":"implementer","phase":"implementing","entry":2,"generation":1}'::jsonb),
+			('{"op":"retire_task","role":"implementer","claim":"legion-legion-legion-806-implementer-2","phase":"implementing","entry":2,"generation":1}'),
+			('{"op":"retire_task","role":"implementer","claim":"legion-legion-legion-806-implementer-3","phase":"implementing","entry":2,"generation":1}'),
+			('{"op":"retire_task","role":"implementer","claim":"legion-legion-legion-806-implementer-4","phase":"implementing","entry":2,"generation":1}'),
+			('{"op":"retire_task","role":"old-check","claim":"legion-legion-legion-806-implementer-5","phase":"step","entry":2,"generation":1}'),
+			('{"op":"retire_task","role":"old-check","claim":"legion-legion-legion-806-implementer-6","phase":"step","entry":2,"generation":1}'),
+			('{"op":"retire_task","role":"reviewer","phase":"reviewing","entry":2,"generation":1}')) as rows(p)`)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const claims = `select concat_ws(':', c.project, c.session, c.session_file, c.state,
+		nullif(c.suspended_by, ''), (c.locator is not null)::text, d.delivery_id)
+		from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		where c.issue = 'LEGION-806' order by c.token`
+	want := []string{
+		"legion:implementer:implementer.jsonl:suspended:daemon:false",
+		"legion:implementer-2:implementer-2.jsonl:suspended:daemon:false",
+		"legion:implementer-3:implementer-3.jsonl:working:true:delivery",
+		"legion:implementer-4:implementer-4.jsonl:working:true:delivery",
+		"legion:implementer-5:implementer-5.jsonl:working:true:delivery",
+		"legion:implementer-6:implementer-6.jsonl:suspended:daemon:false",
+		"legion:reviewer:reviewer.jsonl:working:true:delivery",
+		"other:implementer:implementer.jsonl:working:true:delivery",
+	}
+	if got := rowsAsText(t, st, claims); !reflect.DeepEqual(got, want) {
+		t.Fatalf("claims after migrating the stopped phase's deliveries = %v, want %v", got, want)
+	}
+}
+
 func TestTerminalChildWaitCanReconstructWorkFromItsTask(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

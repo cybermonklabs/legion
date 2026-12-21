@@ -1721,6 +1721,8 @@ type Deps struct {
 	// generation is 0 for a task of no run, which the answer reads at the issue's run, and its entry
 	// 0 for a task of no entry. nil holds every delivery.
 	StepStands func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// ChildWaitHolds reports whether the issue is waiting for a step to start and c runs no other step.
+	ChildWaitHolds func(context.Context, Claim) (bool, error)
 	// WaitHolds suppresses a repeated task during a declared wait, or ends the wait for new work.
 	WaitHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// WaitTaskCurrent fences a wait-time delivery by its declaration, run and session.
@@ -6656,6 +6658,9 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
 	}
+	if suspended, err := m.suspendForChildWait(ctx, stopSent); suspended || err != nil {
+		return err
+	}
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
 	if m.claim.DeathCharged {
 		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })
@@ -6690,6 +6695,24 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	// answer to an outage than a charge written late — and a launch that does run clears the
 	// charge with the process it replaces anyway (letGo).
 	return errors.Join(m.persist(ctx), m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) }))
+}
+
+// A saved start belongs to the workflow: only its return can bring back a worker with no running step.
+func (m *Machine) suspendForChildWait(ctx context.Context, stops suspensionStops) (bool, error) {
+	if m.deps.ChildWaitHolds == nil || m.held != nil || m.claim.Role == claim.RoleArchitect ||
+		claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		return false, nil
+	}
+	if p := m.claim.Pending; HoldsTask(p) && p.Phase == "" {
+		return false, nil
+	}
+	held, err := m.deps.ChildWaitHolds(ctx, m.claim)
+	if err != nil || !held {
+		return false, err
+	}
+	return true, m.letProcessGoFor(ctx, RequestSuspend{
+		Claim: m.claim.Token, By: SuspendedByDaemon, Reason: "its issue waits for an open child before starting work",
+	}, false, stops)
 }
 
 // relaunchDeath raises the relaunch a death of the claim's process raises (raise). died raises it
@@ -6791,6 +6814,9 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the recorded death already has its relaunch, or a held suspension that its report ends; the boot raises nothing",
 			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
 		return nil
+	}
+	if suspended, err := m.suspendForChildWait(ctx, stopSent); suspended || err != nil {
+		return err
 	}
 	relaunching()
 	if outside {
