@@ -623,7 +623,7 @@ theorem rerun_approval_reads_review_site :
       if step.role == Reviewer then { step with attests := true } else step
     let t := { original with line, passedHead := "h1", reruns := [2] }
     let st := stepping { base with tasks := [t], attests := true }
-    let row := reviewRow { head := "h1" }
+    let row := reviewRow { (default : ReviewDecision) with head := "h1" }
     attestedInputs st.s t t.«at» = [] ∧
       ((approveAttestation st t row).2.s.evidence.map (·.position)) = [2] := by
   decide +kernel
@@ -631,7 +631,7 @@ theorem rerun_approval_reads_review_site :
 theorem ordinary_approval_reads_task_site :
     let st := stepping (atMerge default)
     let t := st.s.tasks.getD 0 default
-    let row := reviewRow { head := "h1" }
+    let row := reviewRow { (default : ReviewDecision) with head := "h1" }
     reviewRerun t = false ∧ attestedInputs st.s t t.«at» = [] ∧
       (approveAttestation st t row).1 = true ∧ (approveAttestation st t row).2.s = st.s := by
   decide +kernel

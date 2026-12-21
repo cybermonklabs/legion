@@ -479,7 +479,8 @@ def tellMergerApproval (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if reviewStuck then
     st := (emit st { (default : Effect) with
       kind := EffectNotice
-      notice := { to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», why := words } }).2
+      notice := { (default : Notice) with
+        to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», why := words } }).2
   if merger != "" then
     st := (emit st { (default : Effect) with
       kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
