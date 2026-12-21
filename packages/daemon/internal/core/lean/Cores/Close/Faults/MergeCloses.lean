@@ -83,7 +83,7 @@ theorem refutes_task_verifies_open_change : ¬ LeavesChangeToJudge taskVerifiesO
 cannot end the same change does not send a second notice. -/
 theorem task_finishes_open_change_without_pull_request :
     completionEffects (Doors.decide (.taskCompletion duringNextChange)) duringNextChange
-      ⟨true, false, .engineMove⟩ true = ⟨⟨"testing", true, false⟩, false, true⟩ ∧
+      ⟨true, false, .engineMove false true⟩ true = ⟨⟨"testing", true, false⟩, false, true⟩ ∧
     tellsFinishedWork ⟨true, false, .noFinish⟩ = false := by
   decide
 
@@ -94,13 +94,13 @@ def leavesStaleRunning (a : Action) (c : TaskCompletion) (e : OpenChangeEvidence
 
 theorem refutes_stale_running : ¬ FinishesOpenChange leavesStaleRunning := by
   intro h
-  have bad := h duringNextChange .engineMove rfl rfl (by decide) rfl rfl
+  have bad := h duringNextChange (.engineMove false true) rfl rfl (by decide) rfl rfl
   exact (by decide : leavesStaleRunning (Doors.decide (.taskCompletion duringNextChange)) duringNextChange
-    ⟨true, false, .engineMove⟩ true ≠ ⟨⟨"testing", true, false⟩, false, true⟩) bad
+    ⟨true, false, .engineMove false true⟩ true ≠ ⟨⟨"testing", true, false⟩, false, true⟩) bad
 
 /-- A later read mistaken for finished work repeats the notice. -/
 def readRepeatsFinishedNotice (e : OpenChangeEvidence) : Bool :=
-  tellsFinishedWork { e with write := .engineMove }
+  tellsFinishedWork { e with write := .engineMove false true }
 
 theorem refutes_repeated_finished_notice :
     readRepeatsFinishedNotice ⟨true, false, .noFinish⟩ = true ∧
@@ -138,6 +138,20 @@ theorem refutes_already_passed_write : ¬ NoNoticeForAlreadyPassedWrite tellsOnP
   intro h
   have notice := h true false true
   exact (by decide : tellsOnPassedState ⟨true, false, .coreTasks [(true, true)] false⟩ ≠ false) notice
+
+/-- A move from one running step to the next is not a finish; passing the last step is. -/
+theorem engine_move_finish_control :
+    FinishWrite.isFinish (.engineMove false false) = false ∧
+    FinishWrite.isFinish (.engineMove false true) = true ∧
+    FinishWrite.isFinish (.engineMove true true) = false := by decide
+
+private def anyEngineArrival : FinishWrite → Bool
+  | .engineMove _ _ => true
+  | write => write.isFinish
+
+theorem refutes_any_engine_arrival : ¬ EngineFinishAgrees anyEngineArrival := by
+  intro h
+  exact (by decide : anyEngineArrival (.engineMove false false) ≠ false) (h false false)
 
 /-- info: 'Close.Faults.MergeCloses.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

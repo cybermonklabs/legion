@@ -169,19 +169,28 @@ theorem task_completion_enters_wait (c : TaskCompletion)
       completionAfter (decide (.taskCompletion c)) c false = ⟨"verifying", false, true⟩ := by
   simp [decide, completionAfter, hd, hi, hp, ho, hm]
 
-/-- What the write did before `judgeOpenChange`. An engine arrival carries a move reason.
-The core compares each written task's passed-steps flag before and after the write. A deferred
-return suppresses the finish signal until the return's carrier writes its state. An ancestry
+/-- What the write did before `judgeOpenChange`. As in `workflow/engine_transition.go`'s `arrive`,
+an engine arrival checks whether the task's steps passed before and after the move. The core
+does the same for each written task; a deferred return suppresses its finish signal. An ancestry
 read or an attestation join alone supplies no finish. -/
 inductive FinishWrite where
   | noFinish
-  | engineMove
+  | engineMove (beforePassed afterPassed : Bool)
   | coreTasks (beforeAfterPassed : List (Bool × Bool)) (returnDeferred : Bool)
 
 def FinishWrite.isFinish : FinishWrite → Bool
   | .noFinish => false
-  | .engineMove => true
+  | .engineMove beforePassed afterPassed => !beforePassed && afterPassed
   | .coreTasks writes returnDeferred => !returnDeferred && writes.any (fun w => w.2 && !w.1)
+
+/-- A move to a non-final step or a write of an already-passed task cannot finish it. -/
+def EngineFinishAgrees (finishes : FinishWrite → Bool) : Prop :=
+  ∀ beforePassed afterPassed,
+    finishes (.engineMove beforePassed afterPassed) = (!beforePassed && afterPassed)
+
+theorem engine_finish_agrees : EngineFinishAgrees FinishWrite.isFinish := by
+  intro beforePassed afterPassed
+  rfl
 
 /-- The evidence that decides whether `judgeOpenChange` ends or reports finished work. -/
 structure OpenChangeEvidence where
