@@ -177,10 +177,9 @@ export async function askControls(page: Page, askId: string): Promise<Locator> {
 /** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the
  *  reading column, and the window where the list is the whole page. */
 export function listScrollTop(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
-    return list !== null && list.scrollHeight > list.clientHeight ? list.scrollTop : window.scrollY;
-  });
+  if (hasReadingPane(page)) return inboxList(page).evaluate((list) => list.scrollTop);
+  // Compact children can overflow a page-owned list without making it the scroller.
+  return page.evaluate(() => window.scrollY);
 }
 
 /** Scrolls whichever box that is so the row's centre sits at the centre of what is visible. */

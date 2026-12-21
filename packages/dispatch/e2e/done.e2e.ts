@@ -52,6 +52,7 @@ import {
   listScrollTop,
   paneScroller,
   readingView,
+  readingViewOf,
   selectRow,
 } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
@@ -987,6 +988,25 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
     }
     return { id, threadId };
   };
+  const selectThread = async (id: string, hit: "key" | "age" = "key") => {
+    if (!isPhone(page)) {
+      await selectRow(page, id);
+      return;
+    }
+    const item = row(page, id);
+    if ((await item.count()) === 0) await showDoneRow(page, id);
+    const block = item.locator("[data-inbox-phone-row]");
+    await block.locator(hit === "age" ? "[data-inbox-row-age] time" : "a[data-inbox-key]").tap();
+    await expect(readingViewOf(page, id)).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/");
+  };
+  const markThread = async (id: string) => {
+    const item = row(page, id);
+    if (!isPhone(page)) await item.hover();
+    const mark = item.getByRole("checkbox");
+    await mark.check();
+    await expect(mark).toBeChecked();
+  };
   const threadAskRow = replyRowId(seed.threadAsk);
   const showMore = page.locator('[data-inbox-show-more="done"]');
   const record = (askId: string, entry: "answer" | "reply") =>
@@ -1048,7 +1068,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await done();
         const { id, threadId } = thread(0);
         await expect(row(page, id).locator("[data-copy-ref] button")).toHaveCount(0);
-        await selectRow(page, id);
+        await selectThread(id, "age");
         await page.evaluate(() => navigator.clipboard.writeText(""));
         await (await headOf(page)).locator("[data-copy-ref] button").first().click();
         await expect
@@ -1067,7 +1087,17 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
           .filter({ hasText: seed.askIssue })
           .first();
         await expect(owner).toHaveAttribute("href", `/issues/${seed.askIssue}`);
-        await owner.click();
+        if (isPhone(page)) {
+          const open = readingViewOf(page, seed.target);
+          await owner.tap();
+          await expect(open).toBeVisible();
+          expect(new URL(page.url()).pathname).toBe("/");
+          const rootLink = open.locator("[data-inbox-reading-title]").getByRole("link");
+          await expect(rootLink).toHaveAttribute("href", `/issues/${seed.askIssue}`);
+          await rootLink.tap();
+        } else {
+          await owner.click();
+        }
         await expect.poll(() => new URL(page.url()).pathname).toBe(`/issues/${seed.askIssue}`);
       },
     },
@@ -1196,7 +1226,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:3388-3404",
       reach: async () => {
         await done();
-        await row(page, thread(0).id).getByRole("checkbox").check();
+        await markThread(thread(0).id);
         await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
         await selectAll(page);
         await expect(page.getByText("Every row selected", { exact: true })).toBeVisible();
@@ -1271,7 +1301,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:2245-2270",
       reach: async () => {
         await done();
-        await selectRow(page, thread(0).id);
+        await selectThread(thread(0).id);
         await page.keyboard.press("o");
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
       },
@@ -1292,7 +1322,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:2370-2398",
       reach: async () => {
         await done();
-        await selectRow(page, thread(0).id);
+        await selectThread(thread(0).id);
         await page.evaluate(() => {
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         });
@@ -1313,19 +1343,24 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         const dismissed = (await listMyReplies({ state: "dismissed" })).rows ?? [];
         const ref = dismissed.find((one) => one.thread_id === threadId)?.ref;
         if (ref === undefined) throw new Error("the Dismissed read names no page of thread 0");
-        const title = row(page, id).locator("[data-inbox-row-head] a[href]").first();
-        await expect(title).toHaveAttribute("href", ref);
-        await title.click();
-        if (hasReadingPane(page)) {
-          await expect
-            .poll(() => {
-              const url = new URL(page.url());
-              return `${url.pathname}${url.search}${url.hash}`;
-            })
-            .toBe(ref);
+        if (isPhone(page)) {
+          // A phone row no longer has a subject link. The key opens the same item, and its
+          // opened head retains the original thread destination.
+          await selectThread(id);
+          const open = (await headOf(page)).getByRole("link", { exact: true, name: "Open page" });
+          await expect(open).toHaveAttribute("href", ref);
+          await open.tap();
         } else {
-          await expect(readingView(page)).toBeVisible();
+          const title = row(page, id).locator("[data-inbox-row-title] a[href]");
+          await expect(title).toHaveAttribute("href", ref);
+          await title.click();
         }
+        await expect
+          .poll(() => {
+            const url = new URL(page.url());
+            return `${url.pathname}${url.search}${url.hash}`;
+          })
+          .toBe(ref);
       },
     },
     {
@@ -1334,7 +1369,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/ReadingPaneHead.tsx:185-196",
       reach: async () => {
         await done();
-        await selectRow(page, thread(0).id);
+        await selectThread(thread(0).id);
         await (await headOf(page)).getByRole("link", { exact: true, name: "Open page" }).click();
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
       },
@@ -1346,7 +1381,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         const { id, threadId } = thread(0);
-        await selectRow(page, id);
+        await selectThread(id);
         await page.evaluate(() => navigator.clipboard.writeText(""));
         await (await headOf(page)).locator("[data-copy-ref] button").first().click();
         await expect
@@ -1447,7 +1482,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/ThreadPane.tsx:202-204; features/inbox/AskThread.tsx:464,549-555",
       reach: async () => {
         await done();
-        await selectRow(page, threadAskRow);
+        await selectThread(threadAskRow);
         const replies = inboxPane(page).getByTestId(`thread-${seed.threadAsk}`);
         await replies.getByRole("button", { name: /^Show \d+ earlier repl/u }).click();
         await expect(replies.getByText(seed.words.firstSessionReply)).toBeVisible();
@@ -1463,7 +1498,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/AskThread.tsx:69-117 (EditedMark, PostBody's deletion); refs/PostMarks.tsx",
       reach: async () => {
         await done();
-        await selectRow(page, threadAskRow);
+        await selectThread(threadAskRow);
         const replies = inboxPane(page).getByTestId(`thread-${seed.threadAsk}`);
         // alice's reply is the thread's first, so the fold over the earlier replies holds it.
         await replies.getByRole("button", { name: /^Show \d+ earlier repl/u }).click();
@@ -1478,7 +1513,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/ThreadPane.tsx:202-204; features/inbox/AskThread.tsx:385-405",
       reach: async () => {
         await done();
-        await selectRow(page, threadAskRow);
+        await selectThread(threadAskRow);
         const words = "Census reply sent from Done.";
         await inboxPane(page).getByRole("textbox", { name: "Reply" }).fill(words);
         await inboxPane(page).getByRole("button", { exact: true, name: "Reply" }).click();
@@ -1495,7 +1530,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/ThreadPane.tsx:202-204 (AskThreadPane)",
       reach: async () => {
         await done();
-        await selectRow(page, replyRowId(seed.decisionAsk));
+        await selectThread(replyRowId(seed.decisionAsk));
         await expect(
           inboxPane(page).locator(`[data-block-id="${seed.decisionBlock}"]`)
         ).toBeVisible();
@@ -1520,7 +1555,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         const { id, threadId } = thread(2);
-        await selectRow(page, id);
+        await selectThread(id);
         await (await headOf(page)).locator(`[data-inbox-dismiss="${id}"]`).click();
         await expectBackInInbox(threadId);
       },
@@ -1532,7 +1567,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         const { id, threadId } = thread(3);
-        await selectRow(page, id);
+        await selectThread(id);
         await page.keyboard.press("e");
         await expectBackInInbox(threadId);
       },
@@ -1544,7 +1579,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         const { id, threadId } = thread(4);
-        await row(page, id).getByRole("checkbox").check();
+        await markThread(id);
         await page.locator("[data-inbox-bulk-dismiss]").click();
         await expectBackInInbox(threadId);
       },
@@ -1616,7 +1651,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:3241,3304,3388",
       reach: async () => {
         await done();
-        await row(page, thread(0).id).getByRole("checkbox").check();
+        await markThread(thread(0).id);
         await selectAll(page);
         await page.locator("[data-inbox-bulk-dismiss]").click();
         await expect
@@ -1636,6 +1671,7 @@ async function census(browser: Browser, size: Size, testInfo: TestInfo): Promise
   const at = `c-nothing-lost census at ${sizeOf(size)}`;
   const seed = await seedCensus();
   const { context, page } = await aliceAt(browser, size, {
+    hasTouch: size.width < SPLIT_WIDTH,
     permissions: ["clipboard-read", "clipboard-write"],
   });
   try {
@@ -1651,7 +1687,9 @@ async function census(browser: Browser, size: Size, testInfo: TestInfo): Promise
         } catch (error) {
           const why = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
           missing.push(`${item.id} ${item.action} (main: ${item.main}): ${why}`);
-          lines.push(`MISSING  ${item.id}  ${item.action}  (main: ${item.main})`);
+          lines.push(
+            `MISSING  ${item.id}  ${item.action}  (main: ${item.main})\n${String(error)}`
+          );
         }
       });
     }
