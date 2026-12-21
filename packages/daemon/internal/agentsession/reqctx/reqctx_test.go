@@ -351,6 +351,33 @@ func TestBuildDecodesEachEventOnce(t *testing.T) {
 	}
 }
 
+func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
+	const steps, eventsPerStep = 100, 3
+	const tenth = steps / 10
+	events := exchanges(t, steps, "text")
+	current := WindowHead(head(), tools)
+	var w Window
+	var first, last int64
+	for i := range steps {
+		before := decodes.Load()
+		for _, ev := range events[i*eventsPerStep : (i+1)*eventsPerStep] {
+			w.Append(ev)
+		}
+		if _, err := Build(current, w, target); err != nil {
+			t.Fatal(err)
+		}
+		switch n := decodes.Load() - before; {
+		case i < tenth:
+			first += n
+		case i >= steps-tenth:
+			last += n
+		}
+	}
+	if first != last || first != tenth*eventsPerStep {
+		t.Fatalf("decoded %d bodies in the first %d steps and %d in the last %d; want %d in each", first, tenth, last, tenth, tenth*eventsPerStep)
+	}
+}
+
 func TestAWindowAtTheCompactionSizeKeepsItsBodiesOnce(t *testing.T) {
 	const count = 100
 	const textBytes = 200_000 * 85 / 100 * 4
