@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -295,16 +296,79 @@ func identifierNamedPathValues(pattern string, values []string) map[string]strin
 }
 
 // identifierRefusalBuildFixture is fixture with the prediction of B's answer to sent, the request
-// refusal-build sent B, in a W-to-B comparison; fixture unchanged in any other mode or where the
-// request's route has no class.
-func identifierRefusalBuildFixture(mode identifierComparisonMode, sent *identifierSentRequest, fixture identifierWToBFixture) identifierWToBFixture {
+// refusal-build sent B, in a W-to-B comparison: its route's class where the route has one, else
+// the builder's seeds (identifierSeededPrediction) where it filled them. Fixture unchanged in any
+// other mode or with neither. An error names a route with both, seeds the selection predictor
+// cannot follow, or a seeded kind outside the route's reach in the census.
+func identifierRefusalBuildFixture(mode identifierComparisonMode, sent *identifierSentRequest, seeds *identifierRecipientSeeds, fixture identifierWToBFixture) (identifierWToBFixture, error) {
 	if mode != compareWToB || sent == nil {
-		return fixture
+		return fixture, nil
 	}
-	if p, ok := identifierRefusalBuildPredicted(sent); ok {
-		fixture.Predicted = map[string]identifierWToBPrediction{"": p}
+	route := sent.Method + " " + sent.Pattern
+	p, classed := identifierRefusalBuildPredicted(sent)
+	switch {
+	case classed && seeds != nil:
+		return fixture, fmt.Errorf("%s has a route class and the builder's recipient seeds", route)
+	case seeds != nil:
+		census, err := identifierRouteReach()
+		if err != nil {
+			return fixture, err
+		}
+		for _, ev := range seeds.Events {
+			if !slices.Contains(census[route], ev.Kind) {
+				return fixture, fmt.Errorf("%s: the builder's seeds name %s, which its handler cannot reach", route, ev.Kind)
+			}
+		}
+		if p, err = identifierSeededPrediction(*seeds); err != nil {
+			return fixture, fmt.Errorf("%s: %w", route, err)
+		}
+	case !classed:
+		return fixture, nil
 	}
-	return fixture
+	fixture.Predicted = map[string]identifierWToBPrediction{"": p}
+	return fixture, nil
+}
+
+var identifierRouteReachOnce struct {
+	sync.Once
+	reach map[string][]string
+	err   error
+}
+
+// identifierRouteReach is the route event census, read once: by route, the event types its handler
+// can reach. It fails where the census does not decode or was taken at another commit than the
+// one the route classes cite.
+func identifierRouteReach() (map[string][]string, error) {
+	once := &identifierRouteReachOnce
+	once.Do(func() {
+		raw, err := os.ReadFile(identifierRouteEventsPath)
+		if err != nil {
+			once.err = err
+			return
+		}
+		var file struct {
+			BaseCommit string `json:"base_commit"`
+			Routes     map[string][]struct {
+				Type string `json:"type"`
+			} `json:"routes"`
+		}
+		if err := json.Unmarshal(raw, &file); err != nil {
+			once.err = fmt.Errorf("decode %s: %w", identifierRouteEventsPath, err)
+			return
+		}
+		if file.BaseCommit != identifierRefusalBuildClassCommit {
+			once.err = fmt.Errorf("the route event census was taken at %s, but the classes cite %s: take both at the tested main", file.BaseCommit, identifierRefusalBuildClassCommit)
+			return
+		}
+		once.reach = map[string][]string{}
+		for route, types := range file.Routes {
+			once.reach[route] = []string{}
+			for _, typ := range types {
+				once.reach[route] = append(once.reach[route], typ.Type)
+			}
+		}
+	})
+	return once.reach, once.err
 }
 
 // identifierRouteEventsPath is the route event census (cmd/identifier-event-census).
@@ -346,28 +410,9 @@ func identifierRefusalBuildOutsideCensus(kinds map[string][]string, noEvent []st
 // does not list and a no-event route that reaches a type each fail, naming the route.
 func TestIdentifierRefusalBuildClassesStayInTheCensus(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(identifierRouteEventsPath)
+	census, err := identifierRouteReach()
 	if err != nil {
 		t.Fatal(err)
-	}
-	var file struct {
-		BaseCommit string `json:"base_commit"`
-		Routes     map[string][]struct {
-			Type string `json:"type"`
-		} `json:"routes"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
-		t.Fatalf("decode %s: %v", identifierRouteEventsPath, err)
-	}
-	if file.BaseCommit != identifierRefusalBuildClassCommit {
-		t.Fatalf("the census was taken at %s, but the classes cite %s: take both at the tested main", file.BaseCommit, identifierRefusalBuildClassCommit)
-	}
-	census := map[string][]string{}
-	for route, types := range file.Routes {
-		census[route] = []string{}
-		for _, typ := range types {
-			census[route] = append(census[route], typ.Type)
-		}
 	}
 	classes := maps.Clone(identifierRefusalBuildKinds)
 	for route, choice := range identifierRefusalBuildChosen {
@@ -398,7 +443,10 @@ func TestIdentifierRefusalBuildClassesStayInTheCensus(t *testing.T) {
 // (identifierWarningComparison) of an accepted comment create: B's answer naming the event its
 // route's class appends and no recipient compares equal; a recipient, another event id, an event of
 // a kind the class does not name and a write_recipients the class does not predict fail. A route
-// with no class takes no prediction, and B-to-H gets none.
+// with no class takes the builder's seeds: an ask opened on an issue, asked of a person, compares
+// equal naming that person and fails without; seeds naming a kind the route cannot reach, seeds on
+// a route that has a class, and seeds the selection predictor cannot follow are errors naming the
+// route. B-to-H gets no prediction.
 func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 	t.Parallel()
 	const pattern = "/api/v1/issues/{key}/comments"
@@ -412,11 +460,18 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		b.Sent = &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: req.Path, ContentType: "application/json", Body: []byte(req.Body)}
 		return b
 	}
-	compare := func(b identifierObservedAnswer) identifierComparisonResult {
-		fixture := identifierRefusalBuildFixture(compareWToB, b.Sent, identifierWToBFixture{})
-		return identifierWarningComparison(compareWToB, "refusal-build/comment/ordinary", w, b, req, req, nil, fixture, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+	fixtureOf := func(mode identifierComparisonMode, sent *identifierSentRequest, seeds *identifierRecipientSeeds) identifierWToBFixture {
+		t.Helper()
+		fixture, err := identifierRefusalBuildFixture(mode, sent, seeds, identifierWToBFixture{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fixture
 	}
-	if res := compare(answer(`{"known":true,"items":[],"event_ids":[7]}`, created)); !res.Equal {
+	compare := func(left, b identifierObservedAnswer, seeds *identifierRecipientSeeds) identifierComparisonResult {
+		return identifierWarningComparison(compareWToB, "refusal-build/case/ordinary", left, b, req, req, nil, fixtureOf(compareWToB, b.Sent, seeds), newIdentifierIDBinder(), nil, identifierEffectConfig{})
+	}
+	if res := compare(w, answer(`{"known":true,"items":[],"event_ids":[7]}`, created), nil); !res.Equal {
 		t.Fatalf("B's answer naming the class's event and no recipient must compare equal: %v", res.Differences)
 	}
 	delivery := wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1"})
@@ -427,21 +482,56 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		"an-unknown-audience":        answer(`{"known":false,"items":[],"event_ids":[7]}`, created),
 		"no-row-of-the-class's-kind": answer(`{"known":true,"items":[],"event_ids":[8]}`, delivery),
 	} {
-		if res := compare(b); res.Equal {
+		if res := compare(w, b, nil); res.Equal {
 			t.Errorf("%s compared equal", name)
 		}
 	}
 	sent := answer("{}").Sent
-	if got := identifierRefusalBuildFixture(compareWToB, sent, identifierWToBFixture{}).Predicted; len(got) != 1 || len(got[""].Events) != 1 || got[""].Events[0].Kind != "comment.created" {
+	if got := fixtureOf(compareWToB, sent, nil).Predicted; len(got) != 1 || len(got[""].Events) != 1 || got[""].Events[0].Kind != "comment.created" {
 		t.Errorf("the comment create's class predicts %+v", got)
 	}
-	if got := identifierRefusalBuildFixture(compareBToH, sent, identifierWToBFixture{}).Predicted; got != nil {
+	if got := fixtureOf(compareBToH, sent, nil).Predicted; got != nil {
 		t.Errorf("B-to-H takes no prediction, got %+v", got)
 	}
-	other := *sent
-	other.Pattern = "/api/v1/issues/{key}/asks"
-	if got := identifierRefusalBuildFixture(compareWToB, &other, identifierWToBFixture{}).Predicted; got != nil {
-		t.Errorf("a route with no class takes no prediction, got %+v", got)
+	asks := *sent
+	asks.Pattern, asks.Path = "/api/v1/issues/{key}/asks", "/api/v1/issues/K-1/asks"
+	if got := fixtureOf(compareWToB, &asks, nil).Predicted; got != nil {
+		t.Errorf("a route with no class and no seeds takes no prediction, got %+v", got)
+	}
+
+	opened := wtobTestEvent(7, "ask.opened", map[string]any{"id": "a-1"})
+	seeds := &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "ask.opened", Notify: true, Owned: true, OnIssue: true}},
+		Actor: identifierSelectActor{Kind: "session", ID: "ses-asker"}, AskFollowers: []string{"ses-asker"}, AskPerson: "ada@example.test"}
+	wAsk := wtobTestAnswer(0, 201, `{"id":"a-1"}`+"\n", nil)
+	wAsk.Method, wAsk.RequestEffects = http.MethodPost, wtobTestDelta(0, map[string][]r4TableRow{"events": {opened}}, nil)
+	askAnswer := func(recipients string) identifierObservedAnswer {
+		b := wtobTestAnswer(1, 201, `{"id":"a-1","write_recipients":`+recipients+`}`+"\n", nil)
+		b.Method, b.RequestEffects = http.MethodPost, wtobTestDelta(1, map[string][]r4TableRow{"events": {opened}}, nil)
+		b.Sent = &asks
+		return b
+	}
+	if res := compare(wAsk, askAnswer(`{"known":true,"items":[{"kind":"person","id":"ada@example.test","state":"inbox"}],"event_ids":[7]}`), seeds); !res.Equal {
+		t.Fatalf("B's answer naming the person the seeded ask is asked of must compare equal: %v", res.Differences)
+	}
+	if res := compare(wAsk, askAnswer(`{"known":true,"items":[],"event_ids":[7]}`), seeds); res.Equal {
+		t.Error("B's answer without the seeded ask's person compared equal")
+	}
+	unreachable := *seeds
+	unreachable.Events = []identifierSelectEvent{{Kind: "issue.claimed", Notify: true, Owned: true, OnIssue: true}}
+	roleRoute := *seeds
+	roleRoute.Route = "role:reviewer"
+	for name, c := range map[string]struct {
+		sent  *identifierSentRequest
+		seeds *identifierRecipientSeeds
+		names string
+	}{
+		"a-kind-outside-the-route's-reach":  {&asks, &unreachable, "POST /api/v1/issues/{key}/asks: the builder's seeds name issue.claimed"},
+		"seeds-on-a-classed-route":          {sent, seeds, "POST /api/v1/issues/{key}/comments has a route class and the builder's recipient seeds"},
+		"seeds-the-predictor-cannot-follow": {&asks, &roleRoute, "POST /api/v1/issues/{key}/asks: the route \"role:reviewer\""},
+	} {
+		if _, err := identifierRefusalBuildFixture(compareWToB, c.sent, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
+			t.Errorf("%s: got %v, want an error naming %q", name, err, c.names)
+		}
 	}
 }
 
