@@ -12,6 +12,8 @@ func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
 	top := stackedOn(readyPull(2, 1), bottom)
 	bottom.SuccessfulChecks = []string{"ci-ok", "pr-title", "check-metadata"}
 	top.SuccessfulChecks = []string{"ci-ok", "pr-title"}
+	bottom.PassedChecks = bottom.SuccessfulChecks
+	top.PassedChecks = bottom.PassedChecks
 	in := botInput([]mergewindow.PullRequest{bottom, top}, 4)
 	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "check-metadata"}
 	got := mergebot.Build(in)

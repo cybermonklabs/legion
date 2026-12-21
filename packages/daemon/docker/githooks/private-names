@@ -44,7 +44,8 @@ guarded "$url" || exit 0
 rules=${PRIVATE_NAMES_GITLEAKS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/gitleaks/private-names.toml}
 if [[ ! -r $rules ]]; then
   echo "private-names: no rules file at $rules, so nothing was sent to $url." >&2
-  echo "private-names: install the deployment's gitleaks rules there, or name them with PRIVATE_NAMES_GITLEAKS_CONFIG." >&2
+  echo "private-names: to fix it, run this from the root of the deployment repository's checkout (the one holding shared/privatenames/gitleaks.toml), then push again:" >&2
+  echo "  install -D -m 0644 shared/privatenames/gitleaks.toml \"$rules\"" >&2
   exit 1
 fi
 

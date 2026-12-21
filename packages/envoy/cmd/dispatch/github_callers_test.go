@@ -931,15 +931,17 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		encode(w, stagingAttempt)
 	})
 	g.mux.HandleFunc(fmt.Sprintf("GET %s/actions/runs/%d/attempts/1/jobs", staging, stagingRun), func(w http.ResponseWriter, r *http.Request) {
-		jobs := []any{}
-		if firstPage(r) {
-			jobs = append(jobs,
-				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/501", "status": "completed",
-					"conclusion": "failure", "completed_at": created, "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
-					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}})
+		jobs := []any{
+			map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/501", "status": "completed",
+				"conclusion": "failure", "completed_at": created, "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
+			map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
+				"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
 		}
-		encode(w, map[string]any{"total_count": 2, "jobs": jobs})
+		listed := jobs
+		if !firstPage(r) {
+			listed = jobs[:0]
+		}
+		encode(w, map[string]any{"total_count": len(jobs), "jobs": listed})
 	})
 	return g
 }

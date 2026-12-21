@@ -190,8 +190,7 @@ DEPLOY_KEY_REF = re.compile(
 )
 DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
-# The workspace-root prefixes that identify the checkout's own release-push.sh.
-WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
+CHECKOUT_RELEASE_PUSH = (f"$GITHUB_WORKSPACE/{RELEASE_PUSH}", f"${{GITHUB_WORKSPACE}}/{RELEASE_PUSH}")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 # The pushes a step holding the deploy key makes, one of which it must run: a release pushes its
 # tag, and release-envoy-listener.yaml's moves the branch release-pin to that release.
@@ -282,15 +281,6 @@ def is_release_push(command: str) -> bool:
     return PATH_PREFIX.sub("", command).rsplit("/", 1)[-1] == "release-push.sh"
 
 
-def from_checkout(command: str) -> bool:
-    """Whether the command word runs the checkout's release-push.sh. A relative path may resolve
-    to another file if a working-directory or a `cd` moved the shell."""
-    for anchor in WORKSPACE_ANCHORS:
-        if command.startswith(anchor):
-            return command[len(anchor):] == RELEASE_PUSH
-    return False
-
-
 def dependency_command(words: list[str]) -> str | None:
     """How the message names the command when it is dependency code (`'bun'`, `'npm ci'`, `'docker
     container run'`, `'npm publish' without a tarball right after it (…)`), else None."""
@@ -320,7 +310,7 @@ def dependency_command(words: list[str]) -> str | None:
     path = PATH_PREFIX.sub("", command)
     if is_release_push(command) and words[1:2] == ["fold-notes"]:
         return f"'{command} fold-notes' (it runs changie)"
-    if DEPENDENCY_PATH.search(path) and not from_checkout(command):
+    if DEPENDENCY_PATH.search(path) and command not in CHECKOUT_RELEASE_PUSH:
         return f"'{command}'"
     return None
 
@@ -471,11 +461,7 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
 
 
 def release_push_of(words: list[str], commands: tuple[str, ...]) -> bool:
-    """Whether the command is the checkout's release-push.sh (from_checkout) with one of
-    `commands`."""
-    return (
-        from_checkout(words[0]) and len(words) > 1 and words[1] in commands
-    )
+    return words[0] in CHECKOUT_RELEASE_PUSH and len(words) > 1 and words[1] in commands
 
 
 def key_step_command(words: list[str]) -> bool:

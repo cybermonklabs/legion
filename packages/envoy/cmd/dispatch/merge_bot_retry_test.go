@@ -120,12 +120,13 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 				"conclusion": "failure", "run_started_at": "2026-12-09T01:00:00Z", "updated_at": "2026-12-09T02:00:00Z"})
 		case "/repos/" + repo + "/actions/runs/99/attempts/1/jobs":
 			stagingReads.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
+			jobs := []any{
 				map[string]any{"name": "test-arm64 (1)", "head_sha": strings.Repeat("a", 40), "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
 					"completed_at": "2026-12-09T02:00:00Z", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
 				map[string]any{"name": mergebot.CIOKCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "failure",
 					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-			}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",
 				"size_in_bytes": len(failedZip), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failedZip)), "workflow_run": map[string]any{"id": 99}}}})

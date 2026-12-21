@@ -58,6 +58,7 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
                       r"|github\.event\.pull_request\.head\.sha|github\.event\.action|github\.event\.label\.name"
+                      r"|github\.event\.changes\.title"
                       r"|github\.event\.merge_group\.base_sha|github\.workflow"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
@@ -385,6 +386,8 @@ class Evaluator:
             # A property is found in any case, as GitHub's context dictionaries find it.
             key = next((k for k in value if str(k).lower() == part.lower()), None) if isinstance(value, dict) else None
             if key is None:
+                if at >= 2 and path.lower() == "github.event.changes.title":
+                    return None
                 # An output a step of the job, or a job it needs, never wrote reads as empty, as
                 # GitHub reads one.
                 if at == 3 and len(parts) == 4 and parts[0].lower() in ("steps", "needs") and parts[2].lower() == "outputs":
