@@ -50,8 +50,10 @@ func indexedMentions(t *testing.T, handler http.Handler, from string) []string {
 
 // requireIndexedMentions fails unless the nodes the source's edges name are want: the key it
 // writes in prose and the address it writes inside a fenced block, where the two keys and the
-// `#id` it writes bare in code are no edges of it. A comment, a reply, an issue message and an
-// ask are indexed by the write that stored them, so their edges are read once, here.
+// `#id` it writes bare in code are no edges of it. Each source's edges are read once, once the
+// write that indexes them has committed: a comment, a reply, an issue message and an ask are
+// indexed by the write that stored them, and a document version by the settlement that stored it
+// (awaitVersionHolding).
 func requireIndexedMentions(t *testing.T, handler http.Handler, what, from string, want ...string) {
 	t.Helper()
 	slices.Sort(want)
@@ -61,18 +63,17 @@ func requireIndexedMentions(t *testing.T, handler http.Handler, what, from strin
 	}
 }
 
-// awaitIndexedMentions is requireIndexedMentions for the document version, whose edges the
-// settlement the edit owes writes a moment later: it reads them until they are want and fails
-// at the test binary's deadline naming what it last read.
-func awaitIndexedMentions(t *testing.T, handler http.Handler, what, from string, want ...string) {
+// awaitVersionHolding waits until the document's latest version holds part: the version the
+// settlement an edit owes writes a moment after the edit. That settlement indexes the version's
+// edges in the transaction that stores it (docs.Service.writeVersionTx), so once the version
+// holds part its edges are the ones that version's index wrote, whatever they are, and a read of
+// them then reads them once. Its one bound is the test binary's deadline (testwait.Until), and
+// its failure prints the latest version it read.
+func awaitVersionHolding(t *testing.T, handler http.Handler, artifactID, part string) {
 	t.Helper()
-	slices.Sort(want)
-	testwait.Until(t, "the mentions of the "+what+" ("+from+")", func() (string, bool) {
-		named := indexedMentions(t, handler, from)
-		if slices.Equal(named, want) {
-			return "the mentions are " + strings.Join(named, ", "), true
-		}
-		return "the " + what + " mentions " + strings.Join(named, ", ") + ", want " + strings.Join(want, ", "), false
+	testwait.Until(t, fmt.Sprintf("the settlement to store a version of %s holding %q (its latest version)", artifactID, part), func() (string, bool) {
+		_, version := documentTexts(t, handler, artifactID)
+		return version, strings.Contains(version, part)
 	})
 }
 
@@ -167,11 +168,12 @@ func TestAKeyInsideCodeIsIndexedByNoConsumer(t *testing.T) {
 		t.Fatalf("answer the ask: status=%d body=%s", written.Code, written.Body.String())
 	}
 
-	// The document version is indexed by the settlement the edit owes, so its edges are waited
-	// for; each item is indexed by the write that stored it, so its edges are read once.
-	awaitIndexedMentions(t, handler, "document version", "dispatch://"+citing.Key+"/spec",
-		"dispatch://"+bare.Key, address)
+	// The document version is stored by the settlement the edit owes, so that version is waited
+	// for; each item is indexed by the write that stored it. Every source's edges are then read
+	// once.
+	awaitVersionHolding(t, handler, citing.PrimaryArtifactID, "Plain "+bare.Key+" stands alone.")
 	for _, source := range []struct{ what, from string }{
+		{"document version", "dispatch://" + citing.Key + "/spec"},
 		{"comment", "dispatch://" + citing.Key + "/comment/" + comment.ID},
 		{"reply", "dispatch://" + citing.Key + "/comment/" + reply.ID},
 		{"issue message", "dispatch://" + citing.Key + "/message/" + message.ID},

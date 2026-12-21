@@ -32,16 +32,6 @@ func oneSourceSeedOwedRows(t *testing.T, database *store.Store) map[string]time.
 	return owedRowsOf(t, database, "refs_one_source_seed_owed")
 }
 
-// oneSourceMarkdown is a document holding an ask block whose question names CORE-2, a paragraph
-// that writes the key CORE-3 bare in a code span, and a fenced block that writes the address of
-// CORE-4.
-const oneSourceMarkdown = "Context for the decision.\n\n" +
-	":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
-	"Which way for CORE-2?\n" +
-	":::\n\n" +
-	"Run `CORE-3` first.\n\n" +
-	"```text\ndispatch://CORE-4\n```\n"
-
 // oneSourceStored is text stored before the one source rule, holding the edges the rule before
 // wrote for it: the document of oneSourceMarkdown, the ask its block holds, a comment that writes
 // CORE-3 bare in a code span and the address of CORE-4 in a fenced block, and a comment that writes
@@ -50,6 +40,12 @@ type oneSourceStored struct {
 	database                   *store.Store
 	service                    *Service
 	notes, ask, comment, plain string
+}
+
+// texts is the stored texts' ids, with message, a message the release before writes during the
+// roll.
+func (stored oneSourceStored) texts(message string) oneSourceTexts {
+	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
 
 // storeTextByTheRuleBefore writes oneSourceStored's texts and their edges as they stand once the
@@ -149,92 +145,6 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 		t.Fatalf("count the backlinks of %v: %v", keys, err)
 	}
 	return counts
-}
-
-// citingRows is each row, as "<table> <source>", that cites the issue key: the refs rows of every
-// source, and the block edges of a document, a comment, an ask and a message.
-func citingRows(t *testing.T, database *store.Store, key string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select 'refs ' || from_kind || ' ' || from_id from refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'block_refs ' || artifact_id::text from block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'comment_block_refs ' || comment_id::text from comment_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'ask_block_refs ' || ask_id::text from ask_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'message_block_refs ' || message_id::text from message_block_refs where to_kind = 'issue' and to_id = $1
-		order by 1
-	`, key)
-	if err != nil {
-		t.Fatalf("read the rows citing %s: %v", key, err)
-	}
-	defer rows.Close()
-	var citing []string
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatalf("scan a row citing %s: %v", key, err)
-		}
-		citing = append(citing, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the rows citing %s: %v", key, err)
-	}
-	return citing
-}
-
-// citingEdges is citingRows of each key the stored texts and the message cite, every row as
-// "<key> <table> <source>", sorted: CORE-2, which the block ask's question names; CORE-3, which
-// every text writes bare in a code span; and CORE-4, whose address a fence holds and which the
-// plain comment writes in prose.
-func citingEdges(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	var edges []string
-	for _, key := range []string{"CORE-2", "CORE-3", "CORE-4"} {
-		for _, row := range citingRows(t, database, key) {
-			edges = append(edges, key+" "+row)
-		}
-	}
-	slices.Sort(edges)
-	return edges
-}
-
-// oneSourceEdges is every edge of the stored texts and the message, by the rule that writes it,
-// each as citingEdges writes it. head is what the one source rule writes: the document's edge to
-// CORE-2 and its ask block's, the document's edge to CORE-4 and its fence's, the comment's edge to
-// CORE-4 and its fence's, and the plain comment's edge to CORE-4 and its paragraph's. The others
-// are what the rule before writes beside them: the block ask's own edge to CORE-2 and its question
-// part's (ask), the edge of the key written bare in a code span in the document's paragraph and in
-// the comment, with each one's block edge (code), and the same of the message (message).
-type oneSourceEdges struct{ head, ask, code, message []string }
-
-func edgesByRule(stored oneSourceStored, message string) oneSourceEdges {
-	return oneSourceEdges{
-		head: []string{
-			"CORE-2 block_refs " + stored.notes, "CORE-2 refs artifact " + stored.notes,
-			"CORE-4 block_refs " + stored.notes, "CORE-4 refs artifact " + stored.notes,
-			"CORE-4 comment_block_refs " + stored.comment, "CORE-4 refs comment " + stored.comment,
-			"CORE-4 comment_block_refs " + stored.plain, "CORE-4 refs comment " + stored.plain,
-		},
-		ask: []string{"CORE-2 ask_block_refs " + stored.ask, "CORE-2 refs ask " + stored.ask},
-		code: []string{
-			"CORE-3 block_refs " + stored.notes, "CORE-3 refs artifact " + stored.notes,
-			"CORE-3 comment_block_refs " + stored.comment, "CORE-3 refs comment " + stored.comment,
-		},
-		message: []string{"CORE-3 message_block_refs " + message, "CORE-3 refs message " + message},
-	}
-}
-
-// edgeSet is the sorted union of lists.
-func edgeSet(lists ...[]string) []string {
-	var all []string
-	for _, list := range lists {
-		all = append(all, list...)
-	}
-	slices.Sort(all)
-	return all
 }
 
 // writeMessageByTheRuleBefore writes a message as the release before writes it during the roll and
@@ -362,7 +272,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			byRule := edgesByRule(stored, message)
+			byRule := edgesByRule(stored.texts(message))
 			want := [][]string{byRule.head}
 			if !row.seed || !row.drain {
 				want = append(want, byRule.ask, byRule.code)
@@ -438,7 +348,7 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 					t.Fatalf("the block index still owes after %d ticks: %#v", ticks, tick)
 				}
 			}
-			byRule := edgesByRule(stored, message)
+			byRule := edgesByRule(stored.texts(message))
 			want := edgeSet(byRule.head)
 			if !row.rebuild {
 				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message)

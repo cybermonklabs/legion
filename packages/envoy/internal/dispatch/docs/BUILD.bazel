@@ -418,6 +418,7 @@ go_test(
         "refs_forms_drain_test.go",
         "refs_grammar_drain_test.go",
         "refs_one_source_bound_test.go",
+        "refs_one_source_converge_test.go",
         "refs_one_source_drain_test.go",
         "refs_result_forms_drain_test.go",
         "refs_store_forms_drain_test.go",
