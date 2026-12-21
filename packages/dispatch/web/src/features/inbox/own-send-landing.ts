@@ -636,15 +636,18 @@ export function useSendFormRef({
       onOtherRemoval?.(form);
     }
   }, []);
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return;
-    latest.current.onAttach?.(form);
-    return () => {
-      landFocus(form);
-      formRef.current = null;
-      ordinal.current = undefined;
-    };
-  }, [landFocus]);
+  const track = useCallback(
+    (form: HTMLFormElement | null) => {
+      formRef.current = form;
+      if (form === null) return;
+      latest.current.onAttach?.(form);
+      return () => {
+        landFocus(form);
+        formRef.current = null;
+        ordinal.current = undefined;
+      };
+    },
+    [landFocus]
+  );
   return [formRef, track, landFocus] as const;
 }

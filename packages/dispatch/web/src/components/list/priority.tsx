@@ -226,7 +226,9 @@ export function PriorityEditor({
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"
-              ? (page === null ? dsGhostTrigger : dsPageGhostTrigger)
+              ? page === null
+                ? dsGhostTrigger
+                : dsPageGhostTrigger
               : variant === "header"
                 ? badgeSelectHeaderTrigger
                 : page === null

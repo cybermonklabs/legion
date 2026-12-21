@@ -1,9 +1,9 @@
 import {
   type QueryClient,
   type QueryKey,
+  type UseQueryResult,
   useQuery,
   useQueryClient,
-  type UseQueryResult,
 } from "@tanstack/react-query";
 import { createContext, type ReactNode, useMemo, useState } from "react";
 

@@ -10,7 +10,13 @@ import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-f
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
-import { cardIssue, issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import {
+  cardIssue,
+  issueAsk,
+  mockAskReads,
+  selectWords,
+  stateCardBox,
+} from "../inbox/inbox-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

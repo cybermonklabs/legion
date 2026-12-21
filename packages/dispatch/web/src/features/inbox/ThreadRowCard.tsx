@@ -14,8 +14,8 @@ import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-
 import { storeAgentState } from "../agents/unread";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ThreadOwnerLine } from "./AskOwnerLink";
 import { AskMoreMenu } from "./AskFrameHead";
+import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, rowPriority, rowType, threadReferenceRoute } from "./list-row";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
