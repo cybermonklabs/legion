@@ -135,6 +135,8 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
+# tests/codex-owner.test.ts and tests/codex-shared-faults.test.ts branch on whether they run as
+# root (process.getuid()), so the target inherits LEGION_ID_USER, the uids and gids CI runs it as.
 bun_test(
     name = "bun_test",
     timeout = "long",

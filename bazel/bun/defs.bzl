@@ -8,7 +8,8 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
   (bazel/sh/defs.bzl): it runs the runner under with-tools.sh (bazel/tools/defs.bzl), which
-  loads them into the test's Docker first.
+  loads them into the test's Docker first. So does a no-sandbox run tagged closed-egress, which
+  with-tools.sh joins to the closed cgroup first.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
@@ -49,7 +50,7 @@ declares changes its key, and the run reads no checkout's own index.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:services.bzl", "SERVICES", "service_data")
-load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/sh:defs.bzl", "CLOSED_EGRESS", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 _PINS = [
@@ -175,7 +176,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, cacheable = False, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -209,7 +210,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # service_test's env takes only $(location)-style expansion (rules_itest's _compute_env), so
         # there the script goes as written.
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
-    tags = test_tags(list(tags or []))
+    # A run with services is a service owner's, which no with-tools.sh of the public test wraps.
+    tags = test_tags(list(tags or []), cacheable = cacheable, joins = not services)
 
     # bazel/test-inventory.sh and .github/scripts/graph_inputs.py select every Bun test target by
     # this tag, whatever runs first: the runner, deadline.sh before it, or with-tools.sh.
@@ -247,7 +249,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             name = tracked,
             srcs = merge_data(
                 service_data(services, data),
-                [_RUNNER] + ([_WITH_TOOLS] if tools or images or REQUIRES_DOCKER in tags else []) +
+                [_RUNNER] + ([_WITH_TOOLS] if tools or images or REQUIRES_DOCKER in tags or CLOSED_EGRESS in tags else []) +
                 ([_DEADLINE] if deadline != None and not services else []) +
                 [SERVICES[service].label for service in services],
             ),
@@ -312,6 +314,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             services = services,
             caller = "bun_test //%s:%s" % (native.package_name(), name),
             inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install")],
+            cacheable = cacheable,
             **kwargs
         )
         return
@@ -323,13 +326,14 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env = env,
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
         tags = tags,
+        cacheable = cacheable,
         **kwargs
     )
-    if tools or images or REQUIRES_DOCKER in tags:
+    if tools or images or REQUIRES_DOCKER in tags or CLOSED_EGRESS in tags:
         # with-tools.sh resolves each tool's runfiles to an absolute path, loads the images into
-        # the test's Docker and joins the cgroup CI closes (bazel/sh/defs.bzl, requires-docker),
-        # then execs the runner with these args, so the copy the runner makes reads the declared
-        # binaries.
+        # the test's Docker and joins the cgroup CI closes (bazel/sh/defs.bzl, requires-docker and
+        # closed-egress), then execs the runner with these args, so the copy the runner makes reads
+        # the declared binaries.
         with_tools_test(test = _RUNNER, tools = tools, images = images, **runner)
     else:
         deadline_test(src = _RUNNER, **runner)
@@ -356,6 +360,7 @@ def bun_test(
         tools = [],
         images = [],
         overlay = None,
+        cacheable = False,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -400,10 +405,12 @@ def bun_test(
       overlay: the label of a directory whose files are each at their path from the root (a test
         group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
         root in place of the directory itself; it joins data.
+      cacheable: opt out of the external tag that no-sandbox or local adds. A no-sandbox test that
+        opts out and reads no address outside its inputs also carries closed-egress.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, cacheable = cacheable, **kwargs)
 
 def bun_script_test(
         name,

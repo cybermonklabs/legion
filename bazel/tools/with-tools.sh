@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# The program of a with_tools_test (bazel/tools/defs.bzl): resolve tool_attributes' runfiles, load
-# a requires-docker test's images, then replace this process with the wrapped test,
-# LEGION_WRAPPED_TEST, run with this target's args; under LEGION_RACE_MEMORY, a target's memory
-# cap (race_memory_limit_kb), replace it with race_memory.py running the wrapped test.
+# Resolve declared tools, join the closed cgroup for requires-docker or closed-egress tests,
+# and load any declared Docker images. Then run the wrapped test (LEGION_WRAPPED_TEST),
+# under race_memory.py when LEGION_RACE_MEMORY is set.
 set -euo pipefail
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -96,6 +95,18 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
+# join_closed_cgroup <cgroup>: moves this process, and with it the test and every process the test
+# starts, into the cgroup whose egress the runner closes (.github/actions/setup-bazel/test-docker.sh),
+# under the cgroup root, /sys/fs/cgroup, which WITH_TOOLS_CGROUP_ROOT names in this script's harness.
+join_closed_cgroup() {
+  local procs="${WITH_TOOLS_CGROUP_ROOT:-/sys/fs/cgroup}$1/cgroup.procs"
+  if ! echo $$ > "$procs"; then
+    echo "with-tools.sh: this test could not join $procs, so its network is not closed" >&2
+    exit 2
+  fi
+  echo "with-tools.sh: this test runs in the closed cgroup $1 (/proc/self/cgroup: $(tr '\n' ' ' < /proc/self/cgroup 2> /dev/null))" >&2
+}
+
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   # A requires-docker test (bazel/sh/defs.bzl): CI's runner gives it a Docker of its own, which
   # cannot pull, and a cgroup whose network the runner closes but to that Docker's containers and,
@@ -106,11 +117,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   # too; the containers it starts are the daemon's, which that script's rules close.
   if [ -n "${LEGION_TEST_DOCKER_HOST:-}" ]; then
     export DOCKER_HOST=$LEGION_TEST_DOCKER_HOST
-    procs="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP:?the setup of the test Docker names the closed cgroup in LEGION_TEST_NET_CGROUP}/cgroup.procs"
-    if ! echo $$ > "$procs"; then
-      echo "with-tools.sh: this test could not join $procs, so its network is not closed" >&2
-      exit 2
-    fi
+    join_closed_cgroup "${LEGION_TEST_NET_CGROUP:?the setup of the test Docker names the closed cgroup in LEGION_TEST_NET_CGROUP}"
   elif [ "${CI:-}" = true ]; then
     echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
     exit 2
@@ -119,6 +126,18 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   for image in $LEGION_TEST_IMAGES; do
     "$(resolve "$image")" >&2
   done
+fi
+
+if [ -n "${LEGION_TEST_CLOSED_EGRESS:-}" ]; then
+  # A closed-egress test (bazel/sh/defs.bzl): a no-sandbox test whose result is cached, which
+  # joins the same closed cgroup before it runs, so it reaches no address outside its inputs. In CI
+  # a test with no such cgroup fails here rather than reach the internet; a local run goes on.
+  if [ -n "${LEGION_TEST_NET_CGROUP:-}" ]; then
+    join_closed_cgroup "$LEGION_TEST_NET_CGROUP"
+  elif [ "${CI:-}" = true ]; then
+    echo "with-tools.sh: a closed-egress test in CI runs in the closed cgroup the test Docker's setup makes, and this job names none (LEGION_TEST_NET_CGROUP)" >&2
+    exit 2
+  fi
 fi
 
 # exec keeps this process's environment (XML_OUTPUT_FILE, the test.log on standard output and

@@ -932,7 +932,7 @@ are declared inputs; its fixture proxy uses loopback, and the test fetches nothi
 
 The ci configuration reuses a test result whose action inputs match.
 The Go, shell and Bun test macros add `external` to `requires-network` and, by default, `no-sandbox` or `local` targets.
-The Go and shell macros and `with_tools_test` can opt out for `no-sandbox` or `local`; the Bun macros cannot.
+The Go and shell macros, `with_tools_test` and `bun_test` can opt out for `no-sandbox` or `local`.
 This also covers the network-only image-package check, both moves-tool suites and the sessions Bun suite, whose remote dependencies are not represented by the sandbox.
 Runtime inputs come from the declared producers, not a hash of the caller workflow.
 `runtime-inputs runner` records actual host executable and resolved-library bytes, including the
@@ -990,7 +990,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 `//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
 
 - In a job that uses the remote cache, after restoring the repository cache and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
-  It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus the identities of no services to `GITHUB_ENV`.
+  It calls `runner` once and writes `LEGION_RUNNER_TOOLS`, the opt-in kernel, user and namespace identities, and the identities of no services to `GITHUB_ENV`.
   A job that uses no remote cache skips this build: it reuses no test result from another run, so its tests need no identity.
   Query-only and installation-check jobs use none, and neither does a run from a fork or Dependabot, which gets no cache secret.
   A fresh runner's first read of each of the 1,600 to 2,000 files `runner` reads waits on the disk, 3.1 to 8.3 s in all (runs 49516468842 and 49521914460), so in a job that is to use the remote cache `setup-bazel` starts `warm-runner-inputs.sh` in the background right after its cache decision: it reads the programs `runner_tools.txt` names, their libraries and the PostgreSQL programs' libraries, GCC's `cc1` and `lto1`, the PostgreSQL trees and the locale data while Bazel installs and the caches restore.
@@ -1055,6 +1055,9 @@ The daily run with no cache finds such a test: each day it runs every test that 
 
 Which runs owe it.
 The scheduled run of `main` (ci.yaml's `schedule`), and a dispatch whose input `daily-comparison` is true, which proves the run on a branch before it reaches `main`.
+A pull request that drops a test's `external` tag owes that proof at its head: a named-job dispatch of the test's job on the pull request's branch (`gh workflow run ci.yaml --ref <branch> -f job=<job>`) runs its tests and fills the cache, and a second dispatch of that job with `daily-comparison` true then compares the cached results of its ordinary run with its run from nothing, in which each compared test must read `same` with `cachedOrigin` `cache`.
+Each leg's `bazel-bep-*` artifact keeps the compact execution log of both runs beside its BEP (`leg/ordinary/execution-log.binpb.zst`, `leg/fresh/execution-log.binpb.zst`), from which `bazel-cache ran --diff` reads each test's key and its parts, so a key that moves between the two runs shows which input moved it.
+Beside each it keeps `runner-identity.txt`: the runner image (`ImageOS` and `ImageVersion`, or the container image digest) and the runner, host and Docker identities. Compare keys only when these values match.
 ci.yaml's workflow-level `CI_DAILY_PAIR` says so: `.github/scripts/ci-targets/targets.py` gives each leg the pair's time limit by it (the `pair_minutes` of each test job in `.github/ci/test-times.json`), and the verdict of `.github/scripts/ci-leg.sh` requires the pair by it.
 Each leg's daily step and the `daily-report` job write the same two cases in their `if:`, since a job's `if:` reads no `env`; `.github/scripts/ci-route.test.sh` (`DailyPair`) holds the three equal, with a broken copy that must disagree.
 
@@ -1132,7 +1135,7 @@ In a test leg whose part holds a requires-docker test (targets.py's `docker` fac
 - No route out of the test: `bazel/tools/with-tools.sh` writes its own process into the cgroup's `tests` child before it loads the images and runs the test, so every process the test starts is in the subtree the rules match. `setup-bazel` adds `build --sandbox_writable_path=/sys/fs/cgroup<that cgroup>` to `~/.bazelrc` for that write.
 - Loopback narrowed to one port range: on loopback, two rules for the `tests` child leave open only TCP to ports of the local port range (`ip_local_port_range`, from which Docker's port allocator publishes and the kernel binds a port-0 listener). That is any TCP listener on loopback in the range, not only the test's own containers' ports: the containers of the job's other requires-docker tests and those the job's own Docker published on a port it picked, the Bazel server's command port, and the ports svcinit gives the rules_itest services of tests running at the same time. The first rule also opens the test Docker's networks (`10.210.0.0/15`) to the whole cgroup, so a test reaches every container of the job's other requires-docker tests by its address. The job's servers on fixed ports (its Postgres on 5432, NATS on 4222, bazel-remote on 9092 and 9093) and the resolver on 127.0.0.53 are closed. IPv6 gets the same rules.
 
-The script prints `LEGION_TEST_DOCKER_HOST` and `LEGION_TEST_NET_CGROUP`, which `setup-bazel` adds to the job's environment and such a test inherits (`DOCKER_ENV` in `bazel/sh/defs.bzl`), so both are in its key; each is the same on every runner of one image. with-tools.sh makes the first `DOCKER_HOST`, and a requires-docker test in a CI job with neither fails there.
+The script prints the Docker socket, the closed cgroup and an identity of the Docker server. A `requires-docker` test inherits all three as keyed inputs (`DOCKER_ENV` in `bazel/sh/defs.bzl`). `with-tools.sh` sets `DOCKER_HOST` to that socket and refuses to run the test in CI without it.
 A runner without `dockerd` gets neither, and `start` says so and succeeds; a second `start` adds no rule twice and starts no second daemon. `test-docker.test.sh` runs `start` and `stop` with stand-ins for the privileged commands.
 `//packages/envoy/internal/dockercanary:dockercanary_test` fails where the declared image does not start, where an undeclared one does, where the test reaches the internet, a resolver or 127.0.0.1:5432 or :9092, where a bridged container reaches the internet or the runner's address on its bridge, where a container on the runner's own network reaches the internet or those two ports, and where a container that bind-mounts the job Docker's or containerd's socket finds a socket there; each refused reach stands beside one by the same means that must succeed, and a reach the rules refuse is rejected at once, with a two-second bound for a runner that drops it. Its subject is the runner, so the leg runs it as the step right after `setup-bazel` ("Check the test Docker's contract", ci.yaml) before any test relies on that Docker: tagged `external`, no cache serves it, and tagged `ci-step`, no leg's selection holds it (targets.py's `population`).
 

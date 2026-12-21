@@ -110,14 +110,17 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, templates+"/description", "Unnamed repository\n", 0o644)
-	// No tool is on PATH but ldd: the runner reads this machine's PostgreSQL, where it has one,
-	// with its libraries.
+	// The isolated PATH holds only the tools the runner and host identities need.
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if ldd, err := exec.LookPath("ldd"); err == nil {
-		if err := os.Symlink(ldd, filepath.Join(bin, "ldd")); err != nil {
+	for _, name := range []string{"ldd", "uname", "getconf"} {
+		tool, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(tool, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,9 +141,56 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	// runner, like the Python CLI, does not parse JSON options it does not use.
 	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
-	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + emptyServicesOutput
+	hostIDs, err := hostTestIdentities(host.Machine, "/proc/sys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + strings.Join(hostIDs, "\n") + "\n" + emptyServicesOutput
 	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
 		t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, &stdout, &stderr, want)
+	}
+}
+
+func TestHostIdentityChangesOnlyForItsInput(t *testing.T) {
+	root := t.TempDir()
+	kernel := filepath.Join(root, "kernel")
+	if err := os.Mkdir(kernel, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidMax := filepath.Join(kernel, "pid_max")
+	write(t, pidMax, "4096\n", 0o644)
+	read := func() []string {
+		t.Helper()
+		ids, err := hostTestIdentities("test-machine", root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, prefix := range []string{"LEGION_ID_KERNEL", "LEGION_ID_USER", "LEGION_ID_NAMESPACES"} {
+			if len(ids) != 3 || !strings.HasPrefix(ids[i], prefix+"=v1:sha256:") {
+				t.Fatalf("missing %s in %q", prefix, ids)
+			}
+		}
+		return ids
+	}
+	base := read()
+	write(t, pidMax, "8192\n", 0o644)
+	changed := read()
+	if base[0] == changed[0] || base[1] != changed[1] || base[2] != changed[2] {
+		t.Fatalf("changing pid_max changed the wrong identities: %q -> %q", base, changed)
+	}
+	write(t, filepath.Join(kernel, "apparmor_restrict_unprivileged_userns"), "0\n", 0o644)
+	namespaced := read()
+	if changed[0] != namespaced[0] || changed[1] != namespaced[1] || changed[2] == namespaced[2] {
+		t.Fatalf("changing the namespace setting changed the wrong identities: %q -> %q", changed, namespaced)
+	}
+	if err := os.Remove(pidMax); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pidMax, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := hostTestIdentities("test-machine", root); err == nil || len(ids) != 0 {
+		t.Fatalf("unreadable setting returned %q, %v; want no assignments and an error", ids, err)
 	}
 }
 

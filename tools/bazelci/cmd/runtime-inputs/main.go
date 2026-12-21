@@ -5,8 +5,9 @@
 //	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
 //	runtime-inputs browser
 //
-// runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then the service
-// identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
+// runner prints LEGION_RUNNER_TOOLS, the kernel, user and namespace identities for tests
+// that inherit them, and the service identities of a job with no services. services prints
+// LEGION_SERVICE_IMAGES and
 // LEGION_SERVICE_SETTINGS: --services-json is the job's service containers by name (toJSON of the
 // job's services), each read with docker inspect; --images-json and --settings-json are the
 // inputs of services the job starts itself, by name. Empty JSON is {}. With --bazelrc, services
@@ -29,8 +30,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
@@ -207,6 +211,11 @@ func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, 
 			return nil, err
 		}
 		assignments = append(assignments, "LEGION_RUNNER_TOOLS="+tools)
+		ids, err := hostTestIdentities(host.Machine, "/proc/sys")
+		if err != nil {
+			return nil, err
+		}
+		assignments = append(assignments, ids...)
 	} else {
 		var err error
 		if services, err = runtimeinputs.ParseObject(servicesJSON); err != nil {
@@ -224,6 +233,83 @@ func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, 
 		return nil, err
 	}
 	return append(assignments, identities...), nil
+}
+
+// hostTestIdentities records only the host properties used by opt-in tests.
+func hostTestIdentities(machine, procSys string) ([]string, error) {
+	readCommand := func(name string, args ...string) (string, error) {
+		out, err := exec.Command(name, args...).Output()
+		if err != nil {
+			return "", fmt.Errorf("%s %v: %w", name, args, err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	release, err := readCommand("uname", "-r")
+	if err != nil {
+		return nil, err
+	}
+	ticks, err := readCommand("getconf", "CLK_TCK")
+	if err != nil {
+		return nil, err
+	}
+	kernel := map[string]any{"release": release, "machine": machine, "CLK_TCK": ticks}
+	namespaces := map[string]any{"sudo": nil}
+	for _, setting := range []struct {
+		path string
+		dest map[string]any
+	}{
+		{"kernel/pid_max", kernel},
+		{"kernel/yama/ptrace_scope", kernel},
+		{"kernel/apparmor_restrict_unprivileged_userns", namespaces},
+	} {
+		data, err := os.ReadFile(filepath.Join(procSys, setting.path))
+		if errors.Is(err, fs.ErrNotExist) {
+			setting.dest[setting.path] = nil
+		} else if err != nil {
+			return nil, err
+		} else {
+			setting.dest[setting.path] = strings.TrimSpace(string(data))
+		}
+	}
+	groups, err := os.Getgroups()
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(groups)
+	values := make([]any, 0, len(groups))
+	for _, id := range slices.Compact(groups) {
+		values = append(values, id)
+	}
+	user := map[string]any{
+		"uid": os.Getuid(), "euid": os.Geteuid(), "gid": os.Getgid(), "egid": os.Getegid(), "groups": values,
+	}
+	if sudo, err := exec.LookPath("sudo"); err == nil {
+		status := 0
+		if err := exec.Command(sudo, "-n", "true").Run(); err != nil {
+			var failed *exec.ExitError
+			if !errors.As(err, &failed) {
+				return nil, err
+			}
+			status = failed.ExitCode()
+		}
+		namespaces["sudo"] = status
+	} else if !errors.Is(err, exec.ErrNotFound) {
+		return nil, err
+	}
+	assignments := make([]string, 0, 3)
+	for _, entry := range []struct {
+		name string
+		data any
+	}{
+		{"LEGION_ID_KERNEL", kernel}, {"LEGION_ID_USER", user}, {"LEGION_ID_NAMESPACES", namespaces},
+	} {
+		digest, err := inputidentity.Identity(entry.data)
+		if err != nil {
+			return nil, err
+		}
+		assignments = append(assignments, entry.name+"="+digest)
+	}
+	return assignments, nil
 }
 
 // serviceIdentities returns the LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS assignments of

@@ -177,7 +177,11 @@
 #             leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
-#             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
+#             unzipped test outputs, its compact execution log beside it in
+#             leg/ordinary/execution-log.binpb.zst, from which `bazel-cache ran --diff` reads each
+#             test's key and its parts, and leg/ordinary/runner-identity.txt, the runner and the
+#             identities two runs must share to be compared (runner_identity), and
+#             --nocache_test_results where CI_LEG_FRESH is true (a fresh
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
@@ -209,7 +213,8 @@
 #             started no bazel test (a validated empty part) has no ledger, and gets none. It
 #             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
-#             from nothing, then `bazel-cache daily` over the two BEPs.
+#             from nothing, its BEP, compact execution log and runner-identity.txt in leg/fresh/,
+#             then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
@@ -898,6 +903,24 @@ forward_cut() {
   fi
 }
 
+# runner_identity <run>: leg/<run>/runner-identity.txt, one `<name>=<value>` a line: the runner's
+# image (ImageOS and ImageVersion, which a hosted runner sets; in a container leg, where they are
+# unset, the digest of the container's image, BROWSER_IMAGE, in their place), and the
+# runner, host and Docker identities. Compare logs only where these match.
+runner_identity() {
+  local name
+  {
+    if [ -z "${ImageOS:-}" ] && [ -z "${ImageVersion:-}" ] && [ -n "${BROWSER_IMAGE:-}" ]; then
+      printf 'BROWSER_IMAGE_DIGEST=%s\n' "${BROWSER_IMAGE##*@}"
+    else
+      printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-}" "${ImageVersion:-}"
+    fi
+    for name in LEGION_RUNNER_TOOLS LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES LEGION_TEST_DOCKER_SERVER; do
+      printf '%s=%s\n' "$name" "${!name:-}"
+    done
+  } > "$legdir/$1/runner-identity.txt"
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -915,6 +938,7 @@ cmd_ordinary() {
     fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
   fi
   mkdir -p "$legdir/ordinary"
+  runner_identity ordinary
   # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
   # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
   # container (test-browser) the runner's signal at the step's limit reaches only the host's
@@ -949,6 +973,7 @@ cmd_ordinary() {
   # simple command would start it with SIGINT ignored.
   (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
   trap 'forward_cut SIGINT' INT
@@ -1027,11 +1052,13 @@ cmd_daily() {
   fi
   printf '%s\n' "${daily[@]}" > "$legdir/daily/set.txt"
   mkdir -p "$legdir/fresh" "$fresh_base"
+  runner_identity fresh
   go_ledger fresh "$legdir/daily/set.txt"
   echo "ci-leg: $job leg $leg: running ${#daily[@]} target(s) from nothing in $fresh_base (${#labels[@]} in the part; the rest are tagged external or withheld)"
   local status=0
   bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/fresh/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"
   # Its server holds memory the steps after it need.

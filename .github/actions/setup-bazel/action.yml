@@ -56,8 +56,8 @@ description: >-
 
   In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
   starts the Docker those tests get, with the network around it closed
-  (.github/actions/setup-bazel/test-docker.sh), and exports LEGION_TEST_DOCKER_HOST and
-  LEGION_TEST_NET_CGROUP.
+  (.github/actions/setup-bazel/test-docker.sh), and exports LEGION_TEST_DOCKER_HOST,
+  LEGION_TEST_NET_CGROUP and LEGION_TEST_DOCKER_SERVER.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
   cache in R2 when the run is not from a fork and its four R2 inputs (`cache-r2-endpoint`,

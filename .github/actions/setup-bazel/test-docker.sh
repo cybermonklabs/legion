@@ -75,11 +75,12 @@
 # needs no such migration: runc, as root, makes each container's cgroup in it.
 #
 # Usage: RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/test-docker.sh start|stop
-# start prints LEGION_TEST_DOCKER_HOST and LEGION_TEST_NET_CGROUP, one `<name>=<value>` a line,
-# for the caller to add to the job's environment; it prints nothing where there is no dockerd. A
-# second start adds no rule twice and starts no second daemon. A requires-docker test inherits
-# both values (bazel/sh/defs.bzl's DOCKER_ENV), so both are in its key: each is the same on every
-# runner of one image (its $RUNNER_TEMP, and the cgroup its steps run in).
+# start prints LEGION_TEST_DOCKER_HOST, LEGION_TEST_NET_CGROUP and LEGION_TEST_DOCKER_SERVER, one
+# `<name>=<value>` a line, for the caller to add to the job's environment; it prints nothing where
+# there is no dockerd. A second start adds no rule twice and starts no second daemon. A
+# requires-docker test inherits all three (bazel/sh/defs.bzl's DOCKER_ENV), so each is in its key:
+# the first two are the same on every runner of one image (its $RUNNER_TEMP, and the cgroup its
+# steps run in), and the third is the identity of the daemon it runs on (server_identity).
 set -euo pipefail
 
 root="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/legion-test-docker"
@@ -128,6 +129,34 @@ rules() {
 
 # answers: whether this daemon answers on its socket.
 answers() { DOCKER_HOST="unix://$socket" docker version > /dev/null 2>&1; }
+
+# server_identity: the SHA-256 of the sorted `<name>=<value>` lines of what decides how this daemon
+# runs a test's containers, read through its own socket: its engine's and API's versions, its
+# containerd's and runc's, its storage driver, its cgroup driver and its image store (the
+# driver-type row of DriverStatus, which a daemon on containerd's image store reports). A value
+# the daemon does not report is `absent`; a read that fails, or an answer that is no JSON, fails.
+server_identity() {
+  local version info
+  version=$(DOCKER_HOST="unix://$socket" docker version --format '{{json .Server}}') || return 1
+  info=$(DOCKER_HOST="unix://$socket" docker info --format '{{json .}}') || return 1
+  python3 -c '
+import hashlib, json, sys
+server, info = (json.loads(text) for text in sys.argv[1:])
+components = {component.get("Name"): component.get("Version") for component in server.get("Components") or []}
+values = {
+    "api": server.get("ApiVersion"),
+    "cgroup_driver": info.get("CgroupDriver"),
+    "containerd": components.get("containerd"),
+    "engine": server.get("Version"),
+    "image_store": dict(info.get("DriverStatus") or []).get("driver-type"),
+    "runc": components.get("runc"),
+    "storage_driver": info.get("Driver"),
+}
+absent = "absent"
+lines = sorted(f"{name}={value if value else absent}\n" for name, value in values.items())
+print(hashlib.sha256("".join(lines).encode()).hexdigest())
+' "$version" "$info"
+}
 
 # wait_for <what> <log> <command...>: run the command every half second until it succeeds, for at
 # most 60 s, and fail naming what did not answer, with the end of its log.
@@ -194,7 +223,7 @@ start() {
     echo "setup-bazel: this runner has no dockerd, so it runs no requires-docker test" >&2
     return 0
   fi
-  local dir rule words
+  local dir rule words server
   dir=$(cgroup_dir)
   # The delegated subtree: the job's own cgroup.procs, so a test may migrate out of it, and the
   # test cgroup, so it may migrate in. The daemon's is root's; nothing unprivileged writes it. The
@@ -210,8 +239,10 @@ start() {
   if ! answers; then
     launch "$dir"
   fi
+  server=$(server_identity)
   echo "LEGION_TEST_DOCKER_HOST=unix://$socket"
   echo "LEGION_TEST_NET_CGROUP=$(cgroup_path)/tests"
+  echo "LEGION_TEST_DOCKER_SERVER=$server"
 }
 
 stop() {

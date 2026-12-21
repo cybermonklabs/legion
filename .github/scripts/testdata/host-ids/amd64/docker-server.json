@@ -1,0 +1,14 @@
+{
+  "Version": "28.0.4",
+  "ApiVersion": "1.48",
+  "Components": [
+    {
+      "Name": "containerd",
+      "Version": "v2.4.2"
+    },
+    {
+      "Name": "runc",
+      "Version": "1.5.3"
+    }
+  ]
+}

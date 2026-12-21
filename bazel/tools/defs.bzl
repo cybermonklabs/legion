@@ -13,9 +13,8 @@ the harness run there), or with checkout its checkout runner (bazel/sh/checkout.
 with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
 running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
-with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
-memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
-the largest process of its tree passes the cap (race_memory_attributes).
+with-tools.sh loads before it runs the test. The same wrapper joins the closed cgroup for
+closed-egress tests and enforces race_memory_limit_kb with race_memory.py.
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -37,7 +36,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
+load("//bazel/sh:defs.bzl", "CLOSED_EGRESS", "CLOSED_EGRESS_ENV", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -268,31 +267,38 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
     and the daemon's settings are in its key.
 
+    A test tagged closed-egress needs no tools or images: with-tools.sh joins the closed cgroup,
+    which the test inherits as LEGION_TEST_NET_CGROUP.
+
     race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
     (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
-    if not tools and not images and race_memory_limit_kb == None:
-        fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
+    closed = CLOSED_EGRESS in (tags or [])
+    if not tools and not images and not closed and race_memory_limit_kb == None:
+        fail("with_tools_test %s: no tools, images, closed-egress or memory cap; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env.update(capped.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
-    if "env_inherit" in kwargs:
-        kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
+    inherited = [variable for variable in kwargs.pop("env_inherit", None) or [] if variable not in declared.env]
     if images:
         test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
         test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
-        inherited = list(kwargs.pop("env_inherit", None) or [])
-        kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
+        inherited = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
         # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
         tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
+    if closed:
+        test_env[CLOSED_EGRESS_ENV] = "true"
+        inherited = inherited + [variable for variable in ["LEGION_TEST_NET_CGROUP"] if variable not in inherited]
+    if inherited:
+        kwargs["env_inherit"] = inherited
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images else [])),
+        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images or closed else [])),
         env = test_env,
         tags = tags,
         cacheable = cacheable,
@@ -326,7 +332,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         tools = tools,
         args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable, joins = True)),
         tags = tags,
         cacheable = cacheable,
         **kwargs

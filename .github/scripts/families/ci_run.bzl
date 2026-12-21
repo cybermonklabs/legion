@@ -243,8 +243,9 @@ def ci_run_targets():
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
     # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
     # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
-    # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
-    harness_test(
+    # (LEGION_RUNNER_TOOLS). The test also inherits the kernel and namespace identities,
+    # and with-tools.sh joins it to the closed cgroup before it starts.
+    tool_harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
         data = [
@@ -252,7 +253,12 @@ def ci_run_targets():
             "test-lib.sh",
         ],
         cacheable = True,
+        env_inherit = [
+            "LEGION_ID_KERNEL",
+            "LEGION_ID_NAMESPACES",
+        ],
         tags = [
+            "closed-egress",
             "no-sandbox",
             "requires-userns",
         ],
@@ -273,6 +279,11 @@ def ci_run_targets():
         ],
     )
 
+    native.filegroup(
+        name = "host_id_docker_fixtures",
+        srcs = native.glob(["testdata/host-ids/*/docker-*.json"]),
+        visibility = ["//.github/actions/setup-bazel:__pkg__"],
+    )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),

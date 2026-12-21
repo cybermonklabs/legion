@@ -22,9 +22,9 @@
 # `build-legs` names them),
 # the refusals (a failed query of those rules among them; a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
-# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
-# empty answer: an impacted file naming no target of this repository, and a change whose impacted
-# targets hold no test, where an empty change passes; a failed bazel query, the CI tools'
+# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, or closed-egress, and on
+# pull_request an empty answer: an impacted file naming no target of this repository, and a change
+# whose impacted targets hold no test, where an empty change passes; a failed bazel query, the CI tools'
 # dependency query among them, run with --keep_going so Bazel names every missing label and its
 # partial result is refused, which carries every ERROR line of Bazel's but the closers that name
 # nothing, each once (a fault Bazel handled, `Evaluation of query "<expr>" failed: <fault>`, kept),
@@ -1725,6 +1725,36 @@ class Legs(unittest.TestCase):
         selected = [label for entry in graph.selection()["legs"]["test-arm64"].values() for label in entry["labels"]]
         self.assertNotIn(CANARY, selected)
 
+    def test_a_closed_egress_test_starts_the_test_docker(self):
+        # A closed-egress test runs in the cgroup the test Docker's setup makes and closes
+        # (bazel/sh/defs.bzl), so its leg starts that Docker, as a requires-docker test's does,
+        # though it holds no requires-docker test. Both tests are exclusive and measured at
+        # LEG_SECONDS, so each takes a leg of its own.
+        closed, plain = "//c:closed_test", "//c:plain_test"
+        fixture = {closed: {"kind": "sh_test", "tags": ["closed-egress", "exclusive", "no-sandbox"]},
+                   plain: {"kind": "sh_test", "tags": ["exclusive"]}}
+        alone = {"targets": {label: {"uncached_seconds": 600} for label in (closed, plain)}}
+        graph = Graph(graph=fixture, table=alone)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
+        self.assertTrue(self.leg_of(graph, "test-arm64", closed)["docker"])
+        self.assertFalse(self.leg_of(graph, "test-arm64", plain)["docker"])
+
+    def test_the_canary_goes_to_the_leg_that_ends_soonest_not_the_least_serial_work(self):
+        # A 500 s exclusive test and four 150 s one-CPU tests overrun one leg (650 s), so two legs:
+        # the exclusive test's, 500 s of work and time, and the four's, 600 s of work that ends in
+        # 150 s. The canary's docker goes to the leg that ends soonest, the four's.
+        fixture = {"//q:excl_test": {"kind": "sh_test", "tags": ["exclusive"]},
+                   CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
+        short = [f"//q:short_{n}_test" for n in range(4)]
+        fixture.update({label: {"kind": "sh_test"} for label in short})
+        rows = {"//q:excl_test": {"uncached_seconds": 500}, **{label: {"uncached_seconds": 150} for label in short}}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("pull_request", impacted=[*rows, CANARY]).returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertEqual({n: (entry["labels"], entry["predicted_test_seconds"]) for n, entry in legs.items()},
+                         {"1": (["//q:excl_test"], 500), "2": (short, 150)})
+        self.assertEqual(self.docker_legs(graph, "test-arm64"), ["2"])
+
     def test_an_impacted_canary_gives_exactly_one_leg_of_its_class_docker(self):
         # A change that reaches the canary and no requires-docker test: the canary is in no part,
         # yet exactly one leg of its class gets docker, so that leg starts the test Docker and runs
@@ -2322,6 +2352,23 @@ class LegCounts(unittest.TestCase):
         # The controls: the same tag on an arm64 or an x86_64 test is that leg's docker fact.
         for tags, job in (([], "test-arm64"), (["x86_64"], "test-x86_64")):
             graph = Graph({"//d:docker_test": {"kind": "sh_test", "tags": tags + ["requires-docker"]}})
+            self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
+            self.assertTrue(graph.selection()["legs"][job]["1"]["docker"], job)
+
+    def test_a_closed_egress_tag_in_the_browser_class_refuses(self):
+        # A test-browser leg runs in a container image with no dockerd, so it starts no test
+        # Docker, whose setup makes the closed cgroup: a browser test tagged closed-egress refuses.
+        label = "//packages/dispatch:e2e_closed"
+        fixture = dict(GRAPH)
+        fixture[label] = {"kind": "sh_test", "tags": ["browser", "closed-egress", "e2e-project:closed", "no-sandbox"]}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
+        self.assertIn(f"{label} carries closed-egress and runs in the browser class, but only a test-arm64 or "
+                      f"test-x86_64 leg starts the test Docker", graph.stderr)
+        self.assertFalse((graph.out / "selection.json").exists())
+        # The controls: the same tag on an arm64 or an x86_64 test is that leg's docker fact.
+        for tags, job in (([], "test-arm64"), (["x86_64"], "test-x86_64")):
+            graph = Graph({"//c:closed_test": {"kind": "sh_test", "tags": tags + ["closed-egress", "no-sandbox"]}})
             self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
             self.assertTrue(graph.selection()["legs"][job]["1"]["docker"], job)
 

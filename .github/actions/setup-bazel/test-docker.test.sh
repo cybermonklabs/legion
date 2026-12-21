@@ -10,11 +10,12 @@
 # them; <root>, in the checks, is the script's $RUNNER_TEMP/legion-test-docker. Each privileged call
 # and each rule is compared as an argument list, so a rule passed as one argument with spaces is not
 # the rule. The cases, in order, the first three on one machine and each other on a fresh one:
-#   start          start prints the socket of the test Docker and the cgroup a test joins, one
-#                  `<name>=<value>` a line and nothing else; makes the cgroup's tests and dockerd
-#                  children and the containers' cgroup, /legion-test-containers, before it inserts
-#                  the first rule; inserts each of the 14 rules of rules() once, by its exact
-#                  arguments; writes daemon.json, exactly (the cgroupfs driver, that cgroup parent),
+#   start          start prints the socket of the test Docker, the cgroup a test joins and the
+#                  identity of its daemon, one `<name>=<value>` a line and nothing else; makes the
+#                  cgroup's tests and dockerd children and the containers' cgroup,
+#                  /legion-test-containers, before it inserts the first rule; inserts each of the
+#                  14 rules of rules() once, by its exact arguments; writes daemon.json, exactly
+#                  (the cgroupfs driver, that cgroup parent),
 #                  and containerd.toml (version 2, the CRI plugin disabled); launches the daemons
 #                  through one `sudo -n unshare --mount --propagation private bash -c`, whose shell
 #                  covers /run/docker.sock with /dev/null and /run/containerd with an empty tmpfs,
@@ -22,7 +23,7 @@
 #                  --iptables=false and --ip6tables=false, all in that one mount namespace and both
 #                  daemons in the cgroup's dockerd child from their start, behind the bridge it adds;
 #   second start   a start over the running test Docker inserts no rule twice, launches nothing,
-#                  and prints the same two lines;
+#                  and prints the same three lines;
 #   stop           stop deletes every rule, before it removes any cgroup; sends dockerd one TERM,
 #                  finds it ended at the first probe, and sends no kill -9; stops containerd by
 #                  pkill's anchored pattern for its own configuration; deletes the bridge; removes
@@ -36,7 +37,12 @@
 #   no job sockets on a runner with neither /run/docker.sock nor /run/containerd, start covers
 #                  neither and starts both daemons in its one mount namespace all the same;
 #   no dockerd     on a runner without dockerd, start prints nothing on stdout, says so on stderr,
-#                  succeeds, and runs no sudo.
+#                  succeeds, and runs no sudo;
+#   server line    over each runner's Docker reads (.github/scripts/testdata/host-ids), read through
+#                  the test Docker's own socket: a change of the engine's version, its API's, its
+#                  containerd's or runc's, the storage driver, the cgroup driver or the image store
+#                  moves LEGION_TEST_DOCKER_SERVER, and a change of a field it does not read moves
+#                  nothing.
 #
 # Run from anywhere: bash .github/actions/setup-bazel/test-docker.test.sh
 set -euo pipefail
@@ -45,6 +51,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$script_dir/test-docker.sh
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/../../scripts/test-lib.sh"
+# Each runner's Docker reads, as the README there says they were captured.
+fixtures=$script_dir/../../scripts/testdata/host-ids
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -411,18 +419,31 @@ SH
 cat > "$standins/docker" << 'SH'
 #!/usr/bin/env bash
 # The stand-in docker: `docker version` answers, as the real one does, where a dockerd listens on
-# $DOCKER_HOST: the host the simulated dockerd took.
+# $DOCKER_HOST: the host the simulated dockerd took. Its two reads of that daemon, `version
+# --format '{{json .Server}}'` and `info --format '{{json .}}'`, print docker-server.json and
+# docker-info.json of $STANDIN_DOCKER_READS, the daemon's answers, and each is logged in
+# $STANDIN_STATE/docker.log with the DOCKER_HOST it was asked of.
 set -euo pipefail
-[ "$*" = version ] || {
-  echo "stand-in docker: unexpected arguments: $*" >&2
-  exit 97
-}
+case "$*" in
+  version) read=answer ;;
+  "version --format {{json .Server}}") read=docker-server.json ;;
+  "info --format {{json .}}") read=docker-info.json ;;
+  *)
+    echo "stand-in docker: unexpected arguments: $*" >&2
+    exit 97
+    ;;
+esac
 up=$STANDIN_STATE/dockerd.up
 [ -f "$up" ] && read -r _ host < "$up" && [ "$host" = "${DOCKER_HOST:-}" ] || {
   echo "Cannot connect to the Docker daemon at ${DOCKER_HOST:-unix:///var/run/docker.sock}. Is the docker daemon running?" >&2
   exit 1
 }
-echo "Server: stand-in dockerd"
+if [ "$read" = answer ]; then
+  echo "Server: stand-in dockerd"
+  exit 0
+fi
+printf '%s %s\n' "$read" "$DOCKER_HOST" >> "$STANDIN_STATE/docker.log"
+cat "$STANDIN_DOCKER_READS/$read"
 SH
 
 cat > "$standins/dockerd" << 'SH'
@@ -491,7 +512,8 @@ make_bin "$work/bin-no-dockerd" sudo iptables ip6tables ip docker
 # machine <name> [<path>...]: a fresh runner for the cases that follow: its RUNNER_TEMP, and the
 # stand-ins' state, with no rule, no link, no namespace and no daemon, and in fs a copy of
 # /sys/fs/cgroup that holds the job's cgroup alone and one of /run that holds each path named, a
-# file each: the job's own Docker's sockets that this runner has.
+# file each: the job's own Docker's sockets that this runner has. Its daemon answers the Docker
+# reads of the amd64 runner, until a case sets reads to another directory of them.
 machine() {
   local path
   runner_temp=$work/$1/runner-temp
@@ -501,12 +523,14 @@ machine() {
   : > "$state/rules"
   : > "$state/namespaces"
   : > "$state/events"
+  : > "$state/docker.log"
   for path in "${@:2}"; do
     mkdir -p "$fs$(dirname "$path")"
     : > "$fs$path"
   done
   root=$runner_temp/legion-test-docker
   socket=$root/docker.sock
+  reads=$fixtures/amd64
 }
 
 # quoted <argument>...: the arguments as one line, each quoted as printf %q quotes it and one space
@@ -541,7 +565,7 @@ run() {
   local name=$1 bin=$2 status=0
   : > "$state/sudo.log"
   env -i PATH="$bin" HOME="$work/home" RUNNER_TEMP="$runner_temp" STANDIN_STATE="$state" \
-    STANDIN_SIMULATE="$work/simulate.py" "$bin/bash" "$script" "$3" \
+    STANDIN_SIMULATE="$work/simulate.py" STANDIN_DOCKER_READS="$reads" "$bin/bash" "$script" "$3" \
     > "$work/$name.out" 2> "$work/$name.err" || status=$?
   echo "$status" > "$work/$name.status"
   [ "$status" -eq 0 ] || sed 's/^/    /' "$work/$name.err"
@@ -572,6 +596,10 @@ lines() {
   shift
   is "$(cat "$file" && echo .)" "$(printf '%s\n' "$@" && echo .)"
 }
+# shape <file>: the file with the digest of its LEGION_TEST_DOCKER_SERVER line written <digest>.
+shape() { sed 's/^\(LEGION_TEST_DOCKER_SERVER=\)[0-9a-f]\{64\}$/\1<digest>/' "$1"; }
+# server <name>: the LEGION_TEST_DOCKER_SERVER line of the run's output, or nothing.
+server() { grep '^LEGION_TEST_DOCKER_SERVER=' "$work/$1.out" || true; }
 # empty <file>: true when the file is there and holds nothing.
 empty() { [ -f "$1" ] && [ ! -s "$1" ] && echo true || echo false; }
 # gone <path>: true when nothing is at the path.
@@ -642,8 +670,10 @@ machine runner /run/docker.sock /run/containerd/containerd.sock
 echo "case: start"
 run start "$work/bin" start
 check "start exits 0" "$(is "$(< "$work/start.status")" 0)"
-check "it prints LEGION_TEST_DOCKER_HOST=unix://<root>/docker.sock and LEGION_TEST_NET_CGROUP=<job cgroup>/legion-test-net/tests, one a line, and nothing else" \
-  "$(lines "$work/start.out" "LEGION_TEST_DOCKER_HOST=unix://$socket" "LEGION_TEST_NET_CGROUP=$tests")"
+check "it prints LEGION_TEST_DOCKER_HOST=unix://<root>/docker.sock, LEGION_TEST_NET_CGROUP=<job cgroup>/legion-test-net/tests and LEGION_TEST_DOCKER_SERVER=<64 hex digits>, one a line, and nothing else" \
+  "$(is "$(shape "$work/start.out")" "$(printf '%s\n' "LEGION_TEST_DOCKER_HOST=unix://$socket" "LEGION_TEST_NET_CGROUP=$tests" "LEGION_TEST_DOCKER_SERVER=<digest>")")"
+check "it reads the server's version and its information through the test Docker's own socket, once each" \
+  "$(lines "$state/docker.log" "docker-server.json unix://$socket" "docker-info.json unix://$socket")"
 for i in "${!rules[@]}"; do
   check "it inserts once, an argument a word: ${rules[$i]}" "$(is "$(count "$work/start.sudo" "${inserts[$i]}")" 1)"
 done
@@ -679,8 +709,8 @@ check "dockerd listens on the socket start prints" "$(is "$(option dockerd --hos
 echo "case: second start"
 run again "$work/bin" start
 check "a second start exits 0" "$(is "$(< "$work/again.status")" 0)"
-check "it prints the same two lines" \
-  "$(lines "$work/again.out" "LEGION_TEST_DOCKER_HOST=unix://$socket" "LEGION_TEST_NET_CGROUP=$tests")"
+check "it prints the same three lines" \
+  "$(is "$(cat "$work/again.out")" "$( [ -s "$work/start.out" ] && cat "$work/start.out")")"
 check "it inserts no rule" "$(is "$(matching "$work/again.sudo" '^-n ip6?tables -I ')" 0)"
 check "the rules in place are still those 14, each once" "$(is "$(sort "$state/rules")" "$(printf '%s\n' "${sorted_table[@]}")")"
 check "it launches nothing through sudo" "$(is "$(matching "$work/again.sudo" '^-n (unshare|bash) ')" 0)"
@@ -745,4 +775,49 @@ check "it prints nothing on stdout" "$(empty "$work/bare.out")"
 check "it says on stderr that the runner has no dockerd" "$(contains "$(< "$work/bare.err")" "this runner has no dockerd")"
 check "it runs no sudo" "$(empty "$work/bare.sudo")"
 
-summary "test-docker.sh starts its own containerd and dockerd once, in a mount namespace that covers the job's sockets, closes the network of the tests and of the containers with each rule once, stop undoes it all, and a runner without dockerd gets none of it"
+# Each row: the Docker read a change is made to, the change (a Python statement over the document,
+# d), and whether it moves LEGION_TEST_DOCKER_SERVER: each field start hashes, and fields it does
+# not read, of which the second Components entry and the DriverStatus row are of the same lists as
+# a field it reads.
+server_rows='docker-server.json|d["Version"] = "99.0.0"|moves|the engine version
+docker-server.json|d["ApiVersion"] = "1.99"|moves|the API version
+docker-server.json|next(c for c in d["Components"] if c["Name"] == "containerd")["Version"] = "9.9.9"|moves|the containerd version
+docker-server.json|next(c for c in d["Components"] if c["Name"] == "runc")["Version"] = "9.9.9"|moves|the runc version
+docker-info.json|d["Driver"] = "vfs"|moves|the storage driver
+docker-info.json|d["CgroupDriver"] = "systemd"|moves|the cgroup driver
+docker-info.json|d["DriverStatus"] = [["driver-type", "io.containerd.snapshotter.v1"]]|moves|the image store, containerd'"'"'s
+docker-server.json|d["BuildTime"] = "2099-01-01T00:00:00.000000000+00:00"|stays|the build time
+docker-server.json|d["Components"].append({"Name": "docker-init", "Version": "9.9.9"})|stays|a component it does not read
+docker-info.json|d["ContainersRunning"] = 7|stays|the running containers
+docker-info.json|d["DriverStatus"] = [["Backing Filesystem", "xfs"]]|stays|a DriverStatus row other than driver-type'
+for runner in amd64 arm64; do
+  machine "server-$runner" /run/docker.sock /run/containerd/containerd.sock
+  echo "case: the server line over the $runner runner's Docker reads"
+  reads=$fixtures/$runner
+  run "server-$runner" "$work/bin" start
+  check "start exits 0" "$(is "$(< "$work/server-$runner.status")" 0)"
+  check "it prints a LEGION_TEST_DOCKER_SERVER line of 64 hex digits" \
+    "$(contains "$(server "server-$runner")" '^LEGION_TEST_DOCKER_SERVER=[0-9a-f]\{64\}$')"
+  while IFS='|' read -r -u 3 file change effect what; do
+    reads=$work/server-$runner/reads
+    rm -rf "$reads"
+    cp -R "$fixtures/$runner" "$reads"
+    python3 -c 'import json, sys
+path = sys.argv[1]
+with open(path) as file:
+    d = json.load(file)
+exec(sys.argv[2])
+with open(path, "w") as file:
+    json.dump(d, file)' "$reads/$file" "$change"
+    run "server-$runner-row" "$work/bin" start
+    if [ "$effect" = moves ]; then
+      check "$what moves it" "$(is "$( [ -n "$(server "server-$runner-row")" ] &&
+        [ "$(server "server-$runner-row")" != "$(server "server-$runner")" ] && echo moved)" moved)"
+    else
+      check "$what moves nothing" \
+        "$(is "$( { [ -n "$(server "server-$runner")" ] && server "server-$runner-row"; } || echo none)" "$(server "server-$runner")")"
+    fi
+  done 3<<< "$server_rows"
+done
+
+summary "test-docker.sh starts its own containerd and dockerd once, in a mount namespace that covers the job's sockets, closes the network of the tests and of the containers with each rule once, prints the identity of its daemon read through its own socket, stop undoes it all, and a runner without dockerd gets none of it"
