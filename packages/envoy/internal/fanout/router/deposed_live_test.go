@@ -813,6 +813,59 @@ func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *
 	})
 }
 
+// A routed source that leaves ENVOY_NOTIFICATIONS by age before its owner reads it is taken behind
+// a retention marker, not passed over: the owner stores the marker of the gap that starts at it in
+// each registered mailbox of its partition before any write of a later source, and a gone source
+// routed after it lies in the same gap. Contexts 1 and 2 of a session follow alpha; router A routes
+// their registrations, commits them and crashes. s1 and s2 are stored on alpha, and router B takes
+// the router over while the owner's read of s1 is held back; s3 is stored AgeGap after s2, and age
+// takes the stream's front to s3, so the owner's read of s1, once let through, answers s3. Neither
+// the owner nor router B stops, and each mailbox holds its registration marker, one retention
+// marker whose gap starts at s1 and the copy of s3, in that order.
+func TestARoutedSourceThatLeavesByAgeBeforeItsOwnerReadsItIsTakenBehindARetentionMarker(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_aged", 0)
+	contexts := []string{ctxN(1), ctxN(2)}
+	cfg := w.config("owners")
+	// Age takes the owner's copy fence with the stream's front, and a pass record is the one write
+	// of this test the fence guards.
+	cfg.Authority.PassEvery = time.Hour
+	_, owners := w.startOwners(t, 0, cfg)
+	_, routerA := w.startRouter(t, 1, w.config("router-a"))
+	var registered uint64
+	for _, n := range contexts {
+		registered = w.register(t, sid, n, alpha)
+		w.awaitMarker(t, sid, n)
+	}
+	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	routerA.crash(t)
+
+	s1 := w.topic(t, alpha)
+	s2 := w.topic(t, alpha)
+	read := owners.proxy.Withhold(fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(s1, ">"))
+	_, routerB := w.startRouter(t, 2, w.config("router-b"))
+	testwait.Receive(t, "the owner's read of the routed s1", read.Held())
+	fanouttest.AwaitAgeGap(t, w.ops)
+	s3 := w.topic(t, alpha)
+	fanouttest.AgeOut(t, w.ops, s3)
+	read.Release()
+
+	want := []string{native.MarkerRegistration, retentionInGap, "copy " + native.FormatSequence(s3)}
+	for _, n := range contexts {
+		testwait.Until(t, fmt.Sprintf("router B's route of s3 into %s's context %s", sid, n), func() ([]uint64, bool) {
+			routerB.requireRunning(t)
+			owners.requireRunning(t)
+			got := w.copiedSources(t, sid, n)
+			return got, slices.Contains(got, s3)
+		})
+		if got := w.mailboxLog(t, sid, n, s1, s1); !slices.Equal(got, want) {
+			t.Fatalf("once router B routed s3, %s's mailbox in its context %s holds %v, want %v: the owner passed over s1 (%d) or s2 (%d), which age took before it read them, with no single retention marker from s1 before the copy of s3",
+				sid, n, got, want, s1, s2)
+		}
+	}
+	owners.requireRunning(t)
+}
+
 // retentionInGap and retentionOutsideGap are mailboxLog's lines of a retention marker whose gap
 // starts within the sequences it names, and of one whose gap starts outside them.
 const (

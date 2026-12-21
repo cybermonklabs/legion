@@ -319,8 +319,9 @@ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
 // unanswered, its newest copy step kept, so the router routes nothing past it until a commit makes
 // room; any other source is read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn,
 // and answered once decided. A source the stream no longer holds, which a read shows by answering
-// a message above it, is passed over. A read that fails, or that answers no message, is left
-// unanswered, for the router to send again.
+// a message above it, is answered once the owner has taken it behind a retention marker
+// (scan.Partition.TakeGone). A read that fails, or that answers no message, and a gone source the
+// owner cannot take yet, are left unanswered, for the router to send again.
 func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 	switch {
 	case route.Seq <= o.p.Seen():
@@ -339,10 +340,12 @@ func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 		case err != nil:
 			o.log.Warn("the owner could not read a routed source; it answers when the router routes it again", "seq", route.Seq, "error", err)
 		case !held:
-			if o.p.Skip(route.Seq) {
-				o.log.Warn("the stream no longer holds a routed source; the owner passes over it", "seq", route.Seq)
-				o.respond(msg, o.confirmation(StatusCopied, o.p.Settled(), ""))
+			if err := o.p.TakeGone(ctx, route.Seq); err != nil {
+				o.log.Warn("the owner could not take a routed source the stream no longer holds behind a retention marker; it answers when the router routes it again", "seq", route.Seq, "error", err)
+				return
 			}
+			o.log.Warn("the stream no longer holds a routed source; the owner took it behind a retention marker", "seq", route.Seq, "through", o.p.Seen())
+			o.respond(msg, o.confirmation(StatusCopied, o.p.Settled(), ""))
 		default:
 			if err := o.p.Offer(src); err != nil {
 				o.log.Warn("the owner did not take a routed source", "seq", route.Seq, "error", err)
