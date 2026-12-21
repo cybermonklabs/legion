@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bodies.go",
         "carriers.go",
+        "carries_out.go",
         "census.go",
         "constants.go",
         "fields.go",
@@ -47,6 +48,7 @@ go_library(
 go_analysis_test(
     name = "program_test",
     srcs = [
+        "captured_error_test.go",
         "kept_test.go",
         "program_test.go",
         "statement_test.go",

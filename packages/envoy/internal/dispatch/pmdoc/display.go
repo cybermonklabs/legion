@@ -217,8 +217,8 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 
 // displayDocument is markdown's display tree in mode, with the fallbacks that keep the read from
 // refusing (ReadForDisplay), handing visit each step that places what it draws in markdown. A
-// panic anywhere in it is logged and answered with the document's literal text, as recoverPanic
-// answers one for a caller that may be refused.
+// panic anywhere in it is logged and answered with the document's literal text, as an entry point
+// that may be refused answers one with panicked's ErrPanic.
 func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

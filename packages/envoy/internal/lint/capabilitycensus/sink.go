@@ -465,8 +465,15 @@ type followKey struct {
 // is a result of: each of the callee's returns, a parameter of the callee read at the call
 // (mapAt). The follow ends at a walk stop, whose list holds what it returns, and runs on through a
 // route stop with the routes it is stopped on cut. A call followed again along the same path adds
-// nothing. A function a pgx collector calls back is followed into its returns (passedReturns). An
-// error read off a field is followed into the values the field is written with (fieldLeaves).
+// nothing. A function a pgx collector, or a function program's callbackErrors names, calls back is
+// followed into its returns (passedReturns), and a hook of a call of a method program's hookErrors
+// names into the returns of the functions its receiver holds there (CallSite.Hooks). An
+// error read off a field is followed into the values the field is written with (fieldLeaves). An
+// error a function literal captures is followed into the values the function that declares it
+// gives it (captured): a call there of that function's func parameter is a call of each function
+// a call of it passes (paramFuncs), and any other parameter of that function among them is unread,
+// since the literal can run apart from that function's call. A built error whose Unwrap and Is the
+// summary read (program's Value 1) is followed into what they match, besides itself.
 func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 	switch v.kind {
 	case program.ReadField:
@@ -480,8 +487,63 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 			leaves = append(leaves, r.follow(n, each, seen)...)
 		}
 		return leaves
+	case program.ReadCapture:
+		var leaves []value
+		for _, each := range v.of {
+			each.ended, each.cut = each.ended || v.ended, unionRoutes(each.cut, v.cut)
+			for _, got := range r.follow(v.frame, each, seen) {
+				switch {
+				case got.kind == program.ReadParamCall:
+					// A call of the frame's func parameter is a call of each function a call of the
+					// frame passes there, read where the literal makes the call (value.runs).
+					all := r.paramFuncs(v.frame, got.number, map[any]bool{})
+					if all.unread {
+						leaves = append(leaves, value{kind: program.ReadUnread, name: "parameter a function literal captures", in: v.frame, cut: got.cut})
+					}
+					if got.runs != nil {
+						leaves = append(leaves, r.calledReturns(got.runner, got.runs, all.fns, got, seen)...)
+						continue
+					}
+					leaves = append(leaves, r.calledReturns(v.frame, nil, all.fns, got, seen)...)
+					continue
+				case got.forwarding():
+					got = value{kind: program.ReadUnread, name: "parameter a function literal captures", in: v.frame, cut: got.cut}
+				}
+				leaves = append(leaves, got)
+			}
+		}
+		return leaves
+	case program.ReadBuilt:
+		if v.number == 1 {
+			leaves := []value{r.endLeaf(r.leaf(n, value{kind: program.ReadBuilt, name: v.name, number: 1, ended: v.ended, cut: v.cut}))}
+			for _, each := range v.of {
+				each.ended, each.cut = each.ended || v.ended, unionRoutes(each.cut, v.cut)
+				leaves = append(leaves, r.follow(n, each, seen)...)
+			}
+			return leaves
+		}
 	case program.ReadCallback:
 		return r.passedReturns(n, v.call, v.number, v, seen)
+	case program.ReadHook:
+		if v.call == nil || v.call.site == nil {
+			return []value{r.leaf(n, value{kind: program.ReadUnread, name: "hook of a call the summary keeps none of", ended: v.ended, cut: v.cut})}
+		}
+		hook := v.call.site.Hooks[v.number]
+		unread := hook.Open
+		var fns []*node
+		for _, fn := range hook.Funcs {
+			if each := r.nodes[fn]; each != nil {
+				fns = append(fns, each)
+			} else {
+				unread = true
+			}
+		}
+		var leaves []value
+		if unread {
+			leaves = append(leaves, r.leaf(n, value{kind: program.ReadUnread, name: "hook of " + v.call.site.Name + " the census cannot read", ended: v.ended, cut: v.cut}))
+		}
+		v.result = hook.Result
+		return append(leaves, r.calledReturns(n, nil, fns, v, seen)...)
 	case program.ReadFuncCall:
 		all := r.callFuncs(n, v)
 		var leaves []value
@@ -500,7 +562,13 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 		}
 		callees := r.followed(v.call)
 		if len(callees) == 0 {
-			return []value{r.leaf(n, value{kind: program.ReadUnread, name: "call of no function the census holds", cut: v.cut})}
+			name := "call of no function the census holds"
+			if v.call != nil && v.call.expr != nil {
+				// A function of the module the summary of its package keeps none of, read from package
+				// api's syntax, is the unread call the summary names in any other package.
+				name = "call " + types.ExprString(v.call.expr.Fun)
+			}
+			return []value{r.leaf(n, value{kind: program.ReadUnread, name: name, cut: v.cut})}
 		}
 		key := followKey{call: v.call, result: v.number}
 		if seen[key] {
@@ -657,8 +725,8 @@ func (r *reader) passedReturns(n *node, c *call, index int, leaf value, seen map
 
 // calledReturns is each origin of result leaf.result of each of fns, functions a func value can
 // be, followed (returnLeaves). A parameter a function brings is read at at, the call of n's
-// through the value, where there is one, and is otherwise unread, as a function a func value is
-// given is called by code the census does not read.
+// through the value, and is unread where there is none, since code the census does not read calls
+// the function a func value is given.
 func (r *reader) calledReturns(n *node, at *call, fns []*node, leaf value, seen map[followKey]bool) []value {
 	var leaves []value
 	for _, each := range fns {
@@ -668,7 +736,7 @@ func (r *reader) calledReturns(n *node, at *call, fns []*node, leaf value, seen 
 		cut := unionRoutes(leaf.cut, r.routeStopped[each.name])
 		for _, got := range r.returnLeaves(each, leaf.result) {
 			got.ended, got.cut = got.ended || leaf.ended, unionRoutes(got.cut, cut)
-			got.calledBack = got.calledBack || leaf.kind == program.ReadCallback
+			got.calledBack = got.calledBack || leaf.kind == program.ReadCallback && leaf.call.collects()
 			switch {
 			case got.forwarding() && at != nil:
 				leaves = append(leaves, r.mapAt(n, at, got, seen)...)
@@ -733,10 +801,10 @@ type valueKey struct {
 	kind                     program.ReadKind
 	number, result, variadic int
 	name, of, cut            string
-	call                     *call
+	call, runs               *call
 	at                       token.Pos
 	ended, calledBack        bool
-	in, sameRead             *node
+	in, sameRead, runner     *node
 	target, frame            *node
 }
 
@@ -744,6 +812,7 @@ func (v value) valueKey() valueKey {
 	key := valueKey{
 		kind: v.kind, number: v.number, result: v.result, variadic: v.variadic, name: v.name, cut: strings.Join(v.cut, "\x00"), call: v.call,
 		at: v.at, ended: v.ended, calledBack: v.calledBack, in: v.in, sameRead: v.sameRead, target: v.target, frame: v.frame,
+		runner: v.runner, runs: v.runs,
 	}
 	if len(v.of) > 0 {
 		var of strings.Builder
@@ -788,7 +857,10 @@ func sameValues(values, other []value) bool {
 // module, where c passes a value of that type; unread for any other row. It is read from n's
 // syntax in package api and from the call's rows (Call.Rows) in any other package, where a value
 // of a type of the module is unread. A Scan whose destinations take its function's variadic
-// parameter is unread where c gives that parameter an argument that is not inert.
+// parameter is unread where c gives that parameter an argument that is not inert (inertVariadic).
+// Where c spreads n's own variadic parameter on, the Scan of n's own row parameter is held to it
+// at each call of n the follow maps it to, and any other row to it at every call of n
+// (callersInert).
 func (r *reader) rowAt(n *node, c *call, leaf value, seen map[followKey]bool) []value {
 	read, always, param, hash := false, false, -1, ""
 	switch {
@@ -820,10 +892,16 @@ func (r *reader) rowAt(n *node, c *call, leaf value, seen map[followKey]bool) []
 			}
 		}
 	}
-	if leaf.variadic > 0 && !r.inertVariadic(n, c) {
-		return []value{r.leaf(n, value{kind: program.ReadUnread, name: "row scanned into destinations its call does not give inert", cut: leaf.cut})}
+	if leaf.variadic > 0 {
+		inert, forwards := r.inertVariadic(n, c)
+		if !inert || forwards > 0 && param < 0 && !r.callersInert(n, map[*node]bool{}) {
+			return []value{r.leaf(n, value{kind: program.ReadUnread, name: "row scanned into destinations its call does not give inert", cut: leaf.cut})}
+		}
+		leaf.variadic = 0
+		if param >= 0 {
+			leaf.variadic = forwards
+		}
 	}
-	leaf.variadic = 0
 	switch {
 	case always:
 		leaf.kind, leaf.number = program.ReadDatabase, 0
@@ -840,15 +918,44 @@ func (r *reader) rowAt(n *node, c *call, leaf value, seen map[followKey]bool) []
 
 // inertVariadic reports whether c, a call of n's, gives its callee's variadic parameter only inert
 // arguments (program.Sink.InertVariadic): read from n's syntax in package api, and from the
-// call's summary (Call.InertVariadic) in any other package.
-func (r *reader) inertVariadic(n *node, c *call) bool {
+// call's summary (Call.InertVariadic) in any other package. forwards is the index+1 of n's own
+// variadic parameter where c spreads it on, whose arguments each call of n gives; 0 for none.
+func (r *reader) inertVariadic(n *node, c *call) (inert bool, forwards int) {
 	switch {
 	case c == nil:
-		return false
 	case n.api:
-		return c.expr != nil && r.sinkOf(n).InertVariadic(c.expr)
+		if c.expr != nil {
+			return r.sinkOf(n).InertVariadic(c.expr)
+		}
+	case c.site != nil:
+		return c.site.Call.InertVariadic, c.site.Call.ForwardsVariadic
 	}
-	return c.site != nil && c.site.Call.InertVariadic
+	return false, 0
+}
+
+// callersInert reports whether every call of n gives n's variadic parameter only inert arguments
+// (inertVariadic), each that spreads its own function's on held to it at every call of that
+// function, and n is no function a call runs through a value, whose arguments the census does not
+// see.
+func (r *reader) callersInert(n *node, seen map[*node]bool) bool {
+	if seen[n] {
+		return true
+	}
+	seen[n] = true
+	if r.takenAsValue(n) {
+		return false
+	}
+	for _, caller := range r.all {
+		for _, each := range caller.calls {
+			if !slices.Contains(r.followed(each), n) {
+				continue
+			}
+			if inert, forwards := r.inertVariadic(caller, each); !inert || forwards > 0 && !r.callersInert(caller, seen) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // moduleScan is the Scan method of the type of expression where that is a type of the module,
@@ -1333,17 +1440,18 @@ func (r *reader) errorCodes(leaf value) []code {
 // makes no refusal at the call that hands it on: nil, a value a parameter brings (its caller's),
 // the database's own error, a read of one row (whose not-found its own function makes where a
 // writer maps pgx.ErrNoRows, readAnswered, and which is the database's own error where none
-// does), a built error of a type a writer maps or of a module type that has no Unwrap, Is or As
-// method (an error no mapping matches, which the writer answers 500), a sentinel a writer maps or
-// that makes a refusal, or one no writer maps whose declared value carries none, while no
-// function assigns it, and an error of a call outside the module of a form that carries no
-// mapped error (outsideForm).
+// does), a built error of a type a writer maps, of a module type that has no Unwrap, Is or As
+// method (an error no mapping matches, which the writer answers 500), or of one whose Unwrap and
+// Is the summary read into what it carries (program's Value 1, followed in follow), a sentinel a
+// writer maps or that makes a refusal, or one no writer maps whose declared value carries none,
+// while no function assigns it, and an error of a call outside the module of a form that carries
+// no mapped error (outsideForm).
 func (r *reader) carriesNone(kind program.ReadKind, name string, number int, seen map[string]bool) bool {
 	switch kind {
 	case program.ReadNil, program.ReadParam, program.ReadParamCall, program.ReadVariadic, program.ReadDatabase, program.ReadNotFound:
 		return true
 	case program.ReadBuilt:
-		if _, mapped := r.mappedTypes[name]; mapped || name == apiErrorName {
+		if _, mapped := r.mappedTypes[name]; mapped || name == apiErrorName || number == 1 {
 			return true
 		}
 		named := r.moduleTypes[name]
@@ -1374,15 +1482,18 @@ func (r *reader) carriesNone(kind program.ReadKind, name string, number int, see
 	return false
 }
 
-// declaredCarriesNone is carriesNone for a read of a sentinel's declared value.
+// declaredCarriesNone is carriesNone for a read of a sentinel's declared value, and of what a
+// built error of it carries where the summary read its type's Unwrap and Is (program's Value 1).
 func (r *reader) declaredCarriesNone(pkg *program.Package, read program.Read, seen map[string]bool) bool {
-	if read.Kind == program.ReadEither {
+	if read.Kind == program.ReadEither || read.Kind == program.ReadBuilt && read.Value == 1 {
 		for _, each := range read.Of {
 			if !r.declaredCarriesNone(pkg, each, seen) {
 				return false
 			}
 		}
-		return true
+		if read.Kind == program.ReadEither {
+			return true
+		}
 	}
 	return r.carriesNone(read.Kind, pkg.Strings[read.Name], read.Value, seen)
 }

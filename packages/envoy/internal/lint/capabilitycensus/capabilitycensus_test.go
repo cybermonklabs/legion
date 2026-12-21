@@ -292,9 +292,11 @@ var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_
 // (handleDecoded). The census follows a row to its QueryRow where it is handed straight from the
 // QueryRow into a helper of another package (indexer.HandedTitle), scanned into a slice its
 // function builds of local addresses and of its variadic parameter (scanInto, unread where a call
-// gives that parameter a destination that is not inert: handleSpreadNoted), scanned into the fields
-// a method lists (methodRow), and given by a QueryRow on each of two paths, each read pinned on
-// its own (twoPaths pins one statement, twoPathsPinned both).
+// gives that parameter a destination that is not inert: handleSpreadNoted), also where a wrapper
+// spreads its own variadic parameter on and its caller gives it the destinations (scanWrapped:
+// wrappedRow's are inert, handleWrappedNoted's are not), scanned into the fields a method lists
+// (methodRow), and given by a QueryRow on each of two paths, each read pinned on its own (twoPaths
+// pins one statement, twoPathsPinned both).
 func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	t.Parallel()
 	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
@@ -317,7 +319,9 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		handler(decides, 33, "POST /api/v2/forwards/retired", "api.checkRetired", "409 ISSUE_CLOSED"),
 		handler(decides, 40, "POST /api/v2/forwards/run", "api.checkSchema", "409 DOC_SCHEMA"),
 		handler(decides, 40, "POST /api/v2/forwards/schema", "api.checkSchema", "409 DOC_SCHEMA"),
+		handler(follows, 151, "POST /api/v2/forwards/wrapped-noted", "api.server.handleWrappedNoted", "a code it cannot read"),
 		handler(follows, 25, "POST /api/v2/forwards/spread-row", "api.scanInto", "404 NOT_FOUND"),
+		handler(follows, 25, "POST /api/v2/forwards/wrapped-row", "api.scanInto", "404 NOT_FOUND"),
 		handler(follows, 60, "POST /api/v2/forwards/spread-noted", "api.server.handleSpreadNoted", "a code it cannot read"),
 		handler(follows, 73, "POST /api/v2/forwards/method-row", "api.methodRow", "404 NOT_FOUND"),
 		handler(follows, 86, "POST /api/v2/forwards/two-paths", "api.twoPaths", "404 NOT_FOUND"),
@@ -698,8 +702,9 @@ var counted = Census{
 	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/stops/b": {
-			"plantstore.Store.Stamp": {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
-			"plantstore.Store.Sweep": {Kind: Drops, Reason: "a sweep that drops the lock refusal of each name it meets"},
+			"plantstore.Store.Stamp":    {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
+			"plantstore.Store.Sweep":    {Kind: Drops, Reason: "a sweep that drops the lock refusal of each name it meets"},
+			"plantstore.Store.SweepAll": {Kind: Drops, Reason: "a sweep that answers the first lock refusal it met"},
 		},
 	},
 	AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Hold"}},
@@ -718,10 +723,11 @@ var counted = Census{
 // code are reported too, and so is each way a Drops stop's signature can carry an error out: an
 // error result, an apicode.Code, a slice of structs with an error field, a type that is an error
 // by its value, a callback whose result is an error, a channel of errors, a struct value with a
-// callback field, an http.ResponseWriter, and a function of another package. A test against a
-// type whose code no refusal beneath the stop carries is not, nor a Drops stop that takes a
-// context, a slice of structs that hold any value and a pointer to a struct with a callback, and
-// answers nothing.
+// callback field, an http.ResponseWriter, and an error result of a function of another package,
+// read from its summary. A test against a type whose code no refusal beneath the stop carries is
+// not, nor a Drops stop that takes a context, a slice of structs that hold any value and a pointer
+// to a struct with a callback, and answers nothing, nor one on a function of another package whose
+// summary shows it answers a count alone.
 func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	t.Parallel()
 	const (
@@ -770,7 +776,7 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 		reported(store, 16, "held", "plantstore.Store.Stamp", stopsB+": the route stop of plantstore.Store.Stamp holds none of these; beneath it now "+
 			"api.server.stampOrSkip tests errors.As plantstore.LockedError (1), plantstore.locked 409 PRECONDITION_FAILED (1)"+pinned),
 		reported(store, 33, "held", "plantstore.Store.Hold", "the at-call of plantstore.Store.Hold holds none of these; beneath it now plantstore.foreign 403 PROJECT_SCOPE (1)"+pinned),
-		reported(store, 49, "drops", "plantstore.Store.Sweep", stopsB+": the route stop of plantstore.Store.Sweep is Drops, and the census keeps no signature of a function of another package"),
+		reported(store, 62, "drops", "plantstore.Store.SweepAll", stopsB+": the route stop of plantstore.Store.SweepAll is Drops, and its result 2 (error) can hold an error"),
 	)
 }
 

@@ -126,10 +126,10 @@ func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class stri
 // rendering it would store: one that reads back as another document (ErrMisreadRendering) or that
 // no reader of this package reads at all (ErrRenderingRefused). The comparison runs in the head's
 // binary, so it asks the error rather than reading the dump's sentence, which each revision
-// writes in its own words. Parts of a write run outside recoverPanic, and the dump step ran this
-// same call under diffStep, which records a panic rather than dying of it; so this one recovers
-// too and answers the panic, which the comparison counts as a gate of its own instead of losing
-// the whole summary to it.
+// writes in its own words. Parts of a write run outside the recover around an entry point
+// (panicked), and the dump step ran this same call under diffStep, which records a panic rather
+// than dying of it; so this one recovers too and answers the panic, which the comparison counts as
+// a gate of its own instead of losing the whole summary to it.
 func refusesItsRendering(markdown string) (refuses bool, panicked string) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -150,7 +150,7 @@ var gateWrite = func(markdown string) (*Node, error) { return ParseForWrite(mark
 
 func TestTheGateAnswersAPanicInItsReParse(t *testing.T) {
 	previous := gateWrite
-	gateWrite = func(string) (*Node, error) { panic("planted: a write that panics outside recoverPanic") }
+	gateWrite = func(string) (*Node, error) { panic("planted: a write that panics outside the entry points' recover") }
 	defer func() { gateWrite = previous }()
 	refuses, panicked := refusesItsRendering("- a\n")
 	if refuses {

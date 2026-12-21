@@ -249,8 +249,9 @@ func (s *Sink) resultText(c *ast.CallExpr, index int, name string, seen map[*typ
 }
 
 // Built is the text of each statement of the body's QueryRows on a DatabaseReceivers type or a
-// pgx.BatchResults (rowRead) that is no constant, in the body's order, but its function literals';
-// a read of such a QueryRow's row is ReadNotFound with Name "built <index>" here.
+// pgx.BatchResults (rowRead), and of its guarded reads (guardedStatement), that is no constant, in
+// the body's order, but its function literals'; a read of such a statement's row is ReadNotFound
+// with Name "built <index>" here.
 func (s *Sink) Built() []Text {
 	var built []Text
 	for _, statement := range s.builtStatements() {
@@ -259,7 +260,7 @@ func (s *Sink) Built() []Text {
 	return built
 }
 
-// builtStatements is the statement argument of each QueryRow Built reads, in the body's order.
+// builtStatements is the statement argument of each read Built reads, in the body's order.
 func (s *Sink) builtStatements() []ast.Expr {
 	if s.built != nil {
 		return *s.built
@@ -270,7 +271,7 @@ func (s *Sink) builtStatements() []ast.Expr {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			if argument := s.statementArgument(x); argument != nil && s.rowRead(x) && s.info.Types[argument].Value == nil {
+			if argument := s.statementArgument(x); argument != nil && (s.rowRead(x) || s.guardedStatement(x)) && s.info.Types[argument].Value == nil {
 				statements = append(statements, argument)
 			}
 		}

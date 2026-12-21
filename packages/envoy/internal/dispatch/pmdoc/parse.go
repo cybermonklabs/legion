@@ -579,7 +579,11 @@ func parseMarkdownSource(
 	reader markdownReader, source []byte, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	offsets markdownOffsets, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
 ) (doc *Node, err error) {
-	defer recoverPanic(&doc, &err, "reading markdown")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&doc, "reading markdown", recovered)
+		}
+	}()
 	var front *Node
 	unclosedFrontmatter := false
 	rest := 0
@@ -905,7 +909,11 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 // before the tree is converted (dropHTMLFlowLines), since this markdown opens no block where it
 // lands.
 func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
-	defer recoverPanic(&nodes, &err, "reading inline markdown")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&nodes, "reading inline markdown", recovered)
+		}
+	}()
 	source := []byte(nulAsReplacement(LineFeeds(markdown)))
 	var count *parseCount
 	if budget != nil {

@@ -500,6 +500,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "a-quote-with-no-document",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, policy: map[string]any{"quote": "Matrix anchors"}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("INVALID_ANCHOR"), nil)},
+	{tool: "dispatch_comment", state: "anchored-to-no-document",
+		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, policy: map[string]any{"quote": "Matrix anchors", "artifact": "matrix-no-such-document"},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(wantDenied("NOT_FOUND"), nil)},
 	{tool: "dispatch_comment", state: "reply-to-an-ask",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, lookup: map[string]string{"reply_to_ask": matrixAskID},
 		policy: map[string]any{"turn": "agent"}, withheld: matrixWithheldBody,
@@ -694,10 +697,10 @@ var _ = capabilityMatrixStates{
 	"api.scanComment": {noFixture: "the path's comment is read first, on the pool before any transaction opens (requireReadCommentV2), " +
 		"which refuses one no row holds (404 COMMENT_NOT_FOUND, or 403 PROJECT_SCOPE to a credential that names a project), and a " +
 		"reply's root is held by reply_to's foreign key; no statement of this server deletes a comment, so each comment it reads exists"},
-	"POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:236 in api.pooledOwnerRead": {
+	"POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead": {
 		noFixture: "the owner it reads is the path's issue, which the handler reads first, on the pool before it (requireIssueV2), " +
 			"answering 404 ISSUE_NOT_FOUND where no row holds it, and no statement of this server deletes an issue, so the issue it reads exists"},
-	"POST /api/v2/artifacts/{id}/comments the function literal at internal/dispatch/api/owner.go:236 in api.pooledOwnerRead": {
+	"POST /api/v2/artifacts/{id}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead": {
 		noFixture: "the owner it reads is the path's project document, which the handler reads first, on the pool before it " +
 			"(documentOwnerOf), answering 404 where no row holds it, and the one statement that deletes a document, its removal, " +
 			"never takes a project document, so the document it reads exists"},
@@ -714,6 +717,10 @@ var _ = capabilityMatrixStates{
 		"which refuses nothing of its own"},
 	"POST /api/v2/artifacts/{id}/comments api.server.readAnchorArtifact": {noInput: "the row sends the path's document as the anchor's " +
 		"(goingCommentMembers' artifact joins the anchor), so the anchor always targets this document"},
+	"POST /api/v2/issues/{key}/comments docs.ScanArtifact": {cases: []string{"dispatch_comment/anchored-to-no-document"}},
+	"POST /api/v2/artifacts/{id}/comments docs.ScanArtifact": {noFixture: "the anchor's document is read by the path's id, the project " +
+		"document the handler reads first (documentOwnerOf), which answers 404 where no row holds it and refuses an issue's document and " +
+		"a conversation's file, and the one statement that deletes a document, its removal, never takes a project document, so its row exists"},
 	"POST /api/v2/issues/{key}/comments api.server.queryOwnerAsks":     {noFixture: "the owner is the path's issue, one owner"},
 	"POST /api/v2/artifacts/{id}/comments api.server.queryOwnerAsks":   {noFixture: "the owner is the path's document, one owner"},
 	"POST /api/v2/issues/{key}/comments api.server.planReplyBlock":     {noInput: "dispatch_comment and dispatch_suggest declare no reply_to_block"},

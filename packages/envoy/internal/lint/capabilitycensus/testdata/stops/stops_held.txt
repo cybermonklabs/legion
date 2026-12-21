@@ -3,6 +3,7 @@ route POST /api/v2/stops/b plantstore.Store.Stamp	caller api.server.handleB	1
 route POST /api/v2/stops/b plantstore.Store.Stamp	caller api.server.stampOnce	1
 route POST /api/v2/stops/b plantstore.Store.Stamp	plantstore.Store.Stamp 409 PRECONDITION_FAILED	1
 route POST /api/v2/stops/b plantstore.Store.Sweep	plantstore.locked 409 PRECONDITION_FAILED	1
+route POST /api/v2/stops/b plantstore.Store.SweepAll	plantstore.locked 409 PRECONDITION_FAILED	1
 walk api.answerLimit	api.answerLimit a code it cannot read	1
 walk api.answerLimit	caller api.server.limitName	1
 walk api.answerWriter.begin	api.answerWriter.begin 413 REQUEST_TOO_LARGE	1

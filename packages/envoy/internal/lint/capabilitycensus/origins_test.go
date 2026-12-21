@@ -12,6 +12,7 @@ import (
 const (
 	originsFile = "internal/dispatch/api/origins.go"
 	keeperFile  = "internal/dispatch/keeper/keeper.go"
+	hooksFile   = "internal/dispatch/keeper/hooks.go"
 )
 
 // The census reads an error's origin through the forms that hold no other value
@@ -21,7 +22,10 @@ const (
 // of errors.As, as its first argument's chain, and the address of a local of an error type, as a
 // value of that type made there (refusalNamed, and keeper.BadPointerError.NamedAt's copy, a rule
 // where it is made); a value a function literal assigns to a local of the function, in package api
-// (answerLiteral) and in a summary (keeper.Viewed); and a field package api writes only with values
+// (answerLiteral) and in a summary (keeper.Viewed), also the value of a local the literal declares
+// itself (keeper.Kept); a parameter of a function a func value is given, read at the call through
+// the value that the function it is passed to makes (keeper.Folded: foldRead calls it with the
+// source it builds); and a field package api writes only with values
 // the census reads, which carries those values' origins, each counted where it is made: written
 // off every route's walk (bodyLimit.tooLarge, whose 413s are no rule), with a constructor's result
 // (answerConflict, conflictOf's 409), and by a two-value assignment whose code a check is given
@@ -33,13 +37,21 @@ const (
 // handleCallField), and one written in a function a walk stop holds (handleHeldField;
 // handleFreeField). A read runs the values its field is written with, not the rest of the writer:
 // handleMixedField counts conflictOf's refusal, the value recordMixed writes, and none of
-// recordMixed's own (its 409 ISSUE_CLOSED, which no line names).
+// recordMixed's own (its 409 ISSUE_CLOSED, which no line names). A function an outside call runs
+// is followed into its returns: the literal crdt.Doc.TransactE is given (keeper.Transacted), which
+// the walk runs, so its refusal counts beneath the entry where the literal makes it; the function
+// a sync/atomic.Pointer's Store writes and its Load reads back (keeper.Gated,
+// the gate keeper.SetGate stores); and the hooks websocket.Server.Apply runs, the funcs its
+// OnInject and OnLoadDocument fields hold and its persistence adapter's LoadDoc (keeper.Hooked),
+// whose Apply's own errors stay a code the handler cannot read.
 func TestOriginsAreReadThroughTheirForms(t *testing.T) {
 	t.Parallel()
 	census := Census{StatusAnswerers: answerers, Walk: map[string]WalkStop{
 		"api.heldPlan.recordHeld": {Kind: Holds, Reason: "a row of the census's origins tree: a stopped function that keeps its refusal in a field"},
 	}}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "origins"), newAnalyzer(held(t, census, "origins")), linttest.Unmatched, apiTree),
+		reported("internal/dispatch/api/callbacks.go", 13, checkRule, "api.transacted",
+			"POST /api/v2/origins/transacted: the function literal at internal/dispatch/api/callbacks.go:13 in api.transacted 409 ISSUE_CLOSED"),
 		handler(originsFile, 138, "POST /api/v2/origins/conflict", "api.conflictOf", "409 PARENT_STATUS_CONFLICT"),
 		handler(originsFile, 138, "POST /api/v2/origins/mixed-field", "api.conflictOf", "409 PARENT_STATUS_CONFLICT"),
 		handler(originsFile, 166, "POST /api/v2/origins/reply", "api.checkBlock", "410 BLOCK_GONE"),
@@ -48,10 +60,18 @@ func TestOriginsAreReadThroughTheirForms(t *testing.T) {
 		handler(originsFile, 243, "POST /api/v2/origins/shared-field", "api.server.handleSharedField", "a code it cannot read"),
 		handler(originsFile, 267, "POST /api/v2/origins/param-field", "api.server.handleParamField", "a code it cannot read"),
 		handler(originsFile, 293, "POST /api/v2/origins/held-field", "api.server.handleHeldField", "a code it cannot read"),
+		handler(originsFile, 360, "POST /api/v2/origins/hooked", "api.server.handleHooked", "a code it cannot read"),
+		handler(hooksFile, 13, "POST /api/v2/origins/transacted", "keeper.Transacted",
+			"404 NOT_FOUND; beneath it the function literal at "+hooksFile+":15 in keeper.Transacted ("+hooksFile+":15) 404 NOT_FOUND"),
+		handler(hooksFile, 39, "POST /api/v2/origins/gated", "keeper.Gated", "404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND"),
+		handler(hooksFile, 80, "POST /api/v2/origins/hooked", "keeper.Hooked",
+			"400 INVALID_POINTER, 404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND; keeper.refuseInject ("+hooksFile+":66) 400 INVALID_POINTER"),
 		handler(keeperFile, 22, "POST /api/v2/origins/as-local", "keeper.BadPointerError.NamedAt",
 			"400 INVALID_POINTER; beneath it keeper.BadPointerError.NamedAt ("+keeperFile+":22) 400 INVALID_POINTER"),
 		handler(keeperFile, 32, "POST /api/v2/origins/as-local", "keeper.Write", "400 INVALID_POINTER; beneath it keeper.Write ("+keeperFile+":32) 400 INVALID_POINTER"),
 		handler(keeperFile, 54, "POST /api/v2/origins/spread-summary", "keeper.Check", "404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND"),
 		handler(keeperFile, 62, "POST /api/v2/origins/literal-summary", "keeper.Viewed", "404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND"),
+		handler(keeperFile, 68, "POST /api/v2/origins/literal-local", "keeper.Kept", "404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND"),
+		handler(keeperFile, 92, "POST /api/v2/origins/folded", "keeper.Folded", "404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND"),
 	)
 }

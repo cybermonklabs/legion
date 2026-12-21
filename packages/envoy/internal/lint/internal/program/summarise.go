@@ -406,7 +406,7 @@ func (b *builder) collectCalls(n *node) {
 				return false
 			case *ast.CallExpr:
 				c := &call{expr: x, flags: flags, first: -1}
-				b.resolveCall(c)
+				b.resolveCall(n, c)
 				n.calls = append(n.calls, c)
 				if b.callsExit(x) {
 					for _, argument := range x.Args {
@@ -431,10 +431,12 @@ func (b *builder) callsExit(c *ast.CallExpr) bool {
 	return ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" && fn.Name() == "Exit"
 }
 
-// resolveCall reads what c names, as the type checker says: a function or method, a variable or
-// field it runs, or a literal it calls in place; each function passed to it, and each variable or
-// field of a function type it is handed; and the struct field a method call's receiver is.
-func (b *builder) resolveCall(c *call) {
+// resolveCall reads what c, a call of n's, names, as the type checker says: a function or method,
+// a variable or field it runs, the variable or field of a sync/atomic.Pointer whose pointee it
+// runs (Sink.pointees), or a literal it calls in place; each function passed to it, and each
+// variable or field of a function type it is handed; and the struct field a method call's receiver
+// is.
+func (b *builder) resolveCall(n *node, c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
@@ -455,6 +457,10 @@ func (b *builder) resolveCall(c *call) {
 			}
 		} else {
 			object = info.Uses[f.Sel]
+		}
+	case *ast.StarExpr:
+		if origins := NewSink(info, n.body, n.sig).pointees(f.X, map[*types.Var]bool{}); len(origins) == 1 && origins[0].Kind == ReadStored {
+			object = origins[0].Var
 		}
 	}
 	switch object := object.(type) {
@@ -901,10 +907,11 @@ func bodyLive(c *call) bool {
 }
 
 // callLive is whether c can run something a rule reads: an interface method, a variable or
-// field it runs or is handed, or a function or a passed function that holds an effect or such a
-// call.
+// field it runs or is handed, a function or a passed function that holds an effect or such a
+// call, or a method whose hooks run functions of the module (hookErrors).
 func (b *builder) callLive(c *call) bool {
-	return c.variable != nil || len(c.handed) > 0 || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive)
+	return c.variable != nil || len(c.handed) > 0 || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive) ||
+		hooked(b.pass.TypesInfo, c.expr)
 }
 
 // targetLive is whether t can run something a rule reads.
@@ -952,8 +959,11 @@ func (b *builder) record() {
 			fn.Within = n.within.index + 1
 		}
 		fn.Goes = n.goes
-		if n.sig != nil && n.sig.Variadic() {
-			fn.Variadic = n.sig.Params().Len()
+		if n.sig != nil {
+			fn.Signed, fn.CarriesOut = true, CarriesOut(n.sig, b.pass.Pkg)
+			if n.sig.Variadic() {
+				fn.Variadic = n.sig.Params().Len()
+			}
 		}
 		fn.Census = b.recordLeaves(n, b.recordCensus(n))
 		if n.unwraps != "" {
@@ -1095,6 +1105,7 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 			record.Handed = append(record.Handed, b.str(b.varKey(handed))+1)
 			record.HandedAt = append(record.HandedAt, c.handedAt[at])
 		}
+		record.Hooks = b.hooksOf(c.expr)
 		var before []int
 		for first := range c.after.all() {
 			if at, ok := byFirst[first]; ok {
@@ -1119,7 +1130,7 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 			}
 		}
 		if n.sink != nil {
-			record.InertVariadic = n.sink.InertVariadic(c.expr)
+			record.InertVariadic, record.ForwardsVariadic = n.sink.InertVariadic(c.expr)
 		}
 		for at, argument := range c.expr.Args {
 			typ := b.staticType(argument)
@@ -1286,6 +1297,44 @@ func (b *builder) pos(p token.Pos) Pos {
 func (b *builder) inSource(p token.Pos) bool {
 	file := b.pass.Fset.File(p)
 	return file != nil && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go")
+}
+
+// hooksOf is each hook of c, a call of a method hookErrors names, as the call records it
+// (Call.Hooks), in hookErrors' order: the key of the field of the receiver's struct that holds
+// it, or the method of the interface of the method's own package; Unread where the receiver's
+// type has no such field or the package no such method. None for any other call.
+func (b *builder) hooksOf(c *ast.CallExpr) []CallHook {
+	fn := calledFunc(b.pass.TypesInfo, c)
+	if fn == nil || len(hookErrors[fn.FullName()]) == 0 {
+		return nil
+	}
+	recv := fn.Signature().Recv().Type()
+	if pointer, ok := recv.(*types.Pointer); ok {
+		recv = pointer.Elem()
+	}
+	structure, _ := recv.Underlying().(*types.Struct)
+	var records []CallHook
+	for _, hook := range hookErrors[fn.FullName()] {
+		record := CallHook{Result: hook.Result, Unread: true}
+		switch {
+		case hook.Field != "" && structure != nil:
+			for index := range structure.NumFields() {
+				if field := structure.Field(index); field.Name() == hook.Field {
+					record.Var, record.Unread = b.str(b.varKey(field.Origin()))+1, false
+				}
+			}
+		case hook.Interface != "":
+			if named, ok := fn.Pkg().Scope().Lookup(hook.Interface).(*types.TypeName); ok {
+				if selection := types.NewMethodSet(named.Type()).Lookup(fn.Pkg(), hook.Method); selection != nil {
+					if method, ok := selection.Obj().(*types.Func); ok {
+						record.Names, record.Unread = b.interfaceMethod(method, nil), false
+					}
+				}
+			}
+		}
+		records = append(records, record)
+	}
+	return records
 }
 
 // interfaceMethod writes the interface method fn as a Value, adding its interface to Interfaces
@@ -1742,6 +1791,15 @@ func (b *builder) readStores(root ast.Node, n *node, stores map[string]*storeWri
 					write(&ast.IndexExpr{X: x.Args[0]}, nil)
 				}
 			}
+			if pointer, value, ok := atomicStore(info, x); ok {
+				if variable := storeVar(info, pointer); variable != nil {
+					if value == nil {
+						writes(variable).open = true
+					} else {
+						b.storeFunc(writes(variable), value, n)
+					}
+				}
+			}
 		}
 		return true
 	})
@@ -1773,9 +1831,9 @@ func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, writes f
 }
 
 // storedParamHolder is the function whose parameter n's own body writes into a variable or a
-// field of a func type, or of a slice, an array or a map of them, which a Store keeps as one of
-// its Params; nil where its body writes none. Both are kept, since the census follows the
-// parameter at that function's calls.
+// field of a func type, or of a slice, an array or a map of them, or into a sync/atomic.Pointer of
+// a func type by its address, which a Store keeps as one of its Params; nil where its body writes
+// none. Both are kept, since the census follows the parameter at that function's calls.
 func (b *builder) storedParamHolder(n *node) *node {
 	info := b.pass.TypesInfo
 	var holder *node
@@ -1830,6 +1888,10 @@ func (b *builder) storedParamHolder(n *node) *node {
 						param(x.Value)
 					}
 				}
+			}
+		case *ast.CallExpr:
+			if pointer, value, ok := atomicStore(info, x); ok && value != nil && storeVar(info, pointer) != nil {
+				param(value)
 			}
 		}
 		return holder == nil
@@ -2066,6 +2128,55 @@ func funcElement(t types.Type) types.Type {
 		return nil
 	}
 	return elem
+}
+
+// atomicFunc reports whether t is a sync/atomic.Pointer of a func type, which holds the func value
+// its Store, Swap and CompareAndSwap are handed the address of, and whose Load answers that address.
+func atomicFunc(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "sync/atomic" || named.Obj().Name() != "Pointer" || named.TypeArgs().Len() != 1 {
+		return false
+	}
+	_, isFunc := named.TypeArgs().At(0).Underlying().(*types.Signature)
+	return isFunc
+}
+
+// atomicStore reads c, a call that writes a sync/atomic.Pointer of a func type (atomicFunc): the
+// pointer, and the func value it writes where c is handed that value's address, the nil it is
+// handed where it is handed nil, which writes no function, and nil where it is handed any other
+// pointer; ok is false for any other call.
+func atomicStore(info *types.Info, c *ast.CallExpr) (pointer, value ast.Expr, ok bool) {
+	selector, isSelector := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !isSelector || !atomicFunc(info.TypeOf(selector.X)) {
+		return nil, nil, false
+	}
+	at := -1
+	switch selector.Sel.Name {
+	case "Store", "Swap":
+		at = 0
+	case "CompareAndSwap":
+		at = 1
+	}
+	if at < 0 || at >= len(c.Args) {
+		return nil, nil, false
+	}
+	if address, isAddress := ast.Unparen(c.Args[at]).(*ast.UnaryExpr); isAddress && address.Op == token.AND {
+		return selector.X, address.X, true
+	}
+	if info.Types[c.Args[at]].IsNil() {
+		return selector.X, c.Args[at], true
+	}
+	return selector.X, nil, true
+}
+
+// atomicLoad is the sync/atomic.Pointer of a func type (atomicFunc) whose Load c is, nil for any
+// other call.
+func atomicLoad(info *types.Info, c *ast.CallExpr) ast.Expr {
+	selector, isSelector := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !isSelector || selector.Sel.Name != "Load" || len(c.Args) != 0 || !atomicFunc(info.TypeOf(selector.X)) {
+		return nil
+	}
+	return selector.X
 }
 
 // varKey names a variable or a struct field the same way in every pass that can name it

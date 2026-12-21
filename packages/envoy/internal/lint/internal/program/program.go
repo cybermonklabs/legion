@@ -373,6 +373,12 @@ type Function struct {
 	// capability census follows a func value a range over that parameter gives (ReadVariadic) to
 	// each argument a call gives it, a spread slice's elements among them (Call.Funcs).
 	Variadic int
+	// Signed is set where the summary read the function's signature, and CarriesOut is then each
+	// way that signature can carry an error out to its caller (CarriesOut): a Drops stop of the
+	// capability census on a function of another package holds only where Signed is set and
+	// CarriesOut is empty, since its types are not in the census's pass.
+	Signed     bool
+	CarriesOut []string
 	// RowStatements are the statements a stop of the capability census can pin in the function,
 	// each once: those of the reads of one row whose not-found the summary keeps (ReadNotFound's
 	// Name) and those whose QueryRow row a call hands on (Call.Rows).
@@ -550,10 +556,13 @@ type Call struct {
 	// function's own pgx.Row parameter, which it never assigns (Sink.RowOrigin).
 	Rows []Held
 	// InertVariadic is whether each argument the call gives its callee's variadic parameter is of an
-	// inert type, or a spread of a slice of the addresses of inert locals (Sink.InertVariadic): the
-	// capability census reads a Scan into destinations the callee takes from that parameter
-	// (ReadRowParam's Variadic) as inert only where it is.
-	InertVariadic bool
+	// inert type, or a spread of a slice of the addresses of inert locals, or of the calling
+	// function's own variadic parameter, which ForwardsVariadic names by its index+1, 0 for none
+	// (Sink.InertVariadic): the capability census reads a Scan into destinations the callee takes
+	// from that parameter (ReadRowParam's Variadic) as inert only where it is, and where the call
+	// forwards its own variadic parameter, only where each call of the calling function is.
+	InertVariadic    bool
+	ForwardsVariadic int
 	// Errors is where each argument given to a parameter of type error comes from (Sink.Origins),
 	// by its index; a spread to a variadic parameter has none. The capability census follows a
 	// parameter of the function the call runs to it.
@@ -577,6 +586,19 @@ type Call struct {
 	// batch's Close reads by it.
 	From  Pos
 	Reads bool
+	// Hooks is, for a call of a method hookErrors names, each of its hooks in that order: the
+	// field that holds it, Strings[Var-1] its key, or the interface method its implementations
+	// answer (Names), and the result that is its error.
+	Hooks []CallHook
+}
+
+// CallHook is one hook of a call (Call.Hooks); Unread where the receiver's type has no field the
+// hook names, or its package no such interface method (hooksOf).
+type CallHook struct {
+	Var    int
+	Names  Value
+	Result int
+	Unread bool
 }
 
 // ArgFrom is an argument of a call, by its index, and where it comes from.

@@ -3134,17 +3134,23 @@ func (s *server) readyPool() (*store.Pool, error) {
 // the lock requireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
 // issue still takes: a message, its deliveries and the agent's reply to one. The read is the
 // statement after the lock, sent with it, so it sees a close the lock's previous holder
-// committed while this one waited (store.LockOwnerAndRead).
+// committed while this one waited (store.LockOwnerAndRead). It sends issueStatusRead itself
+// rather than through lockedOwnerRead, whose other statement reads a document no message write
+// locks, so a stop of the capability census pins this read by its one statement.
 func (s *server) lockIssue(ctx context.Context, tx pgx.Tx, key string) (string, error) {
-	status, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
-	return status, err
+	var status string
+	var open bool
+	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), issueStatusRead, []any{key}, &status, &open); err != nil {
+		return "", err
+	}
+	return status, nil
 }
 
 // issueStatusRead reads an issue's lifecycle status and whether it is open.
 const issueStatusRead = `select status, closed_at is null from issues where key = $1`
 
 // issueStatus is that read made through read: under the issue's owner lock for the check that
-// decides (lockIssue, ownerStatus), and through the pool for the check a comment makes before
+// decides (ownerStatus), and through the pool for the check a comment makes before
 // its transaction opens, which reads exactly what the locked check will. It refuses nothing:
 // each write that a closed issue refuses decides that from open.
 func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool, error) {

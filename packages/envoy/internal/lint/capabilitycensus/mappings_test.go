@@ -27,12 +27,17 @@ var mapped = Census{
 		"store.Lookup":        "an entry for a function that uses no pgx.ErrNoRows as a value",
 		"store.gone":          "an entry for a function the program does not hold",
 	},
+	SameRead: map[string]map[string]SameReadStop{
+		"api.guardedAgain": {"fd9d4e115e922a40": {Earlier: map[string]string{"api.server.judgeGuarded": ""},
+			Reason: "it reads under the lock, by the same statement, the row the judge read first"}},
+	},
 }
 
 const (
-	mappingsCensus = "internal/dispatch/api/census.go"
-	mappingsRows   = "internal/dispatch/api/rows.go"
-	mappingsStore  = "internal/dispatch/store/store.go"
+	mappingsCensus  = "internal/dispatch/api/census.go"
+	mappingsRows    = "internal/dispatch/api/rows.go"
+	mappingsGuarded = "internal/dispatch/api/rows_guarded.go"
+	mappingsStore   = "internal/dispatch/store/store.go"
 )
 
 // The census reads writeHandlerError's mappings (testdata/mappings) by a switch on the error, a
@@ -48,7 +53,10 @@ const (
 // or a not-found read the census does not read, are reported. A call of a method an interface
 // literal declares (the writer's Timeout, leasedRow's refuse) is the call the summary keeps at its
 // place, and runs each type of the module that implements the literal: rowLease's refusal is the
-// route's rule.
+// route's rule. A read store.LockOwnerAndRead runs behind its lock is a read of one row of the
+// statement its call gives, at that call (guardedRow), whose not-found is the caller's rule, and
+// whose statement a same-read stop pins as a QueryRow's where the judge read the row first
+// (guardedAgain, which reports nothing).
 func TestAMappingTheCensusCannotReadOrNameIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "mappings"), newAnalyzer(held(t, mapped, "mappings")), linttest.Unmatched, apiTree),
@@ -64,6 +72,7 @@ func TestAMappingTheCensusCannotReadOrNameIsReported(t *testing.T) {
 		handler(mappingsRows, 64, "POST /api/v2/maps/main", "api.aliasedRow", "404 NOT_FOUND"),
 		reported(mappingsRows, 85, "mapping", "api.server.handleUnique", "the census table names its unique violation of rows_name_key answered PROJECT_EXISTS, which the census does not read on a route's walk"),
 		reported(mappingsRows, 88, "mapping", "api.server.handleUnique", "its unique-violation (23505) test of rows_key_key answers 409 PROJECT_EXISTS, and the census table names no such mapping"),
+		handler(mappingsGuarded, 16, "POST /api/v2/maps/guarded", "api.guardedRow", "404 NOT_FOUND"),
 		reported(mappingsStore, 18, "rule", "store.Lookup", "POST /api/v2/maps/main: store.Lookup (internal/dispatch/store/store.go:18) 404 NOT_FOUND; beneath it store.Lookup"),
 		reported(mappingsStore, 18, "stop", "store.Lookup", "the census table names it a read's own not-found, and it makes no value use of pgx.ErrNoRows"),
 		reported(mappingsStore, 26, "rule", "store.Missing", "POST /api/v2/maps/main: store.Missing (internal/dispatch/store/store.go:26) 404 NOT_FOUND; beneath it store.Missing"),

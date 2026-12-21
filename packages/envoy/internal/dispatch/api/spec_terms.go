@@ -476,35 +476,42 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}
-	var (
-		id         string
-		one        approval
-		event      int64
-		approvedAt time.Time
-		markdown   *string
-	)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown}, func() error {
+	// The rows are read here rather than in a pgx.ForEachRow callback, which no walk of the capability
+	// census enters, so an extraction's refusal counts where specform makes it.
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id         string
+			one        approval
+			event      int64
+			approvedAt time.Time
+			markdown   *string
+		)
+		if err := rows.Scan(&id, &one.version, &event, &approvedAt, &markdown); err != nil {
+			return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
+		}
 		one.at = moment{event: event}
 		if event == 0 {
 			one.at = moment{at: approvedAt}
 		}
 		approvals[id] = append(approvals[id], one)
-		if markdown != nil {
-			extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown)
-			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
-				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if held[id] == nil {
-				held[id] = map[int]map[string]bool{}
-			}
-			held[id][one.version] = termKeys(extracted.Terms)
+		if markdown == nil {
+			continue
 		}
-		return nil
-	}); err != nil {
+		extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown)
+		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
+			unread = append(unread, unreadApproved(byID[id], one.version, err, true))
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
+		}
+		if held[id] == nil {
+			held[id] = map[int]map[string]bool{}
+		}
+		held[id][one.version] = termKeys(extracted.Terms)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}
 	history, err := readParentHistory(ctx, q, moved)

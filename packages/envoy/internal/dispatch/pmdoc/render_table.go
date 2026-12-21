@@ -168,7 +168,11 @@ func codeSpanText(nodes []*Node, opens int, marks []Mark) string {
 // is stored with the `|` written after the code, as tableRow writes it. The error is a panic
 // (ErrPanic) walking the tree, this package's bug.
 func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
-	defer recoverPanic(&cells, &err, "finding code a table cell cannot write")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&cells, "finding code a table cell cannot write", recovered)
+		}
+	}()
 	Walk(block, func(node *Node) bool {
 		if node.Type != "table" {
 			return true

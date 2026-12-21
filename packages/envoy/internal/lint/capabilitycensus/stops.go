@@ -517,7 +517,11 @@ var testSeams = map[string]string{
 	"architecture.Importer.afterSourcesLocked":     "only test files of internal/dispatch/architecture set it",
 	"architecture.Importer.afterSyncRefusal":       "only test files of internal/dispatch/architecture set it",
 	"bus.Client.afterInstall":                      "only test files of internal/bus set it",
+	"bus.Client.beforeConfirmedPublish":            "only test files of internal/bus set it",
 	"bus.Client.beforeSubjectsKept":                "only test files of internal/bus set it",
+	"bus.Client.replyWaitBegins":                   "only test files of internal/bus set it",
+	"bus.connLife.checkRead":                       "only test files of internal/bus set it",
+	"bus.connLife.reportTaken":                     "only test files of internal/bus set it",
 	"bus.connectOpts.afterCoreSendFlush":           "only test files of internal/bus set it",
 	"bus.connectOpts.afterPublishTransport":        "only WithAfterPublishTransport sets it, and only tests call that",
 	"bus.connectOpts.beforeCoreSendFlush":          "only test files of internal/bus set it",
@@ -532,6 +536,8 @@ var testSeams = map[string]string{
 	"bus.connectOpts.reconnectWaitTick":            "only test files of internal/bus set it",
 	"bus.connectOpts.signalledRecordRead":          "only test files of internal/bus set it",
 	"bus.connectOpts.watchRead":                    "only test files of internal/bus set it",
+	"bus.window.afterConnected":                    "only test files of internal/bus set it",
+	"bus.window.pinCountRead":                      "only test files of internal/bus set it",
 	"cipherclient.SignInAuthority.now":             "only test files of internal/cipherclient set it",
 	"ciphertoken.Options.Now":                      "only tests set it; main leaves it nil, which New reads as time.Now",
 	"ciphertoken.Options.WaitArm":                  "only tests set it; main leaves it nil",
@@ -541,8 +547,12 @@ var testSeams = map[string]string{
 	"docs.Service.afterAnchorRefresh":              "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterCaptureAuthorsTake":         "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterCaptureFork":                "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterCreditUpdate":               "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterForkRead":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterGuardedRefusal":             "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterLiveCommit":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterLoadDeletesRead":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterLoadDeletesVerified":        "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterMarkMiss":                   "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterPublishRefused":             "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterReadWarm":                   "only test files of internal/dispatch/docs set it",
@@ -567,17 +577,27 @@ var testSeams = map[string]string{
 	"docs.Service.beforeCloseBehindHeadLock":       "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeFailedEviction":            "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeFlushMeasure":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeObserveUpdate":             "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforePublish":                   "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeRefusedAppendClose":        "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeSettleCommit":              "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeSettleStart":               "only BeforeSettleStartForTest sets it, and only tests call that",
 	"docs.Service.beforeSettleVersionRender":       "only test files of internal/dispatch/docs set it",
 	"docs.Service.betweenCloseSnapshotReads":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.bootstrapping":                   "only test files of internal/dispatch/docs set it",
 	"docs.Service.checkRendering":                  "only test files of internal/dispatch/docs set it",
 	"docs.Service.inServiceTransaction":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.pageCheckJudged":                 "only test files of internal/dispatch/docs set it",
 	"docs.Service.retireEntered":                   "only test files of internal/dispatch/docs set it",
 	"docs.Service.settlementWoke":                  "only test files of internal/dispatch/docs set it",
 	"docs.awarenessWindows.beforeRaise":            "only test files of internal/dispatch/docs set it",
+	"docs.commitHooks.afterClassDelivered":         "only test files of internal/dispatch/docs set it",
+	"docs.commitHooks.afterClassQueued":            "only OnClassQueuedForTest sets it, and only tests call that",
+	"docs.commitHooks.afterCommitNote":             "only OnCommitNoteForTest sets it, and only tests call that",
+	"docs.commitHooks.afterForkPointPosition":      "only OnForkPointPositionForTest sets it, and only tests call that",
+	"docs.commitHooks.beforeReadPointDrain":        "only OnReadPointDrainForTest sets it, and only tests call that",
+	"docs.commitHooks.beforeResidentBuildPublish":  "only OnResidentBuildForTest sets it, and only tests call that",
+	"docs.commitHooks.beforeStoredTextCounts":      "only test files of internal/dispatch/docs set it",
 	"docs.roomCatchUps.afterRead":                  "only test files of internal/dispatch/docs set it",
 	"docs.roomServer.awaitingCloseGate":            "only test files of internal/dispatch/docs set it",
 	"docs.roomSync.listening":                      "only test files of internal/dispatch/docs set it",
@@ -595,8 +615,9 @@ var undeletedTables = map[string][]string{
 	"asks": {"route PATCH /api/v2/issues/{key} api.artifactMetadata", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
 		"state api.server.loadAskOwnerAndScope"},
 	"comments": {"state api.scanComment"},
-	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:236 in api.pooledOwnerRead",
+	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route POST /api/v2/issues/{key}/lenses api.lockIssueOwner",
+		"route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
+		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead",
 		"state api.createParentStatusConflict", "state api.readStatusChange", "state api.scanIssueRow"},
 	"messages": {"state api.scanMessage"},
 }
@@ -771,44 +792,52 @@ var depsCalls = map[SiteKey]Call{
 
 // atCalls are the rules each ruleAtCallOf call of package api names at-call (Census.AtCalls).
 var atCalls = map[SiteKey][]string{
-	// A block ask's reword commits its block's text.
-	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: {"docs.Service.SetAskBlockText", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
+	// A block ask's reword commits its block's text, and that version's carry (specFormCarry).
+	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.SetAskBlockText", "docs.Ledger.Commit",
+		"docs.Ledger.CommitReading"}, specFormCarry...),
 	// A transition commits a block ask's block.
 	{Function: "api.blockStateAtCall", Form: atCallForm, Ordinal: 1}:            {"docs.Service.KeepAskBlockInStep", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
 	{Function: "api.server.judgeAskSetterAtCall", Form: atCallForm, Ordinal: 1}: {"api.askStateRefusal"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 1}:              {"api.refuseClosed"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 2}:              {"api.artifactDeletedError"},
-	// The version a delete writes once its reject took a pending insert's words out, its commit and
-	// its block index (commitArtifactVersionEvent).
-	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: {"docs.Service.RejectDeletedCommentSuggestion", "docs.Service.SettleVersion",
-		"docs.Ledger.Commit", "graphstore.QueueCaused"},
-	// The accepted suggestion's named version, its block index (commitArtifactVersionEvent) and its
-	// commit; an accept and a reject read the suggestion's kind from the live document.
-	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: {"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion", "graphstore.QueueCaused",
-		"docs.Ledger.Commit", "docs.Service.SuggestionKind"},
+	// The version a delete writes once its reject took a pending insert's words out, that version's
+	// carry (specFormCarry), its commit and its block index (commitArtifactVersionEvent).
+	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.RejectDeletedCommentSuggestion",
+		"docs.Service.SettleVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
+	// The accepted suggestion's named version, its carry (specFormCarry), its block index
+	// (commitArtifactVersionEvent) and its commit; an accept and a reject read the suggestion's kind
+	// from the live document.
+	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion",
+		"graphstore.QueueCaused", "docs.Ledger.Commit", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 2}: {"docs.Service.RejectSuggestion", "docs.Ledger.Commit", "docs.Service.SuggestionKind"},
-	// The margin record's commit, and its read of the suggestion's kind (projectThreadMark).
-	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.ProjectMark", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
-		"docs.Service.SuggestionKind"},
+	// The margin record's commit, its version's carry (specFormCarry), and its read of the
+	// suggestion's kind (projectThreadMark).
+	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ProjectMark", "docs.Ledger.Commit",
+		"docs.Ledger.CommitReading", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.anchorDocumentAtCall", Form: atCallForm, Ordinal: 1}: {"api.commentAnchorDocument"},
 	// An anchor's snapshot follows its quote's mark, and the join of its write and its snapshot
-	// follow the mark it names (resolveAnchor), each with the snapshot's commit and block index
-	// (commitArtifactVersionEvent); a new comment reads its suggestion's kind past either, and a
-	// suggestion's at-call (suggestionMarkRefusal) is met before that read and the block index.
-	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.MarkQuote", "docs.Service.SnapshotVersion",
-		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
+	// follow the mark it names (resolveAnchor), each with the snapshot's carry (specFormCarry), commit
+	// and block index (commitArtifactVersionEvent); a new comment reads its suggestion's kind past
+	// either, and a suggestion's at-call (suggestionMarkRefusal) is met before that read and the block
+	// index.
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.MarkQuote", "docs.Service.SnapshotVersion",
+		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 2}: {"api.suggestionMarkRefusal", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
-	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 3}: {"docs.Service.VerifyMark", "docs.Service.JoinWrite", "docs.Service.SnapshotVersion",
-		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
-	// The edit's named version, its snapshot, the commit of its document writes and the version's
-	// block index under its event.
-	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: {"docs.Service.ApplyOps",
-		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"},
-	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: {"docs.Service.ApplyOps",
-		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"},
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 3}: append([]string{"docs.Service.VerifyMark", "docs.Service.JoinWrite",
+		"docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
+		specFormCarry...),
+	// The edit's named version, its carry (specFormCarry), its snapshot, the commit of its document
+	// writes and the version's block index under its event.
+	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ApplyOps",
+		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
+	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: append([]string{"docs.Service.ApplyOps",
+		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}: {"api.assertNoWaitPath"},
-	// A close's and a reopen's ask-state writes, and their commit.
-	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}:          {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit"},
+	// A close's and a reopen's ask-state writes, their commit, and the form of The Spec their
+	// version's carry judges that version by (specFormCarry; the rest of it is held on PATCH
+	// /api/v2/issues/{key} by issuePatchStops).
+	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit",
+		"api.specFormResult.refusal"},
 	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
 	// The spec's seed, its commit, its references' index and its block index.
@@ -832,7 +861,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 2}: {"api.lensKindNamed"},
-	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 3}: {"graphstore.Write"},
+	// The store's write refuses a lens triggered by one not invoked before it, which only the write
+	// decides, and the handler names both lenses at their addresses (refusalNamed): NamedAt's copy is
+	// the refusal graphstore.Write made, which the write meets after it.
+	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 3}: {"graphstore.Write", "graphstore.InvalidPointerError.NamedAt"},
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 1}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 2}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 3}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
@@ -843,14 +875,21 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeDelegatedWrite", Form: atCallForm, Ordinal: 1}: {"api.delegatedReplierRefusal"},
 }
 
+// specFormCarry are the work of the carry of a standing approval that a version write makes
+// (docs.writeCarriedReview): its form gate (SpecForm.carryBreaksForm) judges that version, the one
+// the write itself queues, by the form of The Spec, reading the approved texts and the issues under
+// its root and each document's row (readSpecForm's artifactMetadata). No read before the write
+// holds that version, so only the write decides them, at-call.
+var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractDocument",
+	"refs.IssueDescendants", "docs.ScanArtifact"}
+
 // afterUploadText are a document's work, which an upload reaches only after docs.WriteDocumentText:
 // the commit of the text and its block index, the move and the carry of a replaced document's
-// approval, the form of The Spec it is judged by, with the read of the issues under its root, and
-// the read of the written document's row its answer makes (artifactMetadata's docs.ScanArtifact).
-var afterUploadText = []string{
-	"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval", "api.SpecForm.approvedSpecTexts",
-	"api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractDocument", "refs.IssueDescendants", "docs.ScanArtifact",
-}
+// approval, the form of The Spec it is judged by (specFormCarry), with the read of the issues under
+// its root, and the read of the written document's row its answer makes (artifactMetadata's
+// docs.ScanArtifact).
+var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval"},
+	specFormCarry...)
 
 // resultOnly are the calls outside the module the walk of the capability route's writes passes,
 // each computing only its result (Census.ResultOnly).
@@ -1257,6 +1296,10 @@ var walkStops = map[string]WalkStop{
 	"api.server.scheduleSettlement": {Kind: Drops, Reason: "it queues the document's settlement once the request's transaction has committed " +
 		"(docs.Service.ScheduleSettlement, scheduleSettleAfterLocked): that settlement runs on the timer goroutine of the document service's clock (AfterFunc) " +
 		"after the request has answered, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it is the call's answer"},
+	"docs.Service.scheduleSettleAfterLocked": {Kind: Drops, Reason: "it arms the room's settlement on a timer of the document service's clock " +
+		"(s.clock.AfterFunc) and answers nothing: the settlement runs on that timer's goroutine after the request has answered, wherever a write or a " +
+		"read (a fork's forkPoint) scheduled it, and followUpSettlement logs a failed one and arms it again (retrySettle), so no refusal beneath it is " +
+		"the call's answer"},
 	"api.mentionSender.serve": {Kind: Drops, Reason: "the mention sender's lane worker, which runs on a goroutine of its own (work.Go, from queueLocked " +
 		"and unpark) and sends the attempts a comment queued once its transaction committed (enqueue): it answers nothing, and a send that fails is logged " +
 		"where it is made (sendCommentMention), so no refusal beneath it is the call's answer"},
@@ -1338,12 +1381,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"PROJECT_SCOPE":         {Count: 1, Reason: hiddenScopeReason},
 		"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: hiddenScopeReason},
 	},
-	"api.server.readsDocumentProjectOf": {
-		"api.viewerReads": {Count: 1, Reason: targetReason},
-		"": {Count: 1, Reason: "the error the request's one read of its caller's projects kept (requestViewer's lazyViewer.err): access.Resolve's for the " +
-			"request's caller (viewerOf), access.ErrUnresolvedActor or the database's own error of its read of one row (a built-statement stop), none of " +
-			"which writeHandlerError maps, so it answers 500 INTERNAL"},
-	},
+	"api.server.readsDocumentProjectOf": {"api.viewerReads": {Count: 1, Reason: targetReason}},
 	"api.v2Decoder.readJSONBytes": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated text answer's body that is no JSON text: " +
 		"a step's body is JSON, json.Marshal's encoding of its planned body (goingSteps, cliBindingSteps), which judgeStep reads without a content type"}},
 	"api.readDelegatedV1Body": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated /api/v1 text answer's body that is no JSON text, " +
@@ -1364,7 +1402,7 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.deleteCommentAs":                  {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.deleteMessageAs":                  {"": {Count: 5, Reason: unreadOriginsReason}},
 	"api.server.documentOwnerForHandler":          {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.editCommentAs":                    {"": {Count: 10, Reason: unreadOriginsReason}},
+	"api.server.editCommentAs":                    {"": {Count: 8, Reason: unreadOriginsReason}},
 	"api.server.editMessageAs":                    {"": {Count: 6, Reason: unreadOriginsReason}},
 	"api.server.handAskOn":                        {"": {Count: 5, Reason: unreadOriginsReason}},
 	"api.server.invokeLensFrom":                   {"": {Count: 2, Reason: unreadOriginsReason}},
@@ -1387,7 +1425,6 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.reopenCommentAs":                  {"": {Count: 7, Reason: unreadOriginsReason}},
 	"api.server.requestApproval":                  {"": {Count: 13, Reason: unreadOriginsReason}},
 	"api.server.requireArtifactV2":                {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.requireCallerReads":               {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.respondWithExistingExternalIssue": {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.restoreArtifact":                  {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.retractCheckResultAs": {
@@ -1432,32 +1469,36 @@ const hiddenScopeReason = "a credential that names a project is answered for a r
 // unreadOrigins are the kinds of the unread origins the site stops of a code the census cannot
 // read hold (Census.Origins), each with why an origin of the kind carries no mapped error.
 var unreadOrigins = map[string]string{
+	"built encoding/json.UnmarshalTypeError": githubappReason,
 	"built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError": "an ask value that did not decode (ScanAsk, api's scanAskRead), " +
 		"wrapping encoding/json's error of a model type, model.DecodeAnchor's or asks.ReadNodeAnswer's (asks.ErrNodeAnswerUnreadable over json and " +
 		"time errors): model imports only oauthwire, contracts, text and fold, and its UnmarshalJSON methods answer json's errors or fmt.Errorf " +
 		"texts, so writeHandlerError maps none of them",
-	"built github.com/sjawhar/envoy/internal/dispatch/envoy.accountTokenError":   envoyReason,
-	"built github.com/sjawhar/envoy/internal/dispatch/envoy.lookupNotFoundError": envoyReason,
-	"built github.com/sjawhar/envoy/internal/dispatch/envoy.unreachableError":    envoyReason,
-	"built github.com/sjawhar/envoy/internal/dispatch/githubapp.noAnswerError":   githubappReason,
-	"built github.com/sjawhar/envoy/internal/dispatch/githubapp.shownError":      githubappReason,
+	"built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError": envoyReason,
 	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError": "pmdoc.ErrKeptBlocksDoNotFit beside keptBreak's ErrSchema " +
 		"refusal or Validate's (ErrSchema refusals, unknownElementError and a time.ParseError under ErrSchema): " + pmdocMapped,
 	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.MoveDoesNotFitError": "a move's rule break, whose Unwrap is pmdoc.ErrSchema alone and " +
 		"whose embedded RuleBreak and OuterBlock are data: " + pmdocMapped,
-	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.unknownElementError": "pmdoc.ErrUnknownElement over the refusal its callers build, each " +
-		"an ErrSchema-wrapped or plain fmt.Errorf text (manifest.go formats the tree's other refusal with %v): " + pmdocMapped,
-	"built net/url.Error": githubappReason,
-	"call anchor.event": "the event builder refreshAnchors keeps for a refreshed row: anchorRefreshEvent's, which answers the event it built and nil, " +
-		"or the ledger's hand-back (docs.Ledger.handBack), which answers the event its caller gave and nil, or, where none was given, a fmt.Errorf " +
-		"text with no %w, which writeHandlerError maps none of",
+	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError": "a nestingError, whose Unwrap is pmdoc.ErrSchema alone and whose fields " +
+		"are data: " + pmdocMapped,
+	"built net/url.Error":   githubappReason,
+	"built time.ParseError": githubappReason,
 	"call apply": "the apply queueAskDetails or queueAskReadDetails returns: backlinkCountStatement's refusal of a node kind with no counting arms " +
 		"and missingAskOpenedEvent's, fmt.Errorf texts that writeHandlerError maps none of",
+	"call build": "the build a function literal calls. In docs.Service.anchorRefreshEvent it is the function a PendingAnchor's Event answers, " +
+		"which api's registerCommentAnchor alone writes (docs copies it on), as commentAnchorRefreshEvent's literal, whose error is nil. In " +
+		"store.WriteBatch.Send it is a QueueBuilt build, each of which graphstore queues: queueRefusal's answers the refusal of checkBaseValues, " +
+		"checkHeldValues or planPointerCheck, which QueueWrite, QueueNodes and QueueCaused call themselves, " + countedWhereMade + ", and the " +
+		"others answer nodeParams' and tupleParams' encode errors, which writeHandlerError maps none of",
 	"call context.Context.Err": "context.Canceled or context.DeadlineExceeded: no context of the standard library answers another, nor does the " +
 		"one context type of the module with an Err of its own, clocktest's deadlineContext, a test package no production package imports, and " +
 		"writeHandlerError maps neither",
 	"call crypto/rsa.SignPKCS1v15": "crypto/rsa's own errors of a signature by the private key githubappjwt's keySigner holds, a function of the " +
 		"standard library that runs no code of the module, which writeHandlerError maps none of",
+	"call docs.ApprovalAskSummary": "its one error is a fmt.Errorf text with no %w (an approval ask whose question the approval route did not " +
+		"write), which writeHandlerError maps none of",
+	"call docs.EncodeApproval": "its one error is json.Marshal's of a model.AskApproval in a fmt.Errorf %w: json.Marshal's own errors and " +
+		"AskApproval.MarshalJSON's, json.Marshal of its own shape again, which writeHandlerError maps none of",
 	"call encoding/json.Decoder.Decode": "a json.Decoder over a bytes.Reader or a strings.Reader (replaceFieldsRefusal, interactionFrames), which " +
 		"answer no error but io.EOF, into api's jsonMember, whose UnmarshalJSON answers nil, or model.GraphFrame, which has none: encoding/json's " +
 		"own errors, which writeHandlerError maps none of",
@@ -1483,8 +1524,18 @@ var unreadOrigins = map[string]string{
 		"writeHandlerError maps none of it",
 	"call github.com/reearth/ygo/crdt.ApplyUpdateV1":            ygoApplyReason,
 	"call github.com/reearth/ygo/crdt.CutUpdateV1":              ygoMergeReason,
+	"call github.com/reearth/ygo/crdt.DiffUpdateV1":             ygoMergeReason,
 	"call github.com/reearth/ygo/crdt.Doc.ApplyGuardedUpdateV1": ygoApplyReason,
 	"call github.com/reearth/ygo/crdt.MergeUpdatesV1":           ygoMergeReason,
+	"call github.com/reearth/ygo/persistence.VersionedPersistence.Load": "the module's one implementation, docs.PgVersioned.Load: rebuildFork " +
+		"hands its error on only under docs.ErrServiceUnavailable, which writeHandlerError answers 503 before any branch that reads the cause " +
+		"(only api's own types and refs.ErrPrefixAmbiguous, which no docs error carries, come before it), and coldFork hands it on as it stands " +
+		"only where it is a context's end or ErrDocumentUnloadable, whose refusal the census counts at coldFork itself, and otherwise under " +
+		"ErrServiceUnavailable",
+	"call github.com/reearth/ygo/provider/websocket.Server.Apply": "ygo's own errors of the inject (inject.go:305): ctx.Err's context errors, " +
+		"ErrServerShutdown, ErrInvalidRoomName, ErrTooManyRooms, ErrNoChanges, ErrUpdateTooLarge, a merge error, and its wraps of a room load's " +
+		"failure; package api imports no ygo package, so no writer tests for them, and the errors of the module's functions it runs and wraps " +
+		"(its OnInject and OnLoadDocument fields, its persistence adapter's LoadDoc) are followed into those functions (program.ReadHook)",
 	"call github.com/yuin/goldmark/ast.Walk": "the error of browserListSpacing's walker, which ast.Walk returns as it is, an ErrSchema-wrapped " +
 		"fmt.Errorf text: " + pmdocMapped,
 	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +
@@ -1498,48 +1549,69 @@ var unreadOrigins = map[string]string{
 		"reads no row, so it never answers pgx.ErrNoRows, and writeHandlerError maps none of them",
 	"call io.ReadAll": "the os or io error of reading an upload's spooled file part, which multipart.FileHeader.Open opened (readUpload), " +
 		"which writeHandlerError maps none of",
+	"call itemblocks.UTF16Offset": "its errors are fmt.Errorf texts with no %w (a byte offset outside the body or inside a character), which " +
+		"writeHandlerError maps none of",
 	"call mime/multipart.FileHeader.Open": "the os error of opening an upload's spooled file part (readUpload), which writeHandlerError maps none of",
 	"call mime/multipart.Reader.ReadForm": "the error of reading a multipart body, which readUpload hands on only where it holds an *fs.PathError, " +
 		"the os error of its spool file, and otherwise answers as limit.TooLarge, CAP_EXCEEDED or an INVALID_BODY text that formats it with %v",
 	"call model.DeletedPostMark": "encoding/json's error of a model.Actor in a fmt.Errorf text: model imports only oauthwire, contracts, text and " +
 		"fold, and model.Actor has no UnmarshalJSON, so writeHandlerError maps none of it",
+	"call net/http.Client.Do": "net/http's error of envoy's listener call (roundTrip), over a clone of Go's own transport (listenerTransport; nothing " +
+		"outside tests calls WithHTTPClient): the standard library's net, tls, x509 and context errors, which writeHandlerError maps none of (a " +
+		"context's end answers 500)",
 	"call net/http.Request.MultipartReader": "net/http's refusal of a body that is no multipart body (ErrNotMultipart, ErrMissingBoundary), " +
 		"which readUpload formats with %v into its INVALID_BODY refusal and writeHandlerError maps none of",
-	"call source.ids": "the ids function of refs' two itemBlockSources (item_blocks.go's and the ask parts'), which answer nil or " +
-		"itemblocks.ReadCarried's *itemblocks.CarriedError, a type with no Unwrap, Is or As that no writer maps",
+	"call refused": "refused, the parameter of applySuggestion's write literal, which applySuggestion calls with nil and with the literal at " +
+		"marks.go:535, whose one error is the *docs.ErrInvalidOp it builds there, a literal applySuggestion holds: " + countedWhereMade,
 	"call step": "a step restoreWordings collects, planReplaceCounted's literal or its own SettlingForms literal, both of which queue statements " +
 		"and answer nil",
-	"field api.lazyViewer.err": "the error the request's one read of its caller's projects kept (requestViewer): access.Resolve's for the request's " +
-		"caller (viewerOf), access.ErrUnresolvedActor or the database's own error of its read of one row (a built-statement stop), none of which " +
-		"writeHandlerError maps",
-	"field api.nearCopyCheckRow.encodeErr": "written only by newNearCopyCheckRow, with encodeJSON's error of model.NearCopyCheckCandidate values " +
-		"(strings and a float64, no marshal method): json.Marshal's own error in a fmt.Errorf text, which writeHandlerError maps none of",
+	"field docs.askedRead.err": "the error of the read askedFrom's callers, askedText and askedTexts, run themselves before they call it: " +
+		"storedText's (ask_text.go:207), coldRead's (:128) or coldReadAt's (:166): " + countedWhereMade,
 	"field docs.batchTree.err": "pmdoc.ValidateDocument's refusal of the batch's tree, ErrSchema refusals and unknownElementError: " + pmdocMapped,
+	"field docs.coldFold.treeErr": "written only by foldLoaded (read_cache.go:456), with documentSchemaError of pmdoc.ReadUnshared's refusal, " +
+		"both of which coldReadAt's flight runs (foldDocument): " + countedWhereMade,
+	"field docs.residentReadFlight.err": "the leading reader's own error, residentRead's named result, which its defer writes as the flight " +
+		"ends: validOwnedTree's documentSchemaError of the snapshot's read or validation, the one error that path returns: " + countedWhereMade,
+	"field docs.renderedDocument.tokenErr": "written only by assembleRenderedBlocks (mutation.go:2095) with documentTokens' documentErr " +
+		"(edits.go:1006), pmdoc.ValidDocument.TokenJSON's error: the token encoder's json.Marshal errors, which have their own reason, and " +
+		"its ErrSchema-wrapped texts: " + pmdocMapped,
+	"field docs.roomState.failed": "a failed room's cause, which its readers hand on only beside docs.ErrServiceUnavailable (failureLocked's " +
+		"errRoomFailed, awaitRoomRecovery's %w): writeHandlerError answers it 503 DOC_SERVICE_UNAVAILABLE whatever failed the room, since " +
+		"documentErrorCode tests ErrServiceUnavailable first and only api's own types and refs.ErrPrefixAmbiguous, which api alone resolves, " +
+		"come before it",
+	"field docs.textRefusalError.error": "the error of parseWrittenReplacing or renderTreeWithLayout, which ReplaceText's literal calls itself " +
+		"and wraps as it stands (mutation.go:1174, :1204): " + countedWhereMade,
 	"field docs.treeTokens.blocksErr": "nodeToken's error, pmdoc.EncodeTokenJSON's: Validate's ErrSchema refusals and the token encoder's " +
 		"json.Marshal errors, of which pmdoc's are no error a writer maps and json.Marshal's have their own reason",
 	"field envoy.googleMint.err":                                   envoyReason,
 	"field githubapp.restAnswer.limited *githubapp.RateLimitError": githubappReason,
 	"field githubapp.restCall.readErr":                             githubappReason,
 	"field githubapp.restReadError.error":                          githubappReason,
-	"field pmdoc.QuoteFinder.err":                                  "the finder's document's Validate refusal, the one value prepare gives it: " + pmdocMapped,
-	"field pmdoc.renderer.err":                                     "the renderer's ErrSchema refusals, its own and renderTypedAttributes's: " + pmdocMapped,
-	"local collectErr":                                             "collectAskBlocksForSettlement's fmt.Errorf text naming a duplicate ask block id, which writeHandlerError maps none of",
-	"local found":                                                  "writtenContentError's typedContentError, an ErrSchema refusal or misplacedBlock's: " + pmdocMapped,
-	"local incomplete *githubapp.ResponseReadError":                githubappReason,
-	"local limited *githubapp.RateLimitError":                      githubappReason,
-	"local nesting pmdoc.nestingError":                             "a nestingError, whose Unwrap is pmdoc.ErrSchema alone and whose fields are data: " + pmdocMapped,
-	"local readErr": "liveTree's pmdoc.ReadOwnedInView error, pmdoc's reading of the fragment (ErrSchema refusals, unknownElementError, " +
-		"ErrPanic), or captureLiveTextAndAuthors's readPoint error, atPoint's errDocUnloaded alone: writeHandlerError maps none of them",
-	"local refusal":  "refuseSetMinutes's ErrSchema refusal over minutesRefusal's plain text: " + pmdocMapped,
-	"local repeated": "RepeatedBlockID's fmt.Errorf text with no %w, which writeHandlerError maps none of",
-	"local tooLarge *githubapp.ResponseTooLargeError": githubappReason,
-	"local updateErr": "the error of pmdoc.Update, UpdateHolding or UpdateDocument, which write a tree into a fragment: Validate's and " +
-		"refuseUncreatable's ErrSchema refusals and ygo's errors: " + pmdocMapped,
+	"field pmdoc.BlockReadBack.Read": "written only by pmdoc.ReadBackBlock (parse.go:977), with readBlockAlone's refusal, which each holder " +
+		"calls itself (docs' blockReadBacks.of, pmdoc's refusedAlone): " + countedWhereMade,
+	"field pmdoc.BlockReadBack.Shape": "written only by pmdoc.ReadBackBlock (parse.go:977, :984), with readBlockAlone's refusal or " +
+		"readsBackAs's ErrSchema text, which each holder calls itself (docs' blockReadBacks.of): " + countedWhereMade,
+	"field pmdoc.MarkWriter.err": "the one value Mark gives it, yTextRanges's error: ErrSchema-wrapped fmt.Errorf texts of its own, of " +
+		"yFragmentLocations, treeDepthError and yTextDeltaInTransaction: " + pmdocMapped,
+	"field pmdoc.QuoteFinder.err": "the finder's document's Validate refusal, the one value prepare gives it: " + pmdocMapped,
+	"field pmdoc.renderer.err":    "the renderer's ErrSchema refusals, its own and renderTypedAttributes's: " + pmdocMapped,
+	"field singleflight.Result.Err": "the error of the function DoChan runs. In docs.Service.coldReadAt it is foldDocument's, which coldReadAt " +
+		"hands on as it stands only where it is ErrDocumentUnloadable, made in the fold its flight runs (LoadDocument): " + countedWhereMade +
+		"; it hands on any other only under ErrServiceUnavailable (503). In githubapp.ttlCache.get it is the fetch's: " + githubappReason,
+	"field url.Error.Err": "the error net/http wraps in a *url.Error, which redact.printedCause hands back alone: redact's callers are envoy's " +
+		"listener client (a clone of Go's transport), embed's and rerank's Azure clients (http.DefaultClient, as nothing outside tests sets their " +
+		"HTTPClient, whose redirect refusal http.ErrUseLastResponse answers the response) and brokertokens' Probe (a clone of Go's transport whose " +
+		"Proxy answers errNoGrant, called only by cmd/dispatch's merge bot): standard library errors and errNoGrant, which writeHandlerError maps none of",
+	"local err": "markdownReader.parse's table-padding refusal, a type assertion of the parser context's tablePaddingErrorKey, which only " +
+		"recordTablePadding sets, with WriteBudget.add's fmt.Errorf of ErrTablePadding, itself ErrSchema-wrapped: " + pmdocMapped,
+	"local reason": "the reason askReadability hands refuseBrokenAsks's literal, which it wraps in docs.ErrInvalidAskBlock: a fmt.Errorf text " +
+		"with no %w, askReadability's own (a duplicate id), parseAskBlock's, pmdoc.AskContentError's or askWordingTooLong's, none of which " +
+		"writeHandlerError maps, so documentErrorCode's earlier tests find nothing in it",
+	"local refused pmdoc.nestingError": "nestingRefusal's type assertion of the parser context's nestingRefusalKey to a nestingError, " +
+		"whose Unwrap is pmdoc.ErrSchema alone and whose fields are data: " + pmdocMapped,
 	"row the census cannot follow": "the Scan of a pgx.Rows of a Query, or of the pgx.CollectableRow pgx.CollectRows hands its callback, that each " +
 		"holder passes as the row: it answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in and model " +
 		"types, of which the module declares no Scan method",
-	"value *json.UnmarshalTypeError": githubappReason,
-	"value *time.ParseError":         githubappReason,
 	"var context.Canceled": "context.Canceled itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its " +
 		"client where the client left (accesslog.ClosedByClient)",
 	"var github.com/reearth/ygo/provider/websocket.ErrInjectRefused": ygoSentinelReason,
@@ -1550,6 +1622,15 @@ var unreadOrigins = map[string]string{
 const envoyReason = "an error of package envoy, which wraps only its own errors and those of the packages it imports (fileerr, clock, contracts, " +
 	"googleidentity, nettimeout, redact, listenerwire, roleholder) and of the standard library: of all of them a writer maps only envoy.RefillingError " +
 	"and envoy.ErrUnavailable, which writeEnvoyError answers 503 (ENVOY_REFILLING, ENVOY_UNAVAILABLE), no refusal"
+
+// countedWhereMade is the refusal the judge reaches for an origin whose every mapped error is made
+// by a function the walk runs where the origin is held: the census counts that refusal there, as
+// a rule the route's judge must reach, so its later delivery through the origin adds none. It
+// holds for the holders its reason names, each read with the makers the held atcall lines list
+// beneath the docs entries; the origin pins (Census.Held's unread lines) hold those holders alone,
+// so a holder of the kind no one has read is a held fault.
+const countedWhereMade = "each refusal it can carry is made in a function the walk runs there, where the census counts it as a rule " +
+	"the route's judge must reach; the origin pins hold the holders this names alone"
 
 // githubappReason is why an error of githubapp's REST and token calls carries no mapped error.
 const githubappReason = "an error of githubapp's REST and token calls: go-github's, net/http's and encoding/json's errors and githubapp's own types " +
@@ -1726,10 +1807,40 @@ var sameReadStops = map[string]map[string]SameReadStop{
 			"and an upload's document, which the upload judge finds by its name (uploadDestinationOf, lookupArtifactByNameOrSlug), a new one " +
 			"being pending (Ledger.RegisterPendingArtifact), which documentOwner answers with no read; the statement filters on nothing beyond " +
 			"the id, and a removal that deletes the row between the two reads is the race the stops cover"}},
-	"api.server.createIssueFrom": {"78ffd62071f8492a": {Earlier: map[string]string{"api.server.judgeIssueCreateWrite": "dc933c1caf5eae2c"},
-		Reason: "it updates, by its key, the body's project, whose row the judge's read of next_number (judgeIssueCreateWrite, the same key) found, as " +
-			"readStepTargets did before it, and which the write read under the project's owner lock in its own transaction; the statement filters on " +
-			"nothing beyond the key, no write of this server deletes a project, and no foreign key cascades into projects"}},
+	"api.server.createIssueFrom": {
+		"78ffd62071f8492a": {Earlier: map[string]string{"api.server.judgeIssueCreateWrite": "dc933c1caf5eae2c"},
+			Reason: "it updates, by its key, the body's project, whose row the judge's read of next_number (judgeIssueCreateWrite, the same key) found, as " +
+				"readStepTargets did before it, and which the write read under the project's owner lock in its own transaction; the statement filters on " +
+				"nothing beyond the key, no write of this server deletes a project, and no foreign key cascades into projects"},
+		"23fc2ddcd0bff675": {Earlier: map[string]string{"api.server.judgeIssueCreateWrite": "dc933c1caf5eae2c"},
+			Reason: "it reads, by its key and under the project's owner lock, the body's project, whose row the judge's read of next_number " +
+				"(judgeIssueCreateWrite, the same key and the same condition) found; the statement filters on nothing beyond the key, no write of this " +
+				"server deletes a project, and no foreign key cascades into projects"},
+	},
+	"api.server.respondWithExistingExternalIssue": {"b36fcb3c7ed52499": {Earlier: map[string]string{"api.server.readIssueCreate": "4d6c9c0a17348244"},
+		Reason: "it reads, by its key, the issue the body's GitHub link names: the one readIssueCreate, which the judge runs, resolved and read first " +
+			"by the same key and the same condition, answering its not-found where missing, or, where a concurrent create linked that issue first and " +
+			"the link's insert met the unique index, the one resolveIssueRef then reads in issue_external_links, whose issue_key references " +
+			"issues(key); the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
+	"the function literal at internal/dispatch/api/owner.go:220 in api.lockedOwnerRead": {
+		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""},
+			Reason: "it reads again, under the owner's lock and by its key, the owner's issue (issueStatusRead), which the judge's issueStatus " +
+				"(ownerStatus) read first through pooledOwnerRead by the same statement, answering its not-found where missing; the statement " +
+				"filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"},
+		"d20f398164fcbe91": {Earlier: map[string]string{"api.ownerStatus": ""},
+			Reason: "it reads again, under the owner's lock and by its id, the owner's document no issue owns (unlinkedArtifactRead), which the " +
+				"judge's ownerStatus read first through pooledOwnerRead by the same statement and refused where missing (refuseMissingArtifact); the " +
+				"one statement that deletes an artifact, the removal's (artifact_removal.go), refuses every artifact no issue owns and every one that " +
+				"is no document (artifactRowIsUntouched), and no statement sets an artifact's issue_key, so the row this read selects stands"},
+	},
+	"api.server.lockIssue": {"ddcc776f164b3dbc": {Earlier: map[string]string{"api.server.loadMessage": "", "api.server.deliveredMessage": "", "api.issueHeld": ""},
+		ForeignKeys: []ForeignKey{{Constraint: "messages_issue_key_fkey", Column: "messages.issue_key", Key: "issues.key", Nullable: true}},
+		Reason: "it reads, under the issue's owner lock and by its key, the issue of a message write: the issue of the path's message, which the " +
+			"judge read first by the same id and refused where missing (loadMessage for an edit or a delete, deliveredMessage for a reply), whose " +
+			"issue_key messages_issue_key_fkey keeps while the message stands, and which the write locks only where the message names one; or the " +
+			"path's issue a new message is posted under, which judgeMessageCreate read first (issueHeld, as the handler's requireIssueV2 does) and " +
+			"refused where missing; the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key " +
+			"cascades into issues"}},
 	"boardrank.NewIssueRank": {"39e70f21209b5607": {Earlier: map[string]string{"api.readCreateParent": "49adfcdbbf8ad389"},
 		Reason: "its anchor selects the parent by its key and its project (p.key = $1 and p.project_key = $2), and createIssueFrom hands it a parent " +
 			"only where readCreateParent, which the judge runs first by the same key, read that parent in the project the issue is made in; nothing " +
@@ -1869,17 +1980,15 @@ var literalStops = []LiteralStop{
 	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	{"api.server.refuseUploadToAClosedIssue", "NOT_FOUND", 1, "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-	{"api.server.gateApproveOnlyAskAnswer", "", 1, unreadOriginsReason},
 	{"api.server.gateApproveOnlyAskAnswer", "NOT_FOUND", 1, "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},
 	{"api.server.gateApproveOnlyAskAnswer", "ASK_NOT_FOUND", 1, "an approve-only token's answer for an ask its person may not read is what an id " +
 		"no ask has (askNotFoundV2); the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such " +
 		"an ask unreadable, which judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
-	{"api.server.gateDelegatedWrite", "", 4, unreadOriginsReason},
+	{"api.server.gateDelegatedWrite", "", 2, unreadOriginsReason},
 	{"api.server.readV2Body", "", 1, unreadOriginsReason},
 	{"api.server.readV2Upload", "", 1, unreadOriginsReason},
 	{"api.server.refuseUploadToAClosedIssue", "", 1, unreadOriginsReason},
-	{"api.server.resolveIDPrefixes", "", 2, unreadOriginsReason},
-	{"api.server.withinProjectScope", "", 1, unreadOriginsReason},
+	{"api.server.resolveIDPrefixes", "", 1, unreadOriginsReason},
 }
 
 // routeStops are the (route, entry) and (route, rule) pairs the census does not count on that
@@ -1947,14 +2056,22 @@ var routeStops = map[string]map[string]RouteStop{
 	"POST /api/v2/artifacts/{id}/plan-reviews": {
 		"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger refuses only the document writes it applies, and a plan review queues none: its review row and its event"},
 	},
+	"POST /api/v2/issues/{key}/lenses": {
+		"api.lockIssueOwner": {Kind: Holds, Reason: "it reads, by its key, the path's issue, which the handler's requireIssueV2 read first (issueHeld, as " +
+			"readStepTargets does before the judge) and refused 404 ISSUE_NOT_FOUND where missing; the statement filters on nothing beyond the key, no " +
+			"write of this server deletes an issue, and no foreign key cascades into issues"},
+	},
 	"DELETE /api/v2/artifacts/{id}": {
 		"graphstore.Write":       {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.QueueNodes":  {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.QueueCaused": {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.WriteState":  {Kind: Holds, Reason: removalNodesReason},
 	},
-	"POST /api/v2/issues/{key}/messages":         messageCreateStops,
-	"POST /api/v2/agents/{session_id}/messages":  messageCreateStops,
+	"POST /api/v2/issues/{key}/messages": messageCreateStops,
+	"POST /api/v2/agents/{session_id}/messages": withStops(messageCreateStops, map[string]RouteStop{
+		"api.server.lockIssue": {Kind: Holds, Reason: "an agent's message names no issue: sendAgentMessage hands createStoredMessage no issue key, so the " +
+			"message is inserted with none and createStoredMessage takes no issue lock; the read never runs on this route"},
+	}),
 	"POST /api/v2/messages/{id}/replies":         messageReplyStops,
 	"POST /api/v2/issues/{key}/artifacts":        uploadStops,
 	"POST /api/v2/projects/{key}/artifacts":      uploadStops,

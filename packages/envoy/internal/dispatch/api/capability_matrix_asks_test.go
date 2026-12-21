@@ -434,6 +434,7 @@ var _ = capabilityMatrixStates{
 	"api.refuseNoProjectDocument":                                {cases: []string{"dispatch_ask/on-an-issue-document"}},
 	"api.server.anchorDocument":                                  {cases: []string{"dispatch_ask/anchor-of-an-empty-quote"}},
 	"api.server.readAnchorArtifact":                              {cases: []string{"dispatch_ask/anchor-of-another-document"}},
+	"POST /api/v2/issues/{key}/asks docs.ScanArtifact":           {cases: []string{"dispatch_ask/artifact-of-no-document"}},
 	"api.rewordRefusal":                                          {cases: []string{"dispatch_edit_ask/reword", "dispatch_edit_ask/answered", "dispatch_edit_ask/approval-request"}},
 	"api.handOnRefusal":                                          {noInput: "dispatch_edit_ask declares no asked_of, so its binding of PATCH /api/v2/asks/{id} never hands an ask on"},
 	"api.validateAskWording":                                     {cases: []string{"dispatch_edit_ask/wording-past-the-bound"}},
@@ -449,11 +450,20 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state api.specFormMarkdown":           {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormResult.refusal":     {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state docs.ScanArtifact":              {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
+	"POST /api/v2/artifacts/{id}/asks docs.ScanArtifact": {noFixture: "the anchor's document is read by the path's id, the project " +
+		"document the handler reads first (documentOwnerForHandler), which answers 404 where no row holds it and refuses an issue's document " +
+		"and a conversation's file, and the one statement that deletes a document, its removal, never takes a project document, so its row exists"},
 	"refs.IssueDescendants": {noFixture: "its statement aggregates with no group by (select coalesce(array_agg(key order by key), '{}') " +
 		"from descendants), which answers one row whatever the issues hold, so its Scan never answers pgx.ErrNoRows"},
 	"api.server.loadAskOwnerAndScope": {noFixture: "the path's ask is read first, on the pool before the follow's transaction opens " +
 		"(requireAskV2), which answers one no row holds 404 ASK_NOT_FOUND, and no statement of this server deletes an ask, so the " +
 		"ask it reads exists"},
+	"PATCH /api/v2/asks/{id} docs.ScanAsk": {noFixture: "it reads the path's ask by its id (readAskForTransition, readTransitionAsk), " +
+		"which the handler read first (requireReadAskV2), answering one no row holds 404 ASK_NOT_FOUND, and no statement of this server " +
+		"deletes an ask, so its row exists"},
+	"PUT /api/v2/asks/{id}/state docs.ScanAsk": {noFixture: "it reads the path's ask by its id (readAskForTransition, readTransitionAsk), " +
+		"which the handler read first (requireReadAskV2), answering one no row holds 404 ASK_NOT_FOUND, and no statement of this server " +
+		"deletes an ask, so its row exists"},
 	"api.followerRefusal": {noInput: "dispatch_follow and dispatch_unfollow fill {session_id} with the caller's own session (@session), " +
 		"which a credential acting as that session follows itself"},
 	"api.unfollowRefusal": {cases: []string{"dispatch_unfollow/not-followed"}},

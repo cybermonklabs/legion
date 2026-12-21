@@ -329,3 +329,36 @@ func (s *server) handleMixedField(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, s.mixed.refusal)
 	}
 }
+
+func (s *server) handleLiteralLocal(w http.ResponseWriter, r *http.Request) {
+	if err := keeper.Kept(r.URL.Path); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) handleFolded(w http.ResponseWriter, r *http.Request) {
+	if err := keeper.Folded(r.URL.Path); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) handleTransacted(w http.ResponseWriter, r *http.Request) {
+	if err := transacted(r.URL.Path); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// storeGate stores the gate keeper.Gated calls.
+func storeGate() { keeper.SetGate(keeper.Loaded) }
+
+func (s *server) handleGated(w http.ResponseWriter, r *http.Request) {
+	if err := keeper.Gated(r.URL.Path); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) handleHooked(w http.ResponseWriter, r *http.Request) {
+	if err := keeper.Hooked(r.URL.Path); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}

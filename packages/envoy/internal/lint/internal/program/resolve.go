@@ -91,6 +91,18 @@ type CallSite struct {
 	// function of Named is ("<package path>.<type name>"): the declaring type and each type that
 	// promotes the method from it.
 	Implementers map[*Func][]string
+	// Hooks is, for a call of a method hookErrors names, each of its hooks (Call.Hooks): the
+	// functions the closure stores in its field, or each implementation of its interface method,
+	// with the result that is their error; Open where a write of the field stores anything but a
+	// function the closure names.
+	Hooks []HookSite
+}
+
+// HookSite is one hook of a call (CallSite.Hooks).
+type HookSite struct {
+	Funcs  []*Func
+	Result int
+	Open   bool
 }
 
 // Argument is one argument of a call, by its index, and the functions it passes.
@@ -283,6 +295,15 @@ func newProgram(packages []*Package) *Program {
 			}
 			if c.Field > 0 {
 				site.Field = pkg.Strings[c.Field-1]
+			}
+			for _, hook := range c.Hooks {
+				held := HookSite{Result: hook.Result, Funcs: p.resolve(pkg, hook.Names), Open: hook.Unread}
+				if hook.Var > 0 {
+					key := pkg.Strings[hook.Var-1]
+					held.Funcs = p.stored[key]
+					held.Open = p.storedOpen[key] || len(p.storedParams[key]) > 0 || len(p.storedResults[key]) > 0 || len(p.storedCopies[key]) > 0
+				}
+				site.Hooks = append(site.Hooks, held)
 			}
 			fn.Calls[index] = site
 		}

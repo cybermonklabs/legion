@@ -1,11 +1,8 @@
 package capabilitycensus
 
 import (
-	"fmt"
-	"go/types"
 	"maps"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
@@ -60,104 +57,25 @@ func (c *checker) stopAt(name, check, message string) finding {
 }
 
 // carriesOut is the fault of each way the signature of n, the function of a Drops stop named
-// named, can carry an error out: a result whose type can hold an error (program.HoldsError); a
-// receiver or a parameter that is an http.ResponseWriter, a func or a chan whose type can hold an
-// error, or a struct value with a field of such a func or chan (passesOut). A pointer, an
-// interface, a slice and a map that a parameter is pass nothing out by their type. A function of
-// another package is a fault of its own, since the summary keeps no signature of it.
+// named, can carry an error out (program.CarriesOut): read from its types for a declared function
+// of package api, and from its summary for a function of another package, where the summary read
+// its signature (Function.Signed). A literal of package api, and a function whose signature no
+// summary read, are a fault of their own.
 func (c *checker) carriesOut(n *node, named string) []finding {
-	if !n.api || n.object == nil {
-		return []finding{c.findingAt(n, checkDrops, named+" is Drops, and the census keeps no signature of a function of another package: point the stop at the "+
-			"function of package api that drops the error, or make it Holds (capabilitycensus.Stops) where no input of a step and no stored row can make the "+
-			"refusals beneath it refuse")}
-	}
-	signature := n.object.Signature()
 	var ways []string
-	passing := func(what string, index int, each *types.Var) {
-		if how := passesOut(each.Type()); how != "" {
-			ways = append(ways, fmt.Sprintf("its %s %s (%s) %s", what, varName(index, each), c.typeText(each.Type()), how))
-		}
-	}
-	if receiver := signature.Recv(); receiver != nil {
-		passing("receiver", 0, receiver)
-	}
-	for index, param := range slices.Collect(signature.Params().Variables()) {
-		passing("parameter", index, param)
-	}
-	for index, result := range slices.Collect(signature.Results().Variables()) {
-		if program.HoldsError(result.Type()) {
-			ways = append(ways, fmt.Sprintf("its result %s (%s) can hold an error", varName(index, result), c.typeText(result.Type())))
-		}
+	switch {
+	case n.api && n.object != nil:
+		ways = program.CarriesOut(n.object.Signature(), c.pass.Pkg)
+	case !n.api && n.fn != nil && n.fn.Function.Signed:
+		ways = n.fn.Function.CarriesOut
+	default:
+		return []finding{c.findingAt(n, checkDrops, named+" is Drops, and the census keeps no signature of it: point the stop at a declared "+
+			"function that drops the error, or make it Holds (capabilitycensus.Stops) where no input of a step and no stored row can make the "+
+			"refusals beneath it refuse")}
 	}
 	faults := make([]finding, 0, len(ways))
 	for _, way := range ways {
 		faults = append(faults, c.findingAt(n, checkDrops, named+" is Drops, and "+way+": "+dropsAdvice))
 	}
 	return faults
-}
-
-// varName is how a finding names each, a parameter or a result at index: by its name, or by its
-// place where it has none.
-func varName(index int, each *types.Var) string {
-	if name := each.Name(); name != "" && name != "_" {
-		return name
-	}
-	return strconv.Itoa(index + 1)
-}
-
-// typeText is t as a finding writes it, a type of another package qualified by its package's name.
-func (c *checker) typeText(t types.Type) string {
-	return types.TypeString(t, func(pkg *types.Package) string {
-		if pkg == c.pass.Pkg {
-			return ""
-		}
-		return pkg.Name()
-	})
-}
-
-// passesOut is how a receiver or a parameter of type t can carry an error out of its function,
-// and "" where it cannot: an http.ResponseWriter writes the answer, a func or a chan can hand out
-// an error where its type can hold one (program.HoldsError), and a struct value can where a field
-// of it, or of a struct value it holds, is such a func or chan.
-func passesOut(t types.Type) string {
-	if namedKey(t) == "net/http.ResponseWriter" {
-		return "is the answer's http.ResponseWriter"
-	}
-	switch t.Underlying().(type) {
-	case *types.Signature, *types.Chan:
-		if program.HoldsError(t) {
-			return "is a func or a chan that can hold an error"
-		}
-	case *types.Struct:
-		if handsOut(t, map[types.Type]bool{}) {
-			return "is a struct value with a func or a chan field that can hold an error"
-		}
-	}
-	return ""
-}
-
-// handsOut reports whether t, a struct value, holds a func or a chan that can hold an error in a
-// field of its own or of a struct value it holds.
-func handsOut(t types.Type, seen map[types.Type]bool) bool {
-	if seen[t] {
-		return false
-	}
-	seen[t] = true
-	fields, ok := t.Underlying().(*types.Struct)
-	if !ok {
-		return false
-	}
-	for field := range fields.Fields() {
-		switch field.Type().Underlying().(type) {
-		case *types.Signature, *types.Chan:
-			if program.HoldsError(field.Type()) {
-				return true
-			}
-		case *types.Struct:
-			if handsOut(field.Type(), seen) {
-				return true
-			}
-		}
-	}
-	return false
 }

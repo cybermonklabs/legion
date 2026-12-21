@@ -838,11 +838,24 @@ func (r *reader) readCalls(n *node) {
 				c.callees = append(c.callees, each)
 			}
 		}
+		r.hookCallees(c)
 		r.readImplements(c)
 		n.calls = append(n.calls, c)
 	}
 	for _, fn := range r.held[n.fn] {
 		n.literals = append(n.literals, r.nodes[fn])
+	}
+}
+
+// hookCallees adds to c's callees each function the hooks of a call of a method that
+// program's hookErrors names run (CallSite.Hooks), which the call runs inside the method.
+func (r *reader) hookCallees(c *call) {
+	for _, hook := range c.site.Hooks {
+		for _, fn := range hook.Funcs {
+			if each := r.nodes[fn]; each != nil && !each.renders && !slices.Contains(c.callees, each) {
+				c.callees = append(c.callees, each)
+			}
+		}
 	}
 }
 
@@ -930,7 +943,7 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 		return each
 	}
 	targets := each.site.Targets()
-	if each.site.Callee.Path == pgxPath {
+	if each.collects() {
 		targets = each.site.Runs()
 	}
 	for callee := range targets {
@@ -938,8 +951,15 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 			each.callees = append(each.callees, node)
 		}
 	}
+	r.hookCallees(each)
 	r.readImplements(each)
 	return each
+}
+
+// collects reports whether c is a call of pgx, whose callees are the functions it runs, and none it
+// is passed, which its collector calls back and no walk enters (calledBack).
+func (c *call) collects() bool {
+	return c != nil && c.site != nil && c.site.Callee.Path == pgxPath
 }
 
 // siteName is fn as a call site of the summary names what it calls (program.CallSite.Name):

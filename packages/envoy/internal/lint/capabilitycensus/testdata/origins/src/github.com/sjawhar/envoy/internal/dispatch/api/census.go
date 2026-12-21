@@ -119,6 +119,11 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/origins/held-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/free-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/mixed-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/literal-local", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/folded", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/transacted", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/gated", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/hooked", (*server).judgeNothing)
 }
 
 // judgeNothing is every route's judge: it reaches no rule, so the census reports each rule a

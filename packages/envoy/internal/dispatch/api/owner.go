@@ -204,8 +204,9 @@ func ownerInvalid() error {
 // takes no lock (pooledOwnerRead).
 type ownerRead func(ctx context.Context, owner store.Owner, statement ownerStatement, args []any, dest ...any) error
 
-// ownerStatement is a read an owner check decides on, sent as its SQL (sql): the statement is
-// named rather than handed as text, so each read is one of the two constants below.
+// ownerStatement is a read an owner check decides on, named rather than handed as text: each
+// ownerRead sends one of the two constants below for it, so a stop of the capability census pins
+// each read by its statement.
 type ownerStatement int
 
 const (
@@ -213,19 +214,14 @@ const (
 	unlinkedArtifactStatement
 )
 
-// sql is the statement's SQL: issueStatusRead or unlinkedArtifactRead.
-func (s ownerStatement) sql() string {
-	if s == issueStatusStatement {
-		return issueStatusRead
-	}
-	return unlinkedArtifactRead
-}
-
 // lockedOwnerRead reads under the owner's lock in tx: the lock first and the read in the next
 // statement, never in the same one, the two in one round trip (store.LockOwnerAndRead).
 func lockedOwnerRead(tx pgx.Tx) ownerRead {
 	return func(ctx context.Context, owner store.Owner, statement ownerStatement, args []any, dest ...any) error {
-		return store.LockOwnerAndRead(ctx, tx, owner, statement.sql(), args, dest...)
+		if statement == issueStatusStatement {
+			return store.LockOwnerAndRead(ctx, tx, owner, issueStatusRead, args, dest...)
+		}
+		return store.LockOwnerAndRead(ctx, tx, owner, unlinkedArtifactRead, args, dest...)
 	}
 }
 
@@ -234,7 +230,10 @@ func lockedOwnerRead(tx pgx.Tx) ownerRead {
 // nothing, so a write on a busy owner waits for that lock once rather than twice.
 func pooledOwnerRead(q queryer) ownerRead {
 	return func(ctx context.Context, _ store.Owner, statement ownerStatement, args []any, dest ...any) error {
-		return q.QueryRow(ctx, statement.sql(), args...).Scan(dest...)
+		if statement == issueStatusStatement {
+			return q.QueryRow(ctx, issueStatusRead, args...).Scan(dest...)
+		}
+		return q.QueryRow(ctx, unlinkedArtifactRead, args...).Scan(dest...)
 	}
 }
 

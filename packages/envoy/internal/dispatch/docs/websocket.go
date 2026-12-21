@@ -222,7 +222,7 @@ type servicePersistenceAdapter struct {
 // Every unsuccessful return is logged by its class alone, at the stage "load_doc", before ygo
 // receives it (logLoadFailure).
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
-	defer a.service.logLoadFailure(room, "load_doc", &err)
+	defer func() { a.service.logLoadFailure(room, "load_doc", err) }()
 	load := a.service.beginRoomLoad(room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -518,17 +518,18 @@ func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 // the panic's value, which can hold anything the panicking code held.
 var errLoadPanic = errors.New("panic")
 
-// logLoadFailure logs *err, the unsuccessful return of room's load at stage - LoadDoc's
+// logLoadFailure logs err, the unsuccessful return of room's load at stage - LoadDoc's
 // "load_doc" or onLoadDocument's "on_load_document" - before ygo receives it, by its class alone
 // (roomFailureClass) and, for a database answer, its SQLSTATE code (roomFailureSQLState), and logs
 // nothing for a load that succeeded. ygo answers every caller of a
 // load that failed, a document socket's 500 "room unavailable" among them, and logs nothing of
 // why, and a hook's own refusal fails no room, so no room failure's warning names it
-// (failRoomLocked). It changes nothing of the error ygo receives. Each hook defers it on its named
-// result, so no return of either is missed.
-func (s *Service) logLoadFailure(room, stage string, err *error) {
-	if *err != nil {
-		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(*err), roomFailureSQLState(*err))
+// (failRoomLocked). Each hook defers a function that hands it the hook's named result, so no
+// return of either is missed; it takes the error rather than its address so that the capability
+// census reads each hook's returns.
+func (s *Service) logLoadFailure(room, stage string, err error) {
+	if err != nil {
+		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(err), roomFailureSQLState(err))
 	}
 }
 
@@ -679,7 +680,7 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 // fails no room as well as a decode that does - is logged by its class alone, at the stage
 // "on_load_document", before ygo receives it (logLoadFailure).
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
-	defer s.logLoadFailure(room, "on_load_document", &err)
+	defer func() { s.logLoadFailure(room, "on_load_document", err) }()
 	// A refusal of this hook is, but for one, this service's own answer to the load - the
 	// document is being rebuilt, the room has already failed, the store did not answer - and not
 	// one to fail the room for a second time. The load it refuses is failed here, where that
