@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, jest } from "bun:test";
 import { markRow } from "./deadline";
 
 // The row-deadline preload. A `bun test` command whose rows wait through
-// `@legion/test-fixtures/wait` loads it (docs/testing.md, "A Bun test waits for its fact, and its
+// `@legion/test-fixtures/wait` loads it (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md, "A Bun test waits for its fact, and its
 // command sets its one guard"), through a package's `bunfig.toml` `[test] preload`
 // (packages/pi-legion, beside a preload that declares its guard, and packages/envoy-client) or a
 // `--preload @legion/test-fixtures/row-deadline` flag, as the `test` scripts of the other packages

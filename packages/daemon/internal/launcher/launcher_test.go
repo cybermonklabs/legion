@@ -102,7 +102,7 @@ func newRig(t *testing.T) *rig {
 
 // shortTempDir is a temporary directory of its own for a test that binds a unix socket under it:
 // such a path has barely a hundred bytes, where t.TempDir()'s carries the whole of the test's
-// name (docs/testing.md). TMPDIR places it, as it places every other temporary directory, and
+// name (docs/testing/unix-sockets-in-go-tests.md). TMPDIR places it, as it places every other temporary directory, and
 // the helper falls back to /tmp for the socket path's length alone, when the longest path below
 // the directory would not fit under TMPDIR. The budget is the session socket of a generation,
 // the longest path the launcher itself builds under this directory (launcher.go's

@@ -899,7 +899,7 @@ func (r *loadRig) step(name string, body func()) {
 }
 
 // openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
-// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// and with JIT off as production's Cloud SQL database has it (docs/testing/a-database-a-go-test-creates.md, "A database a Go
 // test creates"; the rig's server runs with jit=off too), migrates it with this build's
 // migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {

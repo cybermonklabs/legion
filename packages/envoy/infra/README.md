@@ -232,7 +232,7 @@ the extraction, and fails on any other digest or when no line names the archive.
 `--cert-identity` pins the signer to this repository's `release-envoy-infra.yaml` read from `main`,
 `--source-ref` to a run started on `main`, and `--deny-self-hosted-runners` to a GitHub-hosted
 runner, so an archive attested by any other workflow, branch or runner in the repository fails;
-`--repo` alone checks only the repository (`docs/kubernetes.md`, "Pin by digest, never by tag",
+`--repo` alone checks only the repository (`docs/kubernetes/pin-by-digest-never-by-tag.md`, "Pin by digest, never by tag",
 explains each flag). `--version` prints the release's version, `<version>`. Put the binary on your
 `PATH`; the commands below call it `envoy-infra`.
 

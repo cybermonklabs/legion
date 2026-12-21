@@ -131,8 +131,7 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    # Job test-arm64: the image trigger path check.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
@@ -141,8 +140,6 @@ def images_targets():
             "test-lib.sh",
             "workflow_paths.py",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree-aggregates.sh",
-            "//bazel/go:defs.bzl",
         ],
         tools = _PYYAML,
     )
