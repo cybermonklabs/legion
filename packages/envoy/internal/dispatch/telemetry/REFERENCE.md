@@ -958,13 +958,365 @@ SELECT 'project_default_assignees', count() FROM events.project_default_assignee
 WHERE source_rank = 0 AND event_id IN (SELECT event_id FROM events.dispatch_events);
 ```
 
+### CI on an issue's pull requests
+
+`events.pull_request_heads` gives the recorded head changes of every currently credited pull request: `project`, `issue_key`, `repo`, `number`, `head_sha`, `from_at` and `to_at`. Pull-request, review and review-comment deliveries can carry its head. The times are delivery times, not commit times; the last `to_at` is NULL. A head that was not captured has no row.
+
+`events.issue_ci_jobs` and `events.issue_ci_runs` join those heads to the CI lane by repository and full head SHA. A job or rerun on an earlier head is included even when it finishes after the next push. A commit shared by two credited pull requests appears under both. The job view keeps one job per pull request, including its run, attempt, status, conclusion and queued, started and completed times; a run view gives the corresponding workflow runs and their elapsed time. Unknown times and an unknown attempt remain NULL. Merge-group commits that were never a PR head are not included.
+
+`events.issue_ci_waits` gives each pull request's observed job queue and execution seconds, unsplit workflow seconds, and counts of observations whose intervals cannot be determined. `events.issue_ci_totals` unions those intervals across the issue's pull requests. Only jobs with a completion time and completed workflows contribute durations: an open job contributes neither its queue nor its execution time, even when its start is known. A completed job that was skipped, cancelled or failed before a runner took it, or cancelled with no start or an end before its start, is `did_not_run` and contributes zero run time, even without a completion time. GitHub gives a job cancelled in the queue, or failed before a runner took it, a start equal to its creation time and no runner. For another completed job, an end before its start is `invalid_run`, not a missing run interval. A completed workflow attempt without a captured job contributes unsplit elapsed time because its timestamps do not establish the queue/execution split. Each second is counted once: known job execution takes precedence over unsplit time, which takes precedence over a simultaneous job queue. `unsplit_share` is the unsplit share of the observed union, or NULL if an unsplit interval is missing or the union is empty. When all captured jobs are open or did not run, their observed queue and execution totals are zero.
+
+The CI lane supplies job and run timestamps. A first-attempt workflow's creation time is not an attempt-specific queue end, and a rerun keeps the first attempt's creation time. A jobless run's queue and execution split is unknown. An open job is `still_running` when its matching parent run's latest captured state is active and no later omitted delivery supersedes it. It is `end_missing` when that parent is complete, an omitted completion marker is known, its own status is complete without a completion time, or its open start is at least six hours old. Otherwise its state is `unknown`. The parent match uses repository, head SHA, run id and attempt. The six-hour flag is not proof of completion: self-hosted jobs and queues can legitimately last longer. Open jobs, jobs that did not run, and invalid run intervals have separate counts. An oversize-delivery marker for a later action can supersede the captured state even if an older action arrives afterward. A marker has no run attempt, so a delayed marker may conservatively mark an earlier attempt unknown.
+
+The CI views and their `_public` counterparts take `project` and `issue_key` as parameters. For example:
+
+```sql
+SELECT * FROM events.issue_ci_waits(project = 'VLX', issue_key = 'VLX-4526');
+```
+
+The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
+
+The migration fills no historical rows. After it applies, an agent runs these inserts once. The head table combines duplicate facts and the CI views keep each job and attempt's latest action by rank.
+
+```sql
+INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
+SELECT fact_key, repository, number, kind, action, received_at, payload
+FROM events.github_deliveries WHERE number != 0 AND (kind = 'pr' OR JSONExtractString(payload, 'parent_kind') = 'pr')
+    AND JSONExtractString(payload, 'head_sha') != '';
+
+INSERT INTO events.ci_jobs_by_head
+SELECT repository, head_sha, job_id, run_id, run_attempt, action_rank,
+    status, conclusion, name, runner_name, created_at, started_at, completed_at, received_at
+FROM events.ci_jobs FINAL WHERE head_sha != '' AND job_id != 0;
+
+
+INSERT INTO events.ci_runs_by_head
+SELECT repository, head_sha, run_id, run_attempt, action_rank,
+    status, conclusion, name, created_at, run_started_at, updated_at, received_at
+FROM events.ci_runs FINAL WHERE head_sha != '' AND run_id != 0;
+
+```
+
+### events.pull_request_head_events
+
+Recorded head changes, keyed by repository, pull request, delivery and SHA. Copies use the earliest delivery time.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `fact_key` | `String` | The delivery's key. |
+| `head_sha` | `String` | The recorded head commit. |
+| `received_at` | `SimpleAggregateFunction(min, DateTime64(3, 'UTC'))` | The earliest delivery time. |
+
+### events.ci_jobs_by_head
+
+Jobs from the CI lane, keyed by repository, head and job.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `LowCardinality(String)` | The repository. |
+| `head_sha` | `String` | The job's head commit. |
+| `job_id` | `UInt64` | The job id. |
+| `run_id` | `UInt64` | The workflow run id. |
+| `run_attempt` | `UInt32` | The attempt, or 0 if GitHub omitted it. |
+| `action_rank` | `UInt8` | The job action's order. |
+| `status` | `LowCardinality(String)` | The job status. |
+| `conclusion` | `LowCardinality(String)` | The job conclusion. |
+| `name` | `String` | The job name. |
+| `runner_name` | `String` | The runner that took the job; empty if none did. |
+| `created_at` | `Nullable(DateTime64(3, 'UTC'))` | The job's creation time, if known. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | When it started. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | When it completed. |
+| `received_at` | `DateTime64(3, 'UTC')` | When the delivery arrived. |
+
+### events.ci_runs_by_head
+
+Workflow run attempts from the CI lane, indexed by repository and head.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `LowCardinality(String)` | The repository. |
+| `head_sha` | `String` | The head commit. |
+| `run_id` | `UInt64` | The workflow run id. |
+| `run_attempt` | `UInt32` | The attempt, or 0 if unknown. |
+| `action_rank` | `UInt8` | The action's rank. |
+| `status` | `LowCardinality(String)` | The run status. |
+| `conclusion` | `LowCardinality(String)` | The conclusion. |
+| `name` | `String` | The workflow name. |
+| `created_at` | `Nullable(DateTime64(3, 'UTC'))` | When GitHub created the run, if known. |
+| `run_started_at` | `Nullable(DateTime64(3, 'UTC'))` | When the attempt started. |
+| `updated_at` | `Nullable(DateTime64(3, 'UTC'))` | Its last update. |
+| `received_at` | `DateTime64(3, 'UTC')` | When the delivery arrived. |
+
+### events.pull_request_heads
+
+The head spans of currently credited pull requests.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `head_sha` | `String` | The head commit. |
+| `from_at` | `DateTime64(3, 'UTC')` | The delivery that first reported this head. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | The next head's delivery, or NULL. |
+
+### events.pull_request_heads_public
+
+The public rows of `events.pull_request_heads`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `head_sha` | `String` | The head commit. |
+| `from_at` | `DateTime64(3, 'UTC')` | The first delivery time. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | The next head's delivery, or NULL. |
+
+### events.issue_ci_jobs
+
+Each job on a recorded head of a credited pull request.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `head_sha` | `String` | The head commit. |
+| `job_id` | `UInt64` | The job id. |
+| `run_id` | `UInt64` | The workflow run id. |
+| `run_attempt` | `Nullable(UInt32)` | The attempt, or NULL when not recorded. |
+| `name` | `String` | The job name. |
+| `status` | `String` | The latest job status. |
+| `conclusion` | `String` | The job conclusion. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | The job's creation time, or NULL. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | The start, or NULL. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | The completion, or NULL. |
+| `superseded` | `UInt8` | Whether an oversize-delivery marker supersedes the captured state. |
+| `is_open` | `UInt8` | Whether the job, unless it did not run, lacks a completed observation with a completion time. |
+| `did_not_run` | `UInt8` | Whether the completed job was skipped, cancelled or failed before a runner took it, or cancelled before its recorded start. |
+| `invalid_run` | `UInt8` | Whether another closed job's end precedes its recorded start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | The closed job's recorded queue interval, or NULL when it cannot be measured. |
+| `observed_run_seconds` | `Nullable(Float64)` | The closed job's run interval; zero if it did not run, or NULL when unknown or invalid. |
+| `open_start` | `Nullable(DateTime64(3, 'UTC'))` | The queued time for a queued job, otherwise its start or queued time; NULL for a closed job. |
+| `open_state` | `String` | `still_running`, `end_missing` or `unknown` for an open job; empty for a closed job. |
+
+### events.issue_ci_jobs_public
+
+The public rows of `events.issue_ci_jobs`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `head_sha` | `String` | The head commit. |
+| `job_id` | `UInt64` | The job id. |
+| `run_id` | `UInt64` | The workflow run id. |
+| `run_attempt` | `Nullable(UInt32)` | The attempt, if known. |
+| `name` | `String` | The job name. |
+| `status` | `String` | The job status. |
+| `conclusion` | `String` | The job conclusion. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | The creation time. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | The start. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | The completion. |
+| `superseded` | `UInt8` | Whether an oversize-delivery marker supersedes the captured state. |
+| `is_open` | `UInt8` | Whether the job, unless it did not run, lacks a completed observation with a completion time. |
+| `did_not_run` | `UInt8` | Whether the completed job was skipped, cancelled or failed before a runner took it, or cancelled before its recorded start. |
+| `invalid_run` | `UInt8` | Whether another closed job's end precedes its recorded start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | The closed job's recorded queue interval, or NULL when it cannot be measured. |
+| `observed_run_seconds` | `Nullable(Float64)` | The closed job's run interval; zero if it did not run, or NULL when unknown or invalid. |
+| `open_start` | `Nullable(DateTime64(3, 'UTC'))` | The queued time for a queued job, otherwise its start or queued time; NULL for a closed job. |
+| `open_state` | `String` | `still_running`, `end_missing` or `unknown` for an open job; empty for a closed job. |
+
+### events.issue_ci_runs
+
+Each workflow run attempt on a recorded head of a credited pull request.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `head_sha` | `String` | The head commit. |
+| `run_id` | `UInt64` | The run id. |
+| `run_attempt` | `Nullable(UInt32)` | The attempt, if known. |
+| `name` | `String` | The workflow name. |
+| `status` | `String` | The run status. |
+| `conclusion` | `String` | The run conclusion. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | The run creation time for attempt 1 if recorded; NULL otherwise. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | The attempt's start. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | The completed run's last update. |
+| `superseded` | `UInt8` | Whether an oversize-delivery marker supersedes the captured state. |
+| `observed_elapsed_seconds` | `Nullable(Float64)` | The completed workflow's elapsed time, or NULL when its bounds are unknown. |
+
+### events.issue_ci_runs_public
+
+The public rows of `events.issue_ci_runs`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `head_sha` | `String` | The head commit. |
+| `run_id` | `UInt64` | The run id. |
+| `run_attempt` | `Nullable(UInt32)` | The attempt, if known. |
+| `name` | `String` | The workflow name. |
+| `status` | `String` | The run status. |
+| `conclusion` | `String` | The run conclusion. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | The run creation time for attempt 1 if recorded; NULL otherwise. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | The attempt's start. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | The completed run's last update. |
+| `superseded` | `UInt8` | Whether an oversize-delivery marker supersedes the captured state. |
+| `observed_elapsed_seconds` | `Nullable(Float64)` | The completed workflow's elapsed time, or NULL when its bounds are unknown. |
+
+### events.issue_ci_summary
+
+Per-pull-request and per-issue CI figures; a row with empty `repo` is the issue total.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository, or empty for the issue total. |
+| `number` | `UInt64` | The pull request number, or 0 for the issue total. |
+| `job_count` | `UInt64` | Distinct jobs. |
+| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `private_repo_count` | `UInt64` | Private repositories represented in this row's observations. |
+| `open_count` | `UInt64` | Distinct jobs with `is_open` set. |
+| `still_running_count` | `UInt64` | Open jobs with an active captured parent and no missing-end flag. |
+| `end_missing_count` | `UInt64` | Open jobs flagged because their end is missing or they have reached six hours. |
+| `unknown_open_count` | `UInt64` | Open jobs not assigned another state. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The earliest known open-job start or queue time. |
+| `did_not_run_count` | `UInt64` | Completed jobs skipped, cancelled or failed before a runner took them, or cancelled before their recorded start. |
+| `invalid_run_count` | `UInt64` | Other closed jobs whose end precedes their start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | Observed closed queue time not overlapping execution. |
+| `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
+| `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
+| `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus jobless workflow attempts. |
+| `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus jobless workflow attempts. |
+| `unsplit_missing_count` | `UInt64` | Jobless attempts whose elapsed interval is unknown. |
+
+### events.issue_ci_waits
+
+The pull-request rows of `events.issue_ci_summary`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `job_count` | `UInt64` | Distinct jobs. |
+| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `open_count` | `UInt64` | Distinct jobs with `is_open` set. |
+| `still_running_count` | `UInt64` | Open jobs with an active captured parent and no missing-end flag. |
+| `end_missing_count` | `UInt64` | Open jobs flagged because their end is missing or they have reached six hours. |
+| `unknown_open_count` | `UInt64` | Open jobs not assigned another state. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The earliest known open-job start or queue time. |
+| `did_not_run_count` | `UInt64` | Completed jobs skipped, cancelled or failed before a runner took them, or cancelled before their recorded start. |
+| `invalid_run_count` | `UInt64` | Other closed jobs whose end precedes their start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | Observed closed queue time not overlapping execution. |
+| `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
+| `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
+| `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus jobless workflow attempts. |
+| `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus jobless workflow attempts. |
+| `unsplit_missing_count` | `UInt64` | Jobless attempts whose elapsed interval is unknown. |
+
+### events.issue_ci_waits_public
+
+The public rows of `events.issue_ci_waits`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `number` | `UInt64` | The pull request number. |
+| `job_count` | `UInt64` | Distinct jobs. |
+| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `open_count` | `UInt64` | Distinct jobs with `is_open` set. |
+| `still_running_count` | `UInt64` | Open jobs with an active captured parent and no missing-end flag. |
+| `end_missing_count` | `UInt64` | Open jobs flagged because their end is missing or they have reached six hours. |
+| `unknown_open_count` | `UInt64` | Open jobs not assigned another state. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The earliest known open-job start or queue time. |
+| `did_not_run_count` | `UInt64` | Completed jobs skipped, cancelled or failed before a runner took them, or cancelled before their recorded start. |
+| `invalid_run_count` | `UInt64` | Other closed jobs whose end precedes their start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | Observed closed queue time not overlapping execution. |
+| `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
+| `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
+| `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus jobless workflow attempts. |
+| `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus jobless workflow attempts. |
+| `unsplit_missing_count` | `UInt64` | Jobless attempts whose elapsed interval is unknown. |
+
+### events.issue_ci_totals
+
+The issue-total rows of `events.issue_ci_summary`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `job_count` | `UInt64` | Distinct jobs. |
+| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `open_count` | `UInt64` | Distinct jobs with `is_open` set. |
+| `still_running_count` | `UInt64` | Open jobs with an active captured parent and no missing-end flag. |
+| `end_missing_count` | `UInt64` | Open jobs flagged because their end is missing or they have reached six hours. |
+| `unknown_open_count` | `UInt64` | Open jobs not assigned another state. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The earliest known open-job start or queue time. |
+| `did_not_run_count` | `UInt64` | Completed jobs skipped, cancelled or failed before a runner took them, or cancelled before their recorded start. |
+| `invalid_run_count` | `UInt64` | Other closed jobs whose end precedes their start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | Observed closed queue time not overlapping execution. |
+| `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
+| `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
+| `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus jobless workflow attempts. |
+| `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus jobless workflow attempts. |
+| `unsplit_missing_count` | `UInt64` | Jobless attempts whose elapsed interval is unknown. |
+
+### events.issue_ci_totals_public
+
+The public rows of `events.issue_ci_totals`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The credited issue. |
+| `job_count` | `UInt64` | Distinct jobs. |
+| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `open_count` | `UInt64` | Distinct jobs with `is_open` set. |
+| `still_running_count` | `UInt64` | Open jobs with an active captured parent and no missing-end flag. |
+| `end_missing_count` | `UInt64` | Open jobs flagged because their end is missing or they have reached six hours. |
+| `unknown_open_count` | `UInt64` | Open jobs not assigned another state. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The earliest known open-job start or queue time. |
+| `did_not_run_count` | `UInt64` | Completed jobs skipped, cancelled or failed before a runner took them, or cancelled before their recorded start. |
+| `invalid_run_count` | `UInt64` | Other closed jobs whose end precedes their start. |
+| `observed_queue_seconds` | `Nullable(Float64)` | Observed closed queue time not overlapping execution. |
+| `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
+| `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
+| `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus jobless workflow attempts. |
+| `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus jobless workflow attempts. |
+| `unsplit_missing_count` | `UInt64` | Jobless attempts whose elapsed interval is unknown. |
+
 ### What the timeline does not hold
 
 These numbers need an input that no event or view gives today, so no view gives them and no column stands for them:
 
 - **A wait inside a stage visit.** A farm worker's hand-off body can name a wait (`waits_for`), but `handoff.recorded` carries only `handoff_id`, `phase` and `version`, so a hand-off always ends the visit it joins. It needs the hand-off's wait on the event (Dispatch's `HandoffRecordedEventPayload`).
 - **Working time of a farm-run visit.** A Legion-run visit splits its time by the role's claim states on the state lane where one overlaps the visit (`working_minutes`, `idle_minutes`, `starting_minutes`); any other visit reads `working_source` `none` and the three NULL. It needs each session's working and waiting spans, which LINUX-2194 R6 reads from the session's transcript, outside these tables; a deployment that keeps transcripts joins its spans on `stage_visits.sessions` between `started_at` and `ended_at`.
-- **Waiting for CI** (R16, R26). `events.ci_runs` and `events.ci_jobs` are in the store, but no view joins them to an issue's credited pull requests, so CI time falls inside stage visits and the `handover` and `merge` gaps. It needs a join of CI runs by repository and the credited pull request's head commit.
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
 - **Steps, worker launches and prompts, and design gates of a Legion-run issue** come from `step.recorded`, the worker lane and the state lane's `designGate` change. The views read them as those producers write them (cybermonklabs/legion#9599, #9314 and #10057); until a producer publishes, its part of the timeline is empty, and an issue's phases stand for its steps.
 
@@ -1081,6 +1433,7 @@ GitHub's deliveries that name a pull request, as the views read them, computed a
 | `detail` | `String` | A review's state, or GitHub's reason for a queue move. |
 | `at` | `DateTime64(3, 'UTC')` | A review's `submitted_at`, a merge's `merged_at`, else `received_at`: GitHub does not move a pull request's `updated_at` when it enters or leaves the merge queue. |
 | `state` | `String` | The payload's state. |
+| `head_sha` | `String` | The normalized head SHA on a pull-request or PR-owned delivery; empty otherwise. |
 
 ### events.pull_request_deliveries
 
