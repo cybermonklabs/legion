@@ -1508,7 +1508,8 @@ func (s *Store) WatchErr() error {
 	return s.watcher.Err()
 }
 
-// ReadErr is the cache watcher's reads that have not completed for its stale bound, or nil
+// ReadErr is the cache watcher's report that no read has completed for its stale bound since one
+// whose read of the newest record of its keys failed or timed out, or nil
 // (kvwatch.Watcher.ReadErr).
 func (s *Store) ReadErr() error {
 	return s.watcher.ReadErr()

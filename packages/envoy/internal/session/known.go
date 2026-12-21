@@ -850,8 +850,9 @@ func (s *KnownSessions) Opened() bool {
 	return watcher != nil && watcher.Servable() == nil
 }
 
-// ReadErr is the store's watcher's reads that have not completed for its stale bound
-// (kvwatch.Watcher.ReadErr), or nil before the store opens its bucket.
+// ReadErr is the store's watcher's report that no read has completed for its stale bound since one
+// whose read of the newest record of its keys failed or timed out (kvwatch.Watcher.ReadErr), or nil
+// before the store opens its bucket.
 func (s *KnownSessions) ReadErr() error {
 	if watcher := s.watch(); watcher != nil {
 		return watcher.ReadErr()

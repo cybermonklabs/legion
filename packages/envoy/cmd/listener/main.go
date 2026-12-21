@@ -190,8 +190,10 @@ type kvCache interface {
 	// (kvwatch.Watcher.Disconnected).
 	Disconnected()
 	Ping() error
-	// ReadErr reports reads of the cache's bucket that have not completed for the copy's stale
-	// bound (kvwatch.Watcher.ReadErr), which /healthz answers 200 "degraded".
+	// ReadErr reports that no read of the cache's bucket has completed for the copy's stale bound
+	// since one whose read of the newest record of its keys from the stream's leader failed, or
+	// whose wait for that record timed out (kvwatch.Watcher.ReadErr): /healthz answers it 200
+	// "degraded".
 	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
@@ -826,8 +828,9 @@ type healthAnswer struct {
 // durable consumer is
 // "not bound to this listener's subscription" because it was recreated server-side and now
 // delivers elsewhere; and 200 "degraded" for a transient KV failure the self-health monitor and
-// the NATS reconnect retry, for a KV watch rebuild stalled past bus.RepairGrace, and for a cache's
-// or the known-session store's reads that have not completed for the copy's stale bound (below). A
+// the NATS reconnect retry, for a KV watch rebuild stalled past bus.RepairGrace, and for a cache
+// or the known-session store none of whose reads has completed for the copy's stale bound since
+// one whose read of the newest record of its keys failed or timed out (below). A
 // role lane client that is not connected or holds no valid subscription is 503 "role lane
 // subscription inactive", since no role message is forwarded then. A listener that mounts no GitHub webhook route keeps no CI cache, and its answer carries
 // "ci_cache": "not_applicable".
@@ -869,12 +872,15 @@ type healthAnswer struct {
 // inside the budget, as the 10 s JetStream wait it replaces failed it by running past the check's
 // timeout. A check that answered with a failure keeps its answer.
 //
-// A cache whose reads of its bucket have not completed for the copy's stale bound (kvCache.ReadErr,
-// kvwatch.Watcher.ReadErr) is 200 "degraded" with the error "<cache> KV read unavailable: …"
-// (TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound), and so is a known-session
-// store whose reads have not (session.KnownSessions.ReadErr), with "known session KV read
-// unavailable: …" (TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier).
-// Each keeps the healthy body's fields (carryReport). Both are judged after every check that can
+// A cache none of whose reads of its bucket has completed for the copy's stale bound since one
+// whose read of the newest record of its keys from the stream's leader failed, or whose wait for
+// that record timed out, is 200 "degraded" with the error "<cache> KV read unavailable: …"
+// (kvCache.ReadErr, kvwatch.Watcher.ReadErr;
+// TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound). Only those reads count: a read
+// whose scan timed out, for one, does not. A known-session store none of whose reads has completed
+// so is too, with "known session KV read unavailable: …" (session.KnownSessions.ReadErr;
+// TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier). Each keeps the
+// healthy body's fields (carryReport). Both are judged after every check that can
 // answer 503, so neither takes the place of a fault that does not repair itself, and before the
 // role claim view below. Degraded and never unhealthy: a read that completes repairs the copy,
 // and the watcher reads its bucket again by itself, so a 503 would take a serving listener out of

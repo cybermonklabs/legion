@@ -1061,9 +1061,10 @@ func (r *SessionRegistry) WatchErr() error {
 	return r.watcher.Err()
 }
 
-// ReadErr is the cache watcher's reads of the session bucket that have not completed for its stale
-// bound, or nil (kvwatch.Watcher.ReadErr): Ping reads the bucket's stream and the terminal error
-// only, so without this a copy whose every read fails would ping healthy.
+// ReadErr is the cache watcher's report that no read of the session bucket has completed for its
+// stale bound since one whose read of the newest record of its keys failed or timed out, or nil
+// (kvwatch.Watcher.ReadErr): Ping reads the bucket's stream and the terminal error only, so
+// without this a copy whose reads fail so would ping healthy.
 func (r *SessionRegistry) ReadErr() error {
 	return r.watcher.ReadErr()
 }

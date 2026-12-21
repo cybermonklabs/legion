@@ -590,8 +590,8 @@ func (c WatcherCache) Ping() error {
 // WatchErr is the watcher's terminal error, or nil while it runs.
 func (c WatcherCache) WatchErr() error { return c.watcher().Err() }
 
-// ReadErr is the watcher's reads that have not completed for its stale bound, or nil
-// (kvwatch.Watcher.ReadErr).
+// ReadErr is the watcher's report that no read has completed for its stale bound since one whose
+// read of the newest record of its keys failed or timed out, or nil (kvwatch.Watcher.ReadErr).
 func (c WatcherCache) ReadErr() error { return c.watcher().ReadErr() }
 
 // NeedsRead reports whether the copy does not follow its bucket with no read under way to make it
