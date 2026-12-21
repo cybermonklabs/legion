@@ -2,11 +2,12 @@
 //
 // The rows about which secret, and which installation of it, a GitHub call is sent with. The one
 // chooser (chooseGitHubAccount) reads the account from the request alone - the Cipher-Repository
-// header, the REST path, the GraphQL names, a search's qualifiers, and, only where none of those
-// names one, the repository of each node id, which it asks GitHub for - and hands the call to the
-// one routed secret of the grant whose serves covers that repository, or refuses it by name. It
-// never reads the account of the placeholder the call carries. A github-app name of no serves (a
-// non-routed installations name) is chosen over alone, serving each account it holds a slot of.
+// header, the REST path, the GraphQL names, a search's qualifiers, and, beside them, the
+// repository of each node id the request holds, which it asks GitHub for (at most 8) - and hands
+// the call to the one routed secret of the grant whose serves covers that repository, or refuses
+// it by name. It never reads the account of the placeholder the call carries. A github-app name of
+// no serves (a non-routed installations name) is chosen over alone, serving each account it holds
+// a slot of.
 // Every row runs under both protocols (TestMain).
 package proxy
 

@@ -85,11 +85,12 @@ const (
 // is sent on whole, and names nothing to the chooser (readBoundedBody).
 const maxGraphQLBody = 1 << 20
 
-// maxNodeRepositories is the most repositories a request may name by node id alone. Each is one
-// owner lookup at GitHub under each routed secret of the grant, spent from the same
-// installation's budget every other call of it spends, so a body naming hundreds of them would
-// spend hundreds of calls before the request itself; gh names one or two. A request naming more is
-// refused GITHUB_ACCOUNT_UNNAMED, and naming its repository by header lets it through.
+// maxNodeRepositories is the most repositories a request may name by node id. Each is one owner
+// lookup at GitHub under each routed secret of the grant, spent from the same installation's budget
+// every other call of it spends, so a body naming hundreds of them would spend hundreds of calls
+// before the request itself; gh names one or two. The node ids are read beside every other name
+// the request holds, the Cipher-Repository header's among them, so a request naming more is
+// refused GITHUB_ACCOUNT_UNNAMED whatever else it names.
 const maxNodeRepositories = 8
 
 // githubAccount is the chooser's answer for one request: the account and repository it read, the
