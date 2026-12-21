@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -332,6 +333,9 @@ func TestTheMergeBotGateReadsATargetCheckFromStoredReports(t *testing.T) {
 				}
 				if failing := slices.Contains(results.Failing, "target"); failing != row.failing || !results.Read {
 					t.Fatalf("the gate answers %+v, want target failing %t", results, row.failing)
+				}
+				if !slices.Equal(results.GroupChecks, []mergebot.GroupTargetCheck{{Block: "target", Target: targetLabel}}) {
+					t.Fatalf("the staging must prove target even when it was not due at the pull request head: %+v", results.GroupChecks)
 				}
 			})
 		}

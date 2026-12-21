@@ -589,12 +589,16 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 type reviewRefusalGitHub struct {
 	*landingGitHub
 	decision string
+	byNumber map[int]string
 }
 
 func (g reviewRefusalGitHub) ReviewDecision(_ context.Context, _ string, number int, head string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("review decision #%d %s", number, head)
+	if g.byNumber != nil {
+		return g.byNumber[number], nil
+	}
 	return g.decision, nil
 }
 
@@ -606,6 +610,7 @@ func TestMergeBotLandsDirectExcludesOnlyAReviewRefusal(t *testing.T) {
 		{"review_required", "REVIEW_REQUIRED", true},
 		{"changes_requested", "CHANGES_REQUESTED", true},
 		{"unrelated_refusal", "APPROVED", false},
+		{"undecided_refusal", "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -637,6 +642,28 @@ func TestMergeBotLandsDirectExcludesOnlyAReviewRefusal(t *testing.T) {
 				t.Fatalf("excluded heads after a new review = %v (%v), want #1 released", heads, err)
 			}
 		})
+	}
+}
+
+func TestMergeBotLandsDirectExcludesAReviewRefusedStackLayer(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.StagingGitHub = reviewRefusalGitHub{landingGitHub: g, byNumber: map[int]string{2: "REVIEW_REQUIRED", 3: "APPROVED"}}
+	g.pending = 1
+	r.step(t)
+	if len(g.requests) != 1 {
+		t.Fatalf("stack merge requests = %v, want one pending request", g.requests)
+	}
+	for id := range g.requests {
+		g.failRequest(id, "The pull request is blocked by the repository rules.")
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) ||
+		g.check("head-2") != "failure" || g.check("head-3") != "failure" || r.first(t).EndedAt.IsZero() {
+		t.Fatalf("stack refusal did not stop landing: merges %v, calls %v", got, g.calls)
+	}
+	heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, r.group.Members)
+	if err != nil || len(heads) != 1 || !slices.Equal(heads[2], []string{"head-2"}) {
+		t.Fatalf("excluded heads = %v (%v), want only #2 at head-2 after the stack refusal", heads, err)
 	}
 }
 
