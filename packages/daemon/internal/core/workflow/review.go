@@ -310,10 +310,17 @@ func reviewRerun(t Task) bool {
 	return standing(t) == Merging && len(t.Reruns) > 0 && t.Reruns[0] == rolePlace(t, Reviewer)
 }
 
-// roundStands says whether the round of t stands: at its review step, or since S3 at its review
-// step's rerun at its merge.
+// roundStands holds for a serial review at its step or when it runs again at its merge.
+// A stored join starts at its lead step; a GitHub answer cannot advance that lead on its own.
 func roundStands(t Task) bool {
-	return standing(t) == Reviewing || reviewRerun(t)
+	place := t.At
+	if reviewRerun(t) {
+		place = t.Reruns[0]
+	} else if standing(t) != Reviewing {
+		return false
+	}
+	next, ok := stepAt(t, place+1)
+	return !ok || !next.Together
 }
 
 // roundHeld says whether t is held from its round's place: TaskHeld where, running there, its round
@@ -489,6 +496,11 @@ func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
 			return
 		}
 	}
+	st.tellStuckRound(t, row, r, by)
+}
+
+func (st *stepping) tellStuckRound(t Task, row Row, r round, by string) {
+	answered := by == byAnswer
 	word := stuckWord(r)
 	row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
 	d := row.Decision

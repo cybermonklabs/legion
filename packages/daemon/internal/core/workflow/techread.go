@@ -129,9 +129,15 @@ func technicalReadPoint(s State, at core.Time, ref WorkPoint) (State, []Effect) 
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.mootTechnicalRead(ref)
 	if tells {
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck,
-			Task: t.ID, Place: row.Place, Role: Reviewer, Phase: Reviewing, Summary: "the wait for a merge-state answer expired",
-			Why: reviewRound(st.s, t, row, at).reason, Topic: stuckReviewerTopic(s, t, row.Place)}})
+		const summary = "the wait for a merge-state answer expired"
+		r := reviewRound(st.s, t, row, at)
+		if r.outcome == roundStuck && r.cause == stuckUndecided {
+			st.tellStuckRound(t, row, r, summary)
+		} else {
+			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck,
+				Task: t.ID, Place: row.Place, Role: Reviewer, Phase: Reviewing, Summary: summary,
+				Why: r.reason, Topic: stuckReviewerTopic(s, t, row.Place)}})
+		}
 	}
 	return st.s, st.effects
 }

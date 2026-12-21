@@ -119,6 +119,41 @@ func TestReadOnlyObservationRequiresAHeldPullRequest(t *testing.T) {
 	}
 }
 
+func TestLinkedDraftDoesNotReadMergeStateForATechnicalReview(t *testing.T) {
+	t.Parallel()
+	read := []PullRequestKey{{Repo: "o/r", Number: 8}}
+	for _, tc := range []struct {
+		name      string
+		cause     string
+		draft     bool
+		place     int64
+		priorHead string
+		want      []PullRequestKey
+	}{
+		{"review request on a draft", CauseReviewRequests, true, 4, "h2", nil},
+		{"review request on a ready pull request", CauseReviewRequests, false, 4, "h2", read},
+		{"draft head moved", CauseSynchronized, true, 4, "h1", read},
+		{"draft base moved", CauseBasePushed, true, 4, "h2", read},
+		{"draft conflict settlement outside review", CauseChecks, true, 2, "h2", read},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := reviewing(ReviewDecision{}, pull(nil))
+			s.Rows[3] = reviewedRow("", "")
+			s.Tasks[0].At = tc.place
+			link := pull(func(pr *PullRequest) {
+				pr.Number, pr.Draft, pr.ConflictingHead = 8, tc.draft, pr.Head
+				pr.MergeState, pr.Mergeability = "dirty", MergeabilityConflicting
+			})
+			s.Linked = []PullRequest{link}
+			s.PullRequestBefore = PullRequestSnapshot{Head: tc.priorHead, State: PullRequestOpen}
+			_, effects := Step(s, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: link, Cause: tc.cause}))
+			if got := mergeReads(effects); !slices.Equal(got, tc.want) {
+				t.Errorf("merge-state reads = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSettlementRefreshesAFirstConflictOnlyWhereHeadChecksDecide(t *testing.T) {
 	t.Parallel()
 	pr := pull(func(pr *PullRequest) { pr.ConflictRead = pr.Head })

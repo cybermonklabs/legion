@@ -12,28 +12,32 @@ import (
 func TestGitHubMergeStateDoesNotReportAJoinedReviewStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		joined        bool
-		at, wantPlace int
+		name                            string
+		at, reviewer, joined, wantPlace int
 	}{
-		{"joined reviewer", true, 2, 2},
-		{"serial reviewer", false, 3, 4},
+		{"tester first", 2, 3, 3, 2},
+		{"reviewer first", 2, 2, 3, 2},
+		{"serial reviewer", 3, 3, 0, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const key = "LEGION-208"
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, record.MergeStateBlocked)
 			pr := recordedPR(t, pool, key)
-			seedStepsAt(t, pool, key, 1, tc.at, nil, "implementer", "tester", "reviewer", "tester")
+			roles := []string{"implementer", "tester", "reviewer", "tester"}
+			if tc.reviewer == 2 {
+				roles[1], roles[2] = roles[2], roles[1]
+			}
+			seedStepsAt(t, pool, key, 1, tc.at, nil, roles...)
 			if _, err := pool.Exec(t.Context(), `update plan_tasks set branch=$2 where issue=$1 and task='a'`, key, pr.Branch); err != nil {
 				t.Fatal(err)
 			}
-			if tc.joined {
-				if _, err := pool.Exec(t.Context(), `update plan_steps set together=true where issue=$1 and task='a' and position=3`, key); err != nil {
+			if tc.joined > 0 {
+				if _, err := pool.Exec(t.Context(), `update plan_steps set together=true where issue=$1 and task='a' and position=$2`, key, tc.joined); err != nil {
 					t.Fatal(err)
 				}
 			}
-			seedPhase(t, pool, record.PhaseRow{Issue: key, StepTask: "a", StepPlace: 3,
+			seedPhase(t, pool, record.PhaseRow{Issue: key, StepTask: "a", StepPlace: tc.reviewer,
 				Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: pr.HeadSHA, HandoffRecord: "review", HandoffVersion: 1,
 				Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}})
 			engine := testEngine(config.DesignGateRootIssues, nil)

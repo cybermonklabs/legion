@@ -66,6 +66,50 @@ func TestTechnicalReadPointExpiresTheMatchingReview(t *testing.T) {
 	}
 }
 
+func TestTechnicalReadExpiryTellsAnUndecidedHeadOnce(t *testing.T) {
+	t.Parallel()
+	const at core.Time = 1_800_200
+	expired, effects := Step(technicalReadPointState(), NewWorkPoint(at, "technical_read", technicalReadPointSubject, 7))
+	if !slices.ContainsFunc(effects, func(f Effect) bool {
+		return f.Kind == EffectNotice && f.Notice.Kind == NoticeReviewStuck &&
+			f.Notice.Summary == "the wait for a merge-state answer expired"
+	}) {
+		t.Fatalf("expiry did not tell the owner: %s", encoded(effects))
+	}
+
+	answer := expired.PullRequest
+	answer.ConflictingHead = ""
+	answer.MergeState, answer.Mergeability = MergeStateBlocked, MergeabilityMergeable
+	answer.HeadChecks, answer.ReviewRequestsRead = HeadChecksRunning, true
+	answer.StateReadAt, answer.EvidenceReadAt = at+1, at+1
+	answered, effects := Step(expired, NewPullRequest(at+1, PullRequestEvent{Task: "a", Cause: CauseMergeState, PullRequest: answer}))
+	if len(effects) != 0 {
+		t.Errorf("a merge-state answer with the same undecided head repeated the notice: %s", encoded(effects))
+	}
+	if got := expired.Rows[3].Decision.Stuck; !slices.Equal(got, []string{"undecided@h2"}) {
+		t.Errorf("expiry recorded %v, want [undecided@h2]", got)
+	}
+
+	// An approval while checks run leaves the round open for a different finding on the same head.
+	approved, _ := Step(answered, NewPullRequest(at+2, PullRequestEvent{Task: "a", Cause: CauseReview, PullRequest: answer,
+		Review: Review{Repo: answer.Repo, Number: answer.Number, ID: 1, Head: answer.Head,
+			State: DecisionApproved, CanWrite: true, Submitted: at + 2}}))
+	if got := approved.Rows[3].Decision.State; got != DecisionApproved {
+		t.Fatalf("the control's review did not approve the head: decision = %q", got)
+	}
+	answer.HeadChecks, answer.Checks, answer.ReviewRequests = HeadChecksConcluded, headChecksLine, 1
+	answer.StateReadAt, answer.EvidenceReadAt = at+3, at+3
+	held, effects := Step(approved, NewPullRequest(at+3, PullRequestEvent{Task: "a", Cause: CauseMergeState, PullRequest: answer}))
+	if !slices.ContainsFunc(effects, func(f Effect) bool {
+		return f.Kind == EffectNotice && f.Notice.Kind == NoticeReviewStuck && f.Notice.Summary == byMergeState
+	}) {
+		t.Errorf("a distinct merge hold on the same head did not tell the owner: %s", encoded(effects))
+	}
+	if d := held.Rows[3].Decision; d.ToldHead != "h2" || !slices.Equal(d.Told, []StuckTold{{Hold: "review-requested"}}) {
+		t.Errorf("the distinct merge hold recorded %q %v, want h2 and review-requested", d.ToldHead, d.Told)
+	}
+}
+
 func TestTechnicalReadPointLeavesAValidHeldWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -627,6 +627,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 	case draftMoves && cause == coreworkflow.CauseSynchronized:
 		cause = coreworkflow.CauseSynchronizedDraft
+	case cause == coreworkflow.CauseSynchronized && prior.Draft != pr.Draft:
+		cause = coreworkflow.CauseSynchronizedDraftObserved
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, move, cause, fact.UpdatedAt)
 }

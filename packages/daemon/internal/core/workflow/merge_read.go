@@ -10,15 +10,16 @@ type PullRequestSnapshot struct {
 }
 
 const (
-	CauseOpened            = "opened"
-	CauseSynchronized      = "synchronize"
-	CauseSynchronizedDraft = "synchronize_draft"
-	CauseChecks            = "checks"
-	CauseReviewRequests    = "review_requests"
-	CauseDraftObserved     = "draft_observed"
-	CauseBasePushed        = "base_pushed"
-	CauseLinkedDraft       = "linked_draft"
-	CauseLinkHead          = "link_head"
+	CauseOpened                    = "opened"
+	CauseSynchronized              = "synchronize"
+	CauseSynchronizedDraft         = "synchronize_draft"
+	CauseSynchronizedDraftObserved = "synchronize_draft_observed"
+	CauseChecks                    = "checks"
+	CauseReviewRequests            = "review_requests"
+	CauseDraftObserved             = "draft_observed"
+	CauseBasePushed                = "base_pushed"
+	CauseLinkedDraft               = "linked_draft"
+	CauseLinkHead                  = "link_head"
 )
 
 // ReadPullRequestMergeState also serves the base-push walk and startup recovery, which have their
@@ -36,7 +37,7 @@ func ReadPullRequestMergeState(s State, at core.Time, p PullRequestEvent) bool {
 		return s.PullRequestBefore.State != PullRequestOpen || changedReadHead(s, p)
 	case CauseSynchronized:
 		return changedReadHead(s, p)
-	case CauseSynchronizedDraft:
+	case CauseSynchronizedDraft, CauseSynchronizedDraftObserved:
 		if changedReadHead(s, p) {
 			return true
 		}
@@ -60,13 +61,13 @@ func ReadPullRequestMergeState(s State, at core.Time, p PullRequestEvent) bool {
 	if roundStands(t) {
 		row = rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
 	}
-	if technicalReadOwed(s, t, row, pr) || settled && settlementRefreshesConflict(s, t, row, pr) {
+	if settled && settlementRefreshesConflict(s, t, row, pr) {
 		return true
 	}
 	if !own && (!worksLinks(t) || !mergesInRound(pr, false)) {
 		return false
 	}
-	return roundStands(t) && reviewedPullOwesRead(at, row, pr, own)
+	return technicalReadOwed(s, t, row, pr) || roundStands(t) && reviewedPullOwesRead(at, row, pr, own)
 }
 
 func changedReadHead(s State, p PullRequestEvent) bool {

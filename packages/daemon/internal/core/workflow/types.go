@@ -232,6 +232,7 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
+	Together   bool // This step runs with the preceding step in the stored plan.
 }
 
 type Run struct {

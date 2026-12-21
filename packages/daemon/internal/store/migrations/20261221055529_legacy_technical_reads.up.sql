@@ -38,7 +38,8 @@ begin
   for w in
     with latest as (
       select distinct on (p.issue, p.step_task)
-        p.issue, p.role, p.step_task, p.step_place, p.completed_at, p.decision, i.project, i.generation
+        p.issue, p.role, p.step_task, p.step_place, p.completed_at, p.decision, i.project, i.generation,
+        i.children_wait_owner, i.children_wait_start
       from phases p join issues i on i.key = p.issue
       where p.role = 'reviewer'
         and ((p.step_task = '' and p.step_place = 0) or exists (
@@ -54,20 +55,45 @@ begin
       coalesce(mapped.position, nullif(l.step_place, 0), 4) as place
     from latest l
     left join lateral (
-      -- A taskless legacy row with a plan can stand for a reviewer's step only where that
-      -- step has no phases row of its own. Use the pull request's task, or the sole plan task.
-      select s.task, s.position
-      from plan_steps s join plan_tasks t using (issue, generation, task)
+      -- Prefer the task of the deferred pull request. If it has no task branch, use the
+      -- legacy sweep's standing task: the first running phase, or the first held task
+      -- when no task runs. Select that task before excluding an existing explicit row.
+      select t.task, t.position
+      from plan_tasks t
       left join pull_requests pr on pr.issue = l.issue and pr.branch = t.branch
         and lower(pr.repo) = lower(l.decision#>>'{deferredStuck,repo}')
         and pr.number::text = l.decision#>>'{deferredStuck,number}'
-      where l.step_task = '' and l.step_place = 0 and s.issue = l.issue and s.generation = l.generation
+      left join plan_steps current_step on current_step.issue = t.issue and current_step.generation = t.generation
+        and current_step.task = t.task and current_step.position = t.position and t.running_kind = 'step'
+      cross join lateral (select case t.running_kind
+        when 'retro' then 'retro'
+        when 'merge' then 'merging'
+        when 'step' then case current_step.role
+          when 'planner' then 'planning'
+          when 'tester' then 'testing'
+          when 'reviewer' then 'reviewing'
+          when 'acceptance' then 'accepting'
+          else 'implementing' end
+        else 'admitted' end as phase) standing
+      where l.step_task = '' and l.step_place = 0 and t.issue = l.issue and t.generation = l.generation
+        and (pr.issue is not null or t.state in ('running', 'held', 'stopped') or not exists (
+          select 1 from plan_tasks other where other.issue = t.issue and other.generation = t.generation and other.task <> t.task
+        ))
+      order by pr.issue is null, t.state <> 'running',
+        coalesce(t.state = 'running' and l.children_wait_owner = t.task and l.children_wait_start = standing.phase, false),
+        case when t.state = 'running' then coalesce(array_position(
+          array['planning', 'implementing', 'testing', 'reviewing', 'accepting', 'retro', 'merging']::text[], standing.phase), 0) else 0 end,
+        t.task
+      limit 1
+    ) preferred on true
+    left join lateral (
+      select s.task, s.position
+      from plan_steps s
+      where s.issue = l.issue and s.generation = l.generation and s.task = preferred.task
         and s.role = 'reviewer' and s.agent_key <> 'owner'
-        and (pr.issue is not null or 1 = (select count(*) from plan_tasks single_task
-          where single_task.issue = l.issue and single_task.generation = l.generation))
         and not exists (select 1 from phases own where own.issue = l.issue and own.role = l.role
           and own.step_task = s.task and own.step_place = s.position)
-      order by (pr.issue is not null) desc, abs(s.position - t.position), s.position
+      order by abs(s.position - preferred.position), s.position
       limit 1
     ) mapped on true
     where l.completed_at is not null and jsonb_typeof(l.decision->'deferredStuck') = 'object'

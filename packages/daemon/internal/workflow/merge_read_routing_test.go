@@ -36,6 +36,58 @@ func TestPullRequestReadsUseTheBeforeWriteSnapshot(t *testing.T) {
 	}
 }
 
+func TestSameHeadSynchronizeReadsWhenAnApprovedPullRequestBecomesReady(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergeStateRound(t, pool, record.MergeStateDraft)
+	const issue = "LEGION-208"
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
+	pr := recordedPR(t, pool, issue)
+	mustSpend(t, "marking the pull request draft", apply("draft", intake.PullRequestDraft{
+		Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, Draft: true, UpdatedAt: engine.Now(),
+	}))
+	pr = recordedPR(t, pool, issue)
+	if pr.Linked || !pr.Draft || pr.MergeState != record.MergeStateDraft {
+		t.Fatalf("seeded pull request = %+v, want own draft with a draft merge-state answer", pr)
+	}
+	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim,
+		Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}})
+
+	var reads []PullRequestKey
+	engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
+	ready := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: pr.HeadSHA,
+		Draft: new(false), UpdatedAt: pr.DraftAt.Add(time.Minute)}
+	mustSpend(t, "same head becoming ready", apply("ready", ready))
+	if got := recordedPR(t, pool, issue); got.Draft || got.MergeState != record.MergeStateUnread || got.HeadSHA != pr.HeadSHA {
+		t.Errorf("after becoming ready: draft %t, merge state %q, head %q; want ready, unread, head %q",
+			got.Draft, got.MergeState, got.HeadSHA, pr.HeadSHA)
+	}
+	if got := reviewerRow(t, pool).Decision; got == nil || got.State != "approved" || got.Head != pr.HeadSHA {
+		t.Errorf("after becoming ready: decision %+v, want approval of unchanged head %q", got, pr.HeadSHA)
+	}
+	if want := []PullRequestKey{{Repo: pr.Repo, Number: pr.Number}}; !slices.Equal(reads, want) {
+		t.Errorf("same-head synchronize that marked the pull request ready asked for %v, want %v", reads, want)
+	}
+
+	reads = nil
+	mustSpend(t, "redelivery of ready synchronize", apply("ready-redelivery", ready))
+	if len(reads) != 0 {
+		t.Errorf("redelivered synchronize asked for %v, want none", reads)
+	}
+
+	reads = nil
+	// A new event key bypasses event deduplication but still leaves the draft flag unchanged.
+	ready.UpdatedAt = ready.UpdatedAt.Add(time.Minute)
+	mustSpend(t, "new observation of the same ready head", apply("still-ready", ready))
+	if got := recordedPR(t, pool, issue); !got.DraftAt.Equal(ready.UpdatedAt) {
+		t.Errorf("the new draft observation clock = %s, want %s", got.DraftAt, ready.UpdatedAt)
+	}
+	if len(reads) != 0 {
+		t.Errorf("unchanged synchronize at a new clock asked for %v, want none", reads)
+	}
+}
+
 func TestOnlyTheHoldingIssueDecidesALinkedPullRequestRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

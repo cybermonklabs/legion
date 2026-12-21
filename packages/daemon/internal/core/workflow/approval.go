@@ -657,7 +657,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 // summaryOf is the summary of the fact by in a round's notice: the engine's words for a read of
 // GitHub's merge state (byMergeState), a failed read of it (byMergeStateUnread), a change of the
 // draft flag alone (byDraft) and a push to the branch (byPush), any other summary as it is. It names
-// the notice only: roundAfter reads the cause itself to end a deferred technical read.
+// only the notice; roundEvent checks the original cause to end a deferred technical read.
 func summaryOf(by string) string {
 	switch by {
 	case CauseMergeState:
@@ -756,7 +756,8 @@ func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect
 	switch {
 	case p.Cause == CauseChecks, p.Cause == CauseReviewRequests, p.Cause == CauseDraftObserved:
 		// Those facts can change GitHub's answer without changing the review round.
-	case p.Cause == "", p.Cause == CauseSynchronized && !changedReadHead(s, p):
+	case p.Cause == "", p.Cause == CauseSynchronizedDraftObserved,
+		p.Cause == CauseSynchronized && !changedReadHead(s, p):
 		s, effects = pullRequestEvent(s, at, p)
 	default:
 		s, effects = roundEvent(s, at, p)
