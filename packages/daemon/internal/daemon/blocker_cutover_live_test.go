@@ -539,7 +539,12 @@ type blockerCutoverLive struct {
 	missed     sync.Map
 }
 
-const blockerCutoverWait = time.Minute
+const (
+	blockerCutoverWait = time.Minute
+	// blockerCutoverRead bounds one state read, so a wait that runs out reports what it waited
+	// for rather than the read its deadline cut short.
+	blockerCutoverRead = 10 * time.Second
+)
 
 func cutoverContext(t *testing.T) context.Context {
 	t.Helper()
@@ -723,8 +728,9 @@ func (r *blockerCutoverLive) missDoneAndReopen(t *testing.T, blocker string, mer
 
 func (r *blockerCutoverLive) awaitState(t *testing.T, what string, want func(api.State) bool) {
 	t.Helper()
-	ctx := cutoverContext(t)
 	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, what, func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
+		defer cancel()
 		return want(r.readState(ctx, t))
 	})
 }
@@ -807,8 +813,9 @@ func (r *blockerCutoverLive) patchIssue(t *testing.T, key string, patch map[stri
 
 func (r *blockerCutoverLive) awaitMirrored(t *testing.T, key string, seq int64) {
 	t.Helper()
-	ctx := cutoverContext(t)
 	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, fmt.Sprintf("mirror %s at Dispatch sequence %d", key, seq), func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
+		defer cancel()
 		var mirrored bool
 		err := r.st.Pool().QueryRow(ctx, `select exists(
 			select 1 from dispatch_issues where key = $1 and dispatch_seq >= $2)`, key, seq).Scan(&mirrored)
@@ -821,12 +828,13 @@ func (r *blockerCutoverLive) awaitMirrored(t *testing.T, key string, seq int64) 
 
 func (r *blockerCutoverLive) awaitMissed(t *testing.T, key string, seq int64) {
 	t.Helper()
-	ctx := cutoverContext(t)
 	var id int64
-	if err := r.dispatchDB.QueryRow(ctx, `select id from events where issue_key = $1 and seq = $2`, key, seq).Scan(&id); err != nil {
+	if err := r.dispatchDB.QueryRow(cutoverContext(t), `select id from events where issue_key = $1 and seq = $2`, key, seq).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, fmt.Sprintf("the daemon to consume and skip %s at Dispatch sequence %d", key, seq), func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
+		defer cancel()
 		var consumed, mirrored bool
 		err := r.st.Pool().QueryRow(ctx, `select
 			exists(select 1 from processed_events where source = 'dispatch' and event_id = $1),
@@ -874,6 +882,8 @@ func (r *blockerCutoverLive) tick(t *testing.T) {
 	}
 	id := fmt.Sprintf("controller-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
 	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "controller tick committed", func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
+		defer cancel()
 		var applied bool
 		if err := r.st.Pool().QueryRow(ctx, "select exists(select 1 from processed_events where source = 'controller' and event_id like $1)", id).Scan(&applied); err != nil {
 			t.Fatal(err)
