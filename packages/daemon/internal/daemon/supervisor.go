@@ -502,13 +502,21 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			c.State = supervise.StateLaunchUncertain
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
-		normalized = normalized || repaired || dropped
+		// A different project's daemon may still have run the old writer after the migration.
+		// Persist its ended claim once to remove that process's report from live activity.
+		endedActivity := !c.ActivityAt.IsZero() &&
+			(c.Locator == nil || c.RunsNothing() || c.DeathCharged || !c.ProcessEndedAt().IsZero())
+		normalized = normalized || repaired || dropped || endedActivity
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {
 				return nil, err
+			}
+			if endedActivity {
+				c.ActivityAt, c.ActivityBackgroundSince, c.ActivityNextReminderAt = time.Time{}, time.Time{}, time.Time{}
+				c.ActivityBackground, c.ActivityKinds = false, nil
 			}
 			claims[i] = c
 		}

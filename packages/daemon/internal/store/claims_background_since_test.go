@@ -251,6 +251,27 @@ func TestAnUpgradeSetsAsideOnlyActivityOfProcessesAlreadyEnded(t *testing.T) {
 	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-implementer"); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
 		t.Fatalf("reapplying the upgrade left activity for the ended process: %s, %v, %q, %s", when, busy, kinds, reminder)
 	}
+	// During a staggered upgrade an earlier daemon can relaunch a process after these
+	// migrations, clearing the fields it knows and leaving the saved report untouched.
+	const implementer = claim.Token("legion-legion-legion-209-implementer")
+	if _, err := st.Pool().Exec(ctx, `update claims set generation = 2,
+		locator = jsonb_set(locator, '{incarnation}', '"process-2"'),
+		process_ended_at = null, process_ended_generation = 0, process_ended_incarnation = '' where token = $1`, string(implementer)); err != nil {
+		t.Fatal(err)
+	}
+	if got, known, err := st.EndingClaimActivity(ctx, implementer, 2); err != nil || known {
+		t.Errorf("the replacement's teardown read inherited the old process's report: %+v, %v, %v", got, known, err)
+	}
+	current, known, err := st.ReadClaim(ctx, implementer)
+	if err != nil || !known || current.Generation != 2 || current.Locator == nil || current.Locator.Incarnation != "process-2" {
+		t.Fatalf("read the replacement process: %+v, %v, %v", current, known, err)
+	}
+	if err := st.PutClaim(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if got, known, err := st.ClaimActivity(ctx, implementer, 2); err != nil || known {
+		t.Errorf("the replacement's first claim write restored activity from the old process: %+v, %v, %v", got, known, err)
+	}
 }
 
 // The migration that adds activity_background_since gives each row whose stored report says work

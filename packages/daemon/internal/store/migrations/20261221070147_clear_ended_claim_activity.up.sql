@@ -11,12 +11,14 @@
 --     activity_kinds = ending_activity->>'kinds',
 --     activity_next_reminder_at = (ending_activity->>'reminder')::timestamptz,
 --     ending_activity = null
---     where activity_at is null and ending_activity is not null;
+--     where activity_at is null and ending_activity->>'generation' = generation::text
+--         and ending_activity->>'incarnation' = locator->>'incarnation';
 -- delete from schema_version where version = 20261221070147;
 -- commit;
 update claims set
     ending_activity = case when locator is not null and state not in ('queued', 'suspended', 'failed', 'retired')
-        then jsonb_build_object('at', activity_at, 'background', activity_background,
+        then jsonb_build_object('generation', generation, 'incarnation', locator->>'incarnation',
+            'at', activity_at, 'background', activity_background,
             'since', activity_background_since, 'kinds', activity_kinds, 'reminder', activity_next_reminder_at) end,
     activity_at = null,
     activity_background = false,

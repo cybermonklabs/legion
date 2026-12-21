@@ -347,11 +347,13 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // found the process gone was written before its replacement could run.
 func (s *Store) EndingClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	return s.readClaimActivity(ctx, token, generation, `select
-		coalesce(activity_at, (ending_activity->>'at')::timestamptz),
-		case when activity_at is not null then activity_background else coalesce((ending_activity->>'background')::boolean, false) end,
-		case when activity_at is not null then activity_background_since else (ending_activity->>'since')::timestamptz end,
-		case when activity_at is not null then activity_kinds else coalesce(ending_activity->>'kinds', '') end
-		from claims where token = $1 and generation = $2 and locator is not null and state <> all($3::text[])`)
+		coalesce(c.activity_at, (saved->>'at')::timestamptz),
+		case when c.activity_at is not null then c.activity_background else coalesce((saved->>'background')::boolean, false) end,
+		case when c.activity_at is not null then c.activity_background_since else (saved->>'since')::timestamptz end,
+		case when c.activity_at is not null then c.activity_kinds else coalesce(saved->>'kinds', '') end
+		from claims c cross join lateral (select case when c.ending_activity->>'generation' = c.generation::text
+			and c.ending_activity->>'incarnation' = c.locator->>'incarnation' then c.ending_activity end as saved) report
+		where c.token = $1 and c.generation = $2 and c.locator is not null and c.state <> all($3::text[])`)
 }
 
 func (s *Store) readClaimActivity(ctx context.Context, token claim.Token, generation uint64, query string) (supervise.ActivityReport, bool, error) {
@@ -861,25 +863,31 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- report the session sent, or a step the stream reported, since that read would be
 		-- erased by the next state it persists.
 		--
-		-- An observed end can be overturned. Hide its report from live readers but keep the
-		-- facts for teardown or a later alive verdict while the same process is recorded.
+		-- An observed end can be overturned. Match the saved report to the process being
+		-- written: an earlier daemon can replace that process without updating ending_activity.
 		(activity_at, activity_background, activity_background_since, activity_kinds, activity_next_reminder_at, ending_activity) = (
-			select case when replaced or ended then null else coalesce(claims.activity_at, (claims.ending_activity->>'at')::timestamptz) end,
+			select case when replaced or ended then null else coalesce(claims.activity_at, (saved->>'at')::timestamptz) end,
 				case when replaced or ended then false when claims.activity_at is not null then claims.activity_background
-					else coalesce((claims.ending_activity->>'background')::boolean, false) end,
-				case when replaced or ended then null else coalesce(claims.activity_background_since, (claims.ending_activity->>'since')::timestamptz) end,
+					else coalesce((saved->>'background')::boolean, false) end,
+				case when replaced or ended then null when claims.activity_at is not null then claims.activity_background_since
+					else (saved->>'since')::timestamptz end,
 				case when replaced or ended then '' when claims.activity_at is not null then claims.activity_kinds
-					else coalesce(claims.ending_activity->>'kinds', '') end,
-				case when replaced or ended then null else coalesce(claims.activity_next_reminder_at, (claims.ending_activity->>'reminder')::timestamptz) end,
-				case when ended and not replaced then coalesce(claims.ending_activity,
-					case when claims.activity_at is not null then jsonb_build_object(
+					else coalesce(saved->>'kinds', '') end,
+				case when replaced or ended then null when claims.activity_at is not null then claims.activity_next_reminder_at
+					else (saved->>'reminder')::timestamptz end,
+				case when ended and not replaced then
+					case when claims.activity_at is null then saved else jsonb_build_object(
+						'generation', excluded.generation, 'incarnation', excluded.locator->>'incarnation',
 						'at', claims.activity_at, 'background', claims.activity_background,
 						'since', claims.activity_background_since, 'kinds', claims.activity_kinds,
-						'reminder', claims.activity_next_reminder_at) end) end
+						'reminder', claims.activity_next_reminder_at) end end
 			from (select claims.generation <> excluded.generation
 				or excluded.locator is null or excluded.state = any($93::text[])
 				or (claims.locator->>'incarnation') is distinct from (excluded.locator->>'incarnation') as replaced,
-				excluded.death_charged or excluded.process_ended_at is not null as ended) process
+				excluded.death_charged or excluded.process_ended_at is not null as ended,
+				case when claims.ending_activity->>'generation' = excluded.generation::text
+					and claims.ending_activity->>'incarnation' = excluded.locator->>'incarnation'
+					then claims.ending_activity end as saved) process
 		),
 		updated_at = now()`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),

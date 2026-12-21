@@ -238,7 +238,21 @@ func TestAnEndedLaunchsReportCannotHoldAdoptionAfterRestore(t *testing.T) {
 	if got := writer.Claim(); got.Generation != c.Generation || got.ProcessEndedAt().IsZero() {
 		t.Fatalf("the observed end did not stand at the old generation: %+v", got)
 	}
+	// An older daemon sharing the database can write the end without clearing the live
+	// report after another project has already applied the migration.
+	if _, err := r.sup.store.Pool().Exec(r.ctx, `update claims set
+		activity_at = $2, activity_background = true, activity_background_since = $2, activity_kinds = 'async-job',
+		ending_activity = null where token = $1`, string(c.Token), activity.At); err != nil {
+		t.Fatal(err)
+	}
 	r = r.restart()
+	var stale bool
+	if err := r.sup.store.Pool().QueryRow(r.ctx, `select activity_at is not null or activity_background from claims where token = $1`, string(c.Token)).Scan(&stale); err != nil || stale {
+		t.Errorf("restore left an earlier daemon's ended-process report live: %v, %v", stale, err)
+	}
+	if saved, known, err := r.sup.store.EndingClaimActivity(r.ctx, c.Token, c.Generation); err != nil || !known || !saved.Background {
+		t.Errorf("restore lost the ended process's report for teardown: %+v, %v, %v", saved, known, err)
+	}
 	r.handle(fleetIssueA, claim.RoleTester, supervise.RequestDeliver{Claim: waiter, Task: "test the branch", ID: "outbox:1", Phase: phase.Testing, Generation: 1})
 	r.sent(fleetIssueA, claim.RoleTester)
 	if got := r.prompts(fleetIssueA, claim.RoleTester); len(got) != 1 || len(adoptionsOf(r.rt, waiter)) != 1 {
