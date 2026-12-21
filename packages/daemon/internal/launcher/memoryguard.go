@@ -46,7 +46,7 @@ var newCensus = memoryguard.NewCensus
 // second is a margin for role-init running late under the memory pressure that raises the counter.
 // A wider bound costs kills of that role left unnamed in a burst that starts within it after the
 // departure, and a wrong name only within the one limit of the guest watch's rule ("What the sign
-// does not show" in docs/kubernetes.md).
+// does not show" in docs/kubernetes/memory-in-a-microvm-pod.md).
 const guestSessionDrain = roleNamespaceDrain + time.Second
 
 // controllerSessionDrain is the guest watch's SessionDrain in the controller's pod, whose launcher
@@ -306,8 +306,9 @@ const (
 // bridge), and the shim's other children, which no place in the tree tells from it (the secrets
 // renewer, the jj of a workspace read, the CodeGraph warm-up). That superset of the agent costs
 // kills left unnamed, and a wrong name only within the one limit of the guest watch's rule ("What
-// the sign does not show" in docs/kubernetes.md). Nothing below the agent is one: an Oh My Pi
-// helper can end alone. Nor is a task's working copy's detached build, no child of the shim.
+// the sign does not show" in docs/kubernetes/memory-in-a-microvm-pod.md). Nothing below the agent
+// is one: an Oh My Pi helper can end alone. Nor is a task's working copy's detached build, no
+// child of the shim.
 //
 // It marks as the agent (memoryguard.Class.Agent) one process of each role at most, by the session
 // peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the role's shim that

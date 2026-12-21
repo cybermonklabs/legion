@@ -75,7 +75,7 @@ func TestMain(m *testing.M) {
 	// The shim this package starts inherits this process's environment: in a Legion issue pod that
 	// names the pod's own live workspace, its git configuration and its credential, so the guard
 	// takes them out first, after the branch above where this binary runs as the shim's child
-	// (docs/testing.md).
+	// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 	if err := fixtureenv.Guard(); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
