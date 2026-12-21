@@ -1,5 +1,5 @@
--- 20261218235047_backlink_counts.up.sql: the tables of an ask's inbound count kept across
--- requests, and the functions its marking triggers run (20261218235048 to 20261218235059 make the
+-- 20261221015400_backlink_counts.up.sql: the tables of an ask's inbound count kept across
+-- requests, and the functions its marking triggers run (20261221015401 to 20261221015412 make the
 -- triggers, one migration per relation).
 --
 -- Why it exists. The read of one ask (GET /api/v1/asks/{id}) and every list of asks count what

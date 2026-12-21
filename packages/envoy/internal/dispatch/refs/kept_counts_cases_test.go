@@ -1035,7 +1035,7 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 }
 
 // The marking triggers of graph_nodes and graph_tuples fire only for the rows their WHEN filters
-// let through (migrations 20261218235055 and 20261218235056). Each column of graph_nodes the count
+// let through (migrations 20261221015408 and 20261221015409). Each column of graph_nodes the count
 // reads changed alone - a node's visibility, its author and each field of it, a block's state, and
 // an attribute node's attributes and state - and a graph_tuples row of each kind the arms read -
 // mentions to the ask and to a part of it, a kind no attribute names, and an attribute_of to a

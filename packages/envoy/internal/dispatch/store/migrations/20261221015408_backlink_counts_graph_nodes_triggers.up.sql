@@ -1,8 +1,8 @@
--- 20261218235055_backlink_counts_graph_nodes_triggers.up.sql: the marking triggers of graph_nodes,
--- one of the twelve relations the ask's kept inbound count reads (20261218235047_backlink_counts
+-- 20261221015408_backlink_counts_graph_nodes_triggers.up.sql: the marking triggers of graph_nodes,
+-- one of the twelve relations the ask's kept inbound count reads (20261221015400_backlink_counts
 -- gives the design).
 --
--- Each of the twelve has its triggers in a migration of its own, 20261218235048 to 20261218235059
+-- Each of the twelve has its triggers in a migration of its own, 20261221015401 to 20261221015412
 -- in the alphabetical order of the relations, so no migration transaction holds one of those
 -- tables' locks while it waits for another's. Every statement here is a `set`, a `create trigger`
 -- or an `alter table ... enable always trigger`, each of which locks graph_nodes alone and reads no

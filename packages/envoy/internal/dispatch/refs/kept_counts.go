@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An ask's inbound count is kept across requests: migrations 20261218235047 to 20261218235059
+// An ask's inbound count is kept across requests: migrations 20261221015400 to 20261221015412
 // mark, in the writer's own transaction, each ask whose count a write may change, and a worker in
 // each process (KeptCounts) counts every marked ask again with the read's own statement and stores
 // the count in parts, one for a reader who sees no node reserved for its author and one for each
@@ -44,7 +44,7 @@ var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pe
 // keptCountEvents is the events each counted relation is marked on, one trigger each.
 var keptCountEvents = []string{"insert", "update", "delete", "truncate"}
 
-// keptCountGuards is the guards of the count's own tables (migration 20261218235047).
+// keptCountGuards is the guards of the count's own tables (migration 20261221015400).
 var keptCountGuards = []store.StorageTrigger{
 	{Table: "backlink_marks", Name: "backlink_marks_guard"},
 	{Table: "backlink_pending", Name: "backlink_pending_guard"},

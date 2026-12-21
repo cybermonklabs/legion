@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Dispatch keeps each ask's inbound count across requests. Migrations 20261218235047 to
-  20261218235059 add the tables `backlink_counts`, `backlink_marks`, `backlink_pending` and
+  Dispatch keeps each ask's inbound count across requests. Migrations 20261221015400 to
+  20261221015412 add the tables `backlink_counts`, `backlink_marks`, `backlink_pending` and
   `backlink_count_epochs`, and triggers on the twelve tables the count reads that mark, in the
   writer's transaction, each ask a write may change. They fire in every session (ENABLE ALWAYS).
   Each process runs a worker that counts the marked asks again and fills the asks with no count.

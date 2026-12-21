@@ -1,8 +1,8 @@
--- 20261218235053_backlink_counts_comment_blocks_triggers.up.sql: the marking triggers of
+-- 20261221015406_backlink_counts_comment_blocks_triggers.up.sql: the marking triggers of
 -- comment_blocks, one of the twelve relations the ask's kept inbound count reads
--- (20261218235047_backlink_counts gives the design).
+-- (20261221015400_backlink_counts gives the design).
 --
--- Each of the twelve has its triggers in a migration of its own, 20261218235048 to 20261218235059
+-- Each of the twelve has its triggers in a migration of its own, 20261221015401 to 20261221015412
 -- in the alphabetical order of the relations, so no migration transaction holds one of those
 -- tables' locks while it waits for another's. Every statement here is a `set`, a `create trigger`
 -- or an `alter table ... enable always trigger`, each of which locks comment_blocks alone and reads
