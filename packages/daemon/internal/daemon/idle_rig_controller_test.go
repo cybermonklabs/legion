@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -151,10 +152,13 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 
 // newIdleRigControllerRig is the idle rig with the controller cases' listener windows and one
 // issue, whose implementer registers again inside the shortened live window, as it does in
-// production, so its pod stays live while the controller goes away.
+// production, so its pod stays live while the controller goes away. Each case starts the issue's
+// architect beside the implementer in the implementer's live pod to escalate (escalateIssue). The
+// pod's start gate holds that second start until the implementer's session load settles, a timer
+// stillClock never fires, so the rig runs on the real clock, as the checker-wait rigs do.
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
-	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv}, map[string]idleRigPlan{
+	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
 		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
 	}, idleRigHeld)
 }
@@ -169,9 +173,12 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-// escalateIssue queues the notice through the owning architect's grant and the daemon's API.
+// escalateIssue queues the notice through the owning architect's grant and the daemon's API. The
+// architect registers again inside the shortened live window, as the implementer does, so the
+// controller stand-in stays the one session that goes away.
 func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
 	r.t.Helper()
+	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
 	architect := r.startArchitect(issue)
 	seen := r.agents.role(architect.key, string(architect.role))
 	status, body := r.api.request(http.MethodPost, "/legion/v1/grants",

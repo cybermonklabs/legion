@@ -154,10 +154,10 @@ func sameObsoleteReviewHandoff(old, now obsoleteReviewHandoff) bool {
 		old.ReportSHA256 == now.ReportSHA256 && old.CompletedAt.Equal(now.CompletedAt)
 }
 
-// Not parallel: the proof owns a broker and the receipt names are unique only within the run.
 // TestComposedWorkflowsCaptureObsoleteHolds runs in the unchanged writer's archive. No SQL
 // creates or edits a hold. The old boot, supervisor, and HTTP workflow handlers write them.
 func TestComposedWorkflowsCaptureObsoleteHolds(t *testing.T) {
+	// Not parallel: the proof owns a broker and the receipt names are unique only within the run.
 	writer := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_WRITER")
 	if writer == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh --capture-writer supplies the archived writer")
