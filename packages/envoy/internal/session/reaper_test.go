@@ -369,7 +369,7 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 			clock := &heldClock{now: time.Now()}
 			var logs logtest.Buffer
-			r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			const sessionID = "ses_counted"
 			subject := contracts.LegacyAgentSubject(sessionID)
 			publish := func(eventID string) {
