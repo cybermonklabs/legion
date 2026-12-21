@@ -1581,9 +1581,10 @@ test("an upload failure has no verdict and exits 3", () => {
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
+  // The cache refresh succeeds, so the first call that fails is the upload of the run's inputs.
   writeFileSync(
     join(bin, "gcloud"),
-    `#!/bin/sh\n${straceAnswers}echo reached > "$UPLOAD_MARKER"\nexit 1\n`,
+    `#!/bin/sh\n${straceAnswers}case "$*" in *"objects update"*) exit 0;; esac\necho reached > "$UPLOAD_MARKER"\nexit 1\n`,
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
