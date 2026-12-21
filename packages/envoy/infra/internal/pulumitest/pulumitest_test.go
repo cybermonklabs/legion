@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,7 +46,7 @@ func TestRunfilePluginRefusesAMissingOrUnrunnableBinary(t *testing.T) {
 func TestRunfilePluginReturnsTheTargetsBinary(t *testing.T) {
 	path := fakeRunfiles(t)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700))
+	require.NoError(t, testexec.WriteFile(path, []byte("#!/bin/sh\n"), 0o700))
 
 	got, err := runfilePlugin()
 	require.NoError(t, err)
