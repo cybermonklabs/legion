@@ -1570,8 +1570,9 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 // workflow applies to the pull request it records there; a push to a branch of any other shape
 // decodes to the BasePush that says a pull request's base may have moved, since that is the shape
 // of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
-// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
-// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
+// GitHub's deletion of a branch, a push whose after is record.NoCommit, names no head, so it is no
+// Push on any branch: it is the BasePush that says that base moved, an issue's or a task's branch
+// among them, since a task's branch is the base of the pull request of each task that needs it.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1595,7 +1596,8 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 		{ref: "refs/heads/bot/LEGION-208", base: "bot/LEGION-208"},
 		{ref: "refs/tags/legion/LEGION-208"},
 		{ref: "refs/heads/"},
-		{ref: "refs/heads/legion/LEGION-208", after: record.NoCommit},
+		{ref: "refs/heads/legion/LEGION-208", after: record.NoCommit, base: "legion/LEGION-208"},
+		{ref: "refs/heads/legion/LEGION-208.b", after: record.NoCommit, base: "legion/LEGION-208.b"},
 		{ref: "refs/heads/main", after: record.NoCommit, base: "main"},
 	} {
 		t.Run(strings.TrimSpace(tc.ref+" "+tc.after), func(t *testing.T) {
@@ -1617,7 +1619,7 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 			basePush, isBase := decoded.Fact.(BasePush)
 			switch {
 			case tc.branch == "" && tc.base == "" && decoded.Fact != nil:
-				t.Fatalf("fact = %#v, want none for a ref that is no branch or a deletion of an issue's branch", decoded.Fact)
+				t.Fatalf("fact = %#v, want none for a ref that is no branch", decoded.Fact)
 			case tc.branch != "" && (!isPush || push.Branch != tc.branch):
 				t.Fatalf("fact = %#v, want a push to %s", decoded.Fact, tc.branch)
 			case tc.base != "" && (!isBase || basePush.Branch != tc.base || basePush.After != after):
