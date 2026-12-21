@@ -111,8 +111,7 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 	applySweep(t, pool, admission, eventID)
 }
 
-// storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
+// storedClaims is every claim the fixture's record holds.
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -125,7 +124,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.EveryClaimOfProject(ctx, project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

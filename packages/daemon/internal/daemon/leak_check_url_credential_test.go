@@ -88,7 +88,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	}
 	t.Cleanup(sup.stop)
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
@@ -120,7 +120,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 		t.Errorf("the stored claim holds the planted token: %s", row)
 	}
 
-	claims, err := st.EveryClaimOfProject(ctx, "legion")
+	claims, err := snapshotClaims(ctx, st, "legion")
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

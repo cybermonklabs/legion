@@ -664,7 +664,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		if runs, err = records.Runs(ctx, tx, []string{issue.Key}); err != nil {
 			return err
 		}
-		claims, err := st.EveryClaimOfProjectTx(ctx, tx, "legion")
+		claims, err := testpg.ClaimSnapshotTx(ctx, st, tx, "legion")
 		if err != nil {
 			return err
 		}

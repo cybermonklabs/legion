@@ -7,6 +7,7 @@ go_library(
     testonly = True,
     srcs = [
         "barrier.go",
+        "claims.go",
         "template.go",
         "testpg.go",
         "unserialized.go",
@@ -16,6 +17,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelock",
@@ -29,9 +31,8 @@ go_test(
     srcs = [
         "jit_test.go",
         "main_test.go",
+        "plan_cache_test.go",
         "rows_test.go",
-        "signal_backend_test.go",
-        "template_test.go",
     ],
     deadline = 900,  # keep
     embed = [":testpg"],
