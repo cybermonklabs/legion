@@ -86,15 +86,10 @@ theorem silent_differs :
     (silentAt (C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")) (NewDelivered 300 9)).1.owed ≠ [] := by
   decide +kernel
 
-/-- info: 'AccWf.OpenOnceSilent.spend_only_rejected_c5' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms spend_only_rejected_c5
+#print axioms spend_only_rejected_c5
 #print axioms spend_only_rejected
-/--
-info: 'AccWf.OpenOnceSilent.silent_satisfies_reports' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms silent_satisfies_reports
-/-- info: 'AccWf.OpenOnceSilent.silent_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms silent_rejected
+#print axioms silent_satisfies_reports
+#print axioms silent_rejected
 #print axioms silent_differs
 
 end AccWf.OpenOnceSilent

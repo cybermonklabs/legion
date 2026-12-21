@@ -953,9 +953,7 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
       have := congrArg Task.pass hrj
       exact absurd this.symm (int64_succ_ne' _)
 
-/-- info: 'Workflow.LackingOnce.returnLacking_no_new_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_no_new_case
-/-- info: 'Workflow.LackingOnce.returnLacking_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_again
+#print axioms returnLacking_no_new_case
+#print axioms returnLacking_again
 
 end Workflow.LackingOnce

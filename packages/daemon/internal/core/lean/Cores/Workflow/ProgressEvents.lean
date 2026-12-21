@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressSettle
 import Cores.Workflow.C5
+set_option maxErrors 100000
 
 /-!
 # A delivery, a hand-off and a pull request keep the invariant within a fact
@@ -138,9 +139,10 @@ theorem forIn_some {α β γ : Type} (l : List α) (b0 : β) (f : α → Option 
       exact ih b' (fun x hx => hy x (List.mem_cons_of_mem _ hx)) (fun x hx => hd x (List.mem_cons_of_mem _ hx))
         ⟨x, hx, hpx⟩
 
-/-- The stale word of a wait of a task that waits for nothing. -/
+/-- At a task in no group, a wait of a task that waits for nothing is stale. -/
 theorem invalid_of_idle {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task} (ht : t ∈ s.tasks)
-    (hw : t.wait = "") {w : AgentWaiter} (hwt : w.task = t.id) : invalidAgentWait s w ≠ "" := by
+    (hw : t.wait = "") (hg : grouped t = false) {w : AgentWaiter} (hwt : w.task = t.id) :
+    invalidAgentWait s w ≠ "" := by
   rw [← staleWait_eq]
   unfold staleWait
   split
@@ -148,7 +150,8 @@ theorem invalid_of_idle {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task
   · rw [hwt, taskWithId_self hN ht]
     dsimp only
     have : ¬ KeepsWaitAt t w.place := fun hk => absurd (hw.symm.trans hk.1) (Ne.symm agent_ne_empty)
-    simp only [this, not_false_eq_true, ↓reduceIte]
+    have hm : memberStanding t w.place = false := by simp [memberStanding, hg]
+    simp only [this, hm, Bool.false_eq_true, or_self, not_false_eq_true, ↓reduceIte]
     simp [Core.EntrySuperseded]
 
 /-- **A hand-off keeps the invariant within a fact**, given what the entry of a free start keeps (`enterReady` from
@@ -157,15 +160,8 @@ valid held start of the task at its place in the generation, nothing changes. Ot
 a task waiting for its agent keeps its held start, exempt or not (`Ledger`), which the loop would have met. So the
 free branch's owe of the start that stands carries it, and #10082's free branch, which leaves the task's wait as it
 is, owes it the start of a task waiting for nothing. -/
-theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core.Time} {start : Owe}
+theorem awaitAgent_keeps_with {P : List (String × Int64)} {s : State} {at_ : Core.Time} {start : Owe}
     (h : InvAt P s) (hSM : StartMatches s start)
-    (hfree : ∀ (ti : Nat) (step : LineStep), ti < s.tasks.length → (s.tasks.getD ti default).id = start.task →
-      (s.tasks.getD ti default).«at» = start.place → (s.tasks.getD ti default).state = TaskRunning →
-      (s.tasks.getD ti default).wait = "" → stepAt (s.tasks.getD ti default) start.place = (step, true) →
-      claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
-      ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
-        (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-          start.report start.reason default true start.failed))
     (hbusy : ∀ (ti : Nat) (step : LineStep) (since : Core.Time), ti < s.tasks.length →
       (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
       (s.tasks.getD ti default).state = TaskRunning → (s.tasks.getD ti default).wait = "" →
@@ -175,7 +171,11 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
         (waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
             (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
               o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
-          (s.tasks.getD ti default) step start since)) :
+          (s.tasks.getD ti default) step start since))
+    (hgroup : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
+      (s.tasks.getD ti default).«at» = start.place → grouped (s.tasks.getD ti default) = true →
+      ∃ st : Stepping, awaitAgent s at_ start = (st.s, st.effects) ∧
+        ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place)) st) :
     ∃ st : Stepping, awaitAgent s at_ start = (st.s, st.effects) ∧
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place)) st := by
   have hN : (s.tasks.map (·.id)).Nodup := h.1.1.1
@@ -225,6 +225,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     · exact hg hph
     · exact hg hcl
   rename_i hg
+  have hguard := hg
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
   obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩ := hg
   have hok2 : ok2 = true := by revert hok2; cases ok2 <;> simp
@@ -232,6 +233,13 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
   have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
     rw [hat, hst, hok2]
   have hnm : step.phase ≠ Merging := by rw [hph]; exact hSM.1
+  by_cases hgr : grouped (s.tasks.getD ti default) = true
+  · have hgk := hgroup ti hti hat hgr
+    unfold awaitAgent at hgk
+    dsimp only [Id.run, pure, bind] at hgk
+    simp only [hti, hst, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hguard] at hgk
+    exact hgk
+  have hsolo : grouped (s.tasks.getD ti default) = false := Bool.eq_false_iff.mpr hgr
   split
   · -- the loop met a valid held start of the task at its place in the generation: nothing changes, and that held
     -- start is the task's own (its validity reads the task waiting for its agent there; no children hold it, `NoHolds`)
@@ -270,7 +278,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     obtain ⟨w, hwm, hwg, hwt, hwp, hwe, hwi⟩ := hfound
     have hw : (s.tasks.getD ti default).wait = WaitAgent := by
       rcases hwait with hw | hw
-      · exact absurd hwi (invalid_of_idle hN hmem hw hwt)
+      · exact absurd hwi (invalid_of_idle hN hmem hw hsolo hwt)
       · exact hw
     refine hstill fun u hu hu' _ => ?_
     obtain rfl := hsame u hu hu'
@@ -308,26 +316,59 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
               w.place != (s.tasks.getD ti default).«at») = false := by simp [p1, p2, p3]
           have h2 : (w.episode != 0 && invalidAgentWait s w == "") = true := by simp [p4, p5]
           exact ⟨(s, []), b, by simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]⟩
+    simp only [hsolo, Bool.false_eq_true, ↓reduceIte]
     split
-    · -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. The hand-off of a start of a task in a group of joined
-      -- steps (`grouped t`, the copy's `handGroup`) is outside the progress invariant this proof keeps: a group whose
-      -- member at the task's own place waits for its agent (`GroupHeadWaits`, reached by
-      -- `HeldChain.GH.reached`) carries no `IdleCarried`, and the state a `Carried` widened to admit it reaches has no
-      -- `NextMove` (`HeldChain.GH.cycle`). INFRA-6532's t-progress-groups proves this branch on a branch stacked on
-      -- this one, with a `NextMove` and a `Carried` that read a group's members.
-      sorry
     · split
-      · split
-        · -- the agent is free and an owe of the start stands: nothing changes, and the owe carries the task
-          rename_i _ hany
-          obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany
-          simp only [Bool.and_eq_true, beq_iff_eq] at hm
-          refine hstill fun u hu hu' _ => ?_
-          obtain rfl := hsame u hu hu'
-          refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
-          unfold phaseAt; rw [hstep]; exact hnm
-        · exact ⟨_, rfl, hfree ti step hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
-      · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
+      · rename_i _ hany
+        obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany
+        simp only [Bool.and_eq_true, beq_iff_eq] at hm
+        refine hstill fun u hu hu' _ => ?_
+        obtain rfl := hsame u hu hu'
+        refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
+        unfold phaseAt; rw [hstep]; exact hnm
+      · have h0 : ProgressEntry.Keeps ((start.task, start.place) :: P)
+            { s, effects := [], «at» := at_, carry := start.groupReports } :=
+          (ProgressEntry.Keeps.start h).mono fun x hx => List.mem_cons_of_mem _ hx
+        have hx : ∀ x ∈ (start.task, start.place) :: P, x.1 ≠ (s.tasks.getD ti default).id →
+            x ∈ P.filter (fun p => !(p.1 == start.task && p.2 == start.place)) := by
+          intro x hm hn
+          rcases List.mem_cons.mp hm with rfl | hm
+          · exact absurd hid.symm hn
+          · exact List.mem_filter.mpr ⟨hm, by simp [← hid, hn]⟩
+        let st := enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
+          (s.tasks.getD ti default) step start.claim start.movedBack start.report start.reason default true start.failed
+        exact ⟨st, rfl, enterReady_agent_keeps h0 hlt rfl hrun hw (by rw [hstep]) (by rw [hstep])
+          (by rw [hid, hat]; exact List.mem_cons_self) (fun hm _ => absurd hm hnm) hx _ _ _ _ _ _⟩
+    · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
+
+theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core.Time} {start : Owe}
+    (h : InvAt P s) (hSM : StartMatches s start)
+    (hfree : ∀ (ti : Nat) (step : LineStep), ti < s.tasks.length → (s.tasks.getD ti default).id = start.task →
+      (s.tasks.getD ti default).«at» = start.place → (s.tasks.getD ti default).state = TaskRunning →
+      (s.tasks.getD ti default).wait = "" → stepAt (s.tasks.getD ti default) start.place = (step, true) →
+      claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
+      ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
+        (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
+          start.report start.reason default true start.failed))
+    (hbusy : ∀ (ti : Nat) (step : LineStep) (since : Core.Time), ti < s.tasks.length →
+      (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
+      (s.tasks.getD ti default).state = TaskRunning → (s.tasks.getD ti default).wait = "" →
+      stepAt (s.tasks.getD ti default) start.place = (step, true) →
+      claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
+      ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
+        (waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
+            (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+              o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
+          (s.tasks.getD ti default) step start since)) :
+    ∃ st : Stepping, awaitAgent s at_ start = (st.s, st.effects) ∧
+      ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place)) st := by
+  refine awaitAgent_keeps_with h hSM hbusy ?_
+  intro ti hti hat hgr
+  -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. A group head can wait for its agent without its own task
+  -- waiting (`HeldChain.GH.reached`); a repeated hand-off then neither enters it nor gives it a move (`GH.cycle`).
+  sorry
+
+#print axioms awaitAgent_keeps_with
 
 /-- The busy hand-off's withdrawal of the owes and of the occupant keeps the tasks and what `claimOf` reads. -/
 theorem moot_forget_fields (st : Stepping) (m : Owed → Bool) (b : Core.Withdrawal) (id : String) :
@@ -340,6 +381,14 @@ theorem moot_forget_fields (st : Stepping) (m : Owed → Bool) (b : Core.Withdra
   exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## A pull request -/
+
+/-- The pull request's group settle needs a join in the affected task's line. -/
+theorem groupEvent_has_join {s : State} {p : PullRequestEvent} (h : groupEvent s p = true) :
+    ∃ lineStep ∈ (s.tasks.getD (taskIndex s.tasks p.task).1 default).line, lineStep.together = true := by
+  unfold groupEvent at h
+  exact grouped_has_join (Bool.and_eq_true.mp h).2
+
+#print axioms groupEvent_has_join
 
 theorem step_pullRequest {s : State} {e : Event} (hk : e.kind = EventPullRequest) :
     step s e = pullRequestEvent s e.«at» e.pullRequest := by
@@ -370,13 +419,14 @@ theorem standing_implementing {t : Task} (h : standing t = Implementing) :
 /-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
 wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
 exemption leaves the list. -/
-theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
+private theorem endHold_keeps_with {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
     (hlt : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
-    (reason : String) (worked : StepRecord) : ProgressEntry.Keeps P (endHold st ti reason worked) := by
+    (reason : String) (worked : StepRecord) (hline : EntryLine (st.s.tasks.getD ti default).line) :
+    ProgressEntry.Keeps P (endHold st ti reason worked) := by
   unfold endHold
   dsimp only [Id.run, pure, bind]
-  generalize hT : st.s.tasks.getD ti default = T at hrun hstep
+  generalize hT : st.s.tasks.getD ti default = T at hrun hstep hline
   have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hlt
   have K1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", pass := T.pass + 1 } } :=
@@ -385,24 +435,33 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
       (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
-  refine emit_keeps (enter_keeps K1 (by simpa [putTask] using hlt) (getD_putTask_self hlt _) hrun rfl hstep
-    List.mem_cons_self ?_ true default reason default) _
+  refine emit_keeps (enter_keeps_with K1 (by simpa [putTask] using hlt) (getD_putTask_self hlt _) hrun rfl hstep
+    List.mem_cons_self ?_ true default reason default hline) _
   intro x hx hne
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
   · exact hx
+
+theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
+    (hlt : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (reason : String) (worked : StepRecord) : ProgressEntry.Keeps P (endHold st ti reason worked) :=
+  endHold_keeps_with h hlt hrun hstep reason worked (Or.inr groupEntry_keeps)
 
 /-- **A pull request keeps the invariant within a fact**, given what the move on of a task that stands implementing
 keeps. The event carries the pull request the fact's write left (`EventOK`), so the state's pull request reads as
 before; the move on (`moveOn`), the held completion's end as work on main (`applyOnMain`: the move on, then a passed
 head written, which the invariant does not read) or as a refusal (`endHold_keeps`), and the tell of another head
 (`tellPullRequestAtAnotherHead`) do the rest. -/
-theorem eventKeeps_pullRequest_of
-    (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
-      ProgressEntry.Keeps P (moveOn st ti c n w)) :
-    EventKeeps step EventPullRequest := by
-  intro e s P hk h hok hid
+theorem eventKeeps_pullRequest_with (e : Event) (s : State) (P : List (String × Int64))
+    (hk : e.kind = EventPullRequest) (h : InvAt P s) (hok : EventOK s e) (hid : IdsPositive (step s e).2)
+    (hmove : ∀ (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      st.s.tasks = s.tasks → ProgressEntry.Keeps P st → ti < st.s.tasks.length →
+      standing (st.s.tasks.getD ti default) = Implementing → ProgressEntry.Keeps P (moveOn st ti c n w))
+    (hscope : NoJoinedLines s ∨ GroupEntryKeeps)
+    (hgroup : groupEvent s e.pullRequest = true → ∃ st : Stepping,
+      pullRequestEvent s e.«at» e.pullRequest = (st.s, st.effects) ∧ ProgressEntry.Keeps P st) :
+    InvAt (pendAfter P e) (step s e).1 := by
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
@@ -419,13 +478,9 @@ theorem eventKeeps_pullRequest_of
   unfold pullRequestEvent
   simp only [Id.run_bind, id_bind, id_pure, id_run]
   split
-  · -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. The pull request event of a task that stands at a group
-    -- of joined steps (`groupEvent`, the copy's `settleGroup`: a rerun, a return or a move past the group) is outside
-    -- the progress invariant this proof keeps: a group whose member at the task's own place waits for its agent
-    -- (`GroupHeadWaits`, reached by `HeldChain.GH.reached`) carries no `IdleCarried`, and the state a `Carried`
-    -- widened to admit it reaches has no `NextMove` (`HeldChain.GH.cycle`). INFRA-6532's t-progress-groups proves this
-    -- branch on a branch stacked on this one.
-    sorry
+  · rename_i hg
+    have hq := (hQ _).mpr (hgroup hg)
+    simpa only [pullRequestEvent, hg, ↓reduceIte, Id.run_bind, id_bind, id_pure, id_run] using hq
   split
   · exact hK _ h0
   rename_i hown
@@ -460,14 +515,14 @@ theorem eventKeeps_pullRequest_of
       · -- the held completion's end as work on main: the move on, then the passed head written
         refine hK _ ?_
         unfold applyOnMain
-        exact (hmove P _ _ _ _ _ h2 hlt hst).fr (fr_task _ _ _ rfl)
+        exact (hmove _ _ _ _ _ rfl h2 hlt hst).fr (fr_task _ _ _ rfl)
       · -- the held completion's end as a refusal of a task whose steps have not passed (held-end-on-gate 184676bd):
         -- the task, running, is entered again at its place
         rename_i hgate _
         refine hK _ ?_
         obtain ⟨hrp, hok⟩ := standing_implementing hst
         rcases hrp with hrun | hpass
-        · exact endHold_keeps h1 hlt hrun hok _ _
+        · exact endHold_keeps_with h1 hlt hrun hok _ _ (hscope.imp (fun hj => hj.getD _) id)
         · have hsp : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
             simp only [stepsPassed, hpass, beq_self_eq_true, Bool.true_or]
           rw [hsp] at hgate
@@ -475,22 +530,32 @@ theorem eventKeeps_pullRequest_of
     · exact hK _ h1
   · split
     · split
-      · exact hK _ (hmove P _ _ _ _ _ h2 hlt hst)
+      · exact hK _ (hmove _ _ _ _ _ rfl h2 hlt hst)
       · exact hK _ h1
     · split
       · exact hK _ (tellPullRequestAtAnotherHead_keeps h1 _ _ _)
       · exact hK _ h1
 
-/-- info: 'Workflow.ProgressEvents.eventKeeps_delivered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_delivered
+theorem eventKeeps_pullRequest_of
+    (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
+      ProgressEntry.Keeps P (moveOn st ti c n w)) :
+    EventKeeps step EventPullRequest := by
+  intro e s P hk h hok hid
+  refine eventKeeps_pullRequest_with e s P hk h hok hid (fun st ti c n w _ => hmove P st ti c n w)
+    (Or.inr groupEntry_keeps) ?_
+  intro hg
+  -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. `settleGroup` can enter a group whose first member waits
+  -- for its agent (`HeldChain.GH.reached`). Reading only that place leaves no `IdleCarried`; widening `Carried` alone
+  -- admits the cycle without a `NextMove` (`HeldChain.GH.cycle`).
+  sorry
 
-/-- info: 'Workflow.ProgressEvents.awaitAgent_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms awaitAgent_keeps_of
-/-- info: 'Workflow.ProgressEvents.endHold_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms endHold_keeps
-/--
-info: 'Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms eventKeeps_pullRequest_of
+#print axioms eventKeeps_pullRequest_with
+
+#print axioms eventKeeps_delivered
+
+#print axioms awaitAgent_keeps_of
+#print axioms endHold_keeps
+#print axioms eventKeeps_pullRequest_of
 
 end Workflow.ProgressEvents

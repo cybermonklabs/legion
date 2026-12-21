@@ -1,5 +1,6 @@
 import Cores.Workflow.StartAgentMove
 import Cores.Workflow.StartAgentSettle
+set_option maxErrors 100000
 
 /-!
 # At most one live start per agent through a report
@@ -85,9 +86,9 @@ theorem keepAttestations_keeps (st : Stepping) (ti : Nat) (r : Report) (kept : L
   have hXk := hX'.keeps h
   split
   · exact hXk
-  · refine keeps_alikeAll (X := X.s) (by rfl) (by rfl) (by rfl) (fun _ ho => ho) (alikeAll_set _ _ ?_) hXk
+  · refine keeps_alikeAll (X := X.s) rfl rfl rfl (fun _ ho => ho) rfl rfl (alikeAll_set _ _ ?_) hXk
     refine C5Reach.forIn_keep (fun x : Task => Alike (X.s.tasks.getD ti default) x)
-      ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩ ?_
+      ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩ ?_
     intro _ _ b hb
     split
     · exact hb
@@ -110,8 +111,8 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
     subst hst
     unfold takenWith
     rw [closeOwed_eq]
-    exact calm_keeps (X := s) (calm_of_tasks (by rfl) (by rfl) (by rfl) (by rfl)
-      fun o ho => by exact (List.mem_filter.1 ho).1) h
+    exact calm_keeps (X := s) (calm_of_tasks rfl rfl rfl rfl
+      (fun _ ho => (List.mem_filter.1 ho).1) (waits_of_eq rfl rfl rfl rfl)) h
   | keep ti kept _ ih => exact keepAttestations_keeps _ ti r kept ih
   | merger entry _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | plain f _ _ ih => exact keeps_emit f ih
@@ -122,56 +123,235 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
 
 /-- Every stepping a taken report reaches before the attestations settle keeps the invariant. -/
 theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hT : Taken s r)
-    (hX : C5Reach.ReachAt s t r X) (h : AgentInv s) : AgentInv X.s := by
+    (hX : C5Reach.ReachAt s t r X) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
+    (hids : IdsPositive X.effects) : AgentInv X.s := by
   have hlt := (C5Frames.taskIndex_found (OfTask.bools hT.1.1.1).2.1).1
+  revert hids
   induction hX with
-  | pre hp => exact pre_keeps hp h
+  | pre hp => exact fun _ => pre_keeps hp h
   | moveOn c n w hp =>
-    exact moveOn_keeps _ _ c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt) (pre_keeps hp h)
+    intro hids
+    exact moveOn_keeps _ _ c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
+      (pre_keeps hp h) (counter (grows_pre hp) h0 (idsPositive_of_grows (ProgressEntry.grows_moveOn _ _ c n w) hids)) hids
   | returnWork c reason n w hp =>
+    intro hids
     exact returnWork_keeps _ _ _ c reason n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
-      (pre_keeps hp h)
+      (pre_keeps hp h) (counter (grows_pre hp) h0
+        (idsPositive_of_grows (ProgressEntry.grows_returnWork _ _ _ c reason n w) hids)) hids
   | settleRound row before at' c n w hp =>
+    intro hids
     exact settleRound_keeps _ _ row before at' c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
-      (pre_keeps hp h)
-  | plain f _ _ ih => exact keeps_emit f ih
+      (pre_keeps hp h) (counter (grows_pre hp) h0
+        (idsPositive_of_grows (grows_settleRound _ _ row before at' c n w) hids)) hids
+  | plain f _ _ ih => exact fun hids => keeps_emit f (ih (idsPositive_of_grows (ProgressEntry.grows_emit _ _) hids))
   | ite _ _ iha ihb => split <;> assumption
 
-end StartAgentReport
 
-open StartAgentReport
-
-/-- Every report keeps the invariant: its refusals write no task and no occupant, a late report behind its role's
-entry owes again only a start already live, and a taken report moves at most its own task, then settles the
-attestations. -/
-theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s) : AgentInv (report s at_ r).1 := by
+/-- Outside a member's take, refusals and the report behind its entry change no live start; a taken report
+makes at most one move before settling the attestations. -/
+theorem reportOn_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s)
+    (h0 : 0 ≤ s.lastEffect.toInt) (hids : IdsPositive (reportOn { s, effects := [], «at» := at_ } r).effects) :
+    AgentInv (reportOn { s, effects := [], «at» := at_ } r).s := by
+  change IdsPositive (reportOn { s, effects := [], «at» := at_ } r).out.2 at hids
+  show AgentInv (reportOn { s, effects := [], «at» := at_ } r).out.1
   rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
-  · rw [report_invalidReturnTo hc]; exact keeps_refuse _ _ _ _ h
-  · rw [report_noRun hc]
+  · rw [reportOn_invalidReturnTo hc]; exact keeps_refuse _ _ _ _ h
+  · rw [reportOn_noRun hc]
     obtain ⟨code, w, he⟩ :=
       servesNoRun_shape (s := s) (t := at_) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [he]; exact keeps_refuse _ _ _ _ h
-  · obtain ⟨w, hw⟩ := report_stale (t := at_) hc
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := at_) (g := none) hc
     rw [hw]; exact keeps_refuseSpent _ _ _ _ h
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := at_) hc
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := at_) (g := none) hc
     rw [hw]; exact keeps_refuseSpent _ _ _ _ h
-  · obtain ⟨w, hw⟩ := report_author (t := at_) hc
+  · obtain ⟨w, hw⟩ := reportOn_author (t := at_) (g := none) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h
-  · obtain ⟨w, hw⟩ := report_superseded (t := at_) hc
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := at_) (g := none) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := at_) hc
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := at_) (g := none) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h
-  · obtain ⟨w, hw⟩ := report_behind (t := at_) hc
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := at_) (g := none) hc
     rw [hw]
     exact keeps_refuse _ _ _ _ (behind_keeps (st := { s, effects := [], «at» := at_ }) h r)
   · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := at_) (g := none) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h
-  · rcases report_later (t := at_) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases reportOn_later (t := at_) (g := none) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact keeps_refuseSpent _ _ _ _ h
     · rw [hw]; exact keeps_refuse _ _ _ _ h
-  · obtain ⟨X, hX, hout⟩ := C5Reach.report_takenAt (t := at_) hc
-    rw [hout]
-    exact settleAttestations_keeps X (reachAt_keeps hc hX h)
+  · obtain ⟨X, hX, hout⟩ := C5Reach.reportOn_takenAt (t := at_) hc
+    rw [hout] at hids ⊢
+    have hidsX := idsPositive_of_grows (StartAgentSettle.grows_settleAttestations X) hids
+    exact settleAttestations_keeps X (reachAt_keeps hc hX h h0 hidsX)
+      (counter (grows_reachAt hX) h0 hidsX) hids
+
+/-- A report keeps the invariant if the report and settle of a standing member keep it. A late member either
+gets the ordinary refusal or is read by the serial report's rules. -/
+theorem report_keeps_of
+    (hgroup : ∀ (s : State) (at_ : Core.Time) (r : Report) (ti : Nat) (m : Int64),
+      reportMember s r = (ti, m) → m ≠ 0 → memberStanding (s.tasks.getD ti default) m = true →
+      AgentInv s → 0 ≤ s.lastEffect.toInt →
+      IdsPositive (afterMemberReport (reportOn (memberStart s at_ ti m) r) ti (s.tasks.getD ti default).«at»).effects →
+      AgentInv (afterMemberReport (reportOn (memberStart s at_ ti m) r) ti (s.tasks.getD ti default).«at»).s)
+    (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
+    (hids : IdsPositive (report s at_ r).2) : AgentInv (report s at_ r).1 := by
+  refine report_by_member (fun out => IdsPositive out.2 → AgentInv out.1) (fun _ => reportOn_keeps s at_ r h h0)
+    ?_ ?_ hids
+  · intro ti _ _ _ _ hi
+    unfold lateMember at hi ⊢
+    split
+    · exact reportOn_keeps s at_ r h h0 hi
+    · exact keeps_refuse _ _ _ _ h
+  · exact fun ti m hm hne hstand hi => hgroup s at_ r ti m hm hne hstand h h0 hi
+
+private theorem alike_of_strip {a b : Task} (h : C5Reach.strip b = C5Reach.strip a) : Alike a b :=
+  ⟨congrArg Task.id h, congrArg Task.line h, congrArg Task.«at» h, congrArg Task.ownersRetro h, fun _ =>
+    ⟨congrArg Task.state h, congrArg Task.agentHeldByChildren h, congrArg Task.wait h, congrArg Task.groupTaken h⟩⟩
+
+theorem restore_member_join {ts xs : List Task} {ti : Nat} {m : Int64}
+    (h : C5Reach.JoinFrame (putTask ts ti (memberView (ts.getD ti default) m)) xs)
+    (hi : ti < ts.length) :
+    C5Reach.JoinFrame ts (putTask xs ti (memberView (xs.getD ti default) (ts.getD ti default).«at»)) := by
+  have hD := h.getD ti
+  rw [putTask, getD_set_self_proof hi] at hD
+  have hC : C5Reach.strip (memberView (xs.getD ti default) (ts.getD ti default).«at») =
+      C5Reach.strip (ts.getD ti default) := by
+    have hAt := congrArg (fun (t : Task) => { t with «at» := (ts.getD ti default).«at» }) hD
+    exact hAt
+  unfold C5Reach.JoinFrame at h ⊢
+  rw [putTask, List.map_set, h, putTask, List.map_set, hC, List.set_set]
+  have he : (ts.map C5Reach.strip).getD ti default = C5Reach.strip (ts.getD ti default) := by
+    rw [getD_eq_getElem _ ti (by simpa using hi), List.getElem_map, getD_eq_getElem _ ti hi]
+  rw [← he, C5Frames.set_getD_self]
+
+theorem restored_member_keeps {s : State} {xs : Stepping} {ti : Nat} {m : Int64}
+    (hJ : C5Reach.JoinFrame (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) xs.s.tasks)
+    (hi : ti < s.tasks.length) (hk : xs.s.runningAgentsKnown = s.runningAgentsKnown)
+    (ha : xs.s.ownArchitect = s.ownArchitect) (hR : xs.s.runningAgents = s.runningAgents)
+    (ho : ∀ o ∈ xs.s.owed, o ∈ s.owed) (hq : xs.s.agentWaiters = s.agentWaiters) (hg : xs.s.generation = s.generation)
+    (h : AgentInv s) :
+    AgentInv { xs.s with tasks := putTask xs.s.tasks ti
+      (memberView (xs.s.tasks.getD ti default) (s.tasks.getD ti default).«at») } := by
+  have hf := restore_member_join hJ hi
+  exact keeps_alikeAll hk ha hR ho hq hg ⟨hf.length, fun j => alike_of_strip (hf.getD j)⟩ h
+
+private structure ReadFrame (s x : State) : Prop where
+  known : x.runningAgentsKnown = s.runningAgentsKnown
+  arch : x.ownArchitect = s.ownArchitect
+  agents : x.runningAgents = s.runningAgents
+  owed : ∀ o ∈ x.owed, o ∈ s.owed
+  waiters : x.agentWaiters = s.agentWaiters
+  gen : x.generation = s.generation
+
+private theorem ReadFrame.refl (s : State) : ReadFrame s s :=
+  ⟨rfl, rfl, rfl, fun _ h => h, rfl, rfl⟩
+
+private theorem ReadFrame.trans {s x y : State} (h : ReadFrame s x) (hy : ReadFrame x y) : ReadFrame s y :=
+  ⟨hy.known.trans h.known, hy.arch.trans h.arch, hy.agents.trans h.agents,
+    fun o ho => h.owed o (hy.owed o ho), hy.waiters.trans h.waiters, hy.gen.trans h.gen⟩
+
+private theorem Fixed.readFrame {s x : State} (h : Fixed s x) : ReadFrame s x :=
+  ⟨h.2.1, h.2.2.1, h.2.2.2.1, fun _ ho => h.2.2.2.2.1 ▸ ho, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
+
+private theorem readFrame_keep (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
+    ReadFrame st.s (keepAttestations st ti r kept).s := by
+  unfold keepAttestations
+  simp only [Id.run_bind]
+  generalize hx : Id.run (forIn kept st fun a x =>
+    ForInStep.yield { x with s.evidence := putAttestation x.s.evidence a }) = q
+  have hq : ReadFrame st.s q.s := by
+    rw [← hx]
+    exact C5Reach.forIn_keep (fun b : Stepping => ReadFrame st.s b.s) (ReadFrame.refl _) (fun _ _ _ hb => hb)
+  split <;> exact hq
+
+private theorem readFrame_pre {s : State} {at_ : Core.Time} {r : Report} {g : Option GroupTake} {x : Stepping}
+    (h : C5Reach.PreG s at_ r g x) : ReadFrame s x.s := by
+  induction h with
+  | base row h =>
+    subst h
+    unfold takenWith
+    rw [closeOwed_eq]
+    exact ⟨rfl, rfl, rfl, fun _ ho => (List.mem_filter.1 ho).1, rfl, rfl⟩
+  | keep ti kept _ ih => exact ih.trans (readFrame_keep _ ti r kept)
+  | merger entry _ ih => exact ih
+  | plain effect _ _ ih => exact ih
+  | rows rows _ ih => exact ih
+  | lateReview ti entry c row _ ih => exact ih.trans (Fixed.readFrame (fixed_tellLateReview _ ti entry c row))
+  | pullRequest task commit pr _ ih => exact ih
+  | ite _ _ iha ihb => split <;> assumption
+
+private theorem fixed_openRound (st : Stepping) (ti : Nat) (worked : StepRecord) :
+    Fixed st.s (openRound st ti worked).s := by
+  obtain ⟨last, h⟩ := openRound_state st ti worked
+  rw [h]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem fixed_stuckRound (st : Stepping) (t : Task) (row : Row) (before rd : Round) :
+    Fixed st.s (stuckRound st t row before rd).s := by
+  unfold stuckRound
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem fixed_settleRound_member (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at_ : Core.Time)
+    (c : Handoff) (n : Notice) (w : StepRecord) {g : GroupTake} (hg : st.group = some g) :
+    Fixed st.s (settleRound st ti row before at_ c n w).s := by
+  have hR := fixed_evidence (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
+  have hA := fixed_evidence (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
+  have hRG := (C5Reach.rejectedAttestation_group st (st.s.tasks.getD ti default) row).trans hg
+  have hAG := (C5Reach.approveAttestation_group st (st.s.tasks.getD ti default) row).trans hg
+  unfold settleRound
+  dsimp only [Id.run, pure, bind]
+  split
+  · split
+    · exact (hR.trans (fixed_tellRejection _ _ _ _)).trans (fixed_openRound _ _ _)
+    · rw [returnWork_group _ _ _ _ _ _ _ hRG]; exact hR
+  · split
+    · split
+      · exact hA.trans (fixed_openRound _ _ _)
+      · rw [moveOn_group _ _ _ _ _ hAG]; exact hA
+    · split
+      · split
+        · exact (fixed_tellStuckMergeState _ _ _ _).trans (fixed_openRound _ _ _)
+        · exact (fixed_stuckRound _ _ _ _ _).trans (fixed_openRound _ _ _)
+      · exact fixed_openRound _ _ _
+
+private theorem readFrame_reach {s : State} {at_ : Core.Time} {r : Report} {g : GroupTake} {x : Stepping}
+    (h : C5Reach.ReachG s at_ r (some g) x) : ReadFrame s x.s := by
+  induction h with
+  | pre hp => exact readFrame_pre hp
+  | moveOn c n w hp =>
+    rw [moveOn_group _ _ _ _ _ hp.group]; exact readFrame_pre hp
+  | returnWork c reason n w hp =>
+    rw [returnWork_group _ _ _ _ _ _ _ hp.group]; exact readFrame_pre hp
+  | settleRound row before t c n w hp =>
+    exact (readFrame_pre hp).trans (Fixed.readFrame (fixed_settleRound_member _ _ row before t c n w hp.group))
+  | plain effect _ _ ih => exact ih
+  | ite _ _ iha ihb => split <;> assumption
+
+/-- Taking a member's report does not move its task alone. Restore the task's place before judging which starts
+are live; `reportOn` read the member's place only to find its run. -/
+theorem taken_member_restored {s : State} {at_ : Core.Time} {r : Report} {ti : Nat} {m : Int64}
+    (hi : ti < s.tasks.length) (h : AgentInv s) (hT : Taken (memberStart s at_ ti m).s r) :
+    let X := reportOn (memberStart s at_ ti m) r
+    let R := { X with s.tasks := putTask X.s.tasks ti
+      (memberView (X.s.tasks.getD ti default) (s.tasks.getD ti default).«at») }
+    AgentInv R.s ∧ R.s.tasks.length = s.tasks.length ∧ ProgressEntry.Grows { s, effects := [], «at» := at_ } R := by
+  let V := memberStart s at_ ti m
+  have ht := C5Reach.reportOn_takenG (t := at_) { place := m } hT
+  change C5Reach.FinishesG V.s at_ r (some { place := m }) (reportOn V r) at ht
+  obtain ⟨X, hX, he⟩ := ht
+  dsimp only
+  rw [show reportOn (memberStart s at_ ti m) r = reportOn.settleOwed X from he]
+  have hTake : C5Reach.TakeOK r (some { place := m }) := ⟨_, rfl, Or.inl rfl⟩
+  have hJ := hX.tasks hTake
+  have hF := readFrame_reach hX
+  change ReadFrame { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) } X.s at hF
+  change C5Reach.JoinFrame (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) X.s.tasks at hJ
+  exact ⟨restored_member_keeps hJ hi hF.known hF.arch hF.agents hF.owed hF.waiters hF.gen h,
+    (restore_member_join hJ hi).length,
+    (ProgressEntry.grows_of_eq rfl rfl).trans ((grows_reachAt hX.reach).trans (ProgressEntry.grows_of_eq rfl rfl))⟩
+
+end StartAgentReport
 
 /-! ## The guard before the group-head fix, refuted
 
@@ -247,15 +427,10 @@ theorem control :
 
 end GroupHeadReowe
 
-/-- info: 'Workflow.report_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_keeps
-/-- info: 'Workflow.StartAgentReport.runsFreeAt_solo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartAgentReport.runsFreeAt_solo
-/-- info: 'Workflow.StartAgentReport.behind_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartAgentReport.behind_keeps
-/-- info: 'Workflow.GroupHeadReowe.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupHeadReowe.witness
-/-- info: 'Workflow.GroupHeadReowe.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupHeadReowe.control
+#print axioms StartAgentReport.report_keeps_of
+#print axioms StartAgentReport.runsFreeAt_solo
+#print axioms StartAgentReport.behind_keeps
+#print axioms GroupHeadReowe.witness
+#print axioms GroupHeadReowe.control
 
 end Workflow

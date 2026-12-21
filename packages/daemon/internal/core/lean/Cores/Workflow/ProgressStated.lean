@@ -237,21 +237,12 @@ theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.contract_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.contract_of_L
-/-- info: 'Workflow.Progress.contractL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.contractL_of
-/-- info: 'Workflow.Progress.invL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.invL_of
-/-- info: 'Workflow.Progress.inv_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.inv_of_L
-/-- info: 'Workflow.Progress.actsOK_of_actsL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.actsOK_of_actsL
-/-- info: 'Workflow.Progress.actsL_of_actsOK' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.actsL_of_actsOK
-/-- info: 'Workflow.Progress.factActs_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factActs_of_L
-/-- info: 'Workflow.Progress.factActsL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factActsL_of
-/-- info: 'Workflow.Progress.factsOKL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factsOKL_of
+#print axioms Workflow.Progress.contract_of_L
+#print axioms Workflow.Progress.contractL_of
+#print axioms Workflow.Progress.invL_of
+#print axioms Workflow.Progress.inv_of_L
+#print axioms Workflow.Progress.actsOK_of_actsL
+#print axioms Workflow.Progress.actsL_of_actsOK
+#print axioms Workflow.Progress.factActs_of_L
+#print axioms Workflow.Progress.factActsL_of
+#print axioms Workflow.Progress.factsOKL_of

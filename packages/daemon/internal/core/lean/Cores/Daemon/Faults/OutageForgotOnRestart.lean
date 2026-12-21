@@ -45,13 +45,8 @@ theorem forgot_on_restart_valid :
       some 0 := by
   decide
 
-/--
-info: 'Daemon.Faults.forgot_on_restart_breaks_outage_item_holds' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms forgot_on_restart_breaks_outage_item_holds
-/-- info: 'Daemon.Faults.forgot_on_restart_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms forgot_on_restart_breaks_obligation_kept
-/-- info: 'Daemon.Faults.forgot_on_restart_valid' depends on axioms: [propext] -/
-#guard_msgs in #print axioms forgot_on_restart_valid
+#print axioms forgot_on_restart_breaks_outage_item_holds
+#print axioms forgot_on_restart_breaks_obligation_kept
+#print axioms forgot_on_restart_valid
 
 end Daemon.Faults

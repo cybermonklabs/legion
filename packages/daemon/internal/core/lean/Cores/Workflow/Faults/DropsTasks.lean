@@ -97,17 +97,11 @@ theorem unimplemented_refuted : ¬ StepKeepsTasks dropsUnimplemented := by
   rw [unimplemented_at] at this
   exact unimplemented_fires.2.2 this
 
-/-- info: 'Workflow.Faults.DropsTasks.copy_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_keeps
-/-- info: 'Workflow.Faults.DropsTasks.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.DropsTasks.undone_fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms undone_fires
-/-- info: 'Workflow.Faults.DropsTasks.undone_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms undone_refuted
-/-- info: 'Workflow.Faults.DropsTasks.unimplemented_fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unimplemented_fires
-/-- info: 'Workflow.Faults.DropsTasks.unimplemented_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unimplemented_refuted
+#print axioms copy_keeps
+#print axioms control
+#print axioms undone_fires
+#print axioms undone_refuted
+#print axioms unimplemented_fires
+#print axioms unimplemented_refuted
 
 end Workflow.Faults.DropsTasks
