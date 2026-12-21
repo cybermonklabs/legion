@@ -6875,6 +6875,10 @@ func TestR4CommentListWarmWaitNamesWhatTheWarmUpOwes(t *testing.T) {
 	t.Logf("an output with no end line fails the wait: %v", err)
 	fmt.Fprintln(output, `time=2026-12-20T03:53:14.897Z level=INFO msg="dispatch: warmed comment lists" lists=31 counted=31 elapsed_ms=1102`)
 
+	// text_trees keeps a version's rows only in that version's partition, which a fresh database lacks.
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, 10); err != nil {
+		t.Fatalf("make the text_trees partition of version 10: %v", err)
+	}
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
