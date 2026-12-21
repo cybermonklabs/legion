@@ -33,7 +33,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
-  The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
+  A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
