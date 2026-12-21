@@ -116,10 +116,11 @@ func (w *outsideWalk) check() {
 		w.fail("the claim's record %+v (%+v stored) tells the death a running verdict ended, want no end told that did not happen",
 			e, stored.EndedWork)
 	}
-	// The earlier launch's record is told where a confirmation told it, and untold again where a
-	// let-go takes that telling back, so a death's record joins it and keeps it (EndedWork.Earlier,
-	// untellInFlight). A death's record that replaces it told keeps it as it stood, told, and a
-	// record of another end that replaced it told leaves it told.
+	// The earlier launch's record is told where the agent's take of a task told it, and untold
+	// again where a death's take-back of that task, whose turn did not end clean, takes that
+	// telling back, so a death's record joins it and keeps it (EndedWork.Earlier, interrupted). A
+	// death's record that replaces it told keeps it as it stood, told, and a record of another end
+	// that replaced it told leaves it told.
 	switch {
 	case w.earlierCause == "":
 	case e.Cause == w.earlierCause:

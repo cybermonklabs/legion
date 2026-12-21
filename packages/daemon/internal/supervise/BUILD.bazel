@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -16,6 +17,7 @@ go_library(
         "compact.go",
         "delivery.go",
         "endedwork.go",
+        "envoy_task.go",
         "gate.go",
         "lifecycle.go",
         "machine.go",
@@ -60,7 +62,6 @@ go_library(
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
@@ -97,7 +98,8 @@ go_test(
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
-        "eviction_test.go",
+        "envoy_task_relaunch_test.go",
+        "envoy_task_test.go",
         "failurecause_test.go",
         "false_death_phase_completion_test.go",
         "freshrun_test.go",
@@ -111,7 +113,6 @@ go_test(
         "judged_death_test.go",
         "kept_decision_test.go",
         "kept_pod_refusal_test.go",
-        "laterefusal_test.go",
         "launch_failure_window_test.go",
         "leakcheck_test.go",
         "lifecycle_test.go",
@@ -207,7 +208,6 @@ go_test(
         "sessionloss_test.go",
         "sessionmissing_test.go",
         "sessionrun_test.go",
-        "shim_record_news_test.go",
         "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
@@ -226,7 +226,6 @@ go_test(
         "turnlog_test.go",
         "turnlogforeign_test.go",
         "turnoutcome_test.go",
-        "unanswered_prompt_turn_test.go",
         "unpromptedturn_test.go",
         "view_test.go",
         "wake_cause_test.go",
@@ -341,4 +340,22 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
     ],
+)
+
+# The control patches of busy-relaunch-delivery.sh that mutate this package, each applied to a copy
+# of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_busy_relaunch_delivery_newer_waits",
+    driver = "//scripts:e2e/busy-relaunch-delivery.sh",
+    library = ":supervise",
+    patch = "//scripts:e2e/controls/busy-relaunch-delivery/newer-waits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_busy_relaunch_delivery_no_kind_words",
+    driver = "//scripts:e2e/busy-relaunch-delivery.sh",
+    library = ":supervise",
+    patch = "//scripts:e2e/controls/busy-relaunch-delivery/no-kind-words.patch",
 )

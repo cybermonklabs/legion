@@ -25,7 +25,7 @@ func TestAFalseDeathCannotUndoARealTurnBoundaryAtTheSameClockInstant(t *testing.
 			}
 			// Both actual boundaries happen at exactly the death's timestamp. A comparison of
 			// LastTurnEnd alone (or even both turn times) cannot distinguish them from its close.
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			if boundary == "new turn" {
 				h.must(StreamTurnStart{Claim: h.token})
 			}

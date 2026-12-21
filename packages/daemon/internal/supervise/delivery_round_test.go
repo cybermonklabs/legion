@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The one place each prompt of a delivery is composed (Delivery.message) ends each task of the
+// The one place each message of a delivery is composed (Delivery.message) ends each task of the
 // reviewer with the daemon's sentence of its review round. A task that says it holds it
 // (RoundNamed), as each the workflow queues for the reviewer does, is sent as it stands; a task of
 // the reviewer that does not say so is given it naming no commit, though its own text ends with

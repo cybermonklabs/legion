@@ -401,7 +401,7 @@ func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
 
 	flag.set(7)
 	before := len(stops.made())
-	if err := h.handleQuiet(pauseStop(h.token, 7)); !errors.Is(err, errWritesWait) {
+	if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, errWritesWait) {
 		t.Fatalf("the pause's stop in the window answered %v, want its write held back", err)
 	}
 	if made := stops.made()[before:]; len(made) != 0 {

@@ -176,8 +176,8 @@ type refusalTaint struct {
 	// functions that return them.
 	fields  func(field *types.Var) bool
 	methods []string
-	// answered is each variable of type error that holds the error a prompt send answers, whose
-	// Error method returns the agent's words (sendAnswer).
+	// answered is each variable of type error that holds the error a send over the connection
+	// answers, whose Error method returns the far side's words (sendAnswer).
 	answered map[types.Object]bool
 	tainted  map[types.Object]bool
 	// taintedFields is each field of a variable the words reach.
@@ -185,23 +185,22 @@ type refusalTaint struct {
 }
 
 // refusalWords is the taint of the words a refusal carries in the package. In each of the four
-// packages they are the error a prompt send answers (sendAnswer), whose Error method returns them.
-// In this package they are also the Error of a late refusal and of a prompt result, the Err of a
-// refused send, the send error a delivery records, the Message of a turn's outcome and of the
-// report that carried it (RequestTurnOutcome), which hold the provider's words a claim's
-// LastRefusal returns, and whatever LastRefusal, runtime.RefusalReason or a RefusalReason method
-// returns. In the runtime, which reads the words from a send's error, and in the stream and the
-// bridge, which handle the frames themselves, they are also every string field named Error,
-// Reason or Message — the words of Oh My Pi's response and of its prompt_result's error, of a
-// shim's own answer, and of the stream's events — and whatever a Reason or RefusalReason method or
-// runtime.RefusalReason returns.
+// packages they are the error a send over the connection answers (sendAnswer), whose Error method
+// returns them. In this package they are also the Err of a refused send, the send error a delivery
+// records, the Message of a turn's outcome and of the report that carried it
+// (RequestTurnOutcome), which hold the provider's words a claim's LastRefusal returns, and
+// whatever LastRefusal, runtime.RefusalReason or a RefusalReason method returns. In the runtime,
+// which reads the words from a send's error, and in the stream and the bridge, which handle the
+// frames themselves, they are also every string field named Error, Reason or Message — the words
+// of Oh My Pi's response, of a shim's own answer, and of the stream's events — and whatever a
+// Reason or RefusalReason method or runtime.RefusalReason returns.
 func (s *goSource) refusalWords(t *testing.T) *refusalTaint {
 	t.Helper()
 	taint := &refusalTaint{src: s, answered: map[types.Object]bool{}, tainted: map[types.Object]bool{}, taintedFields: map[fieldOf]bool{}}
 	if s.pkg.Path() == supervisePath {
 		fields := map[types.Object]bool{}
 		for _, field := range []struct{ typ, field string }{
-			{"StreamLateRefusal", "Error"}, {"StreamPromptResult", "Error"}, {"PromptRefused", "Err"}, {"Delivery", "LastSendError"},
+			{"TaskPublishFailed", "Err"}, {"Delivery", "LastSendError"},
 			{"TurnOutcome", "Message"}, {"RequestTurnOutcome", "Message"},
 		} {
 			named, _ := s.pkg.Scope().Lookup(field.typ).(*types.TypeName)
@@ -229,7 +228,7 @@ func (s *goSource) refusalWords(t *testing.T) *refusalTaint {
 // spread taints every variable that holds a text (carriesText) and that the package gives an
 // expression the words reach (assignments), every field of a text that a function gives such an
 // expression within it (fieldAssignments), and marks each variable of type error it gives the
-// error a prompt send answers (sendAnswer), until no more is.
+// error a send over the connection answers (sendAnswer), until no more is.
 func (r *refusalTaint) spread() {
 	given, fieldsGiven := r.src.assignments(), r.src.fieldAssignments()
 	for changed := true; changed; {
@@ -284,20 +283,19 @@ func carriesText(typ types.Type) bool {
 // errorType is the predeclared error interface.
 var errorType = types.Universe.Lookup("error").Type()
 
-// sendAnswer is whether expr gives target the error a prompt send answers, from the call itself
-// or from another variable that holds it. A prompt send is a call of a method of runtime.Conn,
-// the connection the supervisor sends a prompt or a compaction through, or of the stream's Conn,
-// which implements it (sends): the stream's Prompt sends its frame through call, and call and
+// sendAnswer is whether expr gives target the error a send over the connection answers, from the
+// call itself or from another variable that holds it. Such a send is a call of a method of
+// runtime.Conn, the connection the supervisor asks the agent's side for a compaction, an adoption
+// or a start at the branch through, or of the stream's Conn, which implements it (sends): call and
 // callWithin, which Compact sends through, answer the far side's refusal as a
-// stream.RefusedError. The test counts every method of either type, not Prompt alone: a
-// compaction's refusal carries Oh My Pi's words too, and an error that carries none has none to
-// match. In the supervisor it is the variable of the send goroutine (Machine.startSend), which
-// holds errSendAnswered instead where an answer made the send moot. A refusal carries the agent's
-// words in that error (runtime.RefusalReason), and its Error method returns them (reaches). Only a
-// target of type error holds it: of a call with several results, the others, such as get_state's
-// answer beside its error, carry no refusal; and a value built around the error, such as the
-// PromptRefused the send goroutine hands on, holds it in a field, which the test follows where
-// refusalWords names the field and nowhere else.
+// stream.RefusedError, and so does each method that reads a shim's own answer. The test counts
+// every method of either type: a refusal of any of them carries the far side's words, and an
+// error that carries none has none to match. A refusal carries those words in that error
+// (runtime.RefusalReason), and its Error method returns them (reaches). Only a target of type
+// error holds it: of a call with several results, the others, such as get_state's answer beside
+// its error, carry no refusal; and a value built around the error, such as the TaskPublishFailed the
+// send goroutine hands on, holds it in a field, which the test follows where refusalWords names
+// the field and nowhere else.
 func (r *refusalTaint) sendAnswer(target types.Object, expr ast.Expr) bool {
 	if !types.Identical(target.Type(), errorType) {
 		return false
@@ -311,8 +309,8 @@ func (r *refusalTaint) sendAnswer(target types.Object, expr ast.Expr) bool {
 	return false
 }
 
-// sends is whether a call of fn is a prompt send (sendAnswer): fn is a method of runtime.Conn or
-// of the stream's Conn, whose methods take a pointer.
+// sends is whether a call of fn is a send over the connection (sendAnswer): fn is a method of
+// runtime.Conn or of the stream's Conn, whose methods take a pointer.
 func sends(fn *types.Func) bool {
 	if fn == nil || fn.Signature().Recv() == nil {
 		return false
@@ -326,9 +324,9 @@ func sends(fn *types.Func) bool {
 
 // reaches is whether a refusal's words reach expr: a field that holds them (refusalWords), a
 // variable they reach, the field of a variable that holds them (fieldAssignments), a call of a
-// method or function that returns them, or a call of the Error method of an error a prompt send
-// answered (sendAnswer). The words in the arguments of a call that mints a member (mints) do not
-// reach what it returns.
+// method or function that returns them, or a call of the Error method of an error a send over the
+// connection answered (sendAnswer). The words in the arguments of a call that mints a member
+// (mints) do not reach what it returns.
 func (r *refusalTaint) reaches(expr ast.Expr) bool {
 	found := false
 	ast.Inspect(expr, func(node ast.Node) bool {
@@ -366,11 +364,12 @@ func (r *refusalTaint) reaches(expr ast.Expr) bool {
 }
 
 // mints is whether call mints a member: it calls a function, not a conversion or a builtin, whose
-// result is of a named type whose underlying type is string, such as runtime.RefusalOutcome or
-// stream.PromptRefusalOutcome. The member is the function's answer, which the stream mints from
-// the frame's code and the supervisor reads from a send's error (sendOutcome), so a site compares
-// it by design (matches), whatever words the call's arguments carry. A function that returns the
-// words converted to such a type is a helper, whose result the test does not follow.
+// result is of a named type whose underlying type is string, such as runtime.RefusalOutcome or a
+// stream.RefusedError's RefusalOutcome. The member is the function's answer, which the stream
+// mints from the command refused and the supervisor reads from a send's error (sendOutcome), so a
+// site compares it by design (matches), whatever words the call's arguments carry. A function
+// that returns the words converted to such a type is a helper, whose result the test does not
+// follow.
 func (s *goSource) mints(call *ast.CallExpr) bool {
 	if fun := s.info.Types[call.Fun]; fun.IsType() || fun.IsBuiltin() {
 		return false
@@ -387,8 +386,8 @@ func stringKind(typ types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// wordMatch is one place the source matches a refusal's words or holds the busy words: at, in the
-// declaration in, and what the match is.
+// wordMatch is one place the source matches a refusal's words: at, in the declaration in, and
+// what the match is.
 type wordMatch struct {
 	at       ast.Node
 	in, what string
@@ -491,8 +490,8 @@ func holdsText(typ types.Type) bool {
 // comparison (<, <=, > or >=), or a switch's tag against a case, that compares a text they reach
 // with anything but "" or nil. Asking whether there are words at all reads none of them. A text is
 // a value whose underlying type is string: a conversion of the words to a named type, such as
-// runtime.Outcome(refusal.Error) compared with a member, is the words under another name, and so
-// is a variable given one. A member a call minted (mints), even from a tainted error, is the
+// runtime.Outcome(d.LastSendError) compared with a member, is the words under another name, and
+// so is a variable given one. A member a call minted (mints), even from a tainted error, is the
 // minter's answer, which the words do not reach, and an error compared with == is compared by
 // identity, which reads none of its words.
 func (r *refusalTaint) matches(node ast.Node) []wordMatch {

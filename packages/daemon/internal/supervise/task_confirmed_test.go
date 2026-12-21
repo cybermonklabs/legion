@@ -2,10 +2,10 @@ package supervise
 
 import "testing"
 
-// A turn that starts on the task the daemon gave the agent tells the workflow the agent took it
-// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at the pass that fact
-// owes rather than at the next tick. Nothing else is told of: a turn with no delivery to confirm,
-// and a turn that confirms a delivery the write failed for, tell no one.
+// The agent's take of the task the daemon gave it (its card, StreamCardTaken) tells the workflow
+// the agent took it (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at
+// the pass that fact owes rather than at the next tick. Nothing else is told of: a turn that
+// starts with no card of the task taken is no take, and tells no one.
 func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -20,6 +20,10 @@ func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
+	if len(confirmed) != 0 {
+		t.Fatalf("told of %d claims at a turn's start with no card taken, want none: a turn is no take", len(confirmed))
+	}
+	h.take()
 	h.wantState(StateWorking)
 	if len(confirmed) != 1 || confirmed[0].Token != testToken {
 		t.Fatalf("told of %+v, want the one claim whose task was taken", confirmed)

@@ -10,13 +10,14 @@ import (
 )
 
 // The cases of this file are dispatch://INFRA-4508's R4: a turn that ran no prompt of the
-// daemon's — the phase reminder's, which the plugin starts itself with pi.sendMessage — has no
-// prompt result, so the daemon judges it from its producer's report, which is marked unprompted
-// and carries the status the provider refused it with where the provider library gave one
-// (turnOutcome, unpromptedTurnEnded).
+// daemon's — the phase reminder's, which the plugin starts itself with pi.sendMessage, and the
+// turn that takes a task's Envoy card alike — is judged from its producer's report, which is
+// marked unprompted and carries the status the provider refused it with where the provider
+// library gave one (turnOutcome, unpromptedTurnEnded).
 
 // pluginTurn is one such turn as its producer reports it, at the claim's current generation:
-// refused with status, 0 where the library gave none, or clean. No prompt result follows it.
+// refused with status, 0 where the library gave none, or clean. It is the report alone: no turn
+// of the claim's task ends with it.
 func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 	h.t.Helper()
 	r := RequestTurnOutcome{
@@ -67,8 +68,8 @@ func wantNotices(t *testing.T, turn, told, want int) {
 }
 
 // A plugin turn the provider refused with a 400, a client error that is none of 401, 403, 408
-// and 429, cannot clear: it fails the claim at once with cause provider_error, as a refused
-// prompt's 400 does, which holds the issue for its architect and ends the plugin's reminders.
+// and 429, cannot clear: it fails the claim at once with cause provider_error, as a refused task
+// turn's 400 does, which holds the issue for its architect and ends the plugin's reminders.
 // Without R4 the report only records the turn, and the claim stays idle.
 func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 	t.Parallel()
@@ -81,7 +82,7 @@ func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 	if c.FailureCause != CauseProviderError {
 		t.Errorf("the failure's cause is %q, want %q", c.FailureCause, CauseProviderError)
 	}
-	for _, want := range []string{"cannot clear", "no prompt of the daemon's", "HTTP 400"} {
+	for _, want := range []string{"cannot clear", "a turn this claim's agent ran", "HTTP 400"} {
 		if !strings.Contains(c.Failure, want) {
 			t.Errorf("the failure is %q, want it to say %q", c.Failure, want)
 		}
@@ -152,13 +153,13 @@ func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing
 	}
 }
 
-// Refused prompts and refused plugin turns make one run: a worker whose task's prompts are refused
-// with a 529 and whose reminders in between are refused too has its run handed on exactly once,
-// at the sixth turn of the run, whichever kind that turn is. A clean plugin turn ends the run, as a
-// clean prompt does, so six more refusals after it hand a run on a second time. The prompts'
-// own reports are not marked unprompted, so only their results count them. Without R4 only the
-// prompts count, and the run reaches six at the eleventh turn.
-func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T) {
+// Refused task turns and refused plugin turns make one run: a worker whose task's turns are
+// refused with a 529 and whose reminders in between are refused too has its run handed on exactly
+// once, at the sixth turn of the run, whichever kind that turn is. A clean plugin turn ends the
+// run, as a clean turn of the task does, so six more refusals after it hand a run on a second
+// time. Each counts once, from its report: the stream's end of a task's refused turn keeps the
+// task and counts nothing (taskErrored).
+func TestARunOfRefusedTaskTurnsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T) {
 	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
@@ -193,17 +194,15 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 	}
 }
 
-// A clean report the plugin marked prompted ends the run too, though no prompt result of its own
-// comes for it: the run after one that started in the window between Oh My Pi's acceptance of a
-// prompt and its `input` (that run itself is reported unprompted), or a run after a prompt the host
-// refused as busy, is read as the prompt's. The provider took that turn, so five refusals, that
-// clean turn and one more refusal make a run of one, and nothing is handed on; counted across the
-// clean turn, the run would reach six and be handed to Deps.ProviderErrorRunReached.
+// A clean report ends the run whether or not its producer marked it unprompted: the provider took
+// that turn, so five refusals, that clean turn and one more refusal make a run of one, and nothing
+// is handed on; counted across the clean turn, the run would reach six and be handed to
+// Deps.ProviderErrorRunReached.
 //
 // A clean report ends the run only when no later turn has reported before it: a clean report that
 // reaches the daemon after a later turn's refused report is of a turn before that refusal, so the
 // run the refusal began stays, whether the late report is marked prompted or not.
-func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testing.T) {
+func TestACleanReportEndsTheRunWhetherItIsMarkedPromptedOrNot(t *testing.T) {
 	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
@@ -350,9 +349,9 @@ func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 }
 
 // A run told at providerErrorRunTold is not told again by a late refusal behind a clean report.
-// Five refused prompts whose turns sent no report make a run of five, and turn 3's refused plugin
-// turn makes it six and tells it once. Turn 2's clean report arrives after that and ends nothing,
-// since a later turn has reported (newestTurnOutcome); turn 1's refusal arrives last, behind that
+// Five refused turns of the task, turns 1 to 5, make a run of five, and turn 8's refused plugin
+// turn makes it six and tells it once. Turn 7's clean report arrives after that and ends nothing,
+// since a later turn has reported (newestTurnOutcome); turn 6's refusal arrives last, behind that
 // clean report, and leaves the run at six and tells nothing. Counted, it would make the run seven;
 // left at six but still asked whether to tell, it would tell the run a second time.
 func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *testing.T) {
@@ -363,64 +362,66 @@ func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *te
 		if turn > 1 {
 			h.climbs(turn-1, promptRetryDelay(turn-1))
 		}
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Sequence: uint64(turn), Message: "529 overloaded_error", HTTPStatus: 529})
 	}
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold-1 {
-		t.Fatalf("the run of provider errors is %d after %d refused prompts, want %d", got, providerErrorRunTold-1, providerErrorRunTold-1)
+		t.Fatalf("the run of provider errors is %d after %d refused turns of the task, want %d", got, providerErrorRunTold-1, providerErrorRunTold-1)
 	}
 	wantNotices(t, providerErrorRunTold-1, told, 0)
-	h.pluginTurn(3, true, 529)
+	h.pluginTurn(8, true, 529)
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 3's refusal, want %d", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d after turn 8's refusal, want %d", got, providerErrorRunTold)
 	}
 	wantNotices(t, providerErrorRunTold, told, 1)
-	h.pluginTurn(2, false, 0)
+	h.pluginTurn(7, false, 0)
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 2's clean report arrived behind turn 3's refusal, want the %d it was", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d after turn 7's clean report arrived behind turn 8's refusal, want the %d it was", got, providerErrorRunTold)
 	}
 
-	h.pluginTurn(1, true, 529)
+	h.pluginTurn(6, true, 529)
 
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 1's refusal arrived behind turn 2's clean report, want the %d it was", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d after turn 6's refusal arrived behind turn 7's clean report, want the %d it was", got, providerErrorRunTold)
 	}
 	if got := h.store.load(testToken).ProviderErrorRun; got != providerErrorRunTold {
 		t.Errorf("the stored run of provider errors is %d, want %d", got, providerErrorRunTold)
 	}
 	if told != 1 {
-		t.Fatalf("the run was handed on %d times, want once: turn 1's late refusal tells nothing", told)
+		t.Fatalf("the run was handed on %d times, want once: turn 6's late refusal tells nothing", told)
 	}
 }
 
-// The report of a turn the daemon's prompt ran is never judged, whether it reaches the daemon
-// before that prompt's result or after it: the two travel on two channels, and the result alone
-// judges the turn, so the turn counts once in the run either way. This case passes without R4 as
-// well, since then no report is judged at all: it guards R4's own count.
-func TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives(t *testing.T) {
+// The report of the turn that took the task and the stream's end of that turn reach the daemon on
+// two channels, in either order. The report, marked unprompted since no prompt of the daemon's
+// ran the turn, alone judges it (unpromptedTurnEnded); the stream's end, its last answer stopped
+// on the provider's error, keeps the task and counts nothing (taskErrored). So the turn counts
+// once in the run either way, and the task is kept either way.
+func TestATaskTurnsReportCountsOnceWhicheverSideOfItsEndItArrives(t *testing.T) {
 	t.Parallel()
 	for name, reportFirst := range map[string]bool{
-		"its report before its result": true,
-		"its report after its result":  false,
+		"its report before its end": true,
+		"its report after its end":  false,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := workingClaim(t)
-			report := RequestTurnOutcome{
-				Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
-				Message: "529 overloaded_error: Overloaded", HTTPStatus: 529,
-			}
+			report := RequestTurnOutcome{Sequence: 1, Message: "529 overloaded_error: Overloaded", HTTPStatus: 529}
 
 			if reportFirst {
+				report.Claim, report.Generation, report.Refused, report.Unprompted = h.token, h.generation(), true, true
 				h.must(report)
-				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+				h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+				h.must(StreamTurnEnd{Claim: h.token})
 			} else {
-				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-				h.must(report)
+				h.errorTurn(report)
 			}
 
 			if got := h.claim().ProviderErrorRun; got != 1 {
 				t.Fatalf("the run of provider errors is %d after one refused turn, want 1", got)
 			}
 			h.wantRefusedRun(1)
+			if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
+				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 attempt", p)
+			}
 		})
 	}
 }
@@ -462,33 +463,35 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 	h.wantRefusedRun(1)
 }
 
-// The notice at providerErrorRunTold says what the daemon does about the turn that reached the
-// count. A run of refused reminders on an idle claim owes no task, so nothing is sent again, and
-// the notice says that; a run that a refused prompt reaches six at keeps that prompt's task and
-// sends it again, and its notice says that (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce
-// holds the model it names).
-func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
+// The notice at providerErrorRunTold says what the daemon does about the run: a task the last
+// turn took goes to the agent again after the ladder's wait (taskErrored), and nothing else is
+// sent again. The turn is judged from its report alone, which cannot tell a task's turn from a
+// reminder's, so the notice says the same for a run of refused reminders on an idle claim, which
+// owes no task, as for a run that a refused turn of the claim's task reaches six at
+// (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce holds the model it names).
+func TestTheNoticeOfARunSaysOnlyATaskTheLastTurnTookGoesAgain(t *testing.T) {
 	t.Parallel()
 	var reasons []string
 	tell := func(d *Deps) {
 		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	}
+	wantNotice := func(t *testing.T, of string) {
+		t.Helper()
+		if len(reasons) != 1 {
+			t.Fatalf("the run %s was handed on %d times, want once", of, len(reasons))
+		}
+		for _, want := range []string{"6 turns in a row", "HTTP 529", "goes to the agent again after the ladder's wait", "nothing else is sent again"} {
+			if !strings.Contains(reasons[0], want) {
+				t.Errorf("the notice of the run %s is %q, want it to say %q", of, reasons[0], want)
+			}
+		}
 	}
 
 	h := idleClaim(t, tell)
 	for turn := 1; turn <= providerErrorRunTold; turn++ {
 		h.pluginTurn(uint64(turn), true, 529)
 	}
-	if len(reasons) != 1 {
-		t.Fatalf("the run was handed on %d times, want once", len(reasons))
-	}
-	for _, want := range []string{"6 turns in a row", "HTTP 529", "no prompt of the daemon's", "sends no task again"} {
-		if !strings.Contains(reasons[0], want) {
-			t.Errorf("the notice is %q, want it to say %q", reasons[0], want)
-		}
-	}
-	if strings.Contains(reasons[0], "keeps the task") {
-		t.Errorf("the notice is %q, want no word of a task kept and sent again: the claim owes none", reasons[0])
-	}
+	wantNotice(t, "of refused reminders")
 
 	reasons = nil
 	p := workingClaim(t, tell)
@@ -496,18 +499,19 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 		p.pluginTurn(uint64(turn), true, 529)
 	}
 	p.refusedTurn(providerErrorRunTold, 529, "529 overloaded_error: Overloaded")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "keeps the task and sends it again") {
-		t.Fatalf("the notices are %q, want one that says the prompt's task is kept and sent again", reasons)
+	wantNotice(t, "that a refused turn of the task ended")
+	if q := p.pending(); !q.ConfirmedAt.IsZero() || q.ProviderErrorRetries != 1 {
+		t.Fatalf("the refused turn's task is %+v, want it kept unconfirmed for the ladder's wait, as the notice says", q)
 	}
 }
 
 // The turn-outcome answer says whether this report failed the claim, read under the report's own
 // decision (HandleTurnOutcome): true for the report of a plugin turn refused with a 400, and false
-// for a clean report, a refused report of a turn a prompt ran, and one that can clear. The answer
-// is this report's even when another event's decision fails the claim the moment this report's
-// decision lets its lock go (Machine.turnOutcomeDecided): a prompt result's 400 there leaves the
-// clean report answering that it failed nothing, where a read of the claim made after the
-// decision returned would find it failed and answer true.
+// for a clean report, a refused report its producer did not mark unprompted, and one that can
+// clear. The answer is this report's even when another event's decision fails the claim the
+// moment this report's decision lets its lock go (Machine.turnOutcomeDecided): the next turn's
+// refused report of a 400 there leaves the clean report answering that it failed nothing, where a
+// read of the claim made after the decision returned would find it failed and answer true.
 func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -538,12 +542,12 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	}
 	h.wantState(StateFailed)
 
-	// A clean report whose decision another event's follows at once: the prompt result's 400
-	// fails the claim between this report's decision and the return of HandleTurnOutcome.
+	// A clean report whose decision another event's follows at once: the next turn's 400 fails
+	// the claim between this report's decision and the return of HandleTurnOutcome.
 	p := workingClaim(t)
 	p.m.turnOutcomeDecided = func() {
 		p.m.turnOutcomeDecided = nil
-		p.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+		p.errorTurn(RequestTurnOutcome{Message: "400 invalid_request_error", HTTPStatus: 400})
 	}
 
 	answer, err = p.m.HandleTurnOutcome(p.ctx, RequestTurnOutcome{
@@ -552,7 +556,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 
 	p.wantState(StateFailed)
 	if err != nil || answer != (TurnOutcomeAnswer{}) {
-		t.Fatalf("the clean report answered %+v, %v; want no run and not failed: the prompt result's 400 failed the claim after this report's decision",
+		t.Fatalf("the clean report answered %+v, %v; want no run and not failed: the next turn's 400 failed the claim after this report's decision",
 			answer, err)
 	}
 }

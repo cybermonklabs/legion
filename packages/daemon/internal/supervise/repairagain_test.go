@@ -17,11 +17,12 @@ import (
 func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	t.Parallel()
 	h, counted := owedTurnStart(t)
+	h.m.deps.DeliveryWaits = func(Claim, bool, string) error { return errBoom }
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
 
 	// The store is still refusing claim writes. The task's own write is of the delivery, which
-	// the outage is not on, so this decision has work it can finish.
+	// the outage is not on. A pod hold keeps publication from adding another decision.
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 
 	if h.m.owedWrite == nil {
@@ -50,12 +51,9 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	}
 }
 
-// A turn start that confirms a task writes the claim and the delivery in one transaction, so a
-// failure leaves both unwritten and both owed. The repair makes that one write again — not the
-// claim alone, which would leave a working claim whose delivery is unconfirmed, and not two
-// writes, which would leave the row in between — and it makes the report the confirming decision
-// owed. Before this change that half of the turn start had its delivery written again by settle
-// and never made its report, so the daemon was never told the woken role took its work.
+// A card taken by a ready agent writes its claim working and its delivery confirmed in one
+// transaction. The repair must write both together and report the working transition only
+// once they land, since an unconfirmed delivery beside a working claim does not record the take.
 func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
 	t.Parallel()
 	h, counted := newCountedHarness(t)
@@ -65,7 +63,7 @@ func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
 	delivery := h.pending().ID
 	h.store.fail("PutClaim", brokenConnection())
 
-	if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+	if err := h.handle(StreamCardTaken{Claim: testToken, EventID: h.pending().EventID}); err == nil {
 		t.Fatal("the confirmation whose write failed returned no error")
 	}
 

@@ -33,14 +33,11 @@ import (
 //     through what it was doing. A death with no turn open and nothing pending is not counted: a
 //     parked agent — idle, holding no task — that the environment kills now and then is relaunched
 //     however often it happens. Bounded by the launch failure limit.
-//   - PromptFailures: prompts the agent refused, acknowledged prompts that started no turn, and
-//     prompts refused after their acknowledgement. A prompt lost to the transport, not sent for
-//     want of a connection, or refused because the agent is in a turn of its own (Oh My Pi's busy
-//     answer or the Claude Code bridge's, before or after its acknowledgement, or as a result that
-//     ran no turn), is re-queued at no charge. Which events charge this budget, and the other two,
-//     is one policy's (Charges, outcome.go). Reset by a started turn.
-//   - PromptRetires: processes retired because PromptFailures ran out. Reset by a started turn,
-//     never by the relaunch itself — a claim that keeps acknowledging and never turning runs out.
+//   - PromptFailures: published tasks the agent did not take within their bound. An unsuccessful
+//     publication is not charged: the listener has not confirmed storing a task for the claim's
+//     session. The charge policy is Charges; taking a card clears the count.
+//   - PromptRetires: processes retired because PromptFailures ran out. Taking a card clears the
+//     count, but a relaunch does not: an agent that never takes a card runs out.
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int

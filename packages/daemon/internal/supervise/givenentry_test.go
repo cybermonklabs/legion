@@ -31,6 +31,7 @@ func TestTheGivenEntryIsWrittenWithTheDeliveryAndTheServedEntryAtItsRetirement(t
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	if c := h.claim(); c.GivenEntry != 1 || c.ServedEntry != 1 {
@@ -68,6 +69,7 @@ func TestARestartReadsTheGivenEntryAndTheServedEntryBack(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 		Phase: phase.Implementing, Generation: 7, Entry: 1})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	h.restart()
@@ -78,7 +80,7 @@ func TestARestartReadsTheGivenEntryAndTheServedEntryBack(t *testing.T) {
 	}
 }
 
-// A task of an entry no turn confirmed never reached the worker, so its retirement puts
+// A task of an entry no take confirmed never reached the worker, so its retirement puts
 // GivenEntry back to ServedEntry: the role is owed that entry's work again, which is what the
 // admission pass reads off the difference between the entry its role stands on, its run's
 // (record.RunEntry.Entry), and the entry its claim was given. The start that carries that entry's
@@ -90,6 +92,7 @@ func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 		Phase: phase.Implementing, Generation: 7, Entry: 1})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	// Entry 2's task is queued and the daemon suspends the claim before a turn takes it. That
@@ -162,6 +165,7 @@ func TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone(t *testing.
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 		Phase: phase.Implementing, Generation: 7, Entry: 1})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	h.must(RequestDeliver{Claim: testToken, Task: "Continue. Reason: the pod came back.", ID: "outbox:41", Row: 41,
@@ -197,6 +201,7 @@ func TestARowRunAgainAfterTheGivenEntryWasRetiredQueuesNothing(t *testing.T) {
 		Phase: phase.Implementing, Generation: 7, Entry: 1}
 	h.must(start)
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 	prompts := len(h.prompts())
 
@@ -254,6 +259,7 @@ func TestAResendOfTheGivenEntryQueuesItsTaskWhereTheEntryAloneDeclinesIt(t *test
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 		Phase: phase.Implementing, Generation: 7, Entry: 1})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 	if c := h.claim(); c.GivenEntry != 1 || c.ServedEntry != 1 || c.Pending != nil {
 		t.Fatalf("the claim was given entry %d, served entry %d and holds %+v, want 1, 1 and no task: the fixture's own premise",
@@ -282,6 +288,7 @@ func TestAResendOfTheGivenEntryQueuesItsTaskWhereTheEntryAloneDeclinesIt(t *test
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 	prompts := len(h.prompts())
 
