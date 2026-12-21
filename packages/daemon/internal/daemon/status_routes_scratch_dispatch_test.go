@@ -21,8 +21,7 @@ func TestAPersonReopensAClosedChildAfterACommentAgainstScratchDispatch(t *testin
 	t.Parallel()
 	natsURL := testnats.URL(t)
 	projectKey := "S" + randomSuffix(t)[:9]
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL,
-		env: []string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS=" + projectKey}})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	baseURL := scratch.base
 
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return baseURL })
@@ -39,6 +38,10 @@ func TestAPersonReopensAClosedChildAfterACommentAgainstScratchDispatch(t *testin
 		map[string]string{"key": cfg.Project, "name": "Dispatch status events"}, nil)
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]string{"repo": liveRepo}, nil)
+	// Dispatch refuses to start with the rule naming a project it does not hold yet.
+	scratch.stop()
+	scratch.env = append(scratch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+projectKey)
+	scratch.start()
 
 	rt := fake.NewRuntime()
 	rt.InPod = true

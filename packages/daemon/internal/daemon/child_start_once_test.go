@@ -152,13 +152,16 @@ func newChildStartOnceRig(t *testing.T) *childStartOnceRig {
 	stateTokenFile := filepath.Join(t.TempDir(), project)
 	writeToken(t, stateTokenFile, "child-start-state-"+randomSuffix(t))
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: []string{
-		"DISPATCH_PARENT_STATUS_RULE_PROJECTS=" + project,
 		"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + tokenFile(t, broker.UIToken),
 		"DISPATCH_LEGION_STATE_TOKEN_DIR=" + filepath.Dir(stateTokenFile),
 		"DISPATCH_LEGION_STATE_TOKEN_URLS=" + project + "=" + stateURL,
 	}})
 	r := &childStartOnceRig{personHandoverRig: newProjectRigOn(t, scratch, natsURL, project, liveRepo, 2)}
+	// Dispatch refuses to start with the rule naming a project it does not hold yet.
+	scratch.stop()
+	scratch.env = append(scratch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
+	scratch.start()
 	r.js = workflowJetStream(t, natsURL)
 	var err error
 	r.stream, err = r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
