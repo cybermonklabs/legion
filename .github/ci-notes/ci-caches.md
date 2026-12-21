@@ -300,7 +300,7 @@ fill's build and needed the module cache made writable first.
 
 ## The go-envoy-race family
 
-go-envoy-race holds the race test binaries of the packages its readers build under -race.
+go-envoy-race holds the race test binary of a package its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
 ci.yaml's test-arm64 legs restore it for the host-go race builds of `forced_order_test` and `forced_order_v2_10_29_test`.
 `forced_order_linked_test` uses the declared Go tool and caches of its own.
@@ -312,13 +312,11 @@ test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go
 neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
 CPUs of a dev box, against 2 s on a warm leg.
 
-The following forced-order reader analysis and measurements predate the graph-only job cut.
-The forced-order targets
-(`forced_order_test`, `forced_order_linked_test` and
-`forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
-`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
-`./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
+The forced-order targets that run the host go read the race standard library, reusable objects
+from the fill's race build, and their vet facts: forced-order.sh runs `go test -tags odatrace
+-race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
+`forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
+`forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
@@ -350,17 +348,30 @@ compile everything too, as every run did before this family.
 
 The forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
 This entry gives the host-go targets the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
-The linked target also compiles `./internal/bus/`, `./consumernames/`, `./internal/dispatch/legion/` and `./internal/topology/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
+
+What the fill builds. The race test binary of consumernames, with `go test -count=1 -race -run
+'^$'`. hooktest and hooktest/skiponly hold odatrace test files alone, so outside forced-order.sh
+they have no test binary. What the readers share with the checkout is each package of their
+`go list -race -tags odatrace -deps -test` that neither belongs to nats-server nor imports it and
+has the same files without the tag: 268 packages, the standard library included. consumernames'
+race build compiles 266 of them, in 283 packages; the other two are hooktest and skiponly
+themselves, which no build of the checkout compiles as the readers do. Until
+`forced_order_linked_test` took the declared Go, the fill also built the race test binaries of
+internal/bus, cmd/listener, internal/dispatch/legion and internal/topology, which that target
+named: 1,342 packages, which compiled the same 266. Measured with Go 1.27.3 on linux/amd64, not
+on the arm64 runner.
+
+The readers' own runs agree. In a 7-CPU linux/amd64 build Job (2026-12-21), each fill ran from an
+empty build cache, and then forced-order.sh ran the two readers' packages with `-timeout 20s`
+(v2.10.29 on hooktest and consumernames, then hooktest and skiponly), counting the files each run
+added to the build cache. On an empty cache they added 2,533 and 184. After the five-package fill
+(574 s, 1,622 MiB) they added 144 and 169; after the consumernames fill (112 s, 226 MiB) they
+added the same 144 and 169.
+
+The analysis and measurements below predate the graph-only job cut and the declared Go of
+`forced_order_linked_test`; they are of the package lists the fill then built.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
-
-What the fill builds. The race test binaries of the packages the envoy module's forced-order
-targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
-internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`. hooktest and hooktest/skiponly hold odatrace test files
-alone, so outside forced-order.sh they have no test binary, and what their tests import the other
-packages' builds compile. Until this list the fill built the race test binaries of a broader one
-(the Dispatch API, docs, store and delivery packages among them) that no reader builds.
 
 Why `go test` and not `go build`. A fill of only the 899 packages hooktest's and cmd/listener's
 forced-order builds share with the checkout, `go build -race -tags odatrace -o /dev/null`, was run
