@@ -14,11 +14,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -158,6 +160,11 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 // it refuses; for --bazel-results, each directory in the order given, as its report batches
 // (readBazelResults), or as one unknown line if the invocation itself cannot be read whole.
 func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool) {
+	members, err := stagingMembers(report)
+	if err != nil {
+		say(stderr, "%v; no Bazel report was sent", err)
+		return nil, 0, false
+	}
 	var entries []bazelEntry
 	if report.selection != "" {
 		inputs, err := readSelectionFile(report.selection, report.commit)
@@ -166,6 +173,7 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 			return nil, 0, false
 		}
 		for _, input := range inputs {
+			input.Members = members
 			body, err := json.Marshal(input)
 			if err != nil {
 				say(stderr, "%s: %v; no selection report was sent", report.selection, err)
@@ -182,7 +190,7 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 		if unit == "" {
 			unit = report.unit
 		}
-		result, err := readBazelResults(directory, unit, report.commit)
+		result, err := readBazelResults(directory, unit, report.commit, members)
 		var why string
 		switch {
 		case errors.Is(err, errNoBuildEvents):
@@ -221,6 +229,36 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 		}
 	}
 	return entries, abortedTests, true
+}
+
+// stagingMembers reads the tested commit, not the working tree or a caller's snapshot.
+func stagingMembers(report bazelReport) ([]citarget.GroupMember, error) {
+	if report.getenv("DISPATCH_STAGING_MEMBERS") != "true" || report.getenv("GITHUB_EVENT_NAME") != "push" ||
+		!strings.HasPrefix(report.getenv("GITHUB_REF"), "refs/heads/automation/merge-bot/") {
+		return nil, nil
+	}
+	message, err := runGit(nil, "show", "--no-patch", "--format=%B", "--end-of-options", report.commit, "--")
+	if err != nil {
+		return nil, fmt.Errorf("read staging commit %s: %w", report.commit, err)
+	}
+	var members []citarget.GroupMember
+	for line := range bytes.Lines(message) {
+		value, marker := bytes.CutPrefix(line, []byte("Merge-bot-member:"))
+		if !marker {
+			continue
+		}
+		value, prefix := bytes.CutPrefix(value, []byte(" #"))
+		number, head, field := bytes.Cut(value, []byte(" "))
+		n, err := strconv.Atoi(string(number))
+		if !prefix || !field || err != nil {
+			return nil, fmt.Errorf("staging commit %s has an invalid Merge-bot-member line", report.commit)
+		}
+		members = append(members, citarget.GroupMember{Number: n, Head: string(bytes.TrimSuffix(head, []byte("\n")))})
+	}
+	if err := citarget.ValidateGroupMembers(members); err != nil {
+		return nil, fmt.Errorf("staging commit %s: %w", report.commit, err)
+	}
+	return members, nil
 }
 
 // dispatchEndpoint is the base URL raw names, a value of DISPATCH_URL, or the problem that keeps

@@ -734,7 +734,7 @@ func TestBazelTargetReportsUseDeclaredConfigurations(t *testing.T) {
 			t.Parallel()
 			directory := invocationCopy(t, "ordinary")
 			replaceEntry(t, directory, "configs.json", row.raw)
-			loaded, err := readBazelResults(directory, recordedUnit, recordedCommit)
+			loaded, err := readBazelResults(directory, recordedUnit, recordedCommit, nil)
 			batches := loaded.batches
 			if err != nil || len(batches) == 0 {
 				t.Fatalf("the recorded invocation gave %d batches, %v", len(batches), err)
@@ -794,6 +794,153 @@ func TestBazelSelectionSendsEachSnapshotAsTheFileGivesIt(t *testing.T) {
 				t.Errorf("snapshot %d sent %s %s, the file gives %s", index, member, sent[member], snapshots[index][member])
 			}
 		}
+	}
+}
+
+func TestStagingBazelReportsNameEachMember(t *testing.T) {
+	invocation := invocationCopy(t, "staging")
+	type member struct {
+		Number int    `json:"number"`
+		Head   string `json:"head"`
+	}
+	want := []member{{30, strings.Repeat("a", 40)}, {12, strings.Repeat("b", 64)}}
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "selection base")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf(
+		"staging\n\nMerge-bot-member: #30 %s\nMerge-bot-member: #12 %s", want[0].Head, want[1].Head))
+	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "checkout is not the staging commit")
+	selection := filepath.Join(repo, "selection.json")
+	writeFile(t, selection, fmt.Sprintf(`[{
+		"tested_tree": %q, "base": %q, "configuration": "",
+		"universe": [{"label":"//x:y","tags":[]},{"label":"//x:z","tags":[]}],
+		"reached": ["//x:y"], "not_selected": ["//x:z"],
+		"producer": {"job":"targets","check_run_id":97,"run_id":41,"run_attempt":1}
+	}]`, commit, base))
+	t.Chdir(repo)
+	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	type refusalCase struct {
+		code, ambiguity     string
+		status, calls, exit int
+	}
+	refusals := []refusalCase{
+		{"BROKER_TOKEN_RATE_LIMITED", "", http.StatusTooManyRequests, 2, 0},
+		{"BROKER_UNAVAILABLE", "", http.StatusServiceUnavailable, 2, 0},
+		{"", "", http.StatusServiceUnavailable, 1, 1},
+		{"", "", http.StatusBadGateway, 1, 1},
+		{"", "", http.StatusGatewayTimeout, 1, 1},
+	}
+	for _, code := range []string{"CHECK_RUN_UNREADABLE", "WORKFLOW_UNREADABLE", "REPOSITORY_IDS_UNREADABLE", "DEFAULT_BRANCH_UNREADABLE"} {
+		refusals = append(refusals,
+			refusalCase{code, "", http.StatusServiceUnavailable, 2, 0},
+			refusalCase{code, "proxy_error", http.StatusServiceUnavailable, 1, 1},
+			refusalCase{code, "forwarding_unknown", http.StatusServiceUnavailable, 1, 1},
+			refusalCase{code, "stored_id", http.StatusServiceUnavailable, 1, 1},
+		)
+	}
+	for _, row := range []struct {
+		route  string
+		report bazelReport
+	}{
+		{"ci-targets", bazelReport{results: []string{invocation}, unit: recordedUnit}},
+		{"ci-selections", bazelReport{selection: selection}},
+	} {
+		for _, emit := range []string{"", "true"} {
+			t.Run(row.route+"/members="+emit, func(t *testing.T) {
+				stub := newDispatchStub(t, storedAnswer)
+				report := row.report
+				report.commit, report.project = commit, "ACME"
+				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", emit)
+				got := runBazel(t, report)
+				requests := stub.requests()
+				if got.code != 0 || len(requests) != 1 {
+					t.Fatalf("exit %d after %d requests, want exit 0 after one request; stderr:\n%s", got.code, len(requests), got.stderr)
+				}
+				request := requests[0]
+				var sent struct {
+					Commit     string   `json:"commit"`
+					TestedTree string   `json:"tested_tree"`
+					Base       string   `json:"base"`
+					Reached    []string `json:"reached"`
+					Members    []member `json:"members"`
+				}
+				if err := json.Unmarshal(request.body, &sent); err != nil {
+					t.Fatal(err)
+				}
+				want := want
+				if emit == "" {
+					want = nil
+				}
+				if request.path != "/api/v2/projects/ACME/"+row.route || sent.Commit != commit || !slices.Equal(sent.Members, want) {
+					t.Errorf("%s wrote commit %q, members %+v; want %q, %+v", request.path, sent.Commit, sent.Members, commit, want)
+				}
+				if report.selection != "" && (sent.TestedTree != commit || sent.Base != base || !slices.Equal(sent.Reached, []string{"//x:y"})) {
+					t.Errorf("relay changed the selected tree, base or reached targets: %+v", sent)
+				}
+			})
+		}
+		for _, tc := range refusals {
+			name := fmt.Sprintf("%s/post-%d-%s", row.route, tc.status, tc.code)
+			if tc.ambiguity != "" {
+				name += "/" + tc.ambiguity
+			}
+			t.Run(name, func(t *testing.T) {
+				stub := newDispatchStub(t, func(w http.ResponseWriter, r *http.Request, index int) {
+					if index == 0 {
+						w.Header().Set("Retry-After", "0")
+						if tc.code != "" {
+							var id string
+							switch tc.ambiguity {
+							case "proxy_error":
+								w.Header().Set(proxyCodeHeader, "UNAVAILABLE")
+							case "forwarding_unknown":
+								w.Header().Set(proxyForwardedHeader, "unknown")
+							case "stored_id":
+								id = "already-stored"
+							}
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(tc.status)
+							_, _ = fmt.Fprintf(w, `{"code":%q,"error":"rejected before writing","id":%q}`, tc.code, id)
+							return
+						}
+						http.Error(w, http.StatusText(tc.status), tc.status)
+						return
+					}
+					storedAnswer(w, r, index)
+				})
+				report := row.report
+				report.commit, report.project = commit, "ACME"
+				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", "true")
+				got := runBazel(t, report)
+				requests := stub.requests()
+				if got.code != tc.exit || len(requests) != tc.calls {
+					t.Fatalf("after status %d, exit %d and %d requests, want exit %d after %d requests; stderr:\n%s",
+						tc.status, got.code, len(requests), tc.exit, tc.calls, got.stderr)
+				}
+				for _, request := range requests {
+					if request.path != "/api/v2/projects/ACME/"+row.route || !bytes.Equal(request.body, requests[0].body) {
+						t.Fatalf("retry changed the route or report: %+v", request)
+					}
+				}
+			})
+		}
+	}
+	for _, tc := range []struct{ name, trailers, message string }{
+		{"malformed", "Merge-bot-member: 30 " + want[0].Head, "invalid Merge-bot-member line"},
+		{"repeated", fmt.Sprintf("Merge-bot-member: #30 %s\nMerge-bot-member: #30 %s", want[0].Head, want[1].Head), "distinct positive pull request number"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git(t, repo, "commit", "-q", "--allow-empty", "-m", "invalid staging\n\n"+tc.trailers)
+			bad := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			stub := newDispatchStub(t, storedAnswer)
+			got := runBazel(t, bazelReport{results: []string{invocation}, unit: recordedUnit, commit: bad, project: "ACME",
+				getenv: bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", "true")})
+			if got.code != 2 || len(stub.requests()) != 0 || !strings.Contains(got.stderr, tc.message) {
+				t.Fatalf("invalid member lines: exit %d, requests %d, stderr %q", got.code, len(stub.requests()), got.stderr)
+			}
+		})
 	}
 }
 
@@ -1303,7 +1450,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 		return directory
 	}
 	t.Run("each kind is its build event's, whatever the copy says", func(t *testing.T) {
-		loaded, err := readBazelResults(capture(t, ""), "checks", otherSHA)
+		loaded, err := readBazelResults(capture(t, ""), "checks", otherSHA, nil)
 		batches := loaded.batches
 		if err != nil || len(batches) != 1 || len(batches[0].Records) != len(rows) {
 			t.Fatalf("the capture gave %+v, %v", batches, err)
@@ -1316,7 +1463,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 		}
 	})
 	t.Run("a status that disagrees with its build event still refuses the capture", func(t *testing.T) {
-		if loaded, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || loaded.batches != nil {
+		if loaded, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA, nil); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || loaded.batches != nil {
 			t.Fatalf("a copied status unlike BEP's gave %+v, %v", loaded, err)
 		}
 	})
@@ -1337,7 +1484,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 			}
 		}
 		replaceEntry(t, directory, "test-results.jsonl", rewritten.String())
-		loaded, err := readBazelResults(directory, recordedUnit, recordedCommit)
+		loaded, err := readBazelResults(directory, recordedUnit, recordedCommit, nil)
 		batches := loaded.batches
 		if err != nil {
 			t.Fatal(err)
@@ -1461,4 +1608,68 @@ func TestBazelModesSendSHA256Commits(t *testing.T) {
 			t.Errorf("selection report request to %s: %s", requests[0].path, requests[0].body)
 		}
 	})
+}
+
+// The reporter's unit must distinguish canary legs, but stay the same when a leg reruns.
+func TestStagingCanaryFailureSurvivesARerunOfAnotherLeg(t *testing.T) {
+	const target = "//packages/envoy/internal/dockercanary:dockercanary_test"
+	makeCapture := func(status string) string {
+		dir := filepath.Join(t.TempDir(), "docker-canary")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprintf(`{"label":%q,"configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1}`, target)
+		writeFile(t, filepath.Join(dir, "configs.json"), `["ci"]`)
+		writeFile(t, filepath.Join(dir, "test-results.jsonl"), fmt.Sprintf(`{"id":%s,"status":%q}`+"\n", id, status))
+		writeFile(t, filepath.Join(dir, "bep.json"), fmt.Sprintf(
+			`{"id":{"targetConfigured":{"label":%q}},"configured":{"targetKind":"sh_test rule"}}`+"\n"+
+				`{"id":{"testResult":%s},"testResult":{"status":%q}}`+"\n"+
+				`{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":%q,"totalRunCount":1}}`+"\n",
+			target, id, status, target, status)+lastMessageEvent)
+		return dir
+	}
+	failing, passing := makeCapture("FAILED"), makeCapture("PASSED")
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "staging\n\nMerge-bot-member: #12 "+recordedCommit)
+	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	binary := cmdtest.Build(t, "ci-report")
+	stub := newDispatchStub(t, storedAnswer)
+	env := []string{envVar(dispatchURL, stub.url), envVar(resultsToken, bazelToken),
+		envVar("GITHUB_EVENT_NAME", "push"), envVar("GITHUB_REF", "refs/heads/automation/merge-bot/example/1"),
+		envVar("DISPATCH_STAGING_MEMBERS", "true")}
+	var evidence citarget.Evidence
+	for i, row := range []struct {
+		capture, leg, want string
+		attempt            int64
+	}{
+		{failing, "test-arm64 (1)", citarget.StateFail, 1},
+		{passing, "test-arm64 (2)", citarget.StateFail, 1},
+		{passing, "test-arm64 (2)", citarget.StateFail, 2},
+		{passing, "test-arm64 (1)", citarget.StatePass, 3},
+	} {
+		got := runReporter(t, binary, repo, env, "--bazel-results", row.capture,
+			"--bazel-results-unit", row.capture+"="+row.leg, "--unit", "test-arm64",
+			"--commit", commit, "--project", "ACME")
+		requests := stub.requests()
+		if got.code != 0 || len(requests) != i+1 {
+			t.Fatalf("%s attempt %d: exit %d and %d requests, want exit 0 and %d requests:\n%s",
+				row.leg, row.attempt, got.code, len(requests), i+1, got.stderr)
+		}
+		var posted citarget.TargetReportInput
+		if err := json.Unmarshal(requests[i].body, &posted); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(posted.Members, []citarget.GroupMember{{Number: 12, Head: recordedCommit}}) {
+			t.Errorf("report for %s attempt %d lost staging members: %+v", row.leg, row.attempt, posted.Members)
+		}
+		evidence.Reports = append(evidence.Reports, citarget.Report{Header: citarget.Header{
+			Commit: posted.Commit, Job: "test-arm64", Unit: posted.Unit, Configuration: posted.Configuration,
+			Invocation: posted.Invocation, RunID: 100, RunAttempt: row.attempt, CheckRunID: int64(200 + i),
+		}, Records: posted.Records, Summaries: posted.Summaries})
+		if answer := citarget.DeriveAt(evidence, commit, citarget.Selector{Target: target}); answer.State != row.want {
+			t.Errorf("%s attempt %d reported unit %q: canary verdict = %s, want %s",
+				row.leg, row.attempt, posted.Unit, answer.State, row.want)
+		}
+	}
 }

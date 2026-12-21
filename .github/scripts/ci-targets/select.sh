@@ -6,7 +6,9 @@
 # targets.py select over all three, into $RUNNER_TEMP/ci-targets.
 #
 # Env: $RUNNER_TEMP/route (the route ci-route.sh wrote), CI_JOB and CI_LEG_FRESH (the dispatch's
-# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE.
+# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE. A group-route
+# push (GITHUB_EVENT_NAME) with DISPATCH_STAGING_MEMBERS=true passes base.txt as --base for its
+# selection snapshot.
 set -euo pipefail
 
 out=$RUNNER_TEMP/ci-targets
@@ -16,6 +18,8 @@ if [ "$route" = pull_request ]; then
   base=$(cat "$out/base.txt")
   .github/scripts/ci-targets/impacted.sh "$base" "$out/impacted.txt"
   impacted=(--impacted "$out/impacted.txt" --base "$base")
+elif [ "$route" = group ] && [ "$GITHUB_EVENT_NAME" = push ] && [ "${DISPATCH_STAGING_MEMBERS:-}" = true ]; then
+  impacted=(--base "$(cat "$out/base.txt")")
 fi
 bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$out/ci-executed.json"
 times=()

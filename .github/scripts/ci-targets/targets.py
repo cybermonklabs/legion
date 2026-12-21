@@ -155,10 +155,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   It takes one leg for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS and at
   most one for each package; each package's labels go to one leg, where their dependencies
   overlap, the packages dealt largest first onto the leg with the fewest labels (the lower on a
-  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. On a pull
-  request's run that selected a test, it writes selection-snapshot.json too, the snapshot
-  ci.yaml's selection-report job sends Dispatch: every test of the graph, those this run runs and
-  the rest (write_selection_snapshot). It appends
+  tie). An empty change, and every other route, gives the one empty build-parts/1.txt.
+  On a pull request that selected a test, or on an opted-in merge bot staging push that ran
+  selection, it writes selection-snapshot.json for ci.yaml's selection-report job: the tests it ran
+  and the rest (write_selection_snapshot). It appends
   to $GITHUB_OUTPUT the five outputs ci.yaml reads: `legs=<JSON>`, each test job's leg numbers,
   from which the job builds its matrix; `timeouts=<JSON>`, each leg's time limit by
   `<job>-<leg>`, which its timeout-minutes reads; `ordinary-timeouts=<JSON>`, each leg's test step
@@ -1362,14 +1362,14 @@ def select(args):
 
 
 def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
-    """selection-snapshot.json: one snapshot for a pull request whose selection ran.
-    Dispatch must distinguish a target the pull request did not select, which the merge group
-    must prove, from a selected target that sent no result. The base identifies the comparison
-    used for selection; its test results do not prove the pull request's checks.
+    """selection-snapshot.json: one snapshot for a pull request or opted-in staging push
+    whose selection ran. Dispatch must distinguish a target the run did not select from
+    a selected target that sent no result. The base identifies the comparison used for
+    selection; its test results do not prove the pull request's checks.
 
     It is a JSON array of one snapshot, of the declared configuration set every leg runs with
     (`configuration` "", ci-leg.sh's `configs`, --config=ci alone): `tested_tree` the merge commit
-    the run checked out (GITHUB_SHA), `base` the run's base (--base, its first parent), `universe`
+    the run checked out (GITHUB_SHA), `base` the commit it measured from (--base), `universe`
     every test of the whole graph a route can run, with its tags, `reached` the tests this
     run's legs run and the ci-step tests it keeps, and
     `not_selected` the rest: the tests the change does not reach, and those it reaches that only a
@@ -1379,9 +1379,12 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
     left empty: ci-report sets it to the check run's head.
 
-    An empty reached list still proves nonselection. Other routes and runs that
-    cannot name their selection job's check run write no pull-request snapshot."""
-    if args.route != "pull_request":
+    An empty reached list still proves nonselection. A run that cannot name its own
+    selection job's check run writes no snapshot and warns."""
+    staging = (args.route == "group" and os.environ.get("GITHUB_EVENT_NAME") == "push"
+               and os.environ.get("DISPATCH_STAGING_MEMBERS") == "true"
+               and os.environ.get("GITHUB_REF", "").startswith("refs/heads/automation/merge-bot/"))
+    if args.route != "pull_request" and not staging:
         return
     reached = sorted({label for labels in chosen.values() for label in labels}
                      | {label for labels in stepped.values() for label in labels})
@@ -1424,7 +1427,7 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
-    chooser.add_argument("--base", help="the change's base, on the pull_request route")
+    chooser.add_argument("--base", help="the pull request's base, or the staging push's merge base with main")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.add_argument("--times", help="the live test times (live-times.sh fetch), whose later rows replace the "

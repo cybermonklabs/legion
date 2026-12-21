@@ -3,7 +3,7 @@
 This composite action writes a CI job's results to Dispatch, with the job's own GitHub Actions OIDC token.
 It writes two kinds of result.
 For the checks of `.dispatch/spec`, it writes one result for each check whose `test.job` is the job that the check run maps to (`checkrunjob.JobOf`).
-For Bazel tests, it writes Bazel's own record of each reported test target and the pull request's selection snapshot.
+For Bazel tests, it writes Bazel's own record of each reported test target, and a selection snapshot for pull requests and opted-in merge bot staging pushes.
 Catching up a missing report requires another CI run; Dispatch does not pull these results from GitHub.
 The legs of `ci.yaml`'s Bazel test jobs `test-arm64`, `test-x86_64` and `test-browser` run it as their last step, and `ci.yaml`'s `selection-report` job sends the snapshot.
 
@@ -128,13 +128,14 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
   A harness that runs several Go packages may write `test.outputs/go-test.jsonl`; the reporter uses the package and test name together so two packages cannot supply the same case.
   An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
   A target with missing or unreadable case evidence is named as UNKNOWN.
-  The reporter omits that target's attempts and summaries and sends the other targets.
+  The reporter omits a passing target with unreadable cases.
+  It sends a non-passing target's attempts and summary without cases.
   A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
 
 - `bazel-results-check-run-unit`: directories that report under the job's check-run name instead of `unit`, one per line.
   Each directory must also appear in `bazel-results`.
 
-- `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v2/projects/{key}/ci-selections` (below).
+- `bazel-selection`: a selection snapshot file, which `ci-report` sends to `POST /api/v2/projects/{key}/ci-selections` (below).
 
 - `join-tailnet`: `'false'` for a job in a container, which cannot start `tailscaled`; it then writes to `url` without the tailnet.
 
@@ -144,12 +145,18 @@ Where Dispatch does not serve a report's route yet, its router answers `404 NO_R
 
 ## The selection report
 
-When the selection step runs on a ready pull request, `.github/scripts/ci-targets/targets.py` writes `selection-snapshot.json` into the `targets` job's `ci-targets` artifact.
+When selection runs on a pull request or an opted-in merge bot staging push, `.github/scripts/ci-targets/targets.py` writes `selection-snapshot.json` into the `targets` job's `ci-targets` artifact.
 It names the full test universe with tags, the tests the run selected (`reached`), and the rest (`not_selected`).
 If the selection step selects no tests, it writes one snapshot with `reached: []` and every candidate in `not_selected`.
 It names the run's base, the merge commit the run tested, the configuration every leg declares (`""`, `--config=ci` alone), and its producer, the `targets` job, by its own check run.
-`ci.yaml`'s `selection-report` job, after `targets` in the same run and attempt, downloads it and sends it unchanged with `bazel-selection`.
-`ci-ok` does not wait for that job: a report failure never blocks a merge.
+The `selection-report` job downloads the snapshot in the same run and attempt and sends it with `bazel-selection`.
+On a merge bot staging push, the repository variable `DISPATCH_STAGING_MEMBERS` must be `true` for `targets` to write the snapshot and for `selection-report` to relay it.
+When the variable is `true`, `ci-report` reads the `Merge-bot-member` lines of the tested commit and adds the pull request numbers and heads to both kinds of staging report.
+When the variable is unset or not `true`, staging target reports keep their ordinary shape.
+Enable the variable only after the stage witnesses are recorded and every serving Dispatch can store the members.
+Disable it before you roll Dispatch back to a reader that cannot store them.
+The relay does not decide `ci-ok` or the staging test verdict.
+The selection and target reports let the merge bot read the results for each member separately.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
 A target the pull request did not select must be proved by the merge group's run, not by a result at the base.
