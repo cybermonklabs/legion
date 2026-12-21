@@ -60,7 +60,7 @@ type mergeBotStagingCancelV2 struct {
 type mergeBotStagingLeftV2 struct {
 	Number  int    `json:"number"`
 	Head    string `json:"head"`
-	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left"`
+	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left,group_check_failed,refused"`
 	Run     int64  `json:"run"`
 	Test    string `json:"test"`
 	Told    bool   `json:"told"`

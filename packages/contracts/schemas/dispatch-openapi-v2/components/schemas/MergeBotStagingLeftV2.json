@@ -18,7 +18,9 @@
         "stale_stack",
         "not_ready",
         "failed_alone",
-        "layer_below_left"
+        "layer_below_left",
+        "group_check_failed",
+        "refused"
       ],
       "type": "string"
     },

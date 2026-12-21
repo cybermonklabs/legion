@@ -303,6 +303,12 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 				answer, reason = subject.Answer, subject.Reason
 			}
 		}
+		attributes := docs.CheckAttributesOfBlock(check)
+		if attributes.CITarget != "" && docs.CICheckRule(attributes) == "" {
+			results.GroupChecks = append(results.GroupChecks, mergebot.GroupTargetCheck{
+				Block: check.BlockID, Target: attributes.CITarget, Test: attributes.CITest, Config: attributes.CIConfig,
+			})
+		}
 		// A subject's read_failed (model.PassSubjectReasonReadFailed) is the same word as a check's.
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false

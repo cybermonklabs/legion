@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/cireports"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -286,10 +288,34 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 // RecordLandingDeparture records the departure of the member whose own change ends a landing still
 // in flight, once: the staging passed, so it holds no departure of that member already.
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
-		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,recorded_at)
+		select $1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp() where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
 		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log)
 	return err
+}
+
+func (s *Store) GroupTargetFailures(ctx context.Context, repo, commit string, runID int64, member mergebot.Member, checks []mergebot.GroupTargetCheck) ([]string, bool, error) {
+	run := cireports.GroupRun{Repository: repo, Commit: commit, ID: runID, Attempt: 1}
+	key := citarget.GroupMember{Number: member.Number, Head: member.Head}
+	reached, found, err := cireports.GroupReachedTargets(ctx, s.pool, run, key)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	var failed []string
+	for _, check := range checks {
+		label := citarget.NormalizeLabel(check.Target)
+		if !slices.Contains(reached, label) {
+			continue
+		}
+		evidence, _, err := cireports.GroupEvidenceAt(ctx, s.pool, run, key, label)
+		if err != nil {
+			return nil, false, err
+		}
+		if citarget.DeriveAt(evidence, commit, citarget.Selector{Target: label, Test: check.Test, Config: check.Config}).State != citarget.StatePass {
+			failed = append(failed, check.Block)
+		}
+	}
+	return failed, true, nil
 }
 
 // FinishLanding ends a landing in flight as landed once its journal holds a confirmed unit for

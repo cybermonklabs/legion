@@ -46,6 +46,11 @@ The results read (`GET /api/v1/issues/{key}/results`, which `dispatch results` p
 The check's `ci` names the target, its case, the execution kinds of the records used (`executed`, `reused-local` or `reused-remote`), the job that reported the deciding result, with its run, attempt and check run, and the target reports used as evidence.
 A pass or a fail at a head is a derived result whose ID is `ci-run:target:<check run ID>:<document>:<block>:<repository>:<head>`, whose actor is the GitHub App `github-actions`, and whose time is when the deciding report was stored.
 
+Before the first merge from a staging run, the merge bot reads the selection and results for that staging commit, run attempt, pull request number, and head.
+Only a target in that selection's reached set is due from the staging run.
+If a reached check fails or has no result, the bot posts no `merge-bot` success for that staging and merges none of its members from it.
+The failing head leaves with the name of its check, and the remaining members can stage again.
+
 A target the pull request's run did not select is not due at that head: the check's `pass_stands` reads `yes` there with no result, and the merge group's run decides it.
 `dispatch results` prints that check as `- <id> (before_merge): not due at <sha>: the pull request's run did not select Bazel target <label>; the merge group's run decides it.`, and the Verification tab and the issue page show it as `Not due at this head`, never as a pass.
 

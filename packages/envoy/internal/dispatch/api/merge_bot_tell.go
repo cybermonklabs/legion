@@ -90,6 +90,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	switch left.Reason {
 	case mergebot.LeftOwnFailure:
 		reason = "the failed test reads a file that this pull request changes"
+	case mergebot.LeftGroupCheckFailed:
+		reason = "the staging run did not prove a required check of this pull request's issue"
+	case mergebot.LeftRefused:
+		reason = "GitHub refused the merge and reported an unmet review requirement at this head"
 	case mergebot.LeftCancelledThrice:
 		reason = "the staging work was cancelled 3 times"
 	case mergebot.LeftConflict:
@@ -134,6 +138,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
 		body += mergeBotTellRunLine(left) + "Not ready:\n"
+	case mergebot.LeftGroupCheckFailed:
+		body += mergeBotTellRunLine(left) + "Unproved check:\n"
+	case mergebot.LeftRefused:
+		body += mergeBotTellRunLine(left) + "The merge bot holds this head until a new review event or a new head.\nGitHub review decision:\n"
 	case mergebot.LeftFailedAlone:
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Before the first merge from a staging, the merge bot requires a passing result for each
+  issue check whose Bazel target the staging run reached. A head that the run did not prove
+  leaves the staging. If GitHub refuses a merge for an unmet review requirement, the bot holds
+  that head until a new review event or a new head.
+time: 2026-12-21T10:47:40Z
+custom:
+  Issue: INFRA-7964

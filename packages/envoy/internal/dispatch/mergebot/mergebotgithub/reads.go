@@ -4,6 +4,7 @@ package mergebotgithub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -160,6 +161,51 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 		state.MergedAt = end.MergedAt.UTC()
 	}
 	return state, nil
+}
+
+// ReviewDecision checks the refused pull request at its tested head. A decision at a later
+// head, a partial response, or an unread decision proves no review refusal.
+func (r Reads) ReviewDecision(ctx context.Context, repo string, number int, head string) (string, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	const query = `query($owner:String!,$name:String!,$number:Int!){
+		repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewDecision}}
+	}`
+	body, status, headers, err := r.client.GraphQL(ctx, token, query, map[string]any{"owner": owner, "name": name, "number": number})
+	if err == nil {
+		err = githubapp.CheckResponse(status, headers, body)
+	}
+	if err != nil {
+		return "", err
+	}
+	var response struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					Head     string `json:"headRefOid"`
+					Decision string `json:"reviewDecision"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", err
+	}
+	if len(response.Errors) != 0 {
+		return "", errors.New("GitHub returned errors reading the review decision")
+	}
+	pr := response.Data.Repository.PullRequest
+	if pr.Head != head || pr.Head == "" {
+		return "", fmt.Errorf("the review decision's head %q does not match the refused head %q", pr.Head, head)
+	}
+	return pr.Decision, nil
 }
 
 // FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the

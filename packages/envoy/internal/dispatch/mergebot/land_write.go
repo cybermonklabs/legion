@@ -180,5 +180,8 @@ type LandStore interface {
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
+	// GroupTargetFailures returns the reached check block IDs not proved by this member's
+	// exact staging run. Complete is false when the run's selection cannot be read.
+	GroupTargetFailures(ctx context.Context, repo, commit string, run int64, member Member, checks []GroupTargetCheck) (failed []string, complete bool, err error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
 }

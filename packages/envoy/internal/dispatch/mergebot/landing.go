@@ -297,13 +297,36 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
+	var unproved []StagingLeft
+	_, run := stagingPushPosition(l.s.Pushes)
 	for _, m := range rest {
-		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+		results, err := l.b.landingMemberReady(ctx, l.s, seen, m)
+		if err != nil {
 			if errors.Is(err, errLandingWaits) {
 				return false, "", nil
 			}
 			return false, "", l.failFor(ctx, m, err.Error())
 		}
+		if first && len(results.GroupChecks) != 0 {
+			checks, complete, err := l.store.GroupTargetFailures(ctx, l.s.Repo, l.s.SHA, run, m, results.GroupChecks)
+			if err != nil {
+				return false, "", err
+			}
+			if !complete {
+				return false, "", l.fail(ctx, fmt.Sprintf("run %d has no complete selection for member #%d at %s", run, m.Number, m.Head))
+			}
+			if len(checks) != 0 {
+				unproved = append(unproved, stagingLeft(l.s, m, LeftGroupCheckFailed, run, strings.Join(checks, ", ")))
+			}
+		}
+	}
+	if len(unproved) > 0 {
+		for _, left := range unproved {
+			if err := l.recordDeparture(ctx, left); err != nil {
+				return false, "", err
+			}
+		}
+		return false, "", l.fail(ctx, "the staging run did not prove every reached issue check")
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
@@ -431,7 +454,37 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
+	if err := l.recordReviewRefusals(ctx, unit); err != nil {
+		return false, "", err
+	}
 	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", unit[len(unit)-1].Number, refusal.Reason))
+}
+
+type reviewDecisionReader interface {
+	ReviewDecision(ctx context.Context, repo string, number int, head string) (string, error)
+}
+
+func (l *landing) recordReviewRefusals(ctx context.Context, unit []Member) error {
+	reader, ok := l.reads.(reviewDecisionReader)
+	if !ok {
+		return nil
+	}
+	_, run := stagingPushPosition(l.s.Pushes)
+	for _, member := range unit {
+		decision, err := reader.ReviewDecision(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, member.Number, member.Head)
+		if err != nil {
+			l.b.log().WarnContext(ctx, "dispatch: merge bot: review decision after a refusal is unread", "repo", l.s.Repo, "number", member.Number, "err", err)
+			continue
+		}
+		if decision != "REVIEW_REQUIRED" && decision != "CHANGES_REQUESTED" {
+			continue
+		}
+		left := stagingLeft(l.s, member, LeftRefused, run, decision)
+		if err := l.recordDeparture(ctx, left); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // revokeAfter sets merge-bot back to failure on each head of journal row id whose pull request did
@@ -678,14 +731,17 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 
 func (l *landing) failFor(ctx context.Context, member Member, reason string) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	left := stagingLeft(l.s, member, LeftNotReady, run, reason)
-	if left.IssueKey == "" {
-		left.IssueKey = l.b.issueKeyOf(l.s.Repo, member.Number)
-	}
-	if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
+	if err := l.recordDeparture(ctx, stagingLeft(l.s, member, LeftNotReady, run, reason)); err != nil {
 		return err
 	}
 	return l.fail(ctx, reason)
+}
+
+func (l *landing) recordDeparture(ctx context.Context, left StagingLeft) error {
+	if left.IssueKey == "" {
+		left.IssueKey = l.b.issueKeyOf(l.s.Repo, left.Number)
+	}
+	return l.store.RecordLandingDeparture(ctx, left)
 }
 
 // issueKeyOf is the issue the latest window read names for pull request number of repo, or none.

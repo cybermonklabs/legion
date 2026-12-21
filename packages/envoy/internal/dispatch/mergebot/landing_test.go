@@ -651,7 +651,8 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		{"reached_missing", "missing", true, false},
 		{"wrong_member", "wrong_member", true, false},
 		{"wrong_head", "wrong_head", true, false},
-		{"agent_recorded_not_group", "member_head", true, false},
+		{"agent_recorded_not_group", "member_head", true, true},
+		{"member_head_not_group", "member_head", true, false},
 		{"all_proved_pass", "passed", true, true},
 		{"not_selected", "wrong_member", false, true},
 		{"target_only_in_universe", "missing", false, true},
@@ -676,6 +677,10 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 				if issue != "ACME-2" || number != 2 || head != "head-2" {
 					return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
+				}
+				if row.name == "agent_recorded_not_group" {
+					// The check was proved by an agent and names no CI target.
+					return mergebot.IssueResults{Read: true}, nil
 				}
 				return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
 			}
@@ -733,7 +738,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			if row.name == "failed_member_excluded" || row.name == "failure_comment" || row.name == "other_members_restage" {
 				left := recoveryLeft(t, r)
-				if len(left) != 1 || left[0].Number != 2 || !strings.Contains(left[0].Test, block) {
+				if len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftGroupCheckFailed || !strings.Contains(left[0].Test, block) {
 					t.Fatalf("departures = %+v, want #2 alone and its check %s", left, block)
 				}
 				heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, r.group.Members)
