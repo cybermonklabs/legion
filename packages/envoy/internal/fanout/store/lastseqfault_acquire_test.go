@@ -119,7 +119,17 @@ func ownerKeyCase(shape lastseqfault.Shape) lastseqfault.Case {
 					return true, fmt.Sprintf("its activation at term %d landed on the owner-key revision it wrote", owner.Term())
 				}
 			}
-			return &lastseqfault.Contender{Name: lastSeqFirst, Write: lastSeqTakeKey(t, r.first), Owns: lastSeqOwnerKeyOf(lastSeqFirstHolder, true), Gate: gate(r.first)},
+			first := lastSeqTakeKey(t, r.first)
+			// The first replica's step 1 goes on after its answer: the read of the partition's
+			// state it started writes the checkpoint witness, two messages on checkpoint.1, whose
+			// apply on the leader would otherwise race the fault on the block that holds them.
+			witnessed := func(ctx context.Context) error {
+				if err := first(ctx); err != nil {
+					return err
+				}
+				return r.first.AwaitStateRead(ctx)
+			}
+			return &lastseqfault.Contender{Name: lastSeqFirst, Write: witnessed, Owns: lastSeqOwnerKeyOf(lastSeqFirstHolder, true), Gate: gate(r.first)},
 				&lastseqfault.Contender{Name: lastSeqSecond, Write: lastSeqTakeKey(t, r.second), Owns: lastSeqOwnerKeyOf(lastSeqSecondHolder, false), Gate: gate(r.second)}
 		},
 		Bound: "a contender acts as the partition's owner only from its activation, a compare-and-set on the owner-key revision it wrote, " +
