@@ -437,8 +437,9 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 // it is the issue's, and each task of it stands at its step with its run open, its worker keeping
 // its work for the version that ends the hold. A task here stands in no step (standingStep), so a
 // plan-sinks hold here would end those runs (runOver) and open none at the boot
-// (OpenUncountedRuns). The release of that hold is refused on the issue's hold instead
-// (planHoldRefusal), and a todo on such a root keeps it (releaseHeldRoot).
+// (OpenUncountedRuns). A release of that hold is refused on the issue's hold before any task is
+// read (sinksHeldCall for the retry and the escalation, restartPhase for the operator's restart),
+// and a todo on such a root keeps it (releaseHeldRoot).
 func planHold(s TaskScope) bool {
 	if !s.walk.Stored {
 		return false
@@ -450,22 +451,13 @@ func planHold(s TaskScope) bool {
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
 // escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it,
 // and nil for any other hold. A retry would start the role of the phase the hold is from and an
-// escalation would overwrite the reason, so each is refused with what starts the work again: for
-// an issue held for its plan's tasks that no task needs (record.SinksHold), whatever holds the
-// task itself, the version its architect registers (record.PlanSinksWords, the words its architect
-// was told and its agents' completions are refused with); for a stopped task a later version of
-// its plan (RetryOfStoppedTask); and for a parent held for its children why it still waits
-// (heldParentWait's refusal).
+// escalation would overwrite the reason, so each is refused with what starts the work again: for a
+// stopped task a later version of its plan (RetryOfStoppedTask), and for a parent held for its
+// children why it still waits (heldParentWait's refusal). An issue held for its plan's tasks that
+// no task needs never reaches it: each caller refuses that hold first (sinksHeldCall,
+// restartPhase).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk
-	if !w.Stored {
-		return nil, nil
-	}
-	if sinks, held := record.SinksHold(issue, s.plan); held {
-		e.logOnCommit(ctx, sinksCallRefusedLine, "call", "retry_or_escalate", "issue", issue.Key, "generation", issue.Generation,
-			"version", s.plan.Version.Version)
-		return intake.RetryOfPlanSinksHold(record.PlanSinksHeldCode, record.PlanSinksWords(issue.Key, s.plan, sinks)), nil
-	}
 	if !planHold(s) {
 		return nil, nil
 	}

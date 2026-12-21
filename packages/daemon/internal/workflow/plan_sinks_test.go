@@ -786,10 +786,10 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 // no start among it. No such call is told to send a completion again, which is the completion's
 // instruction alone: a worker's call is told to keep its work and wait, an architect's to register
 // the version first, and each that the call changed nothing and sending it again changes nothing
-// while the hold stands. Before, a worker's move back reached its handler, which moved the task and
-// handed a start the core refused, and the fact failed: the worker was answered 500. The control
-// is the same call on a plan of one such task, which the hold does not answer, whatever its handler
-// makes of it.
+// while the hold stands. The architect's retry and escalation are among them, with no task named
+// and with a running task named: the hold is the issue's, so no task of the plan stands held or
+// stopped for them to choose. The control is the same call on a plan of one such task, which the
+// hold does not answer, whatever its handler makes of it.
 func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 	t.Parallel()
 	const (
@@ -823,6 +823,15 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 		{"close_root", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.CloseRoot{Issue: root.Key} }},
 		{"wait_for", workerWaits, func(_ record.Issue, run record.StepRef) intake.Fact {
 			return intake.WaitDeclared{Run: run, ID: "w1", WaitingOn: "a person", WakeAt: stepClock.Add(time.Hour), At: stepClock}
+		}},
+		{"retry_or_escalate: a retry", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"}
+		}},
+		{"retry_or_escalate: an escalation", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "the plan looks wrong"}
+		}},
+		{"retry_or_escalate: a retry naming a running task", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", Task: "b"}
 		}},
 	}
 	for _, tc := range []struct {
@@ -865,6 +874,42 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 				if now := startsWritten(t, pool, root.Key); now != started {
 					t.Errorf("%s had %d step starts before the refused calls and %d after them, want none added", root.Key, started, now)
 				}
+			}
+		})
+	}
+}
+
+// The architect's retry or escalation of an issue held for its plan's tasks that no task needs,
+// where no task of the plan stands held or stopped, the usual shape of that hold, answers the hold:
+// 409 PLAN_SINKS_HELD with the words that name the version that ends it, unspent, and no start.
+// The control is TestARetryOfAHeldTaskOfAPlanOfTwoSinksNamesTheVersionThatEndsTheHold, whose plan
+// has a stopped task.
+func TestARetryOrEscalateOfAHeldIssueWithNoHeldTaskAnswersTheHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fact func(key string) intake.RetryOrEscalate
+	}{
+		{"retry", func(key string) intake.RetryOrEscalate {
+			return intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "go on"}
+		}},
+		{"escalate", func(key string) intake.RetryOrEscalate {
+			return intake.RetryOrEscalate{Issue: key, Decision: intake.EscalateDecision, Reason: "the plan looks wrong"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})
+			heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
+			started := startsWritten(t, pool, root.Key)
+			result := applyFacts(t, pool, engine)(tc.name, tc.fact(root.Key))
+			if result.Refusal == nil || result.Refusal.Code != sinksHeldCode || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords) {
+				t.Fatalf("%s of the held %s with no held or stopped task = refusal %+v, unspent %v, want %s unspent with the words that name the version",
+					tc.name, root.Key, result.Refusal, result.Unspent, sinksHeldCode)
+			}
+			heldForSinks(t, pool, engine, root.Key, "after the refused "+tc.name, phase.Merging)
+			if now := startsWritten(t, pool, root.Key); now != started {
+				t.Fatalf("%s had %d step starts before the refused %s and %d after it, want none added", root.Key, started, tc.name, now)
 			}
 		})
 	}

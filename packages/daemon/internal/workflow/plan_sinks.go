@@ -46,20 +46,22 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // plan's tasks that no task needs (record.SinksHold): a worker's move back (BackwardMove), the
 // architect's sign-off (SignOff), the implementer's retro report (RetroReport), the owner's stop
 // of a task (TaskStopped), a report or withdrawal of a defect (DefectReport, DefectWithdrawal), the
-// close of a root (CloseRoot) and a worker's declaration of a wait (WaitDeclared). Each moves the
-// issue's work or records an act of it, and the core steps none of that work: a move would hand a
-// start the core refuses, and the start would wait for the version while the caller read the call
-// as taken. So each is answered 409 PLAN_SINKS_HELD, unspent, with the hold's words and what its
-// caller does, and logs one line. A completion's refusal tells the worker to send that completion
-// again (workflowcore's Completion, record.PlanSinksHeldInstruction); these are no completion, so a
-// worker's call is told to keep its work and wait (record.PlanSinksWorkerCallInstruction) and an
-// architect's to register the version first (record.PlanSinksArchitectCallInstruction), each told
-// that the call changed nothing and that sending it again changes nothing while the hold stands.
-// Every other call either is refused on the hold where it is made (the retry, the escalation and
-// the operator's restart: planHoldRefusal and restartPhase; the person's todo, which keeps the
-// hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an issue past its merge, which the
-// hold never holds (CheckReport: record.ChangeMerged). It answers nil for every other fact and an
-// issue the hold does not hold.
+// close of a root (CloseRoot), a worker's declaration of a wait (WaitDeclared) and the architect's
+// retry or escalation (RetryOrEscalate). Each moves the issue's work or records an act of it, and
+// the core steps none of that work: a move would hand a start the core refuses, and the start would
+// wait for the version while the caller read the call as taken. The hold is the issue's, not a
+// task's, so the retry or escalation is answered here, before any held task is chosen: no task of
+// such a plan needs to stand held or stopped for it. So each is answered 409 PLAN_SINKS_HELD,
+// unspent, with the hold's words and what its caller does, and logs one line. A completion's
+// refusal tells the worker to send that completion again (workflowcore's Completion,
+// record.PlanSinksHeldInstruction); these are no completion, so a worker's call is told to keep its
+// work and wait (record.PlanSinksWorkerCallInstruction) and an architect's to register the version
+// first (record.PlanSinksArchitectCallInstruction), each told that the call changed nothing and
+// that sending it again changes nothing while the hold stands. Every other call either is refused
+// on the hold where it is made (the operator's restart: restartPhase; the person's todo, which
+// keeps the hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an issue past its merge,
+// which the hold never holds (CheckReport: record.ChangeMerged). It answers nil for every other
+// fact and an issue the hold does not hold.
 func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
 	key, call, instruction := "", "", record.PlanSinksArchitectCallInstruction
 	switch fact := fact.(type) {
@@ -82,6 +84,8 @@ func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		key, call = fact.Issue, "close_root"
 	case intake.WaitDeclared:
 		key, call, instruction = fact.Run.Issue(), "wait_for", record.PlanSinksWorkerCallInstruction
+	case intake.RetryOrEscalate:
+		key, call = fact.Issue, "retry_or_escalate"
 	default:
 		return nil, nil
 	}
