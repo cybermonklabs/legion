@@ -57,6 +57,7 @@ go_test(
         "late_report_table_test.go",
         "late_review_other_task_test.go",
         "main_9982_table_test.go",
+        "member_view_contract_test.go",
         "merged_gate_table_test.go",
         "merged_stands_table_test.go",
         "no_dead_end_test.go",
