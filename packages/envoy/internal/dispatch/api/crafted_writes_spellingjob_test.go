@@ -64,6 +64,21 @@ func orNone(value, none string) string {
 	return value
 }
 
+// jobNode is the machine a row runs on: the node name the Job's environment gives (NODE_NAME) and
+// the CPU model /proc/cpuinfo names, "-" for either it lacks.
+func jobNode() string {
+	model := ""
+	if raw, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if key, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(key) == "model name" {
+				model = strings.TrimSpace(value)
+				break
+			}
+		}
+	}
+	return orNone(os.Getenv("NODE_NAME"), "-") + ", " + orNone(model, "-")
+}
+
 // placesOf is the places a document service of this container runs (docs' spellPlaceCapacity):
 // half its CPU limit rounded up, at least one.
 func placesOf() int {
@@ -171,10 +186,10 @@ func printRow(row, path string, took time.Duration, holds []jobHold, spellings [
 		return strings.Join(values, ",")
 	}
 	cpu, memory := cgroupLimits()
-	fmt.Printf("JOBROW %s path=%s unit=bytes work=%s bound=%s unit_at_stop=%s stopped=%t held=%t spellings=%d time_ms=%.1f holds_ms=%.1f holds=%d gomaxprocs=%d gomemlimit=%q cpu_max=%q memory_max=%q full=%t %s\n",
+	fmt.Printf("JOBROW %s path=%s unit=bytes work=%s bound=%s unit_at_stop=%s stopped=%t held=%t spellings=%d time_ms=%.1f holds_ms=%.1f holds=%d gomaxprocs=%d gomemlimit=%q cpu_max=%q memory_max=%q node=%q full=%t %s\n",
 		row, path, list(works), list(bounds), list(atStop), stopped, held, len(spellings),
 		float64(took.Microseconds())/1000, float64(summed(holds).Microseconds())/1000, len(holds),
-		runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), cpu, memory, jobFull(), strings.Join(extra, " "))
+		runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), cpu, memory, jobNode(), jobFull(), strings.Join(extra, " "))
 }
 
 // referencesTitle is a title written in the references rung's double quotes.

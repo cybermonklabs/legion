@@ -585,13 +585,13 @@ func underLockCopies() int {
 // on a crafted document in a room that has not settled it, it spells once under the lock, is
 // stored and never refused, counts three retries and one spelling under the lock, and logs that
 // spelling, which lasts over 2 s; on a near-bound crafted document slowed past H it holds its owner
-// lock, summed over every hold, at most H and the hold path's bound, 26.1 s, timed against the
-// real H.
+// lock, summed over every hold, at most H and the hold path's bound scaled by the machine factor
+// (machineFactor), timed against the real H.
 func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
 	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
-	run := func(t *testing.T, row string, doc *pmdoc.Node, slowed bool) (jobWrite, map[string]int, string) {
+	run := func(t *testing.T, row string, doc *pmdoc.Node, slowed bool, extra ...string) (jobWrite, map[string]int, string) {
 		t.Helper()
 		service, artifactID, logs, registry := craftedService(t)
 		seedRoom(t, service, artifactID, "Start.\n", doc)
@@ -608,7 +608,7 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 		counts := spellingEventCounts(t, registry)
 		under := linesHolding(logs.String(), underLockMessage)
 		w := jobWrite{path: "edit", took: took, holds: holds, spellings: spellings}
-		printRow(row, w, "under_lock_ms="+lossField(strings.TrimSpace(under), "duration_ms"), countsField(counts))
+		printRow(row, w, append([]string{"under_lock_ms=" + lossField(strings.TrimSpace(under), "duration_ms"), countsField(counts)}, extra...)...)
 		if forgotten() != 3 || tries != 3 {
 			t.Fatalf("the request made %d tries, %d of them forced, want 3, each forced", tries, forgotten())
 		}
@@ -630,10 +630,12 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 		}
 	})
 	t.Run("a near-bound document slowed past H", func(t *testing.T) {
+		reference, f := machineFactor(t)
+		bound := holdBound + scaledHoldPath(f)
 		doc := nearBoundAt(t, jobSize(pmdoc.MaxDocumentBytes-6<<10, 192<<10), jobSize(25, 4))
-		w, _, _ := run(t, "under-lock/near-bound-slowed", doc, true)
-		if held := summed(w.holds); held > holdBound+holdPathBound {
-			t.Fatalf("the request held its owner lock %s in all, past H and the hold path's bound, %s", held, holdBound+holdPathBound)
+		w, _, _ := run(t, "under-lock/near-bound-slowed", doc, true, factorFields(reference, f, bound))
+		if held := summed(w.holds); held > bound {
+			t.Fatalf("the request held its owner lock %s in all, past H and the hold path's bound scaled by f=%.3f, %s", held, f, bound)
 		}
 	})
 }

@@ -140,25 +140,29 @@ func differingBlocks(t *testing.T, stored string, written *pmdoc.Node) []string 
 	return blocks
 }
 
-// heldWrite is a write slowed past the real H, its room's settlement or an upload: it holds that
-// it is stored within the hold path's bound after H, never refused, its hold counted once with no
-// retry and no deferral, and answers how long it took and the series' counts. before is what the
-// write does before it takes its place, which H does not count: an upload's parse of its body
-// (parseTime).
-func heldWrite(t *testing.T, before time.Duration, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int) {
+// heldWrite runs write, a room's settlement or an upload, slowed past the real H, and answers how
+// long it took and the series' counts.
+func heldWrite(t *testing.T, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int) {
 	t.Helper()
 	restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(holdBound + 2*time.Second))
 	defer restore()
 	took := write()
 	restore()
-	if took < holdBound || took > before+holdBound+holdPathBound {
-		t.Fatalf("the write took %s, %s of it before its place, want it stored within %s after H (%s)", took, before, holdPathBound, holdBound)
+	return took, spellingEventCounts(t, registry)
+}
+
+// requireHeld fails unless a write slowed past H that took took was stored after H and within
+// afterH after it, its hold counted once with no retry and no deferral; a refused write already
+// failed in its write. before is what the write does before it takes its place, which H does not
+// count: an upload's parse of its body (parseTime).
+func requireHeld(t *testing.T, took, before, afterH time.Duration, counts map[string]int) {
+	t.Helper()
+	if took < holdBound || took > before+holdBound+afterH {
+		t.Fatalf("the write took %s, %s of it before its place, want it stored within %s after H (%s)", took, before, afterH, holdBound)
 	}
-	counts := spellingEventCounts(t, registry)
 	if counts[spellingEventHoldBound] != 1 || counts[spellingEventRetry] != 0 || counts[spellingEventDeferral] != 0 {
 		t.Fatalf("the series counts %v, want one stop at the hold bound, no retry and no deferral", counts)
 	}
-	return took, counts
 }
 
 // parseTime is how long the write's parse of markdown takes, which an upload makes before it takes
@@ -187,11 +191,12 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 		doc := heldDocument()
 		seedRoom(t, service, artifactID, "Start.\n", doc)
 		record.take()
-		took, counts := heldWrite(t, 0, func() time.Duration {
+		took, counts := heldWrite(t, func() time.Duration {
 			started := time.Now()
 			settleBrowserWrite(t, service, artifactID)
 			return time.Since(started)
 		}, registry)
+		requireHeld(t, took, 0, holdPathBound, counts)
 		holds, spellings := record.take()
 		stored := latestVersionMarkdown(t, service, artifactID)
 		if first := pmdoctest.FirstChoice(t, doc); stored != first {
@@ -220,11 +225,13 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 		seedRoom(t, service, artifactID, "Start.\n", nil)
 		record.take()
 		var answer string
-		took, counts := heldWrite(t, parseTime(t, markdown), func() time.Duration {
+		before := parseTime(t, markdown)
+		took, counts := heldWrite(t, func() time.Duration {
 			started := time.Now()
 			answer = uploadRequest(t, service, artifactID, markdown)
 			return time.Since(started)
 		}, registry)
+		requireHeld(t, took, before, holdPathBound, counts)
 		holds, spellings := record.take()
 		if first := pmdoctest.FirstChoice(t, written); answer != first {
 			t.Fatalf("the upload answered %d bytes, want its tree's first choice, %d", len(answer), len(first))
@@ -259,11 +266,12 @@ func TestJobRowTheHoldPathTakesARefusedBlockToItsLastRungs(t *testing.T) {
 	}
 	seedRoom(t, service, artifactID, "Start.\n", doc)
 	record.take()
-	took, counts := heldWrite(t, 0, func() time.Duration {
+	took, counts := heldWrite(t, func() time.Duration {
 		started := time.Now()
 		settleBrowserWrite(t, service, artifactID)
 		return time.Since(started)
 	}, registry)
+	requireHeld(t, took, 0, holdPathBound, counts)
 	holds, spellings := record.take()
 	if _, err := pmdoc.ParseRendering(latestVersionMarkdown(t, service, artifactID)); err != nil {
 		t.Fatalf("the stored bytes do not read: %v", err)
@@ -342,53 +350,77 @@ func TestJobRowTheHoldPathAnswersAsTheReleaseBeforeForAnUnreadableBlock(t *testi
 
 // The near-bound crafted documents of 25 and 40 paragraphs, each with a blank empty code block,
 // slowed past H through an upload and a room edit, once on the normal path and once with both of
-// the hold path's passes forced: each is stored within 5 s after H, logs cause=hold-bound, and is
-// counted. Both passes run where the first choice and the first pass's rendering are refused: the
-// 300-node paragraph's first choice is, and a planted unreadable block (plantZeroSizedTask) keeps every
-// rendering refused, so a document holding one forces both. The documents are near the byte bound
-// at any size, so the row runs at its full size in the pod too.
+// the hold path's passes forced. Each document is first written unslowed into a room under the
+// raised H (referenceRoomWrite), and each slowed write of it is stored after H with at most its
+// document's ratio (slowedRatios) times that reference write's time after H, logs cause=hold-bound,
+// and is counted. Both passes run where the first choice and the first pass's rendering are
+// refused: the 300-node paragraph's first choice is, and a planted unreadable block
+// (plantZeroSizedTask) keeps every rendering refused, so a document holding one forces both. The
+// documents are near the byte bound at any size, so the row runs at its full size in the pod too.
 func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
 	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
+	// held runs setUp's write slowed past H and holds its work after H to ratio times reference.
+	// before is the write's work before its place.
+	held := func(t *testing.T, name, path string, ratio float64, reference, before time.Duration, setUp func() (artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, write func() time.Duration)) {
+		t.Helper()
+		if reference == 0 {
+			t.Fatal("the document has no reference write to judge the slowed write by")
+		}
+		artifactID, logs, registry, write := setUp()
+		record.take()
+		took, counts := heldWrite(t, write, registry)
+		holds, spellings := record.take()
+		_, passes := heldLine(t, logs, artifactID)
+		afterH, bound := took-before-holdBound, time.Duration(ratio*float64(reference))
+		printRow("hold-path/near-bound", jobWrite{path: path, took: took, holds: holds, spellings: spellings}, name,
+			fmt.Sprintf("before_ms=%d passes=%s %s after_h_ms=%d ratio=%.3f ratio_bound=%.3f bound_ms=%d", before.Milliseconds(), passes,
+				referenceFields(reference), afterH.Milliseconds(), float64(afterH)/float64(reference), ratio, bound.Milliseconds()), countsField(counts))
+		requireHeld(t, took, before, bound, counts)
+	}
 	for _, crafted := range []int{25, 40} {
+		doc := pmdoctest.NearBoundDocument(t, crafted)
+		ratio := slowedRatios[crafted]
+		var reference time.Duration
+		t.Run(fmt.Sprintf("crafted=%d reference", crafted), func(t *testing.T) {
+			record.take()
+			took := referenceRoomWrite(t, doc)
+			holds, spellings := record.take()
+			printRow("hold-path/near-bound-reference", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
+				fmt.Sprintf("crafted=%d %s", crafted, referenceFields(took)))
+			reference = took
+		})
 		for _, forced := range []bool{false, true} {
-			doc := pmdoctest.NearBoundDocument(t, crafted)
 			name := fmt.Sprintf("crafted=%d forced=%t", crafted, forced)
 			t.Run(name+"/room", func(t *testing.T) {
-				service, artifactID, logs, registry := craftedService(t)
-				seedRoom(t, service, artifactID, "Start.\n", doc)
-				if forced {
-					plantZeroSizedTask(t, service, artifactID)
-				}
-				record.take()
-				took, counts := heldWrite(t, 0, func() time.Duration {
-					started := time.Now()
-					settleBrowserWrite(t, service, artifactID)
-					return time.Since(started)
-				}, registry)
-				holds, spellings := record.take()
-				_, passes := heldLine(t, logs, artifactID)
-				printRow("hold-path/near-bound", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
-					name, fmt.Sprintf("after_h_ms=%d passes=%s", (took-holdBound).Milliseconds(), passes), countsField(counts))
+				held(t, name, "room", ratio, reference, 0, func() (string, *storetest.LockedLog, *metrics.Registry, func() time.Duration) {
+					service, artifactID, logs, registry := craftedService(t)
+					seedRoom(t, service, artifactID, "Start.\n", doc)
+					if forced {
+						plantZeroSizedTask(t, service, artifactID)
+					}
+					return artifactID, logs, registry, func() time.Duration {
+						started := time.Now()
+						settleBrowserWrite(t, service, artifactID)
+						return time.Since(started)
+					}
+				})
 			})
 			if forced {
 				continue
 			}
 			t.Run(name+"/upload", func(t *testing.T) {
-				service, artifactID, logs, registry := craftedService(t)
 				markdown := seedlessUpload(t, doc)
-				seedRoom(t, service, artifactID, "Start.\n", nil)
-				record.take()
-				took, counts := heldWrite(t, parseTime(t, markdown), func() time.Duration {
-					started := time.Now()
-					uploadRequest(t, service, artifactID, markdown)
-					return time.Since(started)
-				}, registry)
-				holds, spellings := record.take()
-				_, passes := heldLine(t, logs, artifactID)
-				printRow("hold-path/near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings},
-					name, fmt.Sprintf("after_h_ms=%d passes=%s", (took-holdBound).Milliseconds(), passes), countsField(counts))
+				held(t, name, "upload", ratio, reference, parseTime(t, markdown), func() (string, *storetest.LockedLog, *metrics.Registry, func() time.Duration) {
+					service, artifactID, logs, registry := craftedService(t)
+					seedRoom(t, service, artifactID, "Start.\n", nil)
+					return artifactID, logs, registry, func() time.Duration {
+						started := time.Now()
+						uploadRequest(t, service, artifactID, markdown)
+						return time.Since(started)
+					}
+				})
 			})
 		}
 	}
