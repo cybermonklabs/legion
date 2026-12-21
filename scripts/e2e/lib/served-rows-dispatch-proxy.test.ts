@@ -233,7 +233,7 @@ test("a response hold lets Dispatch take the request and keeps the answer until 
 
 /** Sends `path` a POST from a process of its own, which ends once its request is written. The
  *  proxy serves on this thread, which the send blocks, so the proxy reads the request only after
- *  its sender has ended, as it reads a request a killed server wrote just before its kill. */
+ *  its sender has ended, as it can read a request a killed server wrote just before its kill. */
 function sendAndEnd(path: string): void {
   const port = new URL(proxy.url).port;
   const request = `POST ${path} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Length: 2\\r\\n\\r\\n{}`;

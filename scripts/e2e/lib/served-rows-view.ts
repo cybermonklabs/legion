@@ -556,7 +556,13 @@ export class LiveView {
         const response = await route.fetch();
         const body = await response.text();
         bodies.push(body);
-        await route.fulfill({ response, body });
+        // route.fetch gives a gzip or brotli body decoded, under the headers of the encoded one.
+        const headers = Object.fromEntries(
+          Object.entries(response.headers()).filter(
+            ([name]) => name !== "content-encoding" && name !== "content-length"
+          )
+        );
+        await route.fulfill({ response, headers, body });
       } catch (error) {
         failures.push(String(error));
         await route.abort().catch(() => {});

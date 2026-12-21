@@ -36,8 +36,9 @@ import {
 } from "./wire-reads";
 
 /** The fields of each row of `GET /api/v1/agents` (`Agent` in
- *  `packages/contracts/schemas/dispatch-openapi.json`): its eleven required fields, and
- *  `tmux_place` only for a session in a pane, which this row seeds none of. */
+ *  `packages/contracts/schemas/dispatch-openapi.json`): its twelve required fields and
+ *  `held_count`, `tmux_place` only for a session in a pane and `machine_label` only for a machine
+ *  that has one, which this row seeds neither of. */
 const AGENT_LIST_FIELDS = [
   "capabilities",
   "dir",
