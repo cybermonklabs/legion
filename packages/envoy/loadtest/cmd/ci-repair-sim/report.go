@@ -110,7 +110,9 @@ func skewProvisional(s SkewSummary) string {
 		return "the skew between related deliveries is UNKNOWN: world.json names none, and Step 0b has not measured production's"
 	}
 	return fmt.Sprintf("the skew between related deliveries is drawn, not measured: each of Step 0b's three pairs arrives 0 to %g "+
-		"minutes apart, uniformly, in either order, half each, until Step 0b measures production's", s.MaxSeconds/60)
+		"minutes apart, uniformly, in either order, half each, until Step 0b measures production's; the workflow run's completion "+
+		"arrives on the same side of the suite's as the last check run's, so no check run arrives more than %g minutes after "+
+		"either completion", s.MaxSeconds/60, s.MaxSeconds/60)
 }
 
 // skewReading is the skew the run drew between related deliveries (plan §6 Step 6, "Durations and
