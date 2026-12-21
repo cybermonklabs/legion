@@ -1,6 +1,7 @@
 import Cores.Workflow.StartOneDecider
 import Cores.Workflow.SettleRules
 import Cores.Workflow.C5Settle
+import Cores.Workflow.TestingFrame
 
 /-!
 # The workflow core opens no run: at most one open run per task, place and role over every step
@@ -550,6 +551,24 @@ theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAt
   ok_unfold [Workflow.settleAttestations]
   repeat' rf_step
 
+/-- Each write of the testing decision keeps the frame: its effects, told marks, pending bounds, evidence and time of a
+move write neither the open runs nor the generation, and its move is `moveOn` or `returnWork`. -/
+theorem rf_testingKeeps (st : Stepping) (ti : Nat) : TestingFrame.Keeps (Rf X G) st ti where
+  emit := fun _ _ _ h => rf_emit h
+  told := fun _ _ h => h
+  bounds := fun _ _ h => h
+  evidence := fun q row entry fails _ h => by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact h
+  movedAt := fun _ _ h => h
+  moveOn := fun _ _ _ _ _ _ _ h => Rf.moveOn h
+  returnWork := fun _ _ _ _ _ _ _ _ _ _ h => Rf.returnWork h
+
+theorem Rf.decideTesting {st : Stepping} {ti : Nat} {cause : String} (h : Rf X G st) :
+    Rf X G (decideTesting st ti cause).2 :=
+  TestingFrame.decideTesting_keeps (rf_testingKeeps st ti) h cause
+
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
   have hB := SettleRules.runsEnded_endOverRuns st p
@@ -611,6 +630,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | settleRound _ _ _ _ _ _ _ _ ih => exact Rf.settleRound ih
   | lateReview _ _ _ _ _ ih => exact Rf.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
+  | testing _ _ _ ih => exact Rf.decideTesting ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
 /-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
@@ -716,6 +736,13 @@ theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
+/-- The `testing` event keeps only the input's open runs: its decisions, the settle of the attestations and the drop of
+a pending bound write none. -/
+theorem testingEvent_runsKept (s : State) (t : Core.Time) (e : TestingEvent) : RunsKept s (testingEvent s t e) :=
+  TestingFrame.testingEvent_keeps (Rf s.openRuns s.generation) (RunsKept s) s t e (rf_init s t)
+    (fun st ti _ => rf_testingKeeps st ti) (fun _ h => Rf.settleAttestations h) (fun _ _ h => h)
+    (fun _ h => runsKept_of h)
+
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
 theorem step_runs_sublist (s : State) (e : Event) :
@@ -745,6 +772,9 @@ theorem step_runs_sublist (s : State) (e : Event) :
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventTesting) = true
+  · rw [if_pos h9]; exact testingEvent_runsKept s e.«at» e.testing
+  rw [if_neg h9]
   exact runsKept_same s
 
 /-- At most one open run per task, place and role after every event of `stepFn`, from every state that meets it. -/

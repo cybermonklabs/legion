@@ -1,5 +1,6 @@
 import Cores.Workflow.StartAgentMove
 import Cores.Workflow.StartAgentSettle
+import Cores.Workflow.TestingFrame
 
 /-!
 # At most one live start per agent through a report
@@ -12,7 +13,8 @@ import Cores.Workflow.StartAgentSettle
   task that is already a live start with its occupant, so the owe starts nothing new (`StartAgentMove.calm_of_owe`).
 - A taken report (`C5Reach.report_takenAt`) writes its row, closes the run's owed tasks and keeps its evidence
   (`C5Reach.Pre`, which moves no task), then makes at most one move of its own task (`moveOn_keeps`,
-  `returnWork_keeps`, `settleRound_keeps`), then settles the attestations (`settleAttestations_keeps`).
+  `returnWork_keeps`, `settleRound_keeps`, or the testing decision, each of whose writes keeps the invariant:
+  `testingKeeps`), then settles the attestations (`settleAttestations_keeps`).
 -/
 
 namespace Workflow
@@ -71,6 +73,22 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
   | pullRequest T commit pr _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | ite _ _ iha ihb => split <;> assumption
 
+/-- Each write of the testing decision keeps the invariant: its effects, told marks, pending bounds, evidence and time
+of a move write none of what the invariant reads, and its move is `moveOn` or `returnWork` of a task of the list. -/
+theorem testingKeeps (st : Stepping) (ti : Nat) : TestingFrame.Keeps (fun q : Stepping => AgentInv q.s) st ti where
+  emit := fun _ f _ h => keeps_emit f h
+  told := fun _ _ h => Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
+  bounds := fun _ _ h => Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
+  evidence := fun q row entry fails _ h => by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
+  movedAt := fun _ _ h => Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
+  moveOn := fun q c n w hq hS _ h =>
+    moveOn_keeps q ti c n w (by rw [hq]; exact TestingFrame.standing_lt hS) h
+  returnWork := fun q rt c reason n w hq hS _ _ h =>
+    returnWork_keeps q ti rt c reason n w (by rw [hq]; exact TestingFrame.standing_lt hS) h
+
 /-- Every stepping a taken report reaches before the attestations settle keeps the invariant. -/
 theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hT : Taken s r)
     (hX : C5Reach.ReachAt s t r X) (h : AgentInv s) : AgentInv X.s := by
@@ -85,6 +103,9 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
   | settleRound row before at' c n w hp =>
     exact settleRound_keeps _ _ row before at' c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
       (pre_keeps hp h)
+  | testing hp =>
+    exact TestingFrame.decideTesting_keeps (K := fun q : Stepping => AgentInv q.s) (testingKeeps _ _)
+      (pre_keeps hp h) _
   | plain f _ _ ih => exact keeps_emit f ih
   | ite _ _ iha ihb => split <;> assumption
 
@@ -130,5 +151,7 @@ theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s)
 
 /-- info: 'Workflow.report_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_keeps
+/-- info: 'Workflow.StartAgentReport.testingKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StartAgentReport.testingKeeps
 
 end Workflow
