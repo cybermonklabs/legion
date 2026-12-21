@@ -60,10 +60,8 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   );
 }
 
-/** What a Dispatch sign-in's row says under its line in place of a session: a sign-in names no
- *  session, so the reason its request gave, verbatim, is what tells one session or tool's sign-in
- *  from another's; a sign-in that gave none says so. */
-function SignInReasonLine({ reason }: { reason: string }): ReactNode {
+/** The reason the requester gave, verbatim, so otherwise similar requests can be told apart. */
+function RequestReasonLine({ reason }: { reason: string }): ReactNode {
   return (
     <span className={`${textMutedOnCanvas} whitespace-pre-wrap [overflow-wrap:anywhere]`}>
       {/* The reason the request gave, as it typed it: the reading list's
@@ -215,8 +213,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  whole section hides silently - the one deliberate quiet path; a failure is surfaced only when no
  *  list has ever loaded (a later poll failing keeps showing the last list it held,
  *  `useCredentialRequests`'s `status` stays `listed`). Share the session-state read across rows:
- *  per-row intervals would multiply polls as rows mount. A Dispatch sign-in names no session,
- *  so its row shows its reason instead (`SignInReasonLine`). */
+ *  per-row intervals would multiply polls as rows mount. A Dispatch sign-in names no session. */
 export function CredentialRequestsSection({
   credentials: { requests, status },
   elementTiming,
@@ -253,7 +250,7 @@ export function CredentialRequestsSection({
           <li key={row.record_id}>
             {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
             <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
-              {signInScopes(row) === null ? (
+              {signInScopes(row) === null && (
                 <CredentialSessionLines
                   agents={agents}
                   isError={isError}
@@ -261,8 +258,9 @@ export function CredentialRequestsSection({
                   refilling={refilling}
                   session={row.session}
                 />
-              ) : (
-                <SignInReasonLine reason={row.reason} />
+              )}
+              {(row.kind === "agent_secret" || signInScopes(row) !== null) && (
+                <RequestReasonLine reason={row.reason} />
               )}
             </div>
           </li>

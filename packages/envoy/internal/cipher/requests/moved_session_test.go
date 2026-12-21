@@ -229,10 +229,10 @@ func TestTheMovedSessionCancelsItsMovedPendingRequestAndTheBoxItLeftCannot(t *te
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	if err := m.Cancel(ctx, req.ID, first); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, req.ID, first, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("the box it left cancelling request %s = %v; want ErrNotYours", req.ID, err)
 	}
-	if err := m.Cancel(ctx, req.ID, second); err != nil {
+	if err := m.Cancel(ctx, req.ID, second, nil); err != nil {
 		t.Fatalf("the moved session cancelling its own request %s: %v", req.ID, err)
 	}
 	var state string
@@ -256,10 +256,10 @@ func TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot(t *testing.T) 
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	if err := m.RevokeGrant(ctx, *auto.GrantID, first); !errors.Is(err, ErrNotYours) {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, first, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("the box it left revoking grant %s = %v; want ErrNotYours", *auto.GrantID, err)
 	}
-	if err := m.RevokeGrant(ctx, *auto.GrantID, second); err != nil {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, second, nil); err != nil {
 		t.Fatalf("the moved session revoking its own grant %s: %v", *auto.GrantID, err)
 	}
 	if listed, err := m.LiveGrants(ctx, second); err != nil || len(listed) != 0 {

@@ -1800,3 +1800,179 @@ func TestAPersonsMachineLoginNamingNoOneIsRefused(t *testing.T) {
 		t.Fatalf("credential-request records = %v, want none", got)
 	}
 }
+
+func TestOneEnrollmentGivesEachRequestingSessionItsOwnCard(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	ask := func(session, reason string) wireCreateRequestResponse {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, reason, "DEEL_API_KEY"), "session_id": session,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("%s: create = %d %s, want 200", session, status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if r.State != "pending" || r.RecordID == nil || r.ApproveURL == nil {
+			t.Fatalf("%s: create = %+v, want a pending request with an approval card", session, r)
+		}
+		return r
+	}
+	a := ask("session-a", "read the invoice")
+	if again := ask("session-a", "read the invoice"); again.RequestID != a.RequestID {
+		t.Fatalf("same session got request %s, want original %s", again.RequestID, a.RequestID)
+	}
+	b := ask("session-b", "review the invoice")
+	if b.RequestID == a.RequestID || *b.RecordID == *a.RecordID || *b.ApproveURL == *a.ApproveURL {
+		t.Fatalf("session B got session A's request or approval card: A = %+v, B = %+v", a, b)
+	}
+}
+
+func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	ask := func() string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the invoice", "DEEL_API_KEY"), "session_id": "session-a",
+		})
+		if status != http.StatusOK {
+			t.Fatalf("create = %d %s, want 200", status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if r.State != "pending" {
+			t.Fatalf("create state = %q, want pending", r.State)
+		}
+		return "/v1/requests/" + r.RequestID + "/cancel"
+	}
+	path := ask()
+	status, body := ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-b"})
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" {
+		t.Fatalf("session B's cancel = %d %s, want 403 NOT_YOURS", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
+	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
+		t.Fatalf("session A's cancel = %d %s, want 200 cancelled", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, ask(), nil)
+	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
+		t.Fatalf("a bodyless cancel = %d %s, want 200 cancelled", status, body)
+	}
+}
+
+func TestSelfAndPendingListNameTheRequestSessionsAndReasons(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	ask := func(name, session, reason string) wireCreateRequestResponse {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, reason, name), "session_id": session,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("create %s = %d %s, want 200", name, status, body)
+		}
+		return decode[wireCreateRequestResponse](t, body)
+	}
+	pending := ask("DEEL_API_KEY", "session-a", "read the invoice")
+	granted := ask("WORKER_TOKEN", "session-b", "read the worker token")
+	if pending.State != "pending" || pending.RecordID == nil || granted.State != "granted" || granted.GrantID == nil {
+		t.Fatalf("want a pending request with a record and a grant; got %+v and %+v", pending, granted)
+	}
+	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if status != http.StatusOK {
+		t.Fatalf("pending list = %d %s, want 200", status, body)
+	}
+	list := decode[struct {
+		Pending []wirePendingEntry `json:"pending"`
+	}](t, body)
+	if len(list.Pending) != 1 || list.Pending[0].RecordID != *pending.RecordID ||
+		list.Pending[0].Session.Request == nil || *list.Pending[0].Session.Request != "session-a" ||
+		list.Pending[0].Reason != "read the invoice" {
+		t.Errorf("pending list = %+v, want session-a's invoice request", list.Pending)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodGet, "/v1/enrollments/self", nil)
+	if status != http.StatusOK {
+		t.Fatalf("self = %d %s, want 200", status, body)
+	}
+	type row struct {
+		RequestID string `json:"request_id"`
+		SessionID string `json:"session_id"`
+		Reason    string `json:"reason"`
+	}
+	self := decode[struct {
+		Grants  []row `json:"grants"`
+		Pending []row `json:"pending_requests"`
+	}](t, body)
+	if want := (row{pending.RequestID, "session-a", "read the invoice"}); len(self.Pending) != 1 || self.Pending[0] != want {
+		t.Errorf("self pending requests = %+v, want %+v", self.Pending, want)
+	}
+	if want := (row{granted.RequestID, "session-b", "read the worker token"}); len(self.Grants) != 1 || self.Grants[0] != want {
+		t.Errorf("self grants = %+v, want %+v", self.Grants, want)
+	}
+}
+
+func TestTheEnrollmentPendingCapDoesNotNameAJoinableRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	var oldest string
+	for i := 1; i <= 17; i++ {
+		session := fmt.Sprintf("session-%d", i)
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the invoice", "DEEL_API_KEY"), "session_id": session,
+		})
+		if i == 17 {
+			if status != http.StatusConflict || decode[wireError](t, body).Code != "PENDING_REQUEST_LIMIT" ||
+				!strings.Contains(string(body), oldest) || strings.Contains(string(body), "request "+oldest+" is still pending") {
+				t.Fatalf("session 17: create = %d %s, want 409 PENDING_REQUEST_LIMIT naming %s without a joinable request", status, body, oldest)
+			}
+			return
+		}
+		if status != http.StatusOK {
+			t.Fatalf("session %d: create = %d %s, want 200", i, status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if i == 1 {
+			oldest = r.RequestID
+		}
+		if r.State != "pending" || r.RecordID == nil || (i > 1 && r.RequestID == oldest) {
+			t.Fatalf("session %d: create = %+v, want its own pending request", i, r)
+		}
+	}
+}
+
+func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	ask := func() string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the worker token", "WORKER_TOKEN"), "session_id": "session-a",
+		})
+		if status != http.StatusOK {
+			t.Fatalf("create = %d %s, want 200", status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if r.GrantID == nil {
+			t.Fatalf("create = %+v, want a grant", r)
+		}
+		return "/v1/grants/" + *r.GrantID + "/revoke"
+	}
+	path := ask()
+	status, body := ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-b"})
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" {
+		t.Fatalf("session B's revoke = %d %s, want 403 NOT_YOURS", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
+	if status != http.StatusOK {
+		t.Fatalf("session A's revoke = %d %s, want 200", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, ask(), nil)
+	if status != http.StatusOK {
+		t.Fatalf("bodyless revoke = %d %s, want 200", status, body)
+	}
+}

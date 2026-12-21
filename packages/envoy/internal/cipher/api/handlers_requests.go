@@ -127,14 +127,14 @@ func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
 }
 
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
-// unsigned fields: session_id (wake-only), github_app and replaces. The v8 "secrets"/"reason"/
+// unsigned fields: session_id, github_app and replaces. The v8 "secrets"/"reason"/
 // "issue" top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
 	// reason.
 	Request string `json:"request"`
-	// Optional: the Envoy session the broker notifies if this request expires undecided.
+	// Optional: the requesting session, used when the enrollment names none, and the session to wake after a decision.
 	SessionID *string `json:"session_id"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The request is served as a profile of that secret the profiles file grants
@@ -308,6 +308,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		return
 	case errors.Is(err, requests.ErrRequestPending):
 		writeError(w, http.StatusConflict, "REQUEST_PENDING", err.Error())
+		return
+	case errors.Is(err, requests.ErrPendingRequestLimit):
+		writeError(w, http.StatusConflict, "PENDING_REQUEST_LIMIT", err.Error())
 		return
 	case errors.Is(err, requests.ErrSessionIDInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
@@ -614,9 +617,16 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	}
 }
 
-// cancelRequest ends a pending request for any enrollment of the principal that made it, by the
-// read route's rule (requests.Machine.Cancel): 403 NOT_YOURS for every other enrollment, but before
-// that owner check a session other than the one that holds the request is answered 404 exactly as
+// sessionActionBody is the optional body of a request cancel or grant revoke.
+type sessionActionBody struct {
+	// The calling session's id, used when the enrollment names none. With no body, or if
+	// neither names a session, only the owner check applies.
+	SessionID string `json:"session_id"`
+}
+
+// cancelRequest ends a pending request for an enrollment of the principal that made it.
+// A caller with a session id must also match the request's session. A mismatch is 403 NOT_YOURS.
+// Before that check, a session other than the one that holds the request is answered 404 exactly as
 // for an id no request has when the request touches a private project the session cannot see, and
 // 503 PROJECT_ACCESS_UNAVAILABLE, cancelling nothing, when Dispatch could not say.
 func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
@@ -624,12 +634,23 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	if !ok {
 		return
 	}
-	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
+	var body sessionActionBody
+	var sessionID *string
+	if r.ContentLength != 0 {
+		if !readJSON(w, r, &body, "INVALID_REQUEST") {
+			return
+		}
+		sessionID = &body.SessionID
+	}
+	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID, sessionID)
 	switch {
 	case rosterUnavailable(w, "cancel request", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionIDInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, requests.ErrTerminal):
 		writeError(w, http.StatusConflict, "REQUEST_TERMINAL", err.Error())
@@ -760,12 +781,23 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	if !ok {
 		return
 	}
-	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID)
+	var body sessionActionBody
+	var sessionID *string
+	if r.ContentLength != 0 {
+		if !readJSON(w, r, &body, "INVALID_REQUEST") {
+			return
+		}
+		sessionID = &body.SessionID
+	}
+	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID, sessionID)
 	switch {
 	case rosterUnavailable(w, "revoke grant", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionIDInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")

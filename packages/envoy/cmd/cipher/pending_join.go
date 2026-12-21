@@ -1,12 +1,7 @@
 // packages/envoy/cmd/cipher/pending_join.go
 //
-// The use form's wait on a request already pending for one of its names. The broker keeps at most
-// one pending request for each name of an enrollment, and every session of one person's sign-in on
-// a machine signs with that sign-in's one enrollment, so while one session's request waits for its
-// person, the broker refuses another session's ask for the same name REQUEST_PENDING unless the ask
-// is identical, --ttl included. Asking again changes nothing until that request is decided, so the
-// use form asks nothing while it waits: it finds the request in the note this machine keeps of it,
-// or in the broker's refusal, and waits for its decision.
+// The use form can wait on an existing request from the same session. It looks in this sign-in's
+// notes first, then in a broker refusal that identifies the session's pending request.
 package main
 
 import (
@@ -27,9 +22,8 @@ import (
 
 // pendingNote is what a file of the sign-in's pending directory (renewalPendingDir) says about the
 // request its name names: what the request asked for, where a command of this machine made it, or
-// an ask the broker refused REQUEST_PENDING over it, and where it was asked (noteSource). A file
-// holding neither, which an agent-secrets of an earlier release writes, is the request's id alone,
-// which blocks and serves no ask.
+// an ask the broker refused REQUEST_PENDING over it, and where it was asked (noteSource). Notes
+// from releases that recorded no session id cannot identify this command's requests.
 type pendingNote struct {
 	noteSource
 	// Names and Locations are what the request asked for: its names and its target's locations,
@@ -41,15 +35,22 @@ type pendingNote struct {
 	Blocked []string `json:"blocked,omitempty"`
 }
 
-// noteSource is where a noted request was asked: the enrollment the command signed as, and the
-// SHA-256 of the broker's address as configured (AGENT_SECRETS_URL), never the address itself,
-// which can carry a credential. A command reads only the notes of its own source. A new sign-in
+// noteSource identifies the enrollment, the SHA-256 of the broker address as configured (never
+// the address itself, which can carry a credential), and the session that noted the request.
+// A command reads only notes from its own source. A new sign-in
 // of the same person signs as another enrollment, whose grant a request of the old one does not
 // release to it; and a request asked at another broker address reads as pending at this one until
 // the broker ends it, which it does only when a new ask comes (requests.Machine.Create).
 type noteSource struct {
 	Enrollment string `json:"enrollment,omitempty"`
 	Broker     string `json:"broker,omitempty"`
+	// Nil means an older client wrote the note. An empty string is a known sessionless caller.
+	SessionID *string `json:"session_id"`
+}
+
+func (s noteSource) matches(other noteSource) bool {
+	return s.Enrollment == other.Enrollment && s.Broker == other.Broker &&
+		s.SessionID != nil && other.SessionID != nil && *s.SessionID == *other.SessionID
 }
 
 // sourceOf is the source of a command that asks c's broker as signer: the enrollment signer signs
@@ -60,7 +61,7 @@ func sourceOf(c *client, signer Signer) noteSource {
 		enrollment = f.enrollmentID
 	}
 	sum := sha256.Sum256([]byte(c.baseURL.Raw()))
-	return noteSource{Enrollment: enrollment, Broker: hex.EncodeToString(sum[:])}
+	return noteSource{Enrollment: enrollment, Broker: hex.EncodeToString(sum[:]), SessionID: new(requestSessionID())}
 }
 
 // askedNote is the note of a request asked at source for names and locations.
@@ -166,7 +167,7 @@ func recordedPending(ctx context.Context, c *client, signer Signer, names, locat
 	for _, entry := range entries {
 		note, ok := readPendingNote(filepath.Join(dir, entry.Name()))
 		switch {
-		case !ok || note.noteSource != source || !note.blocks(names):
+		case !ok || !note.noteSource.matches(source) || !note.blocks(names):
 		case note.serves(names, locations):
 			serving = append(serving, entry.Name())
 		default:
@@ -218,7 +219,7 @@ func refusedOver(ctx context.Context, c *client, signer Signer, id string, names
 	source := sourceOf(c, signer)
 	var note pendingNote
 	if dir, ok := pendingDir(signer); ok {
-		if read, ok := readPendingNote(filepath.Join(dir, id)); ok && read.noteSource == source {
+		if read, ok := readPendingNote(filepath.Join(dir, id)); ok && read.noteSource.matches(source) {
 			note = read
 		}
 	}

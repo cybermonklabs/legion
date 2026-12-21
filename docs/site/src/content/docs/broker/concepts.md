@@ -1855,18 +1855,16 @@ The broker evaluates every name
   it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
   Deploy and pin a broker release that supports both fields before a service uses this protocol.
 - When every name is automatic, the request is granted at once.
-- Otherwise it is **pending**: the request carries a reason, and the broker writes a
-  credential-request record for the approver to
-  decide. A session has at most one pending request for each secret: an identical request from the
-  same session while one is pending (the same names and the same lifetime, or none) joins it
-  rather than asking twice, and any other request naming one of its secrets, with or without
-  `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
-  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
-  waits: its decision is the command's where this machine's note of it says it asks for the same
-  names and target, made by any session of the same sign-in, and otherwise the command asks once
-  it is decided. The one exception
-  is a pending request whose record is signed for another broker address, another
+- A request that needs a decision is **pending**. The broker writes an approval card with the
+  request's session and reason. A session comes from the enrollment when it records one; otherwise,
+  it comes from the request. Requests with neither session ID are treated as one session.
+  Sessions that share one sign-in get separate cards. Within one session, a repeat for the same
+  names, target and lifetime joins the pending request. An overlapping request that differs gets
+  `REQUEST_PENDING`. The use form waits on its own session's request: it uses the decision when
+  the local note matches its names and target, and otherwise asks after the decision.
+  An enrollment can hold 16 pending requests per secret across sessions. At the limit a new
+  request gets `PENDING_REQUEST_LIMIT` and does not wait on someone else's card.
+  A request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
   its names, the broker ends it, cancelled by the broker with a detail that says the broker moved,
@@ -1902,10 +1900,11 @@ lifetime and bounds it. The approver sees the lifetime the request asked for bef
 While a grant lives, a new request from the same session for exactly the same names and the same
 lifetime gets the same grant back, without asking anyone again, as long as the current policy still
 allows it.
-`GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
-lease-outage rule as a release. One statement judges both, and checks each grant's expiry
-against the clock after the statement's snapshot, so an expired grant is not listed beside
-a successor committed after its end.
+`agent-secrets self` lists the enrollment's pending requests and live grants, with the session and
+reason for each. `agent-secrets cancel` and `agent-secrets revoke` send the session information.
+The broker uses the enrollment owner rules for callers that send no body or name no session in
+either the enrollment or the body. Processes that share a sign-in are not separate security principals.
+The broker lists a grant only while both the grant and its enrollment are live.
 
 A grant binds to a session name under one principal.
 The box is still there: the grant hangs off one enrollment at a time, and a session reads it only by

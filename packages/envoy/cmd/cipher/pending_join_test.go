@@ -223,13 +223,13 @@ func TestANoteNamesTheEnrollmentAndBrokerItWasAskedAt(t *testing.T) {
 	moved := newClient(cipheraddr.New("https://broker-moved.example"))
 	first, next := &fileSigner{enrollmentID: "enr-first"}, &fileSigner{enrollmentID: "enr-next"}
 	source := sourceOf(broker, first)
-	if again := sourceOf(broker, &fileSigner{enrollmentID: "enr-first"}); again != source {
+	if again := sourceOf(broker, &fileSigner{enrollmentID: "enr-first"}); !again.matches(source) {
 		t.Errorf("one enrollment at one broker gives %+v, then %+v; want one source", source, again)
 	}
-	if other := sourceOf(broker, next); other == source || other.Broker != source.Broker {
+	if other := sourceOf(broker, next); other.matches(source) || other.Broker != source.Broker {
 		t.Errorf("another enrollment at the same broker gives %+v beside %+v; want another enrollment and the same broker", other, source)
 	}
-	if other := sourceOf(moved, first); other == source || other.Enrollment != source.Enrollment {
+	if other := sourceOf(moved, first); other.matches(source) || other.Enrollment != source.Enrollment {
 		t.Errorf("the same enrollment at another broker address gives %+v beside %+v; want the same enrollment and another broker", other, source)
 	}
 	if source.Enrollment != "enr-first" || len(source.Broker) != 64 || strings.Contains(source.Broker, "broker.example") {

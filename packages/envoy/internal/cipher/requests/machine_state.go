@@ -183,7 +183,8 @@ var (
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
 	// ErrRequestPending means this session already has a person deciding one of the requested
 	// names. Its returned error names that pending request.
-	ErrRequestPending = errors.New("a request for one or more of these secrets is already pending")
+	ErrRequestPending      = errors.New("a request for one or more of these secrets is already pending")
+	ErrPendingRequestLimit = errors.New("this enrollment has too many pending requests for a secret")
 	// ErrTargetRefused is the refusal of the target a request's signed locations name
 	// (record.AuthorizationDetail.Target) that its profile cannot serve: one outside its profile,
 	// one on a name with no github block, or none on a value-token profile that names more than
@@ -238,7 +239,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
-	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -901,8 +902,9 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // ended before), and no withhold (RevokeByApprover, which takes the same row) lands between the
 // read of what is withheld from the session and the write. It then evaluates the policy for the
 // session and writes a granted or denied request, with a granted one's grant, or a pending request
-// and its credential-request record. A second pending request that overlaps one of its names is
-// refused, so an untrusted session cannot flood an approver's Inbox by varying --ttl.
+// and its credential-request record. Only the same session can join or block an overlapping
+// request. The enrollment's per-name cap bounds cards across sessions, since a caller sharing an
+// enrollment can vary its unsigned session id as easily as its lifetime.
 // A pending request whose approver is
 // record.AnyoneApprover records the person responsible for the agent that made it
 // (responsiblePerson), whose Inbox alone lists it, or nobody, and then everyone's does; for a
@@ -910,8 +912,8 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // transaction opens (claimAssignee).
 //
 // Before that rule, on every ask that writes a request, pending or decided at once, it ends each
-// pending request of the enrollment for one of the requested names whose record is signed for
-// another broker address (signedForAnotherBroker), whatever its age, and keeps every other one
+// pending request of the asking session for one of the requested names whose record is signed
+// for another broker address (signedForAnotherBroker), whatever its age, and keeps every other one
 // (endSignedForAnotherBroker); a request past its deadline is neither, since every decision of it
 // answers ErrExpired and the sweep expires it (pendingRequests). Such a request was asked of a
 // broker of another BROKER_PUBLIC_URL that shares this database, or of this broker before its
@@ -919,11 +921,11 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // and left pending it would hold every overlapping ask to ErrRequestPending until it expired, or
 // wait beside the request kept or the one decided at once until then. The broker cancels it in this
 // transaction, once the policy's evaluation has answered, through endPendingRequests
-// (brokerMovedEnd, BrokerMovedDetail). For a request that needs a decision the rule then applies
-// to the oldest request it kept: Create coalesces onto it when the names and the lifetime join,
-// otherwise refuses with ErrRequestPending naming it, and with none kept writes the new request
-// pending. A request decided at once, granted or denied, is written as it is with nothing
-// pending. The ends commit on each of those paths, the refusal's included, since a refusal writes
+// (brokerMovedEnd, BrokerMovedDetail). A request that needs a decision can join only the oldest
+// request it kept for the same session, and only when the names, lifetime and target join. If
+// they differ it refuses ErrRequestPending. With none kept for that session, it writes the new
+// request only if it fits the enrollment's cap. A request decided at once is written as it is.
+// The ends commit on each of those paths, the refusal's included, since a refusal writes
 // no row and the transaction then holds the ends alone, and each end is logged once that commit
 // has succeeded (logBrokerMoved, RequestEndedBrokerMovedMessage, naming the request the session
 // is referred to), so a commit that fails logs none.
@@ -1079,6 +1081,12 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	return req, err
 }
 
+// requestScope is the enrollment and session that may share a pending request or live grant.
+type requestScope struct {
+	enrollmentID string
+	session      Session
+}
+
 // createChecked is Create past the rules a new request object alone is held to — its issuer, no
 // login_hint, agent_secret details, a reason naming at most record.MaxReasonProjects projects on a
 // broker that holds a project-access client, a fresh jti — and writes the request as Create's doc
@@ -1195,6 +1203,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// lifetime alone, since the deployed client ends or refuses a granted answer whose lifetime is
 	// not its --ttl (cmd/cipher's grantedLifetime).
 	named := obj.LifetimeSeconds != nil
+	scope := requestScope{enrollmentID: enrollmentID, session: Session{Request: sessionID, Enrollment: enr.SessionID}}
 	// The reuse of a live grant, then the transaction's locks, under the head the request captured
 	// its set from (lockForInsert). A successor request can find under those locks a grant it
 	// could reuse that its reuse did not read, one a successor request of the same grant wrote
@@ -1206,11 +1215,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if attempt > maxReplaceReads {
 			return Request{}, fmt.Errorf("replace grant %s: a grant it could reuse appeared under its locks on each of %d reads", replaces, maxReplaceReads)
 		}
-		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, named, set, target, facts, narrowing, replaces)
+		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
 		if err != nil {
 			return Request{}, err
 		} else if ok {
-			if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
+			if err := m.endBesideReusedGrant(ctx, scope, sorted, existing.ID); err != nil {
 				return Request{}, err
 			}
 			return existing, nil
@@ -1228,7 +1237,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			}
 			assignee = m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
 		}
-		if tx, err = m.lockForInsert(ctx, set, enrollmentID, sorted, lifetime, named, target, narrowing, replaces, read); err != nil {
+		if tx, err = m.lockForInsert(ctx, set, scope, sorted, lifetime, named, target, narrowing, replaces, read); err != nil {
 			return Request{}, err
 		}
 	}
@@ -1283,14 +1292,18 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// denied, and only once it has answered, so an ask it refuses ends nothing. ended is every
 	// request this call ended because its record is signed for another broker address, logged
 	// once the transaction that ended it has committed, whichever way Create then answers the
-	// session; kept is the oldest overlapping request it kept, one not signed for another broker
-	// address, the zero row when there is none, which the one-pending-request rule applies to for
-	// a request that needs a decision.
-	kept, ended, err := m.endSignedForAnotherBroker(ctx, tx, enrollmentID, sorted)
+	// session. The kept rows are oldest first, including those of other sessions of the
+	// enrollment, which count toward its cap but cannot be joined.
+	pending, ended, err := m.endSignedForAnotherBroker(ctx, tx, scope, sorted)
 	if err != nil {
 		return Request{}, err
 	}
-	if e.state == "pending" && kept.ID != "" {
+	sameSession := scope.session.id()
+	index := slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
+	var refused error
+	var referredTo string
+	if e.state == "pending" && index >= 0 {
+		kept := pending[index]
 		joins := slices.Equal(kept.Names, sorted) && (sameLifetime(kept.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
 		if joins {
 			// A pending request of another target is no request of this one: the grant its
@@ -1310,7 +1323,15 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused := fmt.Errorf("%w: request %s is still pending", ErrRequestPending, kept.ID)
+		refused = fmt.Errorf("%w: request %s is still pending", ErrRequestPending, kept.ID)
+		referredTo = kept.ID
+	} else if e.state == "pending" {
+		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
+			refused = fmt.Errorf("%w: %s has reached the limit of %d (oldest request: %s)", ErrPendingRequestLimit, name, maxPendingPerEnrollmentName, oldest)
+			referredTo = oldest
+		}
+	}
+	if refused != nil {
 		if len(ended) == 0 {
 			return Request{}, refused
 		}
@@ -1319,7 +1340,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if err := tx.Commit(ctx); err != nil {
 			return Request{}, err
 		}
-		m.logBrokerMoved(ended, kept.ID, enrollmentID)
+		m.logBrokerMoved(ended, referredTo, enrollmentID)
 		return Request{}, refused
 	}
 	r := newRequest{
@@ -1403,36 +1424,59 @@ var brokerMovedEnd = requestEnd{
 	AuditDetail: map[string]any{"reason": BrokerMovedDetail},
 }
 
-// endSignedForAnotherBroker ends in tx each pending request of enrollmentID for one of sorted
-// whose record is signed for another broker address (signedForAnotherBroker), whatever its age
-// beside a request of this broker, with brokerMovedEnd, and keeps every other one; a request past
-// its deadline is not read at all (pendingRequests). It answers the oldest request it kept, the
-// zero row when it kept none, which Create's one-pending-request rule applies to, and the rows
-// its ends returned, which its caller logs once tx has committed (logBrokerMoved). It
-// reads the overlapping requests once, oldest first (pendingRequests), and ends any only after
-// that read has closed its rows. One read sees them all, since tx holds the advisory lock of every
+const maxPendingPerEnrollmentName = 16
+
+// fullPendingName returns a requested name that has no room for another card and its oldest
+// pending request. The caller holds the enrollment's lock for each requested name.
+func fullPendingName(pending []pendingRequestRow, sorted []string) (string, string) {
+	if len(pending) < maxPendingPerEnrollmentName {
+		return "", ""
+	}
+	for _, name := range sorted {
+		var oldest string
+		count := 0
+		for _, p := range pending {
+			if _, found := slices.BinarySearch(p.Names, name); !found {
+				continue
+			}
+			if count == 0 {
+				oldest = p.ID
+			}
+			count++
+			if count == maxPendingPerEnrollmentName {
+				return name, oldest
+			}
+		}
+	}
+	return "", ""
+}
+
+// endSignedForAnotherBroker ends in tx each pending request of scope's session for one of sorted
+// whose record is signed for another broker address (signedForAnotherBroker). It returns the
+// remaining pending requests of the enrollment in their original order, and any requests it ended
+// for its caller to log after commit. It closes the read before it ends any of its rows.
+// One read sees them all, since tx holds the advisory lock of every
 // name in sorted (lockPendingNames), so no other Create of the enrollment writes a request for one
 // of them while tx runs. An end returns no row when the broker the request was signed for decided
 // it between the read and the end: that decision holds the row's lock, the end waits on it, and
 // once the decision commits the request is no longer pending, so the end leaves the decision as
 // it is, and that request is neither kept nor ended.
-func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) (pendingRequestRow, []endedRequest, error) {
-	pending, err := pendingRequests(ctx, tx, enrollmentID, sorted)
+func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, scope requestScope, sorted []string) ([]pendingRequestRow, []endedRequest, error) {
+	pending, err := pendingRequests(ctx, tx, scope, sorted)
 	if err != nil {
-		return pendingRequestRow{}, nil, err
+		return nil, nil, err
 	}
-	var kept pendingRequestRow
+	kept := pending[:0]
+	sessionID := scope.session.id()
 	var ended []endedRequest
 	for _, p := range pending {
-		if !m.signedForAnotherBroker(p) {
-			if kept.ID == "" {
-				kept = p
-			}
+		if p.SessionID != sessionID || !m.signedForAnotherBroker(p) {
+			kept = append(kept, p)
 			continue
 		}
 		rows, err := endPendingRequests(ctx, tx, requestByID, p.ID, brokerMovedEnd)
 		if err != nil {
-			return pendingRequestRow{}, nil, err
+			return nil, nil, err
 		}
 		ended = append(ended, rows...)
 	}
@@ -1441,7 +1485,7 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enro
 
 // endBesideReusedGrant is endSignedForAnotherBroker for an ask a live grant answered
 // (reuseLiveGrant), which writes no request, so Create returns before its own transaction: it
-// ends each pending request of enrollmentID for one of sorted whose record is signed for another
+// ends each pending request of scope's session for one of sorted whose record is signed for another
 // broker address, commits, and then logs each end naming reused, the reused grant's request, as
 // the request the session is referred to (logBrokerMoved).
 // It reads those requests first straight on the pool, in no transaction (pendingRequests), and
@@ -1471,14 +1515,16 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enro
 // ask that the enrollment be live, since a live grant has already answered the ask. An error of it
 // is Create's, so a read, a transaction or a commit that fails answers the ask with that error and
 // logs no end.
-func (m *Machine) endBesideReusedGrant(ctx context.Context, enrollmentID string, sorted []string, reused string) error {
-	pending, err := pendingRequests(ctx, m.Store.Pool, enrollmentID, sorted)
+func (m *Machine) endBesideReusedGrant(ctx context.Context, scope requestScope, sorted []string, reused string) error {
+	pending, err := pendingRequests(ctx, m.Store.Pool, scope, sorted)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(pending, m.signedForAnotherBroker) {
+	sessionID := scope.session.id()
+	if !slices.ContainsFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sessionID && m.signedForAnotherBroker(p) }) {
 		return nil
 	}
+	enrollmentID := scope.enrollmentID
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1490,7 +1536,7 @@ func (m *Machine) endBesideReusedGrant(ctx context.Context, enrollmentID string,
 	if _, err := tx.Exec(ctx, `select 1 from enrollments where id=$1 for share`, enrollmentID); err != nil {
 		return err
 	}
-	_, ended, err := m.endSignedForAnotherBroker(ctx, tx, enrollmentID, sorted)
+	_, ended, err := m.endSignedForAnotherBroker(ctx, tx, scope, sorted)
 	if err != nil {
 		return err
 	}
@@ -1938,8 +1984,7 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 }
 
 // lockPendingNames takes one advisory lock for each requested secret in this enrollment, in sorted
-// order, until tx ends. It lets an exact repeat coalesce but refuses any overlapping request that
-// would create a second card for the same approver and secret.
+// order, until tx ends. It protects the per-session join and the enrollment-wide cap.
 func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) error {
 	for _, name := range sorted {
 		key, err := json.Marshal([]string{enrollmentID, name})
@@ -1970,13 +2015,17 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // grant-log line names it too, since the line carries the ids its row names; the actor on both is
 // the caller's session. The request's detail says which of the two cancelled it: its own session,
 // or another session of its owner.
+// With a cancel body, a caller with a session id must also match the request's session.
 //
 // Before the owner check, on the pool and since it may ask Dispatch, a session that does not hold
 // the request is answered as for an id no request has, pgx.ErrNoRows, when the request touches a
 // private project it cannot see, whoever owns it, and ErrProjectAccessUnavailable when Dispatch
 // could not say (HideRequestFromSession): so ErrNotOwner says only that a request exists in a
 // project the caller sees.
-func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
+func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID *string) error {
+	if !validSessionID(deref(sessionID)) {
+		return ErrSessionIDInvalid
+	}
 	if err := m.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
 		return err
 	}
@@ -1985,17 +2034,17 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var state, requestEnrollment string
-	owner, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, r.enrollment_id::text from requests r join enrollments e on e.id = r.enrollment_id
-		where r.id=$1 for update of r`, id), &state, &requestEnrollment)
+	var state, requestEnrollment, requestSession, callerEnrollmentSession string
+	owner, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, r.enrollment_id::text, coalesce(e.session_id, r.session_id, '')
+		from requests r join enrollments e on e.id = r.enrollment_id where r.id=$1 for update of r`, id), &state, &requestEnrollment, &requestSession)
 	if err != nil {
 		return err
 	}
-	caller, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+` from enrollments e where e.id=$1`, enrollmentID))
+	caller, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, coalesce(e.session_id, '') from enrollments e where e.id=$1`, enrollmentID), &callerEnrollmentSession)
 	if err != nil {
 		return err
 	}
-	if owner != caller {
+	if owner != caller || !sessionMatches(sessionID, callerEnrollmentSession, requestSession) {
 		return ErrNotOwner
 	}
 	if state != "pending" {
@@ -2015,6 +2064,15 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 	}
 	store.LogGrantEvent(m.logger(), endedRequestLogEvent(end, requestEnrollment, id))
 	return nil
+}
+
+// A bodyless action keeps the enrollment owner rule. A body opts into the session check.
+func sessionMatches(provided *string, enrollmentSession, requestSession string) bool {
+	if provided == nil {
+		return true
+	}
+	caller := (Session{Request: *provided, Enrollment: enrollmentSession}).id()
+	return caller == "" || caller == requestSession
 }
 
 // DismissedMessage is logged, at INFO, once for each call of Dismiss that dismissed a record or
@@ -3681,12 +3739,16 @@ func (m *Machine) verifyChain(ctx context.Context, set *policy.Set, grantID stri
 // already-revoked grant succeeds and changes nothing: it writes no second grant.revoked audit row,
 // so the trail never names a revoker who ended nothing. Human revocation is RevokeByApprover.
 // The owner check reads the grants row's own enrollment_id, which an adoption rewrites, so the
-// moved session ends the grant that moved with it and every other enrollment is ErrNotYours. Before
-// it, on the pool and since it may ask Dispatch, a session that does not hold the grant is answered
+// moved session ends the grant that moved with it and every other enrollment is ErrNotYours.
+// With a revoke body, the caller's session must also match the grant's request. Before the owner
+// check, on the pool and since it may ask Dispatch, a session that does not hold the grant is answered
 // as for a grant id no grant has, pgx.ErrNoRows, when the grant touches a private project it cannot
 // see, and ErrProjectAccessUnavailable when Dispatch could not say (hideGrantFromSession): so
 // ErrNotYours says only that a grant exists in a project the caller sees.
-func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string) error {
+func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string, sessionID *string) error {
+	if !validSessionID(deref(sessionID)) {
+		return ErrSessionIDInvalid
+	}
 	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); err != nil {
 		return err
 	}
@@ -3695,12 +3757,17 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var owner, requestID string
-	if err := tx.QueryRow(ctx, `select enrollment_id, request_id from grants where id=$1 for update`, grantID).Scan(&owner, &requestID); err != nil {
+	var owner, requestID, requestSession, enrollmentSession string
+	if err := tx.QueryRow(ctx, `select g.enrollment_id, g.request_id, coalesce(e.session_id, r.session_id, ''), coalesce(e.session_id, '')
+		from grants g join requests r on r.id=g.request_id join enrollments e on e.id=g.enrollment_id
+		where g.id=$1 for update of g`, grantID).Scan(&owner, &requestID, &requestSession, &enrollmentSession); err != nil {
 		return err
 	}
 	if owner != enrollmentID {
 		return ErrNotYours
+	}
+	if !sessionMatches(sessionID, enrollmentSession, requestSession) {
+		return ErrNotOwner
 	}
 	actor := "session:" + enrollmentID
 	tag, err := tx.Exec(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null`, grantID, actor)

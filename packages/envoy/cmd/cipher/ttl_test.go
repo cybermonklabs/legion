@@ -33,7 +33,7 @@ type ttlBroker struct {
 	cancelled []string
 }
 
-func newTTLBroker(t *testing.T) *ttlBroker {
+func newTTLBroker(t *testing.T, wantSession string) *ttlBroker {
 	t.Helper()
 	b := &ttlBroker{}
 	mux := http.NewServeMux()
@@ -101,13 +101,30 @@ func newTTLBroker(t *testing.T) *ttlBroker {
 		name := strings.ToUpper(strings.TrimPrefix(r.PathValue("id"), "grant-"))
 		writeJSON(w, map[string]any{"values": map[string]string{name: "value-of-" + name}, "expires_at": nil})
 	})
+	validAction := func(w http.ResponseWriter, r *http.Request) bool {
+		var body struct {
+			SessionID *string `json:"session_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.SessionID == nil || *body.SessionID != wantSession {
+			t.Errorf("%s did not send session_id %q: %v", r.URL.Path, wantSession, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return false
+		}
+		return true
+	}
 	mux.HandleFunc("POST /v1/grants/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if !validAction(w, r) {
+			return
+		}
 		b.mu.Lock()
 		b.revoked = append(b.revoked, r.PathValue("id"))
 		b.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/requests/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if !validAction(w, r) {
+			return
+		}
 		b.mu.Lock()
 		b.cancelled = append(b.cancelled, r.PathValue("id"))
 		b.mu.Unlock()
@@ -138,7 +155,7 @@ func (b *ttlBroker) take() (posts int, lifetimes []int, verifyErr error, revoked
 func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	b := newTTLBroker(t)
+	b := newTTLBroker(t, "")
 	keyDir := newKeyDir(t)
 	for _, tc := range []struct {
 		name string
@@ -181,7 +198,7 @@ func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 func TestABadTTLExitsTwo(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	b := newTTLBroker(t)
+	b := newTTLBroker(t, "")
 	keyDir := newKeyDir(t)
 	for _, ttl := range []string{"0", "0s", "-2m", "1500ms", "2", "two minutes", "600000h"} {
 		for _, args := range [][]string{
@@ -211,7 +228,8 @@ func TestABadTTLExitsTwo(t *testing.T) {
 func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	b := newTTLBroker(t)
+	const session = "session-ttl"
+	b := newTTLBroker(t, session)
 	keyDir := newKeyDir(t)
 	for _, tc := range []struct {
 		name                string
@@ -232,7 +250,7 @@ func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 		{"request denied", []string{"request", "OLD_DENIED", "--ttl", "2m"}, exitDenied, "", "", "", "lifetime"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, tc.args...)
+			stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + session}, tc.args...)
 			_, lifetimes, _, revoked, cancelled := b.take()
 			if len(lifetimes) != 1 || lifetimes[0] != 120 {
 				t.Fatalf("signed lifetimes = %v, want one request signing 120", lifetimes)

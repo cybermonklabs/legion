@@ -318,7 +318,7 @@ func writePendingNote(dir, requestID string, note pendingNote) error {
 	}
 	defer release()
 	path := filepath.Join(dir, renewalPendingDir, requestID)
-	if kept, ok := readPendingNote(path); ok && kept.asked() && !note.asked() && kept.noteSource == note.noteSource {
+	if kept, ok := readPendingNote(path); ok && kept.asked() && !note.asked() && kept.noteSource.matches(note.noteSource) {
 		return nil
 	}
 	body, err := json.Marshal(note)

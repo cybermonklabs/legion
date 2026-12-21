@@ -178,11 +178,11 @@ var commands = []command{
 	{"status", "agent-secrets status <request_id> [--json]",
 		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, its grant once granted, who decided it, and the broker's own detail when it was\ndenied."},
 	{"cancel", "agent-secrets cancel <request_id>",
-		"Cancel one of this session's pending requests."},
+		"Cancel one of this session's pending requests. Without a session id, cancel a pending\nrequest of the same owner."},
 	{"revoke", "agent-secrets revoke <grant_id>",
 		"End one of this session's grants."},
 	{"self", "agent-secrets self [--json]",
-		"Print this session's enrollment, operator, lease, live grants, and the broker and store\nevery secret of this session comes from."},
+		"Print this enrollment, its operator, lease and source, and its pending requests and\nlive grants with the session and reason for each."},
 	{"whoami", "agent-secrets whoami [--json]",
 		"Print this session's enrollment as the broker's JSON, as self --json does."},
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
@@ -1288,14 +1288,31 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 	words := c.baseURL.Words
 	fmt.Fprintf(stdout, "enrollment_id: %s\nkind: %s\noperator: %s\nprojects: %s\nlease_expires_at: %s\nsource: %s\n",
 		idWords(c.baseURL, result.EnrollmentID), words(result.Kind), words(operator), words(orDash(oauthwire.JoinProjects(result.Projects))), result.LeaseExpiresAt.Format(time.RFC3339), c.source(ctx))
+	if result.PendingRequests == nil {
+		fmt.Fprintln(stdout, "pending requests: the broker sent no pending list")
+	}
+	for _, req := range result.PendingRequests {
+		fmt.Fprintf(stdout, "pending request: %s (session %s)\n  reason: %s\n",
+			idWords(c.baseURL, req.RequestID), words(selfSession(req.SessionID)), words(orDash(req.Reason)))
+	}
 	for _, g := range result.Grants {
-		if g.ExpiresAt == nil {
-			fmt.Fprintf(stdout, "grant: %s (request %s, until this session ends)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID))
-			continue
+		lifetime := "until this session ends"
+		if g.ExpiresAt != nil {
+			lifetime = "expires " + g.ExpiresAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(stdout, "grant: %s (request %s, expires %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "grant: %s (request %s, %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), lifetime)
+		if result.PendingRequests != nil {
+			fmt.Fprintf(stdout, "  session: %s\n  reason: %s\n", words(selfSession(g.SessionID)), words(orDash(g.Reason)))
+		}
 	}
 	return 0
+}
+
+func selfSession(sessionID *string) string {
+	if sessionID == nil {
+		return "-"
+	}
+	return orDash(*sessionID)
 }
 
 // ---------------------------------------------------------------------------

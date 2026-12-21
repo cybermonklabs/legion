@@ -485,7 +485,7 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", serviceAuth((*server).releasePodSessions)},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
-		// Describe the calling session's enrollment and its live grants.
+		// Describe the caller's enrollment, pending requests and live grants.
 		{http.MethodGet, "/v1/enrollments/self", sessionAuth((*server).readSelf)},
 		// Request secrets: the policy grants or denies them at once, or a person must approve them.
 		// Where BROKER_PROJECT_ACCESS_URL is set, a session whose person Dispatch calls a
@@ -503,9 +503,8 @@ func routes() []apiRoute {
 		// credential does not name, or whose list no longer holds its person), whoever owns it, and
 		// 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
-		// Cancel a pending request the calling session's owner made, by the same rule as the read,
-		// its 404 NOT_FOUND for a request of a private project the session cannot see and its 503
-		// PROJECT_ACCESS_UNAVAILABLE included; neither cancels anything.
+		// Cancel a pending request the calling session's owner made. When the caller has a
+		// session id, it must also match the request. The read's private-project refusals apply.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},
 		// Release a live grant's values to the session that holds it. Every other session is 403
 		// NOT_YOURS, but one the grant's private project hides it from, as the read's rule says, is

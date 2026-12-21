@@ -60,7 +60,7 @@ People and launchers use its other forms to log a
 machine in
 (`agent-secrets machine
 login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
-session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
+session's pending requests and grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
 store (AWS Secrets Manager, GCP Secret Manager or a 1Password vault, or, on a local stack, the
 memory store's file the broker's settings name as `memory_secrets_file`) under whatever credential
@@ -625,7 +625,8 @@ agent-secrets revoke <grant_id>
 
 In order: get a secret and run a command with it in its environment; put a value (or a placeholder
 of a kind that declares at most one variable) in another variable alone; ask without running
-anything; show a request's state; show this session's enrollment and live grants; end one of this
+anything; show a request's state; show this enrollment's pending requests and live grants, with the
+session and reason for each; end one of this
 session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
 declares and in the variable of its own name where that name is a shell name. An AWS key pair
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`

@@ -34,7 +34,7 @@ func TestNotesWrittenAtOnceLeaveAWholeNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, renewalPendingDir, heldRequestID)
-	source := noteSource{Enrollment: "enr-sign-in", Broker: strings.Repeat("a", 64)}
+	source := noteSource{Enrollment: "enr-sign-in", Broker: strings.Repeat("a", 64), SessionID: new("session-a")}
 	asked := askedNote(source, []string{"GCLOUD_EXAMPLE", "GITHUB_EXAMPLE_READ"}, []string{"example-org/first-repository", "example-org/second-repository"})
 	refused := blockedNote(source, []string{"GCLOUD_EXAMPLE"})
 
@@ -89,7 +89,7 @@ func TestNotesWrittenAtOnceLeaveAWholeNote(t *testing.T) {
 		t.Errorf("%d of %d reads beside the writers were not a whole note", n, reads.Load())
 	}
 	left, ok := readPendingNote(path)
-	if !ok || !slices.Equal(left.Names, asked.Names) || !slices.Equal(left.Locations, asked.Locations) || left.noteSource != source {
+	if !ok || !slices.Equal(left.Names, asked.Names) || !slices.Equal(left.Locations, asked.Locations) || !left.noteSource.matches(source) {
 		t.Errorf("the note left is %+v (%t); want what the request asked for, %+v", left, ok, asked)
 	}
 	entries, err := os.ReadDir(dir)
