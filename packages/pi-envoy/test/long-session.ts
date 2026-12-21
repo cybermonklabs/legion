@@ -1,7 +1,8 @@
-// A long stored session: a long run of tool turns, with Envoy cards, background-job results, the
-// records pi-envoy appends beside them, and the people's-answers records it rebuilds each request
-// from, cut by compactions. Every card's body and details, and every answers record, is past the
-// 320 bytes Oh My Pi keeps in memory for an older entry, so each read of one goes back to the file.
+// A long stored session: a long run of tool turns, with Envoy cards, background-job results, a
+// person's typed turns, the records pi-envoy appends beside them, Stop withdrawals with the replies
+// they aborted, and the people's-answers records it rebuilds each request from, cut by compactions.
+// Every card's body and details, an aborted reply's content and a typed turn's tag are past the 320
+// bytes Oh My Pi keeps in memory for an older entry, so each read of one goes back to the file.
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -92,7 +93,7 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
       display: true,
       attribution: "agent",
     });
-  const user = (text: string) =>
+  const user = (text: string, tag?: string) =>
     put({
       type: "message",
       message: {
@@ -100,6 +101,7 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
         content: [{ type: "text", text }],
         attribution: "user",
         timestamp: time,
+        ...(tag === undefined ? {} : { tag }),
       },
     });
   const usage = {
@@ -130,6 +132,9 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
   user(words(400));
   let lastKey = "";
   let messages = 0;
+  // The owner proxy's session holds 189 user turns, each typed input carrying its Dispatch
+  // message's id as its tag.
+  const typedTurnEvery = 278;
   for (let step = 1; step <= steps; step++) {
     const calls = [`call_${step}_a`, `call_${step}_b`];
     assistant(
@@ -214,7 +219,7 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
         taken_rule: true,
       });
     }
-    if (step % 278 === 0) user(words(300));
+    if (step % typedTurnEvery === 0) user(words(300), `typed-${step}`);
     if (step % 411 === 0) {
       put({
         type: "compaction",
@@ -224,9 +229,15 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
       });
     }
     if (step % 17_000 === 0) {
+      // A Stop aborts the streaming reply and withdraws a queued Send, and the person sends its
+      // words again as a typed turn.
+      assistant([{ type: "text", text: words(200) }], "aborted");
       custom(STOP_WITHDRAWN_ENTRY, {
         turnId: `turn-${step}`,
-        messageIds: [`msg-${messages - 1}`],
+        messageIds: [
+          `msg-${messages - 1}`,
+          `typed-${(Math.floor(step / typedTurnEvery) + 1) * typedTurnEvery}`,
+        ],
         at: time,
       });
     }

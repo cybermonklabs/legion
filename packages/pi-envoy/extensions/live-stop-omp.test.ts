@@ -126,15 +126,110 @@ async function newestEntries(sessions: string): Promise<unknown[]> {
   }
 }
 
-interface SessionOptions {
-  /** Extension files the host loads after envoy.ts. */
-  readonly extensions?: readonly string[];
-  /** Runs the terminal UI, with compacted history shown inline, on a stored session of this many
-   *  tool turns (`writeLongSession`), in place of RPC mode on a new session. */
-  readonly longSessionSteps?: number;
+/** How a case runs Oh My Pi: the host it starts and what the stand-ins tell that host. */
+interface HostLaunch<H> {
+  /** Lines of the profile's config, beside the stand-in model's. */
+  readonly profile: readonly string[];
+  /** Whether Dispatch's list of what people wrote to the session holds the person's Sends. */
+  readonly listsSends: boolean;
+  /** Starts the host; `failed` takes an exit or error the case did not cause. */
+  start(binary: string, host: OmpHostOptions, failed: (error: unknown) => void): H;
 }
 
-async function startSession({ extensions = [], longSessionSteps }: SessionOptions = {}) {
+/** What either host takes: its extension files, the profile's directories and the stand-ins. */
+interface OmpHostOptions {
+  readonly extensions: readonly string[];
+  readonly home: string;
+  readonly workspace: string;
+  readonly sessions: string;
+  readonly env: Record<string, string>;
+}
+
+/** RPC mode on a new session, which loads these extension files after envoy.ts. */
+async function startSession({ extensions = [] }: { readonly extensions?: readonly string[] } = {}) {
+  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
+  const events: object[] = [];
+  const session = await openSession(extensions, {
+    profile: [],
+    listsSends: false,
+    start(binary, host, failed) {
+      const rpc = spawnRpc(
+        binary,
+        {
+          ...host,
+          onFrame: (frame) => {
+            if ("type" in frame && frame.type === "response" && "id" in frame) {
+              waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
+            } else {
+              events.push(frame);
+            }
+          },
+        },
+        cleanup
+      );
+      void rpc.closed.catch(failed);
+      return rpc;
+    },
+  });
+  const rpc = session.host;
+  const state = async () => {
+    const id = randomUUID();
+    const answer = Promise.withResolvers<Record<string, unknown>>();
+    waiting.set(id, answer.resolve);
+    try {
+      rpc.send({ id, type: "get_state" });
+      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
+      if (response.success !== true)
+        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
+      return RpcState.parse(response.data);
+    } finally {
+      waiting.delete(id);
+    }
+  };
+  return {
+    ...session,
+    events,
+    state,
+    async waitForIdle() {
+      return await session.observe("the host to settle", async () => {
+        const current = await state();
+        return current.isSettled ? current : undefined;
+      });
+    },
+  };
+}
+
+/** The terminal UI, with compacted history shown inline, resuming a stored session of this many
+ *  tool turns (`writeLongSession`). Dispatch's list of people's answers holds the person's Sends:
+ *  pi-envoy shows each only once the session's record proves it took it, which it reads before
+ *  each model request, so on a long session that read is part of the work the case measures. */
+async function startLongSession(storedSteps: number) {
+  return await openSession([], {
+    profile: ["display:", "  collapseCompacted: false"],
+    listsSends: true,
+    start(binary, host, failed) {
+      const resumed = writeLongSession(host.sessions, host.workspace, storedSteps);
+      const terminal = spawnInteractive(binary, { ...host, args: ["--resume", resumed] }, cleanup);
+      // Pushed after the terminal's own stop, so it runs first: an exit the cleanup causes is no
+      // failure, and the screen is gone by then.
+      let stopping = false;
+      cleanup.push(async () => {
+        stopping = true;
+      });
+      void terminal.exited.then((code) => {
+        if (stopping) return;
+        failed(
+          new Error(
+            `omp exited with ${code}; its screen ended:\n${terminal.screen().split("\n").slice(-20).join("\n")}`
+          )
+        );
+      });
+      return terminal;
+    },
+  });
+}
+
+async function openSession<H>(extensions: readonly string[], launch: HostLaunch<H>) {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
   const modelTurns: ModelTurn[] = [];
@@ -172,10 +267,7 @@ async function startSession({ extensions = [], longSessionSteps }: SessionOption
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers?.[1] !== undefined) {
-      // A long-lived session's list holds the person's Sends to it. pi-envoy shows each only once
-      // the session's record proves it took it, which it reads before each model request: on a
-      // long session that read is part of the work the case measures.
-      const items = longSessionSteps === undefined ? [] : written;
+      const items = launch.listsSends ? written : [];
       return Response.json({
         session_id: decodeURIComponent(answers[1]),
         since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
@@ -208,64 +300,27 @@ async function startSession({ extensions = [], longSessionSteps }: SessionOption
   cleanup.push(async () => {
     for (const release of releaseModel) release();
   });
-  await writeStandinProfile(
-    home,
-    base,
-    longSessionSteps === undefined ? [] : ["display:", "  collapseCompacted: false"]
-  );
+  await writeStandinProfile(home, base, launch.profile);
 
-  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
-  const events: object[] = [];
   const closed: { error?: unknown } = {};
-  const host = {
-    extensions: [join(import.meta.dir, "envoy.ts"), ...extensions],
-    home,
-    workspace,
-    sessions,
-    env: {
-      ENVOY_URL: base,
-      ENVOY_NATS_URL: nats,
-      DISPATCH_URL: base,
-      DISPATCH_TOKEN: fixtureSecret("dsp"),
+  const host = launch.start(
+    binary,
+    {
+      extensions: [join(import.meta.dir, "envoy.ts"), ...extensions],
+      home,
+      workspace,
+      sessions,
+      env: {
+        ENVOY_URL: base,
+        ENVOY_NATS_URL: nats,
+        DISPATCH_URL: base,
+        DISPATCH_TOKEN: fixtureSecret("dsp"),
+      },
     },
-  };
-  const rpc =
-    longSessionSteps === undefined
-      ? spawnRpc(
-          binary,
-          {
-            ...host,
-            onFrame: (frame) => {
-              if ("type" in frame && frame.type === "response" && "id" in frame) {
-                waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
-              } else {
-                events.push(frame);
-              }
-            },
-          },
-          cleanup
-        )
-      : undefined;
-  if (rpc !== undefined) {
-    void rpc.closed.catch((error: unknown) => {
+    (error) => {
       closed.error = error;
-    });
-  } else if (longSessionSteps !== undefined) {
-    const resumed = writeLongSession(sessions, workspace, longSessionSteps);
-    const terminal = spawnInteractive(binary, { ...host, args: ["--resume", resumed] }, cleanup);
-    // Pushed after the terminal's own stop, so it runs first: an exit the cleanup causes is no
-    // failure, and the screen is gone by then.
-    let stopping = false;
-    cleanup.push(async () => {
-      stopping = true;
-    });
-    void terminal.exited.then((code) => {
-      if (stopping) return;
-      closed.error = new Error(
-        `omp exited with ${code}; its screen ended:\n${terminal.screen().split("\n").slice(-20).join("\n")}`
-      );
-    });
-  }
+    }
+  );
   function observe<T>(what: string, probe: () => T | Promise<T>) {
     return until(what, () => {
       if (closed.error !== undefined) throw closed.error;
@@ -337,33 +392,17 @@ async function startSession({ extensions = [], longSessionSteps }: SessionOption
       stopped: closed,
     });
   };
-  const state = async () => {
-    if (rpc === undefined) throw new Error("the terminal UI takes no RPC command");
-    const id = randomUUID();
-    const answer = Promise.withResolvers<Record<string, unknown>>();
-    waiting.set(id, answer.resolve);
-    try {
-      rpc.send({ id, type: "get_state" });
-      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true)
-        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
-      return RpcState.parse(response.data);
-    } finally {
-      waiting.delete(id);
-    }
-  };
 
   return {
     accepted,
-    events,
     frames,
+    host,
     requests,
     observe,
     root,
     sentAt,
     sessions,
     sid,
-    state,
     /** Sets how the stand-in answers each model request from now on. */
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
@@ -449,12 +488,6 @@ async function startSession({ extensions = [], longSessionSteps }: SessionOption
       const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
       if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
       return parsed;
-    },
-    async waitForIdle() {
-      return await observe("the host to settle", async () => {
-        const current = await state();
-        return current.isSettled ? current : undefined;
-      });
     },
   };
 }
@@ -715,7 +748,7 @@ function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefine
 test.skipIf(skip)(
   "in the terminal UI on a long session with compacted history shown inline, Sends are accepted within 1 s at the 90th percentile through a turn's end, and a Stop is answered within 2 s",
   async () => {
-    const session = await startSession({ longSessionSteps: LONG_SESSION_STEPS });
+    const session = await startLongSession(LONG_SESSION_STEPS);
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
