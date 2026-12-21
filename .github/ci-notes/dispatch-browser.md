@@ -155,11 +155,11 @@ The alone row is chromium-alone's, whose browser step also runs `conversation-la
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The layout row is the nesting-layout target's: its browser step's longest is read as its 681 s attempt in run 50108911372 and the 62 s Bazel spent before that leg's first attempt ([its section](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess). Before the dashboard was split, the sum of the three steps' longest GitHub readings was 216 s, 202 s and 13 s, or 431 s.
-The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD. The dashboard selection then runs as two concurrent Playwright shards, each with one worker and its own two-server stack and Postgres, and the sign-in runs last.
-The dashboard selection runs as two concurrent Playwright shards because a two-process run refuses more than one worker and the target is `exclusive`. The first GitHub run of the split step sets the measured budget; until then the step keeps its bound.
+After preparation, the two-builds run, both dashboard shards and the sign-in run overlap on the same runner.
+Each runs one Playwright worker, since two-process mode refuses more than one, and starts its own two-server stack and Postgres.
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 The verified GitHub and two-process witness targets install and inherit nothing of the kind: each launches the declared Chromium and starts its stacks' Postgres from the declared PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), so their jobs carry no install or pull step.
-The multiprocess step's bound remains 10 minutes, and the embedder job's remains 3 minutes. Both exceed the GitHub readings above by at least 15 per cent; the new dashboard shards still need their first GitHub reading.
+The multiprocess step's bound remains 10 minutes, and the embedder job's remains 3 minutes.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
@@ -1491,13 +1491,12 @@ Its roll rows stop every process of one build through the stack's control
 left. Its retention rows roll over the build the retention step took
 (DISPATCH_E2E_RETENTION_BUILD) where the pair lacks a witness, and skip otherwise.
 
-It is a step of its own because only this spec reads a B of the previous release. The other
-multiprocess specs hold a page to this tree's preconditions: a released page is read-only on a
-fleet whose creatable elements grew (`pageWritable`, e2e/cross-build.multiprocess.e2e.ts), and
-e2e/schema-switch.multiprocess.e2e.ts needs two servers on this tree's schema. So the dashboard
-step after it runs them with B serving A's dist, and e2e/playwright.config.ts runs the two-builds
-spec only in a run that names a B. The cross-build targets run against a previous release's
-server and dist.
+Only this run reads a B of the previous release. The other multiprocess specs hold a page to this
+tree's preconditions: a released page is read-only on a fleet whose creatable elements grew
+(`pageWritable`, e2e/cross-build.multiprocess.e2e.ts), and e2e/schema-switch.multiprocess.e2e.ts
+needs two servers on this tree's schema. The dashboard shards serve A's dist on both processes,
+so e2e/playwright.config.ts leaves the two-builds spec out of those runs. The cross-build targets
+run against a previous release's server and dist.
 
 Its Postgres image and connection limit are the dashboard step's, for the reasons the two sections
 above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only
@@ -1514,12 +1513,13 @@ two CPUs against the runner's four.
 
 ## Multiprocess dashboard
 
-Runs the multiprocess specs through the round-robin proxy with both processes serving A's
-dashboard, the `//packages/dispatch:web_dist` the target takes from Bazel: the step names no DISPATCH_E2E_WEB_DIST_B, and
-e2e/playwright.config.ts leaves the two-builds spec out of a run that names no B, so the step
-before runs that one, and the two-process witness file out of a run that does not name it, which
-the two-process witness job runs ([its section](#two-process-witness-job)). `e2e/multiprocess-run.sh` runs the dashboard selection in two concurrent `bun run e2e:multiprocess:run -- --shard=<n>/2` invocations, each with one worker and a stack of its own. Each has a separate test output, Bazel report directory, and, where the caller provides a stall directory, a separate directory for the stall library. Both must pass.
-The harness starts one Postgres per shard from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
+The two dashboard shards run the same selection through round-robin proxies with both processes
+serving A's dashboard (`//packages/dispatch:web_dist`). It excludes the two-builds spec and the
+two-process witness file, which has [its own job](#two-process-witness-job).
+Each shard has its own Postgres, test output, Bazel report directory and stall library directory.
+The Chromium launch fixture already filters out host network changes, so starting or stopping a
+peer's Postgres container does not interrupt pending browser requests.
+DISPATCH_E2E_PG_STALL_DIR is where the
 harness builds e2e/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
 (GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
@@ -1530,7 +1530,7 @@ included, it is skipped. The runner's own cc builds it.
 Both processes sign people in through the dev OIDC issuer (DISPATCH_E2E_SIGNIN=oidc,
 e2e/harness-signin.ts), and its one spec starts a sign-in on A and completes it on B. B serves
 A's build, which this spec does not tell apart.
-Its Postgres is a second one the harness starts from the same image.
+Its Postgres is separate from those of the dashboard shards and two-builds run.
 Its run in e2e/multiprocess-run.sh names e2e/signin.multiprocess.e2e.ts: the OIDC profile also
 selects the verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecs`),
 which run in //packages/dispatch:e2e_verified_github, the [verified GitHub job](#verified-github-rows)'s
@@ -1542,6 +1542,9 @@ target, and not in this job's budget.
 `retries: 0` (e2e/playwright.config.ts), so a row that fails fails this job and this
 upload runs. The shard job's copy is `if: always()` because a retried row there can pass
 and leave the job green.
+
+Every phase must finish successfully. The sign-in JSON stays at the target's top-level Bazel
+report path, and the other phases write theirs in subdirectories.
 
 ## Verified GitHub rows
 

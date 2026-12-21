@@ -500,7 +500,14 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
-CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
+CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs.
+
+The Bazel target runs two dashboard shards, the two-builds spec and the OIDC sign-in spec concurrently.
+Each runs one Playwright worker with its own two Dispatch processes, Postgres and output directory.
+The runs read the same built binaries and current web distribution; only the two-builds run also reads the previous release's distribution.
+The dashboard shards do not share stall files.
+
+Run the dashboard selection by hand with the same database settings:
 
 ```bash
 cd packages/dispatch
@@ -2508,8 +2515,8 @@ reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is
 Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`
 reporter, which writes playwright-report.json into the target's undeclared outputs, where
 tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
-`--reporter` of its own writes no such report, and a target that runs Playwright more than
-once in one action keeps the last run's report.
+`--reporter` of its own writes no such report.
+The multiprocess target keeps the sign-in report there and writes the other runs' reports in separate subdirectories.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

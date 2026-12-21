@@ -522,8 +522,8 @@ export default defineConfig({
     // tools/bazelci/cmd/bazel-cache/playwright.go reads this name and place as a browser target's
     // native report (test.outputs/playwright-report.json). Bazel sets the variable only for a
     // test action. A command-line --reporter replaces this list and writes no such report
-    // (e2e/README.md, reporter:). A target that runs Playwright more than once in one action
-    // keeps the last run's report.
+    // (e2e/README.md, reporter:). A target running Playwright concurrently must give the
+    // invocations distinct output locations so none replaces another's report.
     ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
       ? [
           [
