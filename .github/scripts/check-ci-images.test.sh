@@ -1189,6 +1189,42 @@ check "fails" "$(is "$status" 1)"
 check "names the file that is gone" "$(contains "$out" 'bazel/images/tags.bzl:1: this file is gone')"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
+echo "case: rule 12 — a constant a loader's test holds its tag to, left on another digest"
+# testpg starts the image its constant Image names outside Bazel, and under Bazel refuses a loaded
+# tag that does not end in the start of Image's digest. Rule 9 lets Image keep any digest the
+# package holds, so a loader that moves without it passes rule 11 and fails its test.
+# as_pgvector_loader <root>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
+# testpg.go's Image.
+as_pgvector_loader() {
+  sed -i "s|\"ci_nats\"|\"ci_pgvector_textsearch\"|; s|ci_nats_linux_amd64|ci_pgvector_textsearch_linux_amd64|" \
+    "$1/MODULE.bazel"
+  sed -i "s|:ci_nats\"|:ci_pgvector_textsearch\"|" "$1/bazel/images/tags.bzl"
+}
+root=$(fixture loaded-constant-kept)
+as_pgvector_loader "$root"
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy/internal/testpg/testpg.go"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the constant, its line and the loader's tag" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:3: Image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_pgvector_textsearch loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
+check "and the digest to write" \
+  "$(contains "$out" "Write $REGISTRY@$NATS, the digest of the oci.pull ci_pgvector_textsearch")"
+
+root=$(fixture loaded-constant-moved)
+as_pgvector_loader "$root"
+run_check tree "$root"
+check "the constant at its tag's digest passes" "$(is "$status" 0)"
+check "and is counted" \
+  "$(contains "$out" "1 constant(s) a loader's test holds its tag to name that tag's digest")"
+
+root=$(fixture loaded-constant-gone)
+as_pgvector_loader "$root"
+printf 'package testpg\n' > "$root/packages/envoy/internal/testpg/testpg.go"
+run_check tree "$root"
+check "a file with no such constant fails" "$(is "$status" 1)"
+check "naming the file and the constant" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant Image, and the file assigns Image no string literal")"
+
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"

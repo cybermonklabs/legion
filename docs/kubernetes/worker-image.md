@@ -202,8 +202,8 @@ It carries:
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` means a check or a necessary read failed, not that the write names something private.
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
-  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
-  Neither line refuses the push or counts as one of the three answers.
+  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, one if it could not remove a scratch repository, and one if, in a partial clone, it could not fetch in one batch the files of the push that the clone lacks.
+  No such line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
   For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
   A SIGINT, SIGTERM or SIGHUP that reaches the hook before the push step starts ends the hook with 128 plus the signal and starts no step; one that reaches it while the step runs is sent on to the step, whose 128 plus the signal is then the hook's, as it is for a step that exits 0 after it, and a step that has not ended 240 seconds after it, the length of its own bound, is killed.

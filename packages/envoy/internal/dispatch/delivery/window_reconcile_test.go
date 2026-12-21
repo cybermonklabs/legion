@@ -130,16 +130,23 @@ type windowTestGitHub struct {
 	// node of the list and in its alias of a direct read, or "." for the pull request itself. GitHub
 	// nulls the nearest field its schema lets be null: a field held non-null, such as mergeable,
 	// nulls the pull request, and latestOpinionatedReviews nulls itself alone.
-	nodeRefused  map[int]string
-	omitDirect   map[int]bool // omit the alias entirely, without a GraphQL error
-	beforeQuery  func()
-	beforeQueue  func()
-	beforeDirect func() // called before the fake answers a direct read, outside its lock
-	beforeREST   func() // called before the fake answers a head read, outside its lock
-	queue        []any  // the merge queue's entries; none when nil
-	directReads  int
-	queueReads   int  // reads of the merge queue
-	queueRefused bool // GitHub refuses every read of the merge queue
+	nodeRefused map[int]string
+	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
+	beforeQuery func()
+	beforeQueue func()
+	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
+	// arrives, after beforeQueue and outside the fake's lock.
+	beforeQueueOf       func(repo string)
+	beforeDirect        func() // called before the fake answers a direct read, outside its lock
+	beforeDirectContext func(context.Context)
+	// beforeDirectOf, when set, is called with the repository's name as each direct read of it
+	// arrives, outside the fake's lock.
+	beforeDirectOf func(repo string)
+	beforeREST     func() // called before the fake answers a head read, outside its lock
+	queue          []any  // the merge queue's entries; none when nil
+	directReads    int
+	queueReads     int  // reads of the merge queue
+	queueRefused   bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
@@ -286,7 +293,8 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
-		beforeQuery, beforeQueue, beforeDirect, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeDirect, state.holdReviews
+		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
+		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if beforeQuery != nil {
 			beforeQuery()
@@ -294,8 +302,17 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
 		}
+		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
+			beforeQueueOf(queueOf)
+		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
+		}
+		if beforeDirectContext != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
+			beforeDirectContext(req.Context())
+		}
+		if beforeDirectOf != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
+			beforeDirectOf(queueOf)
 		}
 		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
 			holdReviews()

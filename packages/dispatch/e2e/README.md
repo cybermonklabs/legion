@@ -159,11 +159,17 @@ A missing table whose version is recorded, or whose creator is not unique, still
 Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
-(`e2e/test.ts`). Two files run it once for a group of rows instead, each group overriding
+(`e2e/test.ts`). Three kinds of group run it once instead, each group overriding
 `freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its
 first row. `e2e/conversation-large.e2e.ts`'s three rows read one issue whose seed takes about a
-minute: they are one serial group whose `beforeAll` then seeds, and each row opens a browser
-context of its own. `e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
+minute: they are one serial group whose `beforeAll` then seeds. A `describe` block whose rows only
+read one seed calls `seedOncePerBlock` (`e2e/block-seed.ts`), which does the same in `default`
+mode, so a failed row skips none after it. Each of its rows guards its page (`guardBlockSeed`, on
+the shared-corpus guard of `e2e/corpus-guard.ts` that the visual rows use too): a write the page
+sends over HTTP, a document socket or the live socket is stopped before it reaches the seed, and
+fails the row. `e2e/accessibility.e2e.ts` deals its reading rows into four such blocks, one for
+each worker of its target. Each row of these two kinds opens a browser context of its own.
+`e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
 
 Run the local harness with its isolated database available:
 
@@ -242,6 +248,16 @@ needs no file written again. An import of a file outside `:e2e_closure_srcs` fai
 module under `e2e/__tests__/`, or a test file, is not in it), and so does an import whose path is
 computed, unless it is inside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`), whose module the served web build offers.
+
+`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index of this
+suite in the graph: each target that runs a browser spec with its identity tags, its stack, the
+Playwright projects it runs and the spec files it runs, and each `e2e/**/*.e2e.ts` file with the
+targets that run it or the reason no CI target does.
+Every check that counts targets reads it, and `//packages/dispatch:e2e_all` runs every target in
+it.
+`//packages/dispatch:population_test` fails a spec file that no target runs and no reason covers,
+a target that runs no spec, and a target whose projects are not the ones its own runner selects;
+the projects come from `_LANE_PROJECTS` and `_STEP_PROJECTS` in `e2e/population.bzl`.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -523,7 +539,7 @@ The full lane's multiprocess job runs it with the other `*.multiprocess.e2e.ts` 
 It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
 The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
-`e2e/ordinary-edits-checked.multiprocess.e2e.ts` compares its two concurrent body-row deletions with what `main` gives in one row that starts both processes on the envoy-dispatch `DISPATCH_E2E_MAIN_BINARY` names (a path, absolute or from `packages/envoy`, built from `main`), then on the run's own build; without the variable that row alone is skipped, naming it, and the file's row that asserts the same deletions on this build alone always runs.
+`e2e/ordinary-edits-checked.multiprocess.e2e.ts` checks two concurrent body-row deletions both through test hooks and through document sockets. Its socket row restarts both processes, then on each reads the yjs-state store (which holds the merge though it is outside the schema) and the API text, so it reads the merge that stays applied without a separate build of main.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
@@ -854,7 +870,7 @@ Each viewport starts with `page.goto("/")`, because an in-app route change keeps
 Reaches within a viewport retain in-app route changes to avoid extra page loads.
 Each group keeps descriptor order and state dependencies.
 The List, Board and Inbox pick P3 to P1 to P2 to P0.
-The two Snoozes grow Later to 1 then 2 at 1440 and 3 then 4 at 390.
+The two Snoozes grow Snoozed to 1 then 2 at 1440 and 3 then 4 at 390.
 The assignee, repository, document comparison and saved multi-pick changes stay in their group across both widths.
 Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
 Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
@@ -955,13 +971,14 @@ A run that met an error, such as a producer that did not make its step, an order
 `e2e/witness/run-plan.ts` defines the prepared steps, writer placement and release orders.
 `e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
-The witness asks each process for nothing its own ticker does not do, so it measures a build's server and web unchanged: it calls the schema-recheck test hook on each process to run the pass that process's ticker runs, waits for a writer's replacement connection after a `4412`, `1006` or code-less close, and waits out the ticker's window instead only for a process of another build that lacks the hook.
-After the run settles it reads the room's verdict, has each process run one pass of its schema-admission re-check through `POST /api/v1/artifacts/_test/schema-recheck`, the pass the process's ticker runs every live window of the registry (15 s), and reads the verdict again.
-Before that second verdict it settles again, counting the quiet window only from after the last hook answered: a zero count can mean the ticker already revoked a socket, not that none is closing.
-Each writer whose pre-hook connection a re-check ended (the server's admission-revoked close `4412`, or the `1006` or code-less end a page too slow for that close frame reads) must have its replacement admitted and sent the initial state, or refused, before that settle can finish; after any other close, the page's own or another code of the server's, the settle waits for no replacement, and its quiet window alone covers what follows.
-A process of another build may lack that hook: Dispatch B running `DISPATCH_E2E_BINARY_B`, or every process of a run that lays this harness over another source (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` naming another commit than the source).
-Such a process answers 404 (or 405 on a router without the dashboard's catch-all) and gets a whole live window and 2 s for its ticker; the record says that it waited that window, not that it observed a ticker pass (`recheckEachProcess`, `e2e/witness/settle.ts`).
-A process of this run's own build has the hook, so a 404 or 405 from it fails the run: its hook is missing or its test hooks are off.
+The witness reads the routes, test hooks and tables the server under test has, so it measures a build's server and web unchanged.
+One hook it reads is there for it: each process counts the passes of its schema-admission re-check and the writable document sockets they closed (`GET /api/v1/artifacts/_test/schema-rechecks`).
+After the run settles it reads the room's verdict, waits until the count has risen on every process, within three live windows of the registry, and reads the verdict again (`awaitRecheck`, `e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
+Where the passes closed sockets, the wait then takes each close, the server's admission-revoked close `4412` or the `1006` or code-less end a page too slow for that close frame reads, and each writer whose connection from before the wait was closed so must have its replacement admitted and sent the initial state, or refused, before the second verdict is read; a close the page made, whatever its code, is not the re-check's.
+The witness targets run their servers with a one-second registry heartbeat (`DISPATCH_TEST_PROCESS_HEARTBEAT`, `packages/dispatch/BUILD.bazel`), so a pass runs every 3 s; without it the window is 15 s.
+A process of a build before the count answers the hook 404, which fails the row: a two-build run's Dispatch B, and the source of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), must be a build that counts its passes.
+A settle (`e2e/witness/settle.ts`) waits until, for 1.5 s, no sync frame, close or navigation moved on a writer's wire and no sync frame or close on a room observer, and the store, each process's live text, each room and each writer's admission read the same twice in a row.
+Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker, seed and process (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
@@ -1088,10 +1105,10 @@ That path counts the cut's literal comments without task-form classification or 
 
 The helpers are `e2e/task-drawing/`:
 
-- `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and pinned main's captured cut (`main.json`).
+- `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and the cut captured at f6e969538d9747d457ad3cf40e39593b7e7e07c6 (`main.json`), which the head's cut must keep.
 
 - `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update for either the corpus or the near set.
-  The stored-version hook uses `processHook` for the suite or `hookAt` with the isolated fleet's own target (`e2e/witness/surfaces.ts`).
+  The stored-version hook uses `processHook` (`e2e/witness/surfaces.ts`).
 
 - `paint-probes.ts`: the tree each drawing function was handed in the built page.
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
@@ -1105,11 +1122,13 @@ The helpers are `e2e/task-drawing/`:
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
-- `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the caret placement and the comparison after each step.
+- `builds.ts`, `keys.ts`: the two contexts pinned to Dispatch A, the reference answers and the page opener, and the caret placement and the reading after each step.
 
-- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads and graph-excerpt reads, and the pending and failed fallbacks that the pinned-build file drives on both builds.
+- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads, including the pending and failed fallbacks, and graph-excerpt reads.
 
-- `fleets.ts`, `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the keyed rows' isolated fleets, the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard, input-method and selection steps.
+- `reference-rows.ts`, `transitions.ts`: the multiprocess file's shared row drivers, and its keyboard, input-method and selection steps.
+
+- `transitions-hiding-off.ts`, `transitions-hiding-off.json`, `capture-transitions-hiding-off.sh`, `hiding-off.patch`: the expected document and selection after each transition step, what the step does when the comment is shown. The script re-records the file from this tree with `hiding-off.patch` applied (comment hiding switched off in the browser and the server), asserting every html node of every step drawn shown: `bash packages/dispatch/e2e/task-drawing/capture-transitions-hiding-off.sh` from the repository root.
 
 The `task drawing/read-access selection` row of the one-process file opens each form as its stored version and, its issue closed, read-only, and drags the mouse from just past the task's box into the block after the task's first paragraph.
 The page's selection must cover the comment's element, read from the DOM range the browser selects, and the element must draw no mark and paint no glyph: the live editor's mark of a selected comment draws in an editable view alone.
@@ -1122,36 +1141,28 @@ bunx playwright test --config=e2e/playwright.config.ts --project=chromium --work
 bunx playwright test --config=e2e/playwright.config.ts --project=iphone --workers=1 e2e/task-comment-drawing.e2e.ts --grep 'task drawing/inbox-question'
 ```
 
-The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e39593b7e7e07c6, which never moves with main.
-Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
-A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
-The keyed transitions run each build alone against its own isolated Postgres database, so one build's schema-admission rules do not make the other build's editor read-only.
-Their round-robin proxy routes each context's page, API and sockets to its build without sharing a database.
-The head's document is seeded through its own stored-version hook, which refuses a tree the head does not accept and records the task count.
-Pinned main serves no such hook, and its own writes store the Markdown with the tree that build derives, so the same Yjs update and Markdown bytes are written into its database with SQL.
-Before the first key, each build's own HTTP document read must keep the fixture's Markdown byte for byte.
-A fresh reader of each build's document socket holds no editor and sends an empty state vector.
-It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree.
-The other two-build rows keep the suite's shared-database harness.
-The remote-text transition opens a peer page of each build on that build's server and gives both peers the same keys.
-Each comparison of that row is recorded with the Yjs updates each peer sent since its key, so a difference between the observers shows whether the peers' updates differed too.
-Each keyboard transition must give the same tree and selection after every key on both builds.
-The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on each page's CDP session and commit its converted form with `Input.insertText`, the head's page first.
-They compare the tree, selection and drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.
+The multiprocess file runs when both processes serve this tree, as in CI's dashboard run; its contexts are pinned to Dispatch A, and its seeding writes go through the round-robin proxy, so either process may take them.
+A compact surface's words must equal the head's drawing of a copy of its own answer with exactly one identified comment atom removed, and that atom's ordinal taken out of a cut's eligible ordinals beside it (`serveReference`, `e2e/task-drawing/builds.ts`), so the copy hides nothing: the card question in one piece and in slices, the Inbox short row and its title and control name, the palette's document and ask hits with an answer's start, a reference's hover card and the `[[` picker's ask row.
+A negative shape or a control, of which the reference takes nothing out, must draw as the reference does and show each of its comments.
+The editor, version, source-fallback, body and graph-excerpt reads run in the one-process file; the server leaves a graph excerpt's hidden comment out of its tree, so a reference copy would take nothing out of it.
+Each transition seeds the fixture's own tree and block ids through Dispatch A's stored-version hook, which refuses a tree the head does not accept and records the task count.
+A fresh reader of the document's socket holds no editor and sends an empty state vector.
+It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree before the first key.
+The remote-text transition opens a peer page, bob's, on the same server; after each of the peer's keys the head's tree must become the peer's before it is read, and each reading is recorded with the Yjs updates the peer sent since its key.
+The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on the page's CDP session and commit its converted form with `Input.insertText`.
+They read the drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.
 The selection rows, `task drawing/transition arrow-right-before`, `shift-arrow-right-before` and `arrow-left-after` in each form, place the caret before the comment and press ArrowRight, which puts a node selection over it, or Shift+ArrowRight, which puts a text selection over it, and then ArrowRight, or place it after the comment and press ArrowLeft, which puts a node selection over it, and then ArrowLeft.
-After each key the tree and selection must be pinned main's, and the head's selection must be that selection over the comment and then the caret past it.
+After each key the editor's selection must be that selection over the comment and then the caret past it.
 The page's selection must cover the comment and its box draw a mark the width of a caret while that selection stands, and neither at the start nor once the caret is past it, and the box must paint no glyph of the comment in any of the three.
 The mark is read from the element's computed outline: its style, width and colour, and the extent it outsets from the box (`DrawnMark`, `e2e/task-drawing/surfaces.ts`).
 An outline on an element that is not visible, or that is or lies inside an element at opacity 0 (`checkVisibility`), is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
-After every step of every transition, each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the head's selection covers it (`expectMarksFollowSelection`).
-Every compared step is recorded in the row's evidence.
-It runs only where Dispatch B is that build, and skips every row naming the B it found otherwise:
+After every step of every transition, each `html` node must draw as the predicate reads the editor's own tree, and each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the editor's selection covers it (`expectMarksFollowSelection`); and the document and the selection must equal the step's entry in `transitions-hiding-off.json`, so a key that edits differently while the comment is hidden fails the row, naming the step.
+Every read step is recorded in the row's evidence.
+CI's multiprocess job runs the file with its other multiprocess specs in two concurrent one-worker dashboard shards (`e2e/multiprocess-run.sh`); to run it alone:
 
 ```bash
-packages/envoy/scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/pinned-drawing"
 cd packages/dispatch
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$TMPDIR/pinned-drawing/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$TMPDIR/pinned-drawing/web" \
-  bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.multiprocess.e2e.ts
+bun run e2e:multiprocess:run -- --project=chromium --workers=1 task-comment-drawing.multiprocess
 ```
 
 Every command runs after `bun run build:contracts` and a built `web/dist`, whose `source-maps/` the probes read.
@@ -1386,6 +1397,17 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
+
+## The tools that measure the suite
+
+The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run from this package, and the header of each file holds the rest of its contract.
+`bash e2e/tools/browser-job.sh --commit <sha> --targets <labels> --out <dir>` runs `bazel test --config=ci` of the targets at a pushed commit in a build Job, in the image that ci.yaml's `&browser-image` names at that commit, and copies the records of each target back to `<dir>`.
+`bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
+Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+`bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
+BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.
+`bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` runs the full lane at `<sha>` with the JavaScript and Go coverage of each row, one build Job for each shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
+`python3 e2e/tools/browser-cover/replay.py <coverage dir> e2e/tools/replay/rows.tsv e2e/tools/replay/changes.json <out dir> e2e/tools/replay/defects.json` then finds, for each recorded change, the spec files its paths reach, and the rows and row-seconds those specs hold.
 
 ## Module-loading timing evidence
 

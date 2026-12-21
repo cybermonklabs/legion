@@ -222,8 +222,8 @@ func buildReport(legs string, meta reportMetadata) (*resultReport, []sourceRow, 
 	return report, rows, nil
 }
 
-// writeReport writes the report of the legs into out.
-func writeReport(legs string, meta reportMetadata, out string) error {
+// writeLegsReport writes the report of the legs into out.
+func writeLegsReport(legs string, meta reportMetadata, out string) error {
 	report, rows, err := buildReport(legs, meta)
 	if err != nil {
 		return err
@@ -364,7 +364,7 @@ func reportCommand(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 	}
-	if err := writeReport(*legs, meta, *out); err != nil {
+	if err := writeLegsReport(*legs, meta, *out); err != nil {
 		return 1, err
 	}
 	if *metadata == "" {

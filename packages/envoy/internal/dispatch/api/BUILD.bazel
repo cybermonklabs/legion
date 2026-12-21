@@ -36,6 +36,7 @@ go_library(
         "ask_snooze.go",
         "ask_transitions.go",
         "asks.go",
+        "attestations.go",
         "authorities_v2.go",
         "batch_settings.go",
         "block_containers.go",
@@ -70,8 +71,10 @@ go_library(
         "dashboard_builds.go",
         "decision_entries.go",
         "decisions.go",
+        "declared_routes.go",
         "decode_v2.go",
         "definitions.go",
+        "delegation_policy.go",
         "delivery.go",
         "delivery_live_diff.go",
         "delivery_live_hub.go",
@@ -110,6 +113,7 @@ go_library(
         "github_test_hooks.go",
         "going.go",
         "going_catalogue.go",
+        "going_frozen_search.go",
         "going_items.go",
         "going_routes.go",
         "going_run_header.go",
@@ -319,7 +323,7 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_yjs-state+get.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
-        "route_api_v1_artifacts_~test_schema-recheck+post.go",
+        "route_api_v1_artifacts_~test_schema-rechecks+get.go",
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
@@ -621,6 +625,8 @@ go_library(
         "route_api_v2_issues_{key}_artifacts+post.go",
         "route_api_v2_issues_{key}_asks+get.go",
         "route_api_v2_issues_{key}_asks+post.go",
+        "route_api_v2_issues_{key}_attestations+get.go",
+        "route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go",
         "route_api_v2_issues_{key}_checks+get.go",
         "route_api_v2_issues_{key}_claim+delete.go",
         "route_api_v2_issues_{key}_claim+put.go",
@@ -812,6 +818,7 @@ go_library(
         "thread_followers.go",
         "thread_logins.go",
         "thread_pages.go",
+        "tristate.go",
         "unguarded_replacements.go",
         "unread_replies.go",
         "v1_successor.go",
@@ -931,6 +938,7 @@ go_library(
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
@@ -971,6 +979,31 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
+# The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
+# (scripts/corpus-copy.sh makes one; scripts/search-latency-compare.sh runs it from two
+# checkouts). No CI configuration gives that database, so the test runs only in
+# api_corpus_measurement_test, tagged manual, and no CI run reports its skip as a pass.
+# keep
+CORPUS_MEASUREMENTS = [
+    "TestAnIssuesLegionLiveViewOnTheClock",
+    "TestAsOfCostOnACorpusCopy",
+    "TestAsOfMeaningCostOnASyntheticCorpus",
+    "TestCaptureSearchTaskOriginBaseline",
+    "TestDismissedScaleHoldsTheInboxsReads",
+    "TestExpertPressRoutesOnSeededCorpus",
+    "TestNearCopyRefusalReplay",
+    "TestRelatedCheckLatencyOnRecallCorpus",
+    "TestRelatedRecallOnDuplicates",
+    "TestRelatedTermsRefreshTiming",
+    "TestSearchLatencyOnCorpus",
+    "TestSearchReadSplitReport",
+    "TestSearchReadSplitScript",
+    "TestStatementTimings",
+    "TestTheLegionReadMatchesACapturedDaemonState",
+    "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
+    "TestWriteTheListCorpusForABrowser",
+]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -993,6 +1026,7 @@ go_test(
         "agent_states_test.go",
         "agent_stream_history_test.go",
         "agent_stream_replay_bound_test.go",
+        "agent_token_mint_test.go",
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
         "agents_known_test.go",
@@ -1092,6 +1126,7 @@ go_test(
         "ask_turn_test.go",
         "ask_wording_test.go",
         "asks_test.go",
+        "attestations_test.go",
         "attribute_text_trees_test.go",
         "audited_reads_test.go",
         "author_only_kinds_test.go",
@@ -1234,6 +1269,12 @@ go_test(
         "decode_v2_test.go",
         "define_burst_test.go",
         "definition_side_question_order_test.go",
+        "delegation_attribution_test.go",
+        "delegation_fixture_test.go",
+        "delegation_forbidden_test.go",
+        "delegation_operations_test.go",
+        "delegation_policy_test.go",
+        "delegation_replay_test.go",
         "deleted_document_reads_test.go",
         "deleted_document_routes_test.go",
         "delivery_bound_send_test.go",
@@ -1576,6 +1617,7 @@ go_test(
         "person_identity_test.go",
         "person_page_marks_test.go",
         "person_page_snapshot_test.go",
+        "person_pod_decisions_test.go",
         "plan_review_test.go",
         "plan_task_size_routes_test.go",
         "plans_models_test.go",
@@ -1739,6 +1781,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "repository_applicability_test.go",
+        "request_duration_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -1755,6 +1798,7 @@ go_test(
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",
         "results_ci_ok_test.go",
+        "results_ci_repo_created_test.go",
         "results_concurrent_discovery_test.go",
         "results_currency_test.go",
         "results_cut_short_test.go",
@@ -1846,7 +1890,6 @@ go_test(
         "routes_v2_tour_test.go",
         "routes_v2_tour_threads_test.go",
         "routes_versions_test.go",
-        "schema_recheck_hook_test.go",
         "schema_repair_test.go",
         "schema_test.go",
         "search_as_of_ask_answer_test.go",
@@ -1955,6 +1998,7 @@ go_test(
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
+        "sqlstate_sites_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
         "steps_capture_test.go",
@@ -1990,6 +2034,7 @@ go_test(
         "thread_pages_test.go",
         "thread_read_project_lock_test.go",
         "tree_depth_test.go",
+        "tristate_test.go",
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
@@ -2053,7 +2098,7 @@ go_test(
     # its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2263,6 +2308,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
@@ -2303,6 +2349,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -2419,6 +2466,39 @@ go_test_part(
         "bun",
         "bun_checkout",
         "source_tree",
+    ],
+)
+
+# CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
+# DISPATCH_BENCH_DATABASE_URL naming a restored corpus copy
+# (bazel test --test_env=DISPATCH_BENCH_DATABASE_URL=<url> :api_corpus_measurement_test).
+# keep
+go_test_part(
+    name = "api_corpus_measurement_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CORPUS_MEASUREMENTS),
+    ],
+    env_inherit = [
+        "DISPATCH_ASOF_CORPUS_URL",
+        "DISPATCH_ASOF_SYNTHETIC_URL",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_EXPERT_PRESS_DATABASE_URL",
+        "DISPATCH_LIST_CORPUS_URL",
+        "DISPATCH_NEARCOPY_CORPUS",
+        "DISPATCH_RECALL_CORPUS",
+        "DISPATCH_RECALL_LATENCY_ISSUE",
+        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
+        "DISPATCH_SEARCH_SPLIT_IN",
+        "DISPATCH_SEARCH_SPLIT_OUT",
+        "LEGION_SCALE_TEST",
+        "LEGION_STATE_CAPTURE",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
     ],
 )
 

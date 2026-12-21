@@ -135,7 +135,7 @@ func TestAReportOfTheSameSourcesIsTheSameBytes(t *testing.T) {
 	legs, meta := legsFixture(t)
 	first, second := t.TempDir(), t.TempDir()
 	for _, out := range []string{first, second} {
-		if err := writeReport(legs, meta, out); err != nil {
+		if err := writeLegsReport(legs, meta, out); err != nil {
 			t.Fatal(err)
 		}
 	}

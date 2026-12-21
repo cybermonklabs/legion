@@ -151,13 +151,24 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
+# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
+# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
+# vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
+        ":biome_sleep_plugin",
     ],
+    visibility = ["//visibility:public"],
+)
+
+# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
+# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
+filegroup(
+    name = "biome_sleep_plugin",
+    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -449,10 +460,12 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test: among them the image
 # targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
-# worker image copies), and actionlint's configuration (//.github/scripts:actionlint).
+# worker image copies), the Claude Code release (.claude-code-pin, which the capabilities test
+# holds the worker image's pin to), and actionlint's configuration (//.github/scripts:actionlint).
 # keep
 exports_files(
     [
+        ".claude-code-pin",
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
@@ -463,6 +476,7 @@ exports_files(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/capabilities:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )
@@ -630,6 +644,8 @@ filegroup(
         "//packages/contracts:all_files",
         "//packages/daemon:all_files",
         "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/docker/kubectl:all_files",
+        "//packages/daemon/docker/kubectl/image-check:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",
@@ -717,6 +733,7 @@ filegroup(
         "//packages/daemon/internal/record:all_files",
         "//packages/daemon/internal/record/recordtest:all_files",
         "//packages/daemon/internal/redact:all_files",
+        "//packages/daemon/internal/redial:all_files",
         "//packages/daemon/internal/registry:all_files",
         "//packages/daemon/internal/registrywrite:all_files",
         "//packages/daemon/internal/reopenreport:all_files",
@@ -869,11 +886,13 @@ filegroup(
         "//packages/envoy/internal/bus/bustest:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
+        "//packages/envoy/internal/census:all_files",
         "//packages/envoy/internal/cipher/answer:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -913,6 +932,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -1039,6 +1059,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/runner:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
@@ -1099,6 +1120,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
+        "//packages/envoy/internal/dispatch/text/fencecases:all_files",
         "//packages/envoy/internal/dispatch/text/mentions:all_files",
         "//packages/envoy/internal/dispatch/text/nuljson:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
@@ -1108,6 +1130,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",
         "//packages/envoy/internal/dockercanary:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
@@ -1206,6 +1229,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -1356,6 +1380,7 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/gosplit:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
@@ -1368,10 +1393,10 @@ filegroup(
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
         "//tools/quality/internal/diag:all_files",
         "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/jobstart:all_files",
         "//tools/quality/internal/plant:all_files",
         "//tools/quality/internal/process:all_files",
         "//tools/quality/internal/processtest:all_files",
@@ -1406,8 +1431,8 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
-# runs the pinned jj reads.
+# list the harnesses of .github/scripts and the formal-model steps' installers read, and
+# fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1416,6 +1441,7 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

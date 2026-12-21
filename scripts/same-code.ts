@@ -252,7 +252,8 @@ interface LineState {
 // flake8 and Pyright read it. A comment that merely starts with the word keep is prose.
 const gazelleDirective = /^#\s*(?:keep\s*$|keep:\s|gazelle:)/;
 const shellcheckDirective = /^#\s*shellcheck\s/;
-const pythonDirective = /#\s*(?:noqa\b|(?:flake8[:=]|ruff:)\s*noqa\b|type:\s*ignore\b|pyright:\s*\w)/i;
+const pythonDirective =
+  /#\s*(?:noqa\b|(?:flake8[:=]|ruff:)\s*noqa\b|type:\s*ignore\b|pyright:\s*\w)/i;
 // A Python file and a Python stub, which the same tools read.
 const python = /\.pyi?$/;
 

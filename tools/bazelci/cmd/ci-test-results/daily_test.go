@@ -1232,6 +1232,138 @@ func TestTheCatalogNamesNoBranchOfTheRunsItFound(t *testing.T) {
 	}
 }
 
+// readDay runs the daily job's two steps on the fake's day, collect and then a strict analyze, as
+// ci-test-daily.yaml does, and returns the new interval and the job's upload: the collection under
+// collection/ and the reading under reading/.
+func readDay(t *testing.T, client *gh.Client) (loadedInterval, map[string][]byte) {
+	t.Helper()
+	c, rec, out := collectInto(t, context.Background(), client, nil)
+	reading := t.TempDir()
+	if code, err := analyzeCommand([]string{"--input", out, "--cutoff", cutoff.Format(time.RFC3339), "--out", reading}); code != 0 || !rec.Complete {
+		t.Errorf("analyze exit %d, %v; collection complete %v; want a complete reading", code, err, rec.Complete)
+	}
+	upload := treeFiles(t, out, collectionDir+"/")
+	maps.Copy(upload, treeFiles(t, reading, "reading/"))
+	return newest(c), upload
+}
+
+// holding names the files of upload that hold s, sorted.
+func holding(upload map[string][]byte, s string) []string {
+	var names []string
+	for name, data := range upload {
+		if bytes.Contains(data, []byte(s)) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// The merge bot's staging runs are pushes of automation/merge-bot/<staging>/<n>: the reading reads
+// them, and their executions count at their key as a merge group's do. Only the row and its
+// witness keep the run's ref.
+func TestAStagingPushIsReadAndItsExecutionsCountAtTheirKey(t *testing.T) {
+	t.Parallel()
+	const staging = "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "push", staging, offMain, "failure", cutoff.Add(-15*time.Hour))
+	f.runs[2] = ghRun(2, "merge_group", "gh-readonly-queue/main/pr-2", offMain, "success", cutoff.Add(-14*time.Hour))
+	f.runs[3] = ghRun(3, "schedule", "main", onMain, "success", cutoff.Add(-13*time.Hour))
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	f.report(502, 1, 2, cutoff.Add(-13*time.Hour), mk("//:t", keyA, "PASSED", 2))
+	f.report(503, 1, 3, cutoff.Add(-12*time.Hour), mk("//:t", keyA, "PASSED", 3, served))
+	iv, upload := readDay(t, client)
+	read := slices.ContainsFunc(iv.Rows, func(r sourceRow) bool {
+		return r.Run.ID == 1 && r.Run.Event == "push" && r.Run.HeadBranch == staging && r.Failed()
+	})
+	if !read || slices.ContainsFunc(iv.Record.Runs, func(r resolvedRun) bool { return r.Excluded }) {
+		t.Fatalf("rows %+v, runs %+v; want the staging run 1's failure read with its ref, and no run excluded", iv.Rows, iv.Record.Runs)
+	}
+	var flaky flakyOutput
+	if err := json.Unmarshal(upload["reading/"+flakyFile], &flaky); err != nil {
+		t.Fatal(err)
+	}
+	if len(flaky.Tests) != 1 || flaky.Tests[0].Target != "//:t" || !slices.Equal(flaky.Tests[0].Failed, []string{runLink(repo, 1, 1)}) {
+		t.Errorf("flaky tests %+v, want //:t, failed in the staging run 1", flaky.Tests)
+	}
+	var confirmed confirmedOutput
+	if err := json.Unmarshal(upload["reading/"+confirmedFile], &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if e := confirmed.Entries; len(e) != 1 || len(e[0].Failed) != 1 || e[0].Failed[0].RunID != 1 || e[0].Failed[0].Event != "push" || e[0].KeyRow.RunID != 3 {
+		t.Errorf("entries %+v, want //:t confirmed at main's key, which run 3 binds, with the staging run 1 its failed witness", e)
+	}
+	if got, want := holding(upload, staging), []string{collectionDir + "/" + intervalsDir + "/" + stamp(cutoff) + "/" + rowsFile, "reading/" + confirmedFile}; !slices.Equal(got, want) {
+		t.Errorf("the files that hold the run's ref %v, want its row's and its witness's alone, %v", got, want)
+	}
+}
+
+// ci.yaml runs on a push of the merge bot's branches alone: a push run of any other branch, main
+// included, is outside the reading's population, and no file the job uploads names its branch. A
+// branch that holds automation/merge-bot/ past its start is another branch.
+func TestAPushOfAnyOtherBranchIsNotRead(t *testing.T) {
+	t.Parallel()
+	const branch, lookalike = "legion/ACME-2.secret-branch", "legion/automation/merge-bot/x"
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "push", "main", onMain, "failure", cutoff.Add(-15*time.Hour))
+	f.runs[2] = ghRun(2, "push", branch, offMain, "failure", cutoff.Add(-14*time.Hour))
+	f.runs[3] = ghRun(3, "push", lookalike, offMain, "failure", cutoff.Add(-13*time.Hour))
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	f.report(502, 1, 2, cutoff.Add(-13*time.Hour), mk("//:t", keyA, "FAILED", 2))
+	f.report(503, 1, 3, cutoff.Add(-12*time.Hour), mk("//:t", keyA, "FAILED", 3))
+	iv, upload := readDay(t, client)
+	excluded := slices.DeleteFunc(slices.Clone(iv.Record.Runs), func(r resolvedRun) bool { return !r.Excluded })
+	if len(iv.Rows) != 0 || len(iv.Record.Reports) != 0 || len(excluded) != 3 || len(f.downloads()) != 0 {
+		t.Errorf("rows %+v, reports %+v, runs %+v, downloads %v; want the three runs excluded and nothing of them read", iv.Rows, iv.Record.Reports, iv.Record.Runs, f.downloads())
+	}
+	for _, b := range []string{"ACME-2", lookalike} {
+		if got := holding(upload, b); len(got) != 0 {
+			t.Errorf("%v hold the push's branch %s", got, b)
+		}
+	}
+}
+
+// A staging push whose head GitHub's run names in another repository is a fork's: the run's own
+// repository check excludes it, though its artifacts list it as this repository's.
+func TestAStagingPushFromAForkIsNotRead(t *testing.T) {
+	t.Parallel()
+	const staging = "automation/merge-bot/019404f0-0000-7000-8000-000000000002/1"
+	f, client := newFake(t)
+	run := ghRun(1, "push", staging, offMain, "failure", cutoff.Add(-15*time.Hour))
+	run.HeadRepository = &gh.Repository{ID: 8, FullName: "someone/legion"}
+	f.runs[1] = run
+	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	iv, upload := readDay(t, client)
+	if len(iv.Rows) != 0 || len(iv.Record.Reports) != 0 || len(iv.Record.Runs) != 1 || !iv.Record.Runs[0].Excluded || len(f.downloads()) != 0 {
+		t.Errorf("rows %+v, reports %+v, runs %+v, downloads %v; want the fork's run excluded and nothing of it read", iv.Rows, iv.Record.Reports, iv.Record.Runs, f.downloads())
+	}
+	if got := holding(upload, staging); len(got) != 0 {
+		t.Errorf("%v hold the push's branch", got)
+	}
+}
+
+// A staging push's report whose branch GitHub's API contradicts is set aside with its reason, and
+// the reason, which interval.json and the reading's manifest keep, names neither branch.
+func TestAReportSetAsideForAnotherBranchNamesNeitherBranch(t *testing.T) {
+	t.Parallel()
+	const staging, reported = "automation/merge-bot/019404f0-0000-7000-8000-000000000003/1", "legion/ACME-3.report-branch"
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "push", staging, offMain, "failure", cutoff.Add(-15*time.Hour))
+	files := f.reportFiles(f.runs[1], 1)
+	rewrite(t, files, func(r *resultReport) { r.Run.HeadBranch = reported })
+	f.add(501, "ci-results-1", 1, cutoff.Add(-14*time.Hour), false, files)
+	iv, upload := readDay(t, client)
+	if len(iv.Record.Reports) != 0 || len(iv.Record.Superseded) != 1 || iv.Record.Superseded[0].Artifact.ID != 501 ||
+		!strings.Contains(iv.Record.Superseded[0].Reason, "GitHub's API names run 1") || len(iv.Record.Runs) != 1 || iv.Record.Runs[0].Excluded {
+		t.Errorf("reports %v, superseded %+v, runs %+v; want the admitted run's report 501 set aside, naming what GitHub's API names", iv.Record.Reports, iv.Record.Superseded, iv.Record.Runs)
+	}
+	for _, branch := range []string{staging, reported} {
+		if got := holding(upload, branch); len(got) != 0 {
+			t.Errorf("%v hold the branch %s", got, branch)
+		}
+	}
+}
+
 // The reading records its token's hourly limit and what remained of it from GitHub's first
 // answer, in collection.json and the reading's manifest.
 func TestTheReadingRecordsItsTokensFirstRateHeaders(t *testing.T) {

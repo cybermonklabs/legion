@@ -4,6 +4,7 @@ evidence, the graph checks, the change base and fetches, and the Go and Bun reco
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def ci_run_targets():
     """Declares the targets."""
@@ -33,6 +34,20 @@ def ci_run_targets():
             "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+    )
+
+    # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
+    # scratch repositories and a stand-in Bazel: the tree record and the sorted rules, the same
+    # bytes and digests from one tree, --env's three lines and what moves the tree digest, a GIT_DIR
+    # of another repository, empty and partial graphs, query and write failures, and usage errors.
+    harness_test(
+        name = "ci_graph_test",
+        src = "ci-graph.test.sh",
+        data = [
+            "ci-graph.sh",
+            "test-lib.sh",
+            "//bazel:bazel_patterns.py",
+        ],
     )
 
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
@@ -244,8 +259,9 @@ def ci_run_targets():
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
-    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list.
-    harness_test(
+    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list. It reads
+    # ci.yaml with the declared PyYAML.
+    tool_harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
@@ -257,6 +273,7 @@ def ci_run_targets():
             "//packages/envoy/cmd/merge-bot-check:staging.go",
             "//packages/envoy/internal/dispatch/mergebot:ready.go",
         ],
+        tools = ["pyyaml"],
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
@@ -266,8 +283,8 @@ def ci_run_targets():
     # step and composite-action step a merge group runs that the merge bot's staging push runs too,
     # each step that push runs, the runner's own included, placed as setup (mergebot's
     # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
-    # through ci.yaml's wiring.
-    harness_test(
+    # through ci.yaml's wiring. It reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
@@ -285,6 +302,7 @@ def ci_run_targets():
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
+        tools = ["pyyaml"],
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
@@ -292,7 +310,8 @@ def ci_run_targets():
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # scratch git repository; and that --config=ci keeps going after a failure, over .bazelrc and
+    # setup-bazel's home rc.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",

@@ -33,6 +33,7 @@ type config struct{ prefix, second, keyName string }
 func (c config) Store() string        { return Name }
 func (c config) Prefix() string       { return c.prefix }
 func (c config) SecondPrefix() string { return c.second }
+func (c config) KeySelection() string { return c.keyName }
 
 // SourcePrefixes are the two prefixes as they are: a Secret Manager source is the secret's
 // resource name, which its prefix opens.
