@@ -174,14 +174,17 @@ const ownerClosedAtJSON = `coalesce((
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (lockEventOwner), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
-// issue's updated_at) to the row it inserted, in the same statement. An ask.opened event's payload
-// then records the event's own id (opened_event_id) through the id sequence's currval, the id the
-// insert just took, and an issue.closed's payload takes closed_at from its issue's row
-// (ownerClosedAtPayload). So no value of one statement is read in Go before the next one is sent.
-// appended receives the event as written - its id, sequence, time, the owner's project and the
-// payload as stored - once the batch has read those statements' results, before any statement
-// queued after them is read. A statement queued right after these may name the event's id as
-// store.LatestEventID.
+// issue's updated_at) to the row it inserted, and marks the event (event_recipients_written), in
+// the same statement. An ask.opened event's payload then records the event's own id
+// (opened_event_id) through the id sequence's currval, the id the insert just took, and an
+// issue.closed's payload takes closed_at from its issue's row (ownerClosedAtPayload). So no value
+// of one statement is read in Go before the next one is sent. appended receives the event as
+// written - its id, sequence, time, the owner's project and the payload as stored - once the batch
+// has read those statements' results, before any statement queued after them is read. Then one
+// statement writes the event's static recipients (queueStaticRecipients) from the rows that decide
+// them as the transaction's earlier statements left them, so a writer queues those rows - the
+// comment and its mentions, the ask's followers - before it appends the event. A statement queued
+// after these may name the event's id as store.LatestEventID.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
@@ -238,7 +241,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// event wherever this release wrote last_seq, and the priorities read takes its newest event
 	// from the row (api's priorityReadQuery). It takes no statement and no lock of its own.
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
-	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
+	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores. The
+	// event's mark (event_recipients_written), which tells the outbox that its write recorded its
+	// static recipients, is the same statement's too, so it commits with the event at no statement
+	// of its own.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
 	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
 	if logins != nil {
@@ -274,6 +280,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
+		), marked as (
+			insert into event_recipients_written (event_id) select id from appended
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -329,7 +337,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
-	return nil
+	return queueStaticRecipients(batch, e, payload)
 }
 
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads

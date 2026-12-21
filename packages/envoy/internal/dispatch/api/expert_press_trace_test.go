@@ -87,17 +87,20 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// commit it reads its attempt once the outbox's relay has settled it (the rig's
 	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
 	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
+	// Each of the other writes appends one event that a static route can reach, whose static
+	// recipients one statement records in the batch of its insert (events.Broker.QueueAppend); the
+	// Send appends none.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             12,
 		"bearer-get-ask":             10,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
+		"cookie-post-answer":         36,
+		"cookie-post-comment":        35,
 		expertPressSendName:          25,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		expertPressBlockAnswer:       50,
+		expertPressBlockAnswerChange: 55,
+		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,

@@ -145,6 +145,7 @@ go_test(
         "embeddings_migrations_lock_test.go",
         "embeddings_pending_since_migration_test.go",
         "event_recipients_delete_test.go",
+        "event_recipients_truncated_append_test.go",
         "event_recipients_truncated_test.go",
         "event_write_ids_migration_test.go",
         "export_test.go",

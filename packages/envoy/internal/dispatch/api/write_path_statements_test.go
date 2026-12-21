@@ -40,27 +40,29 @@ type writePathCount struct {
 // server's caches warm; the closes run once each, on a server of their own, as the measurement the
 // rows' first counts come from did (dispatch://INFRA-6722/artifact/write-path-research-md, its
 // sections 1 and 3). Each task of the write path that changes a write lowers its row here in its
-// own pull request, which states the counts before and after.
+// own pull request, which states the counts before and after. Each event a write appends that a
+// static route can reach costs a statement of its own in the batch of its insert, and so no round
+// trip: the one that records its static recipients (events.Broker.QueueAppend).
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {45, 68},
-		"create-spec":    {49, 84},
-		"comment":        {11, 37},
-		"ask-reply":      {11, 36},
-		"answer":         {11, 35},
-		"decline":        {12, 30},
-		"patch-priority": {20, 23},
-		"patch-status":   {17, 20},
-		"status-change":  {31, 34},
+		"create-title":   {45, 69},
+		"create-spec":    {49, 85},
+		"comment":        {11, 38},
+		"ask-reply":      {11, 37},
+		"answer":         {11, 36},
+		"decline":        {12, 31},
+		"patch-priority": {20, 24},
+		"patch-status":   {17, 21},
+		"status-change":  {31, 35},
 		"dismiss":        {15, 17},
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
 		"document-read":  {6, 8},
-		"close-asks-0":   {59, 67},
-		"close-asks-5":   {73, 107},
-		"close-asks-20":  {88, 197},
-		"close-docs-50":  {527, 582},
+		"close-asks-0":   {59, 68},
+		"close-asks-5":   {73, 113},
+		"close-asks-20":  {88, 218},
+		"close-docs-50":  {527, 583},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))

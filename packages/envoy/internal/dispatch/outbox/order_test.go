@@ -1245,6 +1245,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	edits := make([]model.Event, n)
+	var broken string
 	for index := range n {
 		issueKey := fmt.Sprintf("T-%d", index+1)
 		if index > 0 {
@@ -1258,7 +1259,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		author := model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)}
 		document := seedDocument(t, database, new(issueKey), "spec", author, []model.Actor{author})
 		if index == n/3 {
-			breakDocumentCredits(t, database, document)
+			broken = document
 		}
 		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
@@ -1266,6 +1267,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		}
 	}
 	edits = appendEvents(t, database, broker, edits...)
+	breakDocumentCredits(t, database, broken)
 
 	tracer := &statementTracer{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
