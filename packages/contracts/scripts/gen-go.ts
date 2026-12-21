@@ -221,6 +221,7 @@ import {
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchIssueSubject,
+  dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
@@ -347,6 +348,15 @@ const roleSentinel = "zzrolezz";
 const dispatchIssueSubjectText = goConcat(
   splitAtSentinels(
     dispatchIssueSubject(projectSentinel, issueSentinel, typeSentinel),
+    projectSentinel,
+    issueSentinel,
+    typeSentinel
+  ),
+  ["project", "issueKey", "typ"]
+);
+const dispatchRecordSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchRecordSubject(projectSentinel, issueSentinel, typeSentinel),
     projectSentinel,
     issueSentinel,
     typeSentinel
@@ -1377,6 +1387,18 @@ func LegacyAgentSubject(session string) string {
 
 func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
+}
+
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return ${dispatchRecordSubjectText}
 }
 
 func RoleSubject(project, role string) string {

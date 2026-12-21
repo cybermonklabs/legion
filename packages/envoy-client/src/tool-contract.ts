@@ -115,7 +115,13 @@ const TOPIC_GUIDE =
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
   "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
-  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
+  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>. Dispatch: " +
+  "dispatch.issue.<PROJECT>.<KEY>.> (every event of one issue, each leaf its type: comments, asks, " +
+  "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded and " +
+  "step.recorded, one per write of its plan or a step's run, with its result and returned_to; no " +
+  "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller: read " +
+  "a run's state at GET /api/v2/issues/<KEY>/steps); dispatch.document.<PROJECT>.<slug>.>; " +
+  "dispatch.project.<PROJECT>.>.";
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 

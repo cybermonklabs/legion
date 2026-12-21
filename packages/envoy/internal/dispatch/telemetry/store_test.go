@@ -94,7 +94,9 @@ func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, t
 }
 
 // caseDirs are the cases under testdata/one-record and the one TELEMETRY_RIG_EVENTS names
-// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths.
+// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths: the named case
+// is one of those where it holds the same files (telemetrytest.SameCase), as a case under Bazel's
+// runfiles does the checkout's.
 func caseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("testdata", "one-record"))
@@ -114,7 +116,7 @@ func caseDirs(t *testing.T) []string {
 		if !filepath.IsAbs(named) {
 			t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not an absolute path, and go test runs in the package's directory", named)
 		}
-		if named = filepath.Clean(named); !slices.Contains(dirs, named) {
+		if named = filepath.Clean(named); !slices.ContainsFunc(dirs, func(dir string) bool { return telemetrytest.SameCase(dir, named) }) {
 			dirs = append(dirs, named)
 		}
 	}
