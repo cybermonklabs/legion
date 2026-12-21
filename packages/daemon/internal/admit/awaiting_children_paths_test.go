@@ -127,10 +127,6 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	return pool, admission
 }
 
-// Waiting on an unrecorded backlog child can be a stall: the child is paused, the tree's own work,
-// which the controller the stall notice tells, or a person, resumes in Dispatch. Waiting on a
-// recorded child blocked by another project is a wait by design, even if this project's admission
-// line cannot move.
 func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	t.Parallel()
 	const (

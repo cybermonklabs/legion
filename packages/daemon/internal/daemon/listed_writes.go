@@ -165,13 +165,11 @@ func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[str
 }
 
 // listedWriteOwed is what the retry after the boot owes an issue a listing left out
-// (listedWriteLeftOut): seq is the sequence of the summary it left out, inWorkflow whether the
-// issue's record stood in the workflow (record.InWorkflow) when it did, and unrecorded whether the
-// issue was an unrecorded todo child, which the workflow then held no record of.
+// (listedWriteLeftOut).
 type listedWriteOwed struct {
-	seq        int64
-	inWorkflow bool
-	unrecorded bool
+	summarySeq             int64
+	wasInWorkflow          bool
+	wasUnrecordedTodoChild bool
 }
 
 // oweListedWrites sets what the retry after the boot owes to owed, the issues a listing that
@@ -206,30 +204,15 @@ func (w *workflowRuntime) owesListedWrites() bool {
 	return len(w.listedWritesOwed) != 0
 }
 
-// retryListedWritesOnce is the refresher's eighth job, the retry the daemon owns of each issue a
-// listing left out of admission on a read of its event log that failed on Dispatch's side
-// (listedWriteLeftOut): a recorded issue's read of the write of its listed status, and an
-// unrecorded todo child's read of who set its todo. The boot's listing and a repository
-// recovery's leave such an issue out, and a pass of this retry can leave it out again; without
-// the retry, a record and its identity would stand untouched until the issue's next event, and a
-// summary only the listing shows would be lost.
-//
-// A pass is one read of Dispatch's project listing, applied as a recovery's listing is
-// (reconcileListing, boot false), scoped to the summaries of the issues still owed, whose log each
-// summary's preparation reads again (listedWrite, prefetchListedChildTodoHistories). An issue
-// owed no longer is passed over: one the workflow no longer records, but for an unrecorded todo
-// child it still records nothing of; one whose record has applied a fact at or past the sequence
-// of the summary left out, which then holds all that summary showed; and one that has left the
-// workflow (record.InWorkflow) since the listing left it out, parked or handed over among them,
-// unless its record stands closed, at phase done with status done (record.DoneStatus). A close
-// moves no applied sequence, so one that commits after the listing left the issue out keeps the
-// issue owed while its record is behind that summary: the preparation reads its log as a closed
-// record's, a person's move only that log holds applies (workflow's statusMoved), and the daemon's
-// own echo keeps the close (workflow's echoUnderClose). An issue whose read fails on Dispatch's
-// side again is left out again, with the listing's line; one whose log the listing read goes
-// through admission as the boot's listing would apply it. A pass that commits leaves owed only the
-// issues it left out again (oweListedWrites). A listing that fails is logged here, and every issue
-// stays owed.
+// retryListedWritesOnce is the refresher's eighth job: the retry of each issue a listing left out
+// of admission on a read of its event log that failed on Dispatch's side (listedWriteLeftOut).
+// Without it, a record and its identity would stand untouched until the issue's next event, and a
+// summary only the listing shows would be lost. A record that left the workflow since stays owed
+// only where it stands closed, at phase done with status done: a close moves no applied sequence,
+// so a close that commits after the listing left the issue out leaves the record behind that
+// summary, and the preparation reads its log as a closed record's, where a person's move only that
+// log holds applies (workflow's statusMoved) and the daemon's own echo keeps the close (workflow's
+// echoUnderClose).
 func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	w.listedWritesMu.Lock()
 	owed := w.listedWritesOwed
@@ -246,8 +229,8 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 		_, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			left, in := owed[summary.Key]
 			recorded := records[summary.Key]
-			return in && (recorded == nil && left.unrecorded || recorded != nil && recorded.Behind(left.seq) &&
-				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus))
+			return in && (recorded == nil && left.wasUnrecordedTodoChild || recorded != nil && recorded.Behind(left.summarySeq) &&
+				(!left.wasInWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus))
 		}, false, nil)
 	}
 	if err != nil {

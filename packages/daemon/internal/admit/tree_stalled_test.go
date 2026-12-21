@@ -534,6 +534,12 @@ func TestAWaitForChecksIsAWaitByDesign(t *testing.T) {
 		t.Fatalf("%s stands at %s/%s after the pass, want it still waiting in verifying: a root the pass took out of the workflow is told to nobody for another reason",
 			merged, got.Phase, got.Status)
 	}
+	var holds lineHolds
+	unread := record.Issue{Key: merged, Tree: merged, Phase: phase.Verifying, CloseWait: []byte("{")}
+	if holds.waitsForItsChecks(unread) {
+		t.Fatalf("a close wait of %q waits for its checks, want false: a stored wait this release cannot read tells the controller rather than silencing the tree",
+			unread.CloseWait)
+	}
 }
 
 // A root that waits in verifying is told to nobody whatever the rest of its project does. The
@@ -871,10 +877,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		idle(stopped, stopped)
 
 		// 7. An issue whose phases have started, waiting in awaiting_children on an open Dispatch
-		// child of its own that the workflow does not run (dispatch://INFRA-3320 R9). The measure
-		// reads that phase as it reads a first phase that waits on its children (R13): a wait on
-		// such a child is a wait by design while the project's line can move, which this
-		// project's can, so its tree is not told.
+		// child of its own that the workflow does not run.
 		const working, workingChild = "LEGION-550", "LEGION-551"
 		seedQuietRoot(t, pool, working, "F", phase.AwaitingChildren)
 		seedMirror(t, pool, working, "in_progress")
@@ -1616,10 +1619,6 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	return told
 }
 
-// The negative control is an unrecorded backlog child: it is paused, so only a person or the
-// controller resumes it in Dispatch, and the stopped line must not silence the stall notice that
-// tells the controller. A recorded child blocked by another project is work the waiting tree
-// cannot advance.
 func TestAWaitOnAnUnrecordedChildIsNotAnOutsideWorkWait(t *testing.T) {
 	t.Parallel()
 	const (

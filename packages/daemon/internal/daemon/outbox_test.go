@@ -1249,11 +1249,6 @@ func TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArch
 	}
 }
 
-// The status Dispatch itself refuses is set by nothing: the issue keeps the status it has while
-// the daemon's record reads the one the row wrote, and the architect is told that the two
-// disagree from here on. Where a person or the project's controller paused the issue, the pause
-// stands: the architect is told to leave it, and asks nobody to set the status; otherwise it asks
-// the controller, the one besides a person who can set it.
 func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *testing.T) {
 	t.Parallel()
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_STATUS", Message: "no such status"}
@@ -1262,7 +1257,7 @@ func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *test
 		paused bool
 	}{{shown: "in_progress"}, {shown: ""}, {shown: "backlog", paused: true}, {shown: "icebox", paused: true}} {
 		notice := statusWriteRefused("LEGION-208", record.OrdinaryStatusWrite("done", "", ""),
-			fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWrites{}, tc.shown)
+			fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWriteOutcome{statusAtRefusal: tc.shown})
 		if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, "The status done is not set") ||
 			!strings.Contains(notice.Reason, "the daemon's own record reads done") {
 			t.Fatalf("the notice at %q = %+v, want it saying the status did not land and that the record disagrees", tc.shown, notice)
@@ -1324,7 +1319,7 @@ func TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands(t *t
 	const reason = "Closed by its architect before its first phase: the human decided no change."
 	refusal := &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no such issue"}
 	notice := statusWriteRefused("LEGION-208", record.OrdinaryStatusWrite("done", "", reason),
-		fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWrites{reason: true}, "in_progress")
+		fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWriteOutcome{reason: true, statusAtRefusal: "in_progress"})
 	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
 		!strings.Contains(notice.Reason, "The status done is not set") ||
 		!strings.Contains(notice.Reason, "the daemon's own record reads done") {

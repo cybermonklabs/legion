@@ -255,24 +255,11 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 // No moving issue may hold an admission slot: that work still belongs to the old
 // tree. The moved issues keep their generations and plans, and the source tree's
 // pause follows any member that was in the workflow, so the move does not resume it.
-//
-// A link the member's own event moves that its old tree's linger, a new tree that is not live yet
-// or a slot of the moving subtree holds back is owed (memberMoveOwed), and decided again when
-// that hold ends (FollowOwedMoves) as well as at the member's next event.
 func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.Parent == "" || fact.Parent == member.Tree || claim.IsTreeRoot(member.Key, member.Tree) {
 		return false, nil
 	}
-	var mover string
-	switch {
-	case fact.ParentChanged && fact.DispatchUser() != "":
-		mover = fmt.Sprintf(" %s moved it. Set paused issues to todo separately to resume them.", fact.DispatchUser())
-	case fact.ParentChanged && fact.ActorSession != "":
-		mover = fmt.Sprintf(" Session %s requested the move. Decide whether to resume paused work before setting any issue to todo.", fact.ActorSession)
-	default:
-		mover = " Dispatch did not identify the mover in this observation. Decide whether to resume paused work before setting any issue to todo."
-	}
-	return e.adoptMember(ctx, tx, member, fact.Parent, fact.Parent != intake.ParentKey(member.Parent), mover)
+	return e.adoptMember(ctx, tx, member, &fact)
 }
 
 // memberMoveOwed is the processed-event source of a parent link a member's own event moved that
@@ -290,13 +277,9 @@ func owedMoveID(member record.Issue, parent string) string {
 	return fmt.Sprintf("%s:%s:%d", member.Key, parent, member.DesignNewsPlacement)
 }
 
-// FollowOwedMoves decides again, for each of members whose record's parent stands in another tree
-// than its own, the move to that parent (adoptMember): a parked tree's member, and a closed tree's
-// member whose own link moved (memberMoveOwed). Admission's pass calls it once its releases have
-// freed the slots they free, so a new tree that went live or a slot that was freed ends the wait
-// there, and the close of a tree's linger calls it for that tree's members (lingerExpired). It
-// answers whether any member moved. held, where given, holds back a member, or a move into a
-// tree, by key.
+// FollowOwedMoves decides again the move of each of members whose record's parent stands in another
+// tree than its own: a parked tree's member, and a closed tree's member whose own link moved
+// (memberMoveOwed).
 func (e *Engine) FollowOwedMoves(ctx context.Context, tx pgx.Tx, members []record.Issue, held func(key string) bool) (bool, error) {
 	byKey := make(map[string]record.Issue, len(members))
 	for _, member := range members {
@@ -335,9 +318,7 @@ func (e *Engine) FollowOwedMoves(ctx context.Context, tx pgx.Tx, members []recor
 		if current == nil || current.Tree != member.Tree || current.Parent == nil {
 			continue
 		}
-		adopted, err := e.adoptMember(ctx, tx, current, *current.Parent, false,
-			" The move waited until its old tree's linger had ended, its new tree was live and no issue of it held an admission slot. "+
-				"Decide whether to resume paused work before setting any issue to todo.")
+		adopted, err := e.adoptMember(ctx, tx, current, nil)
 		if err != nil {
 			return moved, err
 		}
@@ -346,10 +327,13 @@ func (e *Engine) FollowOwedMoves(ctx context.Context, tx pgx.Tx, members []recor
 	return moved, nil
 }
 
-// adoptMember is AdoptMember's decision of member's move to the issue keyed parentKey, its
-// record's parent or the parent its event shows: relinked says the event moved member's own link
-// there, and mover is what the controller's notice of a parked tree's move says of who moved it.
-func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, relinked bool, mover string) (bool, error) {
+// adoptMember decides member's move to the parent fact shows, or, where fact is nil, to its
+// record's parent.
+func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, fact *intake.DispatchIssue) (bool, error) {
+	parentKey, relinked := intake.ParentKey(member.Parent), false
+	if fact != nil {
+		parentKey, relinked = fact.Parent, fact.Parent != parentKey
+	}
 	source, err := e.store.Issue(ctx, tx, member.Tree)
 	if err != nil || source == nil {
 		return false, err
@@ -451,12 +435,26 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if !parked {
 		return true, nil
 	}
-	reason := notice.Reason + ". No paused work started." + mover
+	reason := notice.Reason + ". No paused work started." + moverOf(fact)
 	return true, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
 }
 
-// oweMove marks member's move to parent owed (memberMoveOwed) where member's own event moved its
-// link there (relinked); a decision again of a move already owed marks nothing new.
+// moverOf is what the controller's notice of a parked tree's move says of who moved the member,
+// where fact is the member's own event, or nil for a move that waited (FollowOwedMoves).
+func moverOf(fact *intake.DispatchIssue) string {
+	switch {
+	case fact == nil:
+		return " The move waited until its old tree's linger had ended, its new tree was live and no issue of it held an admission slot. " +
+			"Decide whether to resume paused work before setting any issue to todo."
+	case fact.ParentChanged && fact.DispatchUser() != "":
+		return fmt.Sprintf(" %s moved it. Set paused issues to todo separately to resume them.", fact.DispatchUser())
+	case fact.ParentChanged && fact.ActorSession != "":
+		return fmt.Sprintf(" Session %s requested the move. Decide whether to resume paused work before setting any issue to todo.", fact.ActorSession)
+	default:
+		return " Dispatch did not identify the mover in this observation. Decide whether to resume paused work before setting any issue to todo."
+	}
+}
+
 func (e *Engine) oweMove(ctx context.Context, tx pgx.Tx, member record.Issue, parent string, relinked bool) error {
 	if !relinked {
 		return nil

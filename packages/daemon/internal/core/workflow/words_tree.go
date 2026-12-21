@@ -22,9 +22,6 @@ const (
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
-// retroHoldTexts is what a hold's words say: the clause before the issues it names, what the owner
-// does about them (a format of the parent's key), and whether the child status words follow,
-// which a resting root, a tree of its own, needs none of.
 func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 	switch code {
 	case signOffChildInWorkflow:

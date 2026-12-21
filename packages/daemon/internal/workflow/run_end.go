@@ -155,16 +155,15 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // them, its own retro held for its children, and its own join waits a re-admission carried. Where
 // that settle ended a run of the issue, in any phase, the start of its next change is judged again
 // then (changeAfterRunEnds), since a next change waits for no run of its issue to be open
-// (startChangeIfDue). A child held for a stopped task then has its merge judged again
-// (mergeAfterSettle), and is settled again where that moved it. Once each start the turn handed is
-// given (giveStarts), the starts the settles made among them, the core hands on the agents the fact
-// freed of each issue the turn settled (CoreEvents.AgentAvailable), as the engine's own settle
-// handed them on after its starts (handOnAgents): a start the settle made waits behind each start
-// held for its agent already, and stops holding that agent as it does, so the hand-on then starts
-// the earliest held start whose agent is free (the held release, Cores/Workflow/HeldRelease.lean).
-// What the engine settles of the issues around them, before the core settles them, is the tree's
-// part, which no core decides yet (settleBeside). An issue a settle writes is settled in turn, and so
-// is each issue a handed start of a later turn is of. A second settle of one fact settles nothing.
+// (startChangeIfDue). Once each start the turn handed is given (giveStarts), the starts the settles
+// made among them, the core hands on the agents the fact freed of each issue the turn settled
+// (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
+// (handOnAgents): a start the settle made waits behind each start held for its agent already, and
+// stops holding that agent as it does, so the hand-on then starts the earliest held start whose
+// agent is free (the held release, Cores/Workflow/HeldRelease.lean). What the engine settles of the
+// issues around them, before the core settles them, is the tree's part, which no core decides yet
+// (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
+// of a later turn is of. A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -662,18 +661,15 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 	return err
 }
 
-// mergeAfterSettle judges the merge of key again (judgeMergeWait) where key stands held for a
-// stopped task (stoppedChildMergeCandidate), once the workflow core has settled it, and answers
-// whether that moved the issue. Such a child's recorded merge waits while another task of its plan
-// is not done (stoppedChildMergeScope), and no judge of the merge hears what ends that wait: that
-// task's pass, its own merge, the core's attestation in this settle, or the stop that held the
-// child after the merge of its task that merges.
+// mergeAfterSettle takes the merge of key where it stands held for a stopped task: no judge of the
+// merge hears what ends such a child's wait on the other tasks of its plan (stoppedChildMergeScope),
+// such as another task's pass or merge, or the core's attestation in this settle.
 func (e *Engine) mergeAfterSettle(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !stoppedChildMergeCandidate(*issue) {
 		return false, err
 	}
-	judged, err := e.judgeMergeWait(ctx, tx, key, nil, "the workflow core settled it, held for a stopped task")
+	judged, err := e.closeAwaitingMerge(ctx, tx, *issue, nil, "the workflow core settled it, held for a stopped task")
 	return judged.moved, err
 }
 

@@ -133,8 +133,6 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
-// The controller's done, which Dispatch authorized, closes a running child whose work has not
-// merged.
 func TestADispatchDoneClosesAnUnmergedChild(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

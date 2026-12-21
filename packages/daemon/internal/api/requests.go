@@ -59,8 +59,6 @@ var frozenAcceptedByName = []AcceptedField{
 			"which no daemon at contract 86 or later makes, so true is refused (READY_RETIRED)"},
 }
 
-// parkRouteRemovedContract is the contract of version.go's entry that removed the child park
-// route, which removedRoute now answers. frozenContracts names it, as the entry's constant.
 const parkRouteRemovedContract = 205
 
 // RemovedRoutes is every route a recorded contract's plugin sends a body to that this daemon
@@ -78,7 +76,6 @@ func RemovedRoutes() map[string]int { return registry().removedRoutes }
 
 // frozenRemovedRoutes is the rows of RemovedRoutes that the numbered entries removed.
 var frozenRemovedRoutes = map[string]int{
-	// The child park route, which removedRoute answers.
 	"POST /legion/v1/children/park": parkRouteRemovedContract,
 }
 

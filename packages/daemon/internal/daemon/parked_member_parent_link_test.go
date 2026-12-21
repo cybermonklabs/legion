@@ -87,10 +87,7 @@ func TestAParkedTreesMemberAPersonMovesUnderALiveTreeJoinsItWithTheRecordsBeneat
 		}) {
 		t.Fatalf("fixture has no original branch or finished attempt: %+v", before)
 	}
-	var lastRow int64
-	if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&lastRow); err != nil {
-		t.Fatalf("read the outbox before the parent link: %v", err)
-	}
+	recordOutboxWrites(t, r.st.Pool())
 	move := parentLinkEvent(r, member, live, "in_progress", "user", "operator")
 	r.store(move)
 	r.handled(r.publish(move))
@@ -115,25 +112,17 @@ func TestAParkedTreesMemberAPersonMovesUnderALiveTreeJoinsItWithTheRecordsBeneat
 	if got := readHistory(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the member's plan or attempts changed after placement: before %+v; after %+v", before, got)
 	}
-	// The outbox runs a row after the fact commits and deletes it once run, so a launch (a supervise
-	// start, which starts, resumes or retries a claim) or a status write the move queued is a row
-	// read first, or else the runtime call or Dispatch write read after. The suspends of the roles
-	// the member's old tree ran are the move's own, and no launch.
-	var queued []string
-	rows, err := r.st.Pool().Query(t.Context(), `select issue || ' ' || kind || ' ' || payload::text from outbox
-		where id > $1 and issue = any($2) and (kind = $3 and payload->>'op' = 'start' or kind = $4) order by id`, lastRow,
+	// The outbox deletes a row once run, so the rows the move queued are read from what it wrote
+	// (recordOutboxWrites), and what ran from the runtime calls and Dispatch writes. The suspends of
+	// the roles the member's old tree ran are the move's own, and no launch.
+	rows, err := r.st.Pool().Query(t.Context(), `select issue || ' ' || kind || ' ' || payload::text from outbox_written
+		where issue = any($1) and (kind = $2 and payload->>'op' = 'start' or kind = $3) order by id`,
 		[]string{member, child}, string(record.OutboxKindSupervise), string(record.OutboxKindDispatchStatus))
 	if err != nil {
 		t.Fatalf("read the outbox rows the parent link queued: %v", err)
 	}
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatal(err)
-		}
-		queued = append(queued, row)
-	}
-	if err := rows.Err(); err != nil {
+	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(queued) != 0 {

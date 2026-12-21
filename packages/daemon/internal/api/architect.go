@@ -220,9 +220,6 @@ func (s *server) architectOfRecord(w http.ResponseWriter, r *http.Request, grant
 	return grant, recorded, true
 }
 
-// notOwned answers the refusal of an architect's request on an issue whose read of ownership
-// (ownedIssue) failed, or found the issue recorded and owned by an architect of another tree, and
-// says whether it refused.
 func (s *server) notOwned(w http.ResponseWriter, r *http.Request, recorded *record.Issue, owned bool, err error) bool {
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")

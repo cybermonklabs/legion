@@ -12,17 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The hold under an accepted ancestor, where that ancestor is not the tree's root and a done
-// parent stands between it and the held issue. A child's entry into the tree walks the whole tree
-// (AcceptedAncestorOf over Store.TreeIssues) and finds it; the waiting line is read over the
-// project's live records, which leave out an issue already done, so without the records above
-// the pass (LineFacts.Parents) the walk stopped at the done parent, jumped to the root — which
-// is at admitted and has accepted nothing — and offered the held issue a first-phase slot. The
-// architect is told nothing starts that issue while the ancestor is merging, and OpenBeneath leaves
-// it out of that ancestor's own wait, so starting it would merge a head without its work.
-//
-// The whole path is read here, from the records as the store holds them, because the defect was
-// in which records the line's own pass holds and not in the walk over them.
+// The whole path is read here, from the records as the store holds them: the fault this test
+// catches is in which records the line's own pass holds, not in the walk over them.
 func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -32,6 +23,7 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		merging     = "LEGION-901"
 		doneParent  = "LEGION-902"
 		heldAtAdmit = "LEGION-903"
+		unrecorded  = "LEGION-904"
 	)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{
@@ -78,6 +70,11 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		members, err := records.TreeIssues(ctx, tx, root)
 		if err != nil {
 			t.Fatalf("read the tree of %s: %v", root, err)
+		}
+		entered, err := AcceptedAncestorOf(ctx, records, tx, root, unrecorded, doneParent)
+		if err != nil || entered != merging {
+			t.Fatalf("a child's entry reads the accepted ancestor of %s, which has no record yet, under %s as %q (%v), want %s",
+				unrecorded, doneParent, entered, err, merging)
 		}
 		// The two readers answer alike, which is what keeps the hold and the merge from
 		// deadlocking: the issue the line holds is one the merging ancestor does not wait for.

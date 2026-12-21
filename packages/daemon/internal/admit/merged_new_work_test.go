@@ -326,11 +326,6 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
 }
 
-// mnwMove is a Dispatch event of key moving to status at seq, as the consumer decodes it, by who:
-// a person; the project's controller through its Dispatch session, which Dispatch names by
-// status_role and marks authorized (status_rights) on a child, a write its parent-status rule
-// judges; a managing architect through its session, marked authorized; or another session, whose
-// change Dispatch did not mark. "" names no actor.
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: "B",
 		HandedOver: true, ResolvedRepo: "acme/widgets"}
@@ -1012,17 +1007,8 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	})
 }
 
-// Only a person confirms that closed work with no proof of its merge (PARTIAL or NONE) never merged:
-// a person's backlog in Dispatch, then a todo, runs the child again as today and takes the
-// confirmation. The controller's backlog, a boot listing's whose log names no person's change, and
-// an event of no actor cannot: their backlog, then a todo, waits for the merge read, and the record
-// keeps the issue closed meanwhile. A managing architect cannot park a child, so its row is the
-// controller's backlog and then the architect's todo, whose request waits as the architect's. A
-// rank or label edit at backlog confirms nothing. A confirmation allows one rerun: the child closed
-// again waits at its next request. A merge that comes before the todo wins, a merge snapshot or a
-// merged pull request row: it starts one next change, and the confirmation is gone. The class never
-// moves for a confirmation. A child the controller parked while it ran, and which never closed,
-// runs as today.
+// A managing architect cannot park a child, so its row is the controller's backlog and then the
+// architect's todo, whose request waits as the architect's.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {

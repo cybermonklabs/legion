@@ -705,15 +705,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 // (ReturnFromChildren; dispatch://INFRA-3320 R12).
 const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
 
-// request_backward_move — the architect's and a worker's — and sign_off on a parent in
-// awaiting_children are refused WAITING_ON_CHILDREN, naming the open children and the start the
-// parent holds, and change nothing. A parent whose last open child has gone since the last pass is
-// told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
-// testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// how to act on them, the sentence on a status not taken yet and the child status rules
-// (record.StatusNotTakenYet, record.ChildStatusRule), as every refusal over children still in the
-// workflow does. A worker acts on no child, so its refusal ends by naming the architect that does
-// and gives none of the architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

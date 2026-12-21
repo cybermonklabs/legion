@@ -48,12 +48,8 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // retro beside the merge, from merging, its merge and its retro, which start together); each issue
 // of that hold, in the words of the sign-off's refusal of it (acceptanceHold.holding); what that
 // refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
-// (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
-// children ends with the sentence on a status not taken yet and the child status rules word for
-// word (childStatusWords), as the sign-off's refusal does (endChildrenFirst); a resting root
-// is a tree of its own, which no status write of this architect ends. It names the retro and the
-// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
+// (intake.HeldParentRetroStarts). It names the retro and the implementer whose work the hold
+// keeps, as the held notice of any hold names the phase it is from (HeldNotice).
 func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
@@ -165,11 +161,6 @@ func (w heldParentWait) refusal() *intake.Refusal {
 	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.from, w.parent.Tree, w.lingers)
 }
 
-// reason is the reason posted beside the status a todo on the held root is set back to, which the
-// person who set the todo reads: the hold that holds the root, naming each of its issues
-// (intake.HeldParentWaitsForChildren), or why its tree runs nothing yet
-// (intake.HeldParentWaitsForTree). It carries none of the architect's child status rules,
-// which only the architect's retro-held notice gives (retroHeldNotice).
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
 		return intake.HeldParentWaitsForChildren(w.parent.Key, w.from, w.held.holding())

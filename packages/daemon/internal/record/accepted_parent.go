@@ -120,12 +120,6 @@ func WorkBeneath(issue Issue, members []Issue) []string {
 	return work
 }
 
-// AcceptedAncestorOf is the issue above key, in key's own tree, that the daemon has already
-// accepted (AcceptedAncestor), and "" when none has been or key has neither a record nor a parent
-// given. It reads the tree's records in one query, and it is what the workflow asks when a child
-// of such an ancestor enters the tree (engine's enterChild). parent is the Dispatch parent the
-// caller read for a child that has no record of its own yet: the chain starts there instead, so
-// the rule reaches an unrecorded child exactly as it reaches a recorded one.
 func AcceptedAncestorOf(ctx context.Context, store Store, tx pgx.Tx, tree, key, parent string) (string, error) {
 	members, err := store.TreeIssues(ctx, tx, tree)
 	if err != nil {

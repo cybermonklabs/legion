@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told who closes the child (record.ChildCloseRule), as
-// TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
-// linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
-// task's own: the merge of the task's own pull request is the task's merge, linked or not, as
-// TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge's "a merge of the task's own pull request the
-// issue links" closes the issue at it.
-//
 // The fault it catches: a merge handler that takes every linked pull request merged into another
 // issue's branch for a linked pull request that is not the task's own (merged reads pr.Linked
 // alone), under which the architect is told that the close "is judged again" and the prompt tells

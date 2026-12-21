@@ -488,10 +488,6 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 	}
 }
 
-// Notices and refusals over children still in the workflow include the child status rules
-// (record.ChildStatusRule); all but the children-first notice also include record.StatusNotTakenYet.
-// The notice of a child's merge into another issue's branch says who closes the child instead
-// (TestAMergeIntoAStackedBaseClosesNothing).
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

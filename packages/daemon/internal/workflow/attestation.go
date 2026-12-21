@@ -448,10 +448,7 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 
 // inputDone is whether need, a task of stored, holds no task that needs it and no merge of its
 // issue: it is done, or its steps passed and its own pull request merged as the issue's work
-// (ownPullRequestMerged), as the workflow core's inputDone reads it. The gate of the task that
-// merges reads it (mergeAttested), and so does the take of the merge of a child held for its
-// stopped task that merges (mayTakeItsMerge, stoppedChildMergeScope), which waits while another
-// task of its plan is not done.
+// (ownPullRequestMerged), as the workflow core's inputDone reads it.
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
 	if need.State == record.TaskDone {
 		return true, nil

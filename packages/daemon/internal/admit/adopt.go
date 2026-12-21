@@ -20,8 +20,7 @@ type adoption struct {
 // Reconciliation defers either end of a move that still has Dispatch events outstanding;
 // the pass must not join a root based on a link the consumer may correct.
 // Only queued roots are candidates here: a parked or closed tree's member moves with its Dispatch
-// observation (workflow.Engine.AdoptMember), and later in the pass once what held that move back
-// has ended (promoteHolds, workflow.Engine.FollowOwedMoves).
+// observation (workflow.Engine.AdoptMember).
 //
 // It loops until a pass adopts nothing, and returns the read that pass took (readPass, with the
 // transaction's count of the rows a judgement reads): it wrote nothing, so the issues, slots and

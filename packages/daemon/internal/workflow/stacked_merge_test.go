@@ -248,7 +248,6 @@ func TestAMergeIntoAnotherIssuesBranchWithNoPullRequestIsNoMergeOfTheIssue(t *te
 // A merge into a stacked base records the merge without moving the child, writing its status or
 // writing its merge snapshot, since it is no merge of the child.
 // A boot or a later move into merging on that recorded merge does not close the child either.
-// The architect is told once who closes the child.
 // The production check reads the later merge that carried the change, never the child's merge.
 func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	t.Parallel()
@@ -539,7 +538,6 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 					if !mode.checks {
 						check = ""
 					}
-					// No other sentence belongs between the merge announcement and who closes the child.
 					_, body, _ := strings.Cut(notice, ".")
 					if want := noMove + base + fact + check + " " + record.ChildCloseRule; body != want {
 						t.Errorf("notice clauses = %q, want %q", body, want)

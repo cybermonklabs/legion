@@ -61,10 +61,8 @@ func todoBy(who string, seq int64) intake.DispatchIssue {
 	return fact
 }
 
-// listedAt is fact as the boot listing gives it where the issue's log shows fact's status change
-// as its newest (intake.DispatchIssue.TakeStatusSource): no event's type or change list, and the
-// proof of a move that a person's, an authorized session's or the controller's change carries. A
-// todo over the todo Dispatch shows changes no status, so only such a proof brings a later request.
+// listedAt is fact as the boot listing gives it (intake.DispatchIssue.TakeStatusSource). A todo over
+// the todo Dispatch shows changes no status, so only the proof of a move brings a later request.
 func listedAt(fact intake.DispatchIssue) intake.DispatchIssue {
 	fact.Type, fact.StatusChanged, fact.StatusSourced, fact.StatusSourceSeq = "", false, true, fact.Seq
 	if fact.PersonActor != "" || fact.StatusRights || fact.Requester != "" {
@@ -176,16 +174,8 @@ func (r *waitRig) answered(issue string, generation uint64, merge record.Merge) 
 }
 
 // A request for new work on a closed child whose record shows no merge (NONE) waits for its merge
-// read, and survives every later event while it waits: a rank change and a label change before the
-// read lands lose nothing, and the read starts one change carrying the request as it stood. Each
-// request keeps who asked, its text and the person who asked (record.MergeRead.Person, then
-// record.Defect.Person) through the read. A person's later request, which the boot listing proves
-// a move (listedAt), makes the controller's pending request the person's, before the read's first
-// turn and after its fact was prepared. No later request writes its asker over a pending request
-// of a person: another person asking again keeps its own request as its row, the pending request
-// keeps a-person, and that other person's done ends the kept one and leaves a-person's open. A
-// later request of the controller or of an architect changes neither the person nor the text, and
-// neither does an event a session wrote.
+// read, and survives every later event while it waits. A person's later request comes from the
+// boot listing, which proves it a move (listedAt).
 func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 	t.Parallel()
 
@@ -306,9 +296,13 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			t.Fatalf("the pending request after b-person's = %q of %q, want a-person's, %q of a-person", again.Request, again.Person, asker.Request)
 		}
 		kept := rig.requests(waitChild)
-		if len(kept) != 1 || kept[0].role != record.RequesterPerson || kept[0].person != "b-person" || kept[0].carriedBy != 0 ||
-			kept[0].text != RequestOf(other).Text {
+		if len(kept) != 1 || kept[0].role != record.RequesterPerson || kept[0].person != "b-person" || kept[0].carriedBy != 0 {
 			t.Fatalf("the requests of %s after b-person's = %+v, want b-person's kept as its own row, carried by no change", waitChild, kept)
+		}
+		for _, fact := range []string{"b-person", waitChild, "todo", fmt.Sprintf("sequence %d", other.Seq)} {
+			if !strings.Contains(kept[0].text, fact) {
+				t.Fatalf("the text of b-person's kept request = %q, want it to name %q", kept[0].text, fact)
+			}
 		}
 		done := todoBy("", 4)
 		done.Status, done.Type, done.PersonActor = "done", "issue.closed", "b-person"
@@ -396,11 +390,6 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 	})
 }
 
-// An architect cannot withdraw a person's request. The person's done closes it; another
-// actor can close the issue while leaving the request open, even when it still waits for a
-// merge read. A person's request can also survive a park and follow the next run until that
-// run merges. A request of the controller or of an architect can be withdrawn with evidence,
-// whether the record knew its merge or the request waited for its merge read.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -981,9 +970,8 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 	return found[0]
 }
 
-// A todo whose event names no Dispatch user, as an event of Dispatch's own actor does, is a request
-// of a person that names none (RequestOf): any person's own done ends it, and the controller's done
-// leaves it open.
+// An event of Dispatch's own actor names no Dispatch user, so its todo is a request of a person that
+// names none (RequestOf).
 func TestARequestThatNamesNoPersonEndsOnAPersonsOwnDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

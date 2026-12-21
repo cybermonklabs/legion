@@ -773,9 +773,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
-	// A session's todo Dispatch did not authorize admits nothing, a labelled orphan's included. The
-	// workflow handler, which runs first on the same event, has told who manages the child
-	// (workflow.Engine.TellUnprovenChildTodo), so this exit tells nobody a second time.
 	if observation.UnprovenChildTodo() {
 		a.refreshHeldSummary(observation)
 		return a.issuePass(ctx, tx, reparents)
@@ -1894,8 +1891,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.Status != "todo" {
 			return nil
 		}
-		// A session's todo Dispatch did not authorize records nothing, here as on its live event:
-		// who manages the child is told once per todo, however many listings show it again.
 		if summary.UnprovenChildTodo() {
 			return a.engine.TellUnprovenChildTodo(ctx, tx, summary)
 		}
@@ -3437,6 +3432,17 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	read.slots = slots
 	judgement := a.judged(read, rows, facts, line, dropped)
+	refreshJudgement := func() error {
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return err
+		}
+		issues, slots = read.issues, read.slots
+		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+			return err
+		}
+		judgement = a.judged(read, rows, facts, line, dropped)
+		return nil
+	}
 	// The issues this judgement finds waiting give their rows back before the line is promoted,
 	// so this pass's own line and its own slots (record.OwnSlots) read the state after the
 	// release: an issue that waits holds none of the cap's slots, and the slot it gives back is
@@ -3453,32 +3459,20 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// One re-read and one second judgement answer for both releases: each took rows away, and
 	// what the promotion loop and record.OwnSlots must read is the state after the last of them.
 	if len(waiting) > 0 || unslotted {
-		if read, err = a.readPass(ctx, tx); err != nil {
+		if err = refreshJudgement(); err != nil {
 			return 0, released, err
 		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
-			return 0, released, err
-		}
-		judgement = a.judged(read, rows, facts, line, dropped)
 	}
-	// A parked or closed tree's member whose move to a parent in another tree something held back
-	// moves once nothing does (workflow.Engine.FollowOwedMoves): after the releases, so a slot of
-	// its subtree they freed holds it no longer, and before the line is promoted, which reads the
-	// moved records.
+	// After the releases, so a slot of a moving subtree they freed holds it no longer, and before
+	// the line is promoted, which reads the moved records.
 	followed, err := a.engine.FollowOwedMoves(ctx, tx, issues, heldKeys)
 	if err != nil {
 		return 0, released, err
 	}
 	if followed {
-		if read, err = a.readPass(ctx, tx); err != nil {
+		if err = refreshJudgement(); err != nil {
 			return 0, released, err
 		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
-			return 0, released, err
-		}
-		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	// A re-admitted tree that runs before its root's promotion from the waiting line — its architect
 	// registered a design a person had already approved, so the gate opened and the root stopped
@@ -3491,14 +3485,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if wrote {
-		if read, err = a.readPass(ctx, tx); err != nil {
+		if err = refreshJudgement(); err != nil {
 			return 0, released, err
 		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
-			return 0, released, err
-		}
-		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	// A deciding approval or a retro just released by childrenWaits may owe a slot. Restore
 	// that slot after the releases and before promotion counts the project's holders.
@@ -3507,14 +3496,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if restored {
-		if read, err = a.readPass(ctx, tx); err != nil {
+		if err = refreshJudgement(); err != nil {
 			return 0, released, err
 		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
-			return 0, released, err
-		}
-		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
@@ -3904,14 +3888,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if stopped || (!opened && !resumed) {
 			break
 		}
-		if read, err = a.readPass(ctx, tx); err != nil {
+		if err = refreshJudgement(); err != nil {
 			return admitted, released, err
 		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
-			return admitted, released, err
-		}
-		judgement = a.judged(read, rows, facts, line, dropped)
 		if !facts.RankCurrent {
 			if err := a.needRank(ctx, tx, judgement); err != nil {
 				return admitted, released, err
