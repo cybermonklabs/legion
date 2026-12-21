@@ -272,7 +272,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
 		"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
-		"files_choosing", cost.filesChoosing,
+		"files_choosing", cost.filesChoosing, "files_longest", cost.filesLongest,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }

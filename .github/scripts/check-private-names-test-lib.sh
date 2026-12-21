@@ -108,7 +108,8 @@ run_check() {
 
 # run_check_as <event> <terms> <root> [path...]: run_check under that GITHUB_EVENT_NAME and
 # PRIVATE_NAME_TERMS, where `-` leaves the variable unset (a run outside Actions, a job that maps
-# no secret).
+# no secret). With stdout_only=yes in its environment, `out` holds the script's stdout alone: the
+# verdict a caller reads there, apart from the notice or warning on stderr.
 run_check_as() {
   local event=$1 list=$2 root=$3
   shift 3
@@ -116,7 +117,8 @@ run_check_as() {
   out=$(
     if [ "$event" = - ]; then unset GITHUB_EVENT_NAME; else export GITHUB_EVENT_NAME=$event; fi
     if [ "$list" = - ]; then unset PRIVATE_NAME_TERMS; else export PRIVATE_NAME_TERMS=$list; fi
-    cd "$root" && .github/scripts/check-private-names.sh "$@" 2>&1
+    if [ "${stdout_only:-no}" = yes ]; then exec 2> /dev/null; else exec 2>&1; fi
+    cd "$root" && .github/scripts/check-private-names.sh "$@"
   )
   status=$?
   set -e

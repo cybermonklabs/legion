@@ -20,8 +20,9 @@ import (
 // App: each query after the first waits, before it is sent, five times the duration of the query
 // before it (githubapp.GraphQLWait), so the read's last query holds back nothing after it. It is
 // an average, not a ceiling: a query of 1 second, its wait of 5 and a query of 9.5 take 10.5
-// seconds of GraphQL time in 16. The merge window's reconcile allows itself 20
-// (delivery.WindowGraphQLTimePerMinute), which leaves 30 for delivery's search and other reads.
+// seconds of GraphQL time in 16. The ordinary window reconcile uses 20 seconds; readiness
+// sweeps and targeted repairs use 18 and 6, leaving 6 seconds for other calls. These are
+// pacing targets, not caps; a GitHub rate-limit response still stops the affected calls.
 const RollupGraphQLTimePerMinute = 10 * time.Second
 
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's

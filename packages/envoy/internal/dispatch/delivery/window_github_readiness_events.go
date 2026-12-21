@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +68,13 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
 		}
 	}
 	f.Statuses = remaining
+	if !f.PolicyAt.IsZero() && o.Rules != nil {
+		if !o.Rules.ReadAt.After(f.PolicyAt) {
+			o.Rules = nil
+		} else {
+			f.PolicyAt = time.Time{}
+		}
+	}
 }
 
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
@@ -101,6 +107,18 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return nil
 		}
 		expectedBase = p["after"]
+		var recorded bool
+		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
+			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, expectedBase).Scan(&recorded); err != nil {
+			return err
+		}
+		if recorded {
+			// The projection masks test-merge facts against this recorded base without
+			// rewriting each pull request. The ordinary repository change wakes the window.
+			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+				source.repo, MergeWindowRefreshChannel)
+			return err
+		}
 	case "checks":
 		sha = p["sha"]
 		if sha == "" || number <= 0 {
@@ -145,7 +163,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		switch kind {
 		case "review":
-			h.f.Review = p["action"] == "dismissed" || strings.EqualFold(p["state"], "changes_requested")
+			h.f.Review = h.f.Review || p["action"] == "dismissed" || strings.EqualFold(p["state"], "changes_requested")
 			h.o.Review = ""
 		case "policy":
 			if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&h.f.PolicyAt); err != nil {
@@ -187,32 +205,4 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
 	return err
-}
-
-func fenceGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, o *mergewindow.GitHubReadiness) (bool, error) {
-	var f *windowReadinessFence
-	var invalidated *time.Time
-	err := tx.QueryRow(ctx, `select github_readiness_fence, github_readiness_invalidated_at
-		from pull_request_window_facts where repo = $1 and number = $2 for update`, repo, number).Scan(&f, &invalidated)
-	if errors.Is(err, pgx.ErrNoRows) || err != nil {
-		return false, err
-	}
-	if invalidated != nil && !o.ReadAt.After(*invalidated) {
-		return false, nil
-	}
-	if f != nil {
-		f.apply(o)
-		if !f.PolicyAt.IsZero() && o.Rules != nil {
-			if !o.Rules.ReadAt.After(f.PolicyAt) {
-				o.Rules = nil
-			} else {
-				f.PolicyAt = time.Time{}
-			}
-		}
-		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness_fence = $3
-			where repo = $1 and number = $2`, repo, number, f); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
 }

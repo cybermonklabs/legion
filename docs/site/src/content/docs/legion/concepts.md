@@ -768,6 +768,14 @@ Legion uses GitHub's own review mechanisms rather than labels:
   names no commit, and so is any while the record holds no pull request for the issue. A
   completion is refused whatever head it names when the entry the phase stands on was raised by a
   move back, which asks for that phase's work to be done again.
+- **A completion of another step of its task in the same phase.** Only the task's own current run
+  at the step it stands at completes that step, whatever another task runs at the role. A
+  completion of the phase the task stands in that reports a run of another of its steps (a late
+  report of a step the task left, or of a step ahead of it that it ran before a return), comes
+  from a role the task's line has no step for, or reports a task that waits for its agent is
+  refused `HANDOFF_NOT_CURRENT_STEP`: no task moves and no completion fact is recorded, its key
+  stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
+  plan's task it owes nothing.
 - **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
+
+var errReadinessIncomplete = errors.New("readiness sweep incomplete")
+
+// Paired production github_native_cost_receipt attempts and terminal records over 24 hours
+// through 2026-12-21 11:51 UTC: active-minute p95 on the busiest installation was 18.08 s
+// ordinary window, 4.08 s CI rollups, 1.75 s webhook intake, and 0.32 s API. The 6 s left
+// after the four allocations covers the measured other-call p95 with headroom, not the
+// observed 41.30 s aggregate peak plus readiness. The existing rate-limited path handles spikes.
 
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
@@ -80,6 +89,14 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	seen := map[int]bool{}
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	population := -1
+	var uncovered error
+	account := func(err error) error {
+		if errors.Is(err, errReadinessIncomplete) {
+			uncovered = cmp.Or(uncovered, err)
+			return nil
+		}
+		return err
+	}
 	for {
 		var data struct {
 			Repository *struct {
@@ -115,7 +132,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			if windowReadinessCandidate(p) {
 				candidates = append(candidates, p.Number)
 				if len(candidates) == cap(candidates) {
-					if err := r.readReadinessBatch(ctx, repo, candidates, cost); err != nil {
+					if err := account(r.readReadinessBatch(ctx, repo, candidates, cost)); err != nil {
 						return err
 					}
 					candidates = candidates[:0]
@@ -124,7 +141,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			}
 			observations = append(observations, windowReadinessSubject{pull: p, started: started})
 		}
-		if err := r.storeReadinessSubjects(ctx, repo, observations, cost); err != nil {
+		if err := account(r.storeReadinessSubjects(ctx, repo, observations, cost)); err != nil {
 			return err
 		}
 		if !page.Page.HasNextPage {
@@ -138,9 +155,12 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if len(candidates) != 0 {
-		if err := r.readReadinessBatch(ctx, repo, candidates, cost); err != nil {
+		if err := account(r.readReadinessBatch(ctx, repo, candidates, cost)); err != nil {
 			return err
 		}
+	}
+	if uncovered != nil {
+		return uncovered
 	}
 	// The queue and clock are written together only after every subject answers. This does
 	// not update the ordinary census or its queue, either of which may have run beside us.
@@ -178,14 +198,21 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRep
 		return errors.New("the readiness batch did not answer its repository")
 	}
 	observations := make([]windowReadinessSubject, 0, len(numbers))
+	var missing error
 	for i, number := range numbers {
 		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
 		if p == nil || p.Number != number || p.Refused != "" {
-			return fmt.Errorf("the readiness batch did not answer #%d", number)
+			if missing == nil {
+				missing = fmt.Errorf("%w: the batch did not answer #%d", errReadinessIncomplete, number)
+			}
+			continue
 		}
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
 	}
-	return r.storeReadinessSubjects(ctx, repo, observations, cost)
+	if err := r.storeReadinessSubjects(ctx, repo, observations, cost); err != nil {
+		return err
+	}
+	return missing
 }
 
 func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
@@ -200,12 +227,12 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if err != nil {
 			return err
 		}
-		if !covered {
+		if !covered && incomplete == nil {
 			if observation == nil {
-				incomplete = fmt.Errorf("#%d has no readiness observation for its head and target base", p.Number)
+				incomplete = fmt.Errorf("%w: #%d has no observation for its head and target base", errReadinessIncomplete, p.Number)
 			} else {
-				incomplete = fmt.Errorf("readiness evidence of #%d is incomplete (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
-					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
+				incomplete = fmt.Errorf("%w: evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
+					errReadinessIncomplete, p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
 			}
 		}
 	}
@@ -241,15 +268,54 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	var held *mergewindow.GitHubReadiness
-	if err := tx.QueryRow(ctx, `select github_readiness from pull_request_window_facts
-		where repo = $1 and number = $2 for update`, repo.full, p.Number).Scan(&held); err != nil {
+	var fence *windowReadinessFence
+	var invalidated *time.Time
+	var settlement []byte
+	var checkVersion *int64
+	checkHead := ""
+	if o != nil && o.HeadChecks != nil {
+		checkHead = o.Head
+	}
+	if err := tx.QueryRow(ctx, `
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version
+		from pull_request_window_facts f left join pull_request_window_checks c
+			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		where f.repo = $1 and f.number = $2 for update of f`,
+		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion); err != nil {
 		return false, err
+	}
+	if invalidated != nil && !started.After(*invalidated) {
+		// The event explicitly marked this subject unread. Leave the old answer masked
+		// and let the event reader repair it without expiring repository coverage.
+		return true, nil
 	}
 	if held != nil && held.ReadAt.After(started) {
 		return o != nil && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && readinessSubjectCovered(p, held), nil
 	}
-	wrote, err := writeGitHubReadiness(ctx, tx, repo.full, p.Number, o)
-	if err != nil || !wrote {
+	if o != nil {
+		if fence != nil {
+			fence.apply(o)
+		}
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+			o.HeadChecks = nil
+		}
+	}
+	// The join's snapshot can predate a check settlement that committed while the
+	// facts lock was contended. Recheck its version at the write's fresh snapshot.
+	// Do not take the checks lock here: its writer takes checks before facts.
+	var checksUnchanged bool
+	err = tx.QueryRow(ctx, `
+		with checks as materialized (
+			select $3 = '' or $4::bigint is not distinct from (
+				select version from pull_request_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread) as unchanged
+		), written as (
+			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6
+			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
+				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
+		)
+		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
+	if err != nil || !checksUnchanged {
 		return false, err
 	}
 	return readinessSubjectCovered(p, o), tx.Commit(ctx)

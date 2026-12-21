@@ -3,11 +3,15 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -148,8 +152,8 @@ func testGitHubReadinessEvents(t *testing.T) {
 				if err := json.Unmarshal(raw, &old); err != nil {
 					t.Fatal(err)
 				}
-				if err := r.storeReadinessSubjects(ctx, repo, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err == nil {
-					t.Fatal("an answer started before invalidation counted as coverage")
+				if err := r.storeReadinessSubjects(ctx, repo, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err != nil {
+					t.Fatalf("a durable invalidation did not cover the subject: %v", err)
 				}
 				if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 					t.Fatalf("late read restored the old review: %v", got)
@@ -172,6 +176,11 @@ func testGitHubReadinessEvents(t *testing.T) {
 			}
 			got := readGitHubReadinessTest(t, r)
 			if unread == "" {
+				var journaled bool
+				if err := r.pool.QueryRow(ctx, `select exists(select from merge_window_events
+					where repo='acme/widgets' and number=7 and head='head-7' and kind='unlabeled' and source='github')`).Scan(&journaled); err != nil || !journaled {
+					t.Fatalf("label-only delivery did not reach the verdict journal: %v", err)
+				}
 				if got["review"] != "APPROVED" {
 					t.Fatalf("label-only delivery lost the readiness observation: %v", got)
 				}
@@ -316,7 +325,7 @@ func testGitHubReadinessCoverage(t *testing.T) {
 				p["mergeable"] = "UNKNOWN"
 			}
 			if err := r.sweepGitHubReadiness(ctx); (err != nil) != (kind == "incomplete_page") {
-				t.Fatalf("%s: unexpected sweep result %v", kind, err)
+				t.Errorf("%s: unexpected sweep result %v", kind, err)
 			}
 			now, got := readAt(), readGitHubReadinessTest(t, r)
 			if kind == "incomplete_page" && (!now.Equal(first) || got["head_checks"] != nil) {
@@ -414,6 +423,9 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if _, err := in.route(ctx, nil, push); err != nil {
 		t.Fatal(err)
 	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
+		t.Fatalf("a default-base push rewrote the whole observation instead of masking it on read: %v", got)
+	}
 	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
 	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
 		observation.Rules == nil || observation.Conflict != "UNKNOWN" || observation.MergeChecks != nil {
@@ -494,5 +506,149 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 		t.Fatalf("the in-flight read restored a review after the event: %v", got)
+	}
+}
+
+func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	firstPull := readinessTestPull("MERGEABLE", "base")
+	fake.pulls = []map[string]any{firstPull}
+	primeReadiness(t, r)
+	var first time.Time
+	const coverage = `select github_readiness_complete_at from merge_window_repositories where repo='acme/widgets'`
+	if err := r.pool.QueryRow(ctx, coverage).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	firstPull["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+		"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{}}}
+	for n := 8; n <= 107; n++ {
+		p := readinessTestPull("UNKNOWN", "base")
+		p["number"], p["headRefOid"], p["reviewDecision"] = n, fmt.Sprintf("head-%d", n), "REVIEW_REQUIRED"
+		if n <= 26 {
+			p["reviewDecision"] = "APPROVED"
+		}
+		fake.pulls = append(fake.pulls, p)
+	}
+	if err := r.sweepGitHubReadiness(ctx); err == nil {
+		t.Error("truncated check results advanced the completeness clock")
+	}
+	var after time.Time
+	if err := r.pool.QueryRow(ctx, coverage).Scan(&after); err != nil || !after.Equal(first) {
+		t.Fatalf("incomplete sweep kept clock %v, want %v: %v", after, first, err)
+	}
+	var head string
+	if err := r.pool.QueryRow(ctx, `select github_readiness->>'head' from pull_request_window_facts
+		where repo='acme/widgets' and number=107`).Scan(&head); err != nil || head != "head-107" {
+		t.Fatalf("the incomplete first rollup prevented the later page from being written: %q, %v", head, err)
+	}
+}
+
+func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	const member = 900
+	r, fake := newReadinessTestReconcile(t)
+	pull := func(n int, base string) map[string]any {
+		p := readinessTestPull("UNKNOWN", base)
+		p["number"], p["headRefName"], p["headRefOid"] = n, fmt.Sprintf("branch-%d", n), fmt.Sprintf("head-%d", n)
+		p["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
+		return p
+	}
+	seedWindowHead(t, ctx, r.pool, repo, member, "main")
+	fake.pulls = []map[string]any{pull(member, "base")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+		values ($1, gen_random_uuid(), gen_random_uuid(), 'base', $2::jsonb, '[]', 'passed')`,
+		repo, `[{"number":900,"head":"head-900"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1,$2::integer) n on conflict do nothing`,
+		repo, windowRepairReads+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
+		select $1, n, 'head-' || n, jsonb_build_object('head','head-' || n,'read_at',now() - interval '1 minute'), now()
+		from generate_series(1,$2::integer) n on conflict (repo, number) do update
+		set github_readiness=excluded.github_readiness, github_readiness_invalidated_at=excluded.github_readiness_invalidated_at`,
+		repo, windowRepairReads+1); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= windowRepairReads+1; n++ {
+		fake.direct[n] = pull(n, "base-2")
+	}
+	fake.direct[member] = pull(member, "base-2")
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{repo},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	push := windowBodyEnvelope(t, "staging-base", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := in.route(ctx, nil, push); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
+		where repo=$1 and number=$2`, repo, member).Scan(&base); err != nil || base != "base-2" {
+		t.Fatalf("the staging member waited behind older repairs: base %q, %v", base, err)
+	}
+}
+
+func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
+	ctx := t.Context()
+	const repoName = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+		values ($1,7,'head-7','{"check_runs":[]}','{}')`, repoName); err != nil {
+		t.Fatal(err)
+	}
+	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
+	if observation == nil || observation.HeadChecks == nil {
+		t.Fatalf("test requires a readable head rollup: %+v", observation)
+	}
+	first := observation.ReadAt
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation.ReadAt = started
+
+	// Commit an unread mark after the joined read, at the write boundary. This old-image
+	// operation can change the checks row without the application writing a readiness fence.
+	gate := storetest.NewStatementGate()
+	changed := make(chan error, 1)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "with checks as materialized")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		tag, err := r.pool.Exec(ctx, `update pull_request_window_checks set unread=true
+			where repo=$1 and number=7 and head_sha='head-7'`, repoName)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("the control changed %d settlement rows", tag.RowsAffected())
+		}
+		changed <- err
+	})
+	pool, _ := windowChecksConnection(t, r.pool, gate)
+	writer := WindowReconcile{pool: pool}
+	repo, err := settingRepo(repoName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered, err := writer.storeReadinessSubject(ctx, repo, windowGitHubPull{Number: 7, State: "OPEN", Head: "head-7", Mergeable: "MERGEABLE"}, started, observation)
+	select {
+	case controlErr := <-changed:
+		if controlErr != nil {
+			t.Fatal(controlErr)
+		}
+	default:
+		t.Fatal("the control did not change the checks row between the read and write")
+	}
+	if err != nil || covered {
+		t.Fatalf("a changed settlement allowed the older observation to count as coverage: %t, %v", covered, err)
+	}
+	if got := windowFactsOf(t, r, 7).Facts.GitHubReadiness; got == nil || !got.ReadAt.Equal(first) {
+		t.Fatalf("the stale read replaced the previous observation: %+v", got)
 	}
 }
