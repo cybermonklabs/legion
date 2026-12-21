@@ -232,19 +232,11 @@ function fastestCpuTimeOf(work: () => unknown): CostReading {
 }
 
 /**
- * Whether `full`, the cost at the full size, grew more than `slack` times faster than the input
- * did at `step`. Both costs are in milliseconds.
- *
- * The step and the slack are arguments, defaulting to this module's own, so that
- * tests/cpu-time.test.ts can run this arithmetic at another step and read what it decides there.
+ * Whether `full`, the cost at the full size, grew more than `linearSlack` times faster than the
+ * input did at `step`. Both costs are in milliseconds.
  */
-export function costGrewTooFast(
-  small: number,
-  full: number,
-  step = growthStep,
-  slack = linearSlack
-): boolean {
-  return full > slack * step * small;
+export function costGrewTooFast(small: number, full: number, step = growthStep): boolean {
+  return full > linearSlack * step * small;
 }
 
 /**
@@ -252,7 +244,7 @@ export function costGrewTooFast(
  * shape's growing dimension did at `growthStep`. It reports what `costGrewTooFast` decided. Both
  * costs are in milliseconds.
  */
-export function expectCostGrowsLinearly(name: string, small: number, full: number): void {
+function expectCostGrowsLinearly(name: string, small: number, full: number): void {
   const bound = linearSlack * growthStep;
   const ratio = full / small;
   const reading = `${Math.round(full)} ms at the full size against ${Math.round(small)} ms`;
