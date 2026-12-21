@@ -487,7 +487,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     have := Release.index_eq_of_id hN hlt hi hid
     exact Prod.ext this hf
   have hG : GitHubWrite s pr s.rows s.tasks :=
-    ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl,
+    ⟨⟨fun h => absurd h hnm, fun _ h => absurd (hopen.symm.trans h) (by decide)⟩, rfl, fun _ _ => rfl, rfl,
       fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩, fun h => h.elim Or.inl fun h' => Or.inr (Or.inl h')⟩⟩
   refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ?_⟩
   · unfold EventOK
@@ -598,7 +598,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   intro t t' s'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -649,7 +649,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   obtain ⟨hidle, hph, hopen⟩ := hq'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
