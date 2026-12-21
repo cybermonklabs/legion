@@ -395,11 +395,14 @@ agents using it stop working at once.
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
   of the pull requests a before-merge check applies to, the branches for the other two kinds,
-  or the reason there is nothing to compare with, which is that the issue has no pull request
-  and no branch, or that Dispatch could not read the repository. Each result carries the whole
-  commit, the reading its role recorded, whether that commit is one of the compared commits, and
-  whether the check's words moved after the result was recorded. A retracted result shows as
-  retracted with its reason, and counts as no evidence.
+  or the reason there is nothing to compare with, which is one of five: the issue has no pull
+  request and no branch; no open or merged pull request of the issue is one the check applies to,
+  where the check names branches or the issue has other pull requests; Dispatch could not read the
+  repository; a read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no
+  merge of the issue's work yet. Each result carries the whole commit, the reading its role
+  recorded, whether that commit is one of the compared commits, and whether the check's words
+  moved after the result was recorded. A retracted result shows as retracted with its reason, and
+  counts as no evidence.
 
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
