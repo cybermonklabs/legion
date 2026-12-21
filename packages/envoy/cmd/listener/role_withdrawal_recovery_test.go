@@ -1131,6 +1131,10 @@ func runChainDeadlineAfterSwitch(t *testing.T) {
 	if info.AckFloor.Stream >= original.Sequence {
 		t.Fatalf("the original at %d was acknowledged after its hold bound: floor %d", original.Sequence, info.AckFloor.Stream)
 	}
+	gaveBack := linesIn(rig.harness.logs.String(), relayGaveBackLine, map[string]any{"session_id": origin, "stream_seq": float64(original.Sequence)})
+	if len(gaveBack) != 1 || !strings.Contains(fmt.Sprint(gaveBack[0]["error"]), "past its recovery bound") {
+		t.Fatalf("the relay gave the original at %d back %d times %v, want once, for its recovery bound", original.Sequence, len(gaveBack), gaveBack)
+	}
 	requireMarkPasses(t, rig, marked.event, holder, marked.stored.Sequence)
 	cursorAfter, err := cfg.client.ReadKeptRoleCursor(ctx, role)
 	if err != nil {

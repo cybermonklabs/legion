@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -159,6 +162,23 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 			}, nil
 		}
 	}
+	// Each kept-lane publish of the measured listener, in order, with its message id and whether it is
+	// a withdrawal mark, so the row counts the fence's mark attempt and the copy check apart.
+	var keptPublishes struct {
+		sync.Mutex
+		marks []bool
+		ids   []string
+	}
+	if lateAcceptance {
+		publish := cfg.keepPublish
+		cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+			keptPublishes.Lock()
+			keptPublishes.marks = append(keptPublishes.marks, strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix))
+			keptPublishes.ids = append(keptPublishes.ids, msgID)
+			keptPublishes.Unlock()
+			return publish(ctx, subject, item, msgID, keep)
+		}
+	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	releaseMeasured, held := cfg.roleKeepDrains.hold(testwait.Context(t), role)
 	if !held {
@@ -288,6 +308,9 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 			wantRequests[get+bus.KeptTopicPrefix+">"] = 2
 		}
 	}
+	if lateAcceptance {
+		requireLateCopyCheckByKind(t, rig, harness.metrics, state, role, original.Subject, watch.trace, keptPublishes.marks, keptPublishes.ids)
+	}
 	if !reflect.DeepEqual(requests, wantRequests) || !reflect.DeepEqual(data, wantData) {
 		t.Fatalf("whole-request budget differs from measured merge-base plus the explicit recovery chain: entry=%s state=%s length=%d age=%s\nrequests=%#v\nwant=%#v\ndata=%#v\nwant=%#v", entry, state, length, age, requests, wantRequests, data, wantData)
 	}
@@ -309,5 +332,66 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	}
 	if started != 1 {
 		t.Fatalf("the late acceptance started %d handovers of role %s's kept lane, want the one its stored copy starts", started, role)
+	}
+}
+
+// requireLateCopyCheckByKind counts a late acceptance's kept-lane work by kind, not as a total: each
+// kept-lane read in trace, the measured operation's publications in order, belongs to the kept-lane
+// publish before it, which marks names a withdrawal mark or a copy. The fence's mark attempt, made
+// only over a copy that already stands, is exactly one publish and one read; recovery's copy check is
+// exactly one publish under the accepted replacement's arbitration id, the last frame on subject, and
+// at most one read of its duplicate. The acceptance counts stood over a standing copy and stored
+// otherwise.
+func requireLateCopyCheckByKind(t *testing.T, rig *crashRig, met *metrics.Registry, state, role, subject string, trace []string, marks []bool, ids []string) {
+	t.Helper()
+	kept, keptRead := bus.KeptRoleSubject(role), "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS filter="+bus.KeptTopicPrefix+">"
+	var markPublishes, markReads, copyPublishes, copyReads, unattributed int
+	published := -1
+	for _, kind := range trace {
+		switch kind {
+		case kept:
+			published++
+			if published < len(marks) && marks[published] {
+				markPublishes++
+			} else {
+				copyPublishes++
+			}
+		case keptRead:
+			switch {
+			case published < 0:
+				unattributed++
+			case published < len(marks) && marks[published]:
+				markReads++
+			default:
+				copyReads++
+			}
+		}
+	}
+	wantMarks, outcome := 0, `test_role_late_acceptances{copy="stored"}`
+	if state == "fence return over a standing copy" {
+		wantMarks, outcome = 1, `test_role_late_acceptances{copy="stood"}`
+	}
+	if published+1 != len(marks) || markPublishes != wantMarks || markReads != wantMarks || copyPublishes != 1 || copyReads > 1 || unattributed != 0 {
+		t.Fatalf("by kind, the fence's mark attempt made %d publishes and %d reads, want %d and %d; the copy check made %d publishes and %d reads of its duplicate, want 1 and at most 1; %d kept-lane reads came before any kept-lane publish (trace %v)",
+			markPublishes, markReads, wantMarks, wantMarks, copyPublishes, copyReads, unattributed, trace)
+	}
+	last, err := rig.cfg().client.LastStoredMessage(testwait.Context(t), subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replacement contracts.Envelope
+	if err := json.Unmarshal(last.Data, &replacement); err != nil {
+		t.Fatal(err)
+	}
+	arbitration := takenFrameMsgID(strings.TrimPrefix(replacement.DedupeKey, contracts.RoleForwardDedupePrefix), role, last.Sequence)
+	for _, id := range ids {
+		if id != arbitration {
+			t.Fatalf("a kept-lane publish of the late acceptance took id %q, want the accepted replacement's arbitration id %q", id, arbitration)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if counted := counterValue(t, recorder.Body.String(), outcome); counted != 1 {
+		t.Fatalf("%s counts %d, want 1", outcome, counted)
 	}
 }
