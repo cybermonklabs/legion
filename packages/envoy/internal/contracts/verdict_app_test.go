@@ -36,7 +36,6 @@ func TestLegionVerdictRunsCountOnlyFromTheVerdictApp(t *testing.T) {
 	}
 }
 
-// A CI job whose name starts like the bot's must not be mistaken for the bot's run.
 func TestMergeBotRunIsNoCIProof(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
