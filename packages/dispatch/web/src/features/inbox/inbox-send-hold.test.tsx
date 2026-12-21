@@ -60,7 +60,7 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
-import type { PlacedRow } from "./pane-selection";
+import type { PlacedRow } from "./selection-place";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {

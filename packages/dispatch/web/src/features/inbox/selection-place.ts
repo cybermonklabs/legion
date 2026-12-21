@@ -2,8 +2,17 @@ import { type RefObject, useRef } from "react";
 
 import { askMovedTo, changedAskOf } from "./answer-changes";
 import type { KeepBegun } from "./keep-start";
-import { rowId } from "./list-row";
-import type { PlacedRow } from "./pane-selection";
+import { type InboxListRow, rowId } from "./list-row";
+import type { InboxSection } from "./sections";
+
+/** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
+ *  whatever the server says now. */
+export interface PlacedRow {
+  /** The grouping band the row was drawn under, whichever Group by the list is on. */
+  group: string;
+  row: InboxListRow;
+  section: InboxSection;
+}
 
 /** The rows a row of the reader's stood between, as they last saw it: either is undefined
  *  where it stood at that end of the list. */
