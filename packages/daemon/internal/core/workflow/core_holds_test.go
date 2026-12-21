@@ -67,6 +67,62 @@ func TestRetroWaitsForItsOwnReviewApproval(t *testing.T) {
 	})
 }
 
+// A tester's fail at a step with no implementation step before it runs that step again (R7): the
+// run ends failed and returns to its own place, the task counts one return, and the step is owed a
+// new entry with its step obligation. The task does not stop, and the owner hears of no stop.
+func TestFailedStepWithoutReturnRunsAgain(t *testing.T) {
+	t.Parallel()
+	start := with(atTesting(), func(s *State) {
+		s.Tasks[0].Line = []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}, {Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}
+		s.Tasks[0].At = 1
+		s.Runs = []Run{run(1, Tester, cTester, 1)}
+		s.Rows = nil
+	})
+	next, effects := Step(start, NewReport(200, failedTestReport()))
+	requireCoreHoldsStart(t, next, effects, Owe{Claim: cTester, Role: Tester, Task: "a", Place: 1, Phase: Testing, Entry: 2}, "LEG-7/a/1/tester/2")
+	requireOneFailedReturn(t, next, effects, 1, 1)
+}
+
+// The control: the same fail where an implementation step stands before the tester returns there.
+func TestFailedStepReturnsToItsImplementationStep(t *testing.T) {
+	t.Parallel()
+	next, effects := Step(atTesting(), NewReport(200, failedTestReport()))
+	requireCoreHoldsStart(t, next, effects, Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2},
+		"LEG-7/a/2/implementer/2")
+	requireOneFailedReturn(t, next, effects, 3, 2)
+}
+
+func failedTestReport() Report {
+	return testerReport(func(r *Report) {
+		r.Key, r.Verdict, r.Summary, r.Body = "tester-fail", VerdictFail, "tests fail", failBody
+	})
+}
+
+// requireOneFailedReturn fails unless the tester's run of entry 1 at place ended failed, returning
+// to returnedTo, the task counted one return and still runs, and the only notice is the owner's
+// phase-finished notice.
+func requireOneFailedReturn(t *testing.T, next State, effects []Effect, place, returnedTo int64) {
+	t.Helper()
+	ended := 0
+	for _, e := range effects {
+		switch {
+		case e.Kind == EffectEndStep:
+			if s := e.Step; s.Task != "a" || s.Place != place || s.Role != Tester || s.Entry != 1 || s.Result != ResultFailed || s.ReturnedTo != returnedTo {
+				t.Fatalf("the fail ended %+v; want the tester's run of entry 1 at place %d ended failed, returning to place %d", s, place, returnedTo)
+			}
+			ended++
+		case e.Kind == EffectNotice && e.Notice.Kind != NoticePhaseFinished:
+			t.Fatalf("the fail told %+v; want the phase-finished notice alone, and no stop", e.Notice)
+		}
+	}
+	if ended != 1 {
+		t.Fatalf("the fail ended %d runs; want the tester's one: %s", ended, encoded(effects))
+	}
+	if task := next.Tasks[0]; task.State != TaskRunning || task.Pass != 1 {
+		t.Fatalf("the task after the fail = %s with %d returns; want it running with one return", task.State, task.Pass)
+	}
+}
+
 func coreHoldsStarts(effects []Effect) []Effect {
 	var starts []Effect
 	for _, e := range effects {

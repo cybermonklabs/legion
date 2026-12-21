@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -671,6 +672,58 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 				t.Errorf("kept %+v, want %+v", next.LostWorkers, want)
 			}
 		})
+	}
+}
+
+// At S6's per-run loss limit the step stays open and is owed no more automatically: the
+// architect is told, in worker-restarts-stopped, to find the cause and escalate, and the
+// controller's ordinary claims retry owes the same entry once, raising no entry and keeping the
+// count. So a later loss of that run, after the retried start was delivered, is still at the limit.
+func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
+	t.Parallel()
+	const at core.Time = 5 * 60 * 60 * 1000
+	lost := WorkerLost{Claim: "t", Role: Tester, Limit: 3}
+	start := s6At(3)
+	start.LostWorkers = []LostWorker{
+		{Claim: "t", Task: "a", Place: 3, Entry: 1, At: at - 2000, N: 1},
+		{Claim: "t", Task: "a", Place: 3, Entry: 1, At: at - 1000, N: 2},
+	}
+	requireStopped := func(what string, s State, effects []Effect) {
+		t.Helper()
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectNotice}) {
+			t.Fatalf("%s emitted %v (%+v); want the architect's worker-restarts-stopped notice alone", what, got, effects)
+		}
+		if n := effects[0].Notice; n.Kind != NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" || n.Place != 3 || n.Role != Tester ||
+			!strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "legion claims retry") {
+			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming escalate and legion claims retry", what, n)
+		}
+		if len(s.Owed) != 0 || !reflect.DeepEqual(s.Runs, start.Runs) || s.Tasks[0].At != 3 || s.Tasks[0].State != TaskRunning {
+			t.Fatalf("%s left owed %+v, runs %+v and task %+v; want the step open on entry 1 and owed nothing", what, s.Owed, s.Runs, s.Tasks[0])
+		}
+	}
+
+	capped, effects := Step(start, NewWorkerLost(at, lost))
+	requireStopped("the third loss of the run", capped, effects)
+
+	retried, effects := retryAt(capped, testerRetry())
+	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
+		t.Fatalf("the controller's retry at the limit emitted %v; want owe_entry and open", got)
+	}
+	if o := effects[0].Owe; o.Claim != "t" || o.Task != "a" || o.Place != 3 || o.Role != Tester || o.Entry != 1 || o.Resent {
+		t.Fatalf("the controller's retry owes %+v; want the tester's same entry 1 at step 3 owed again", o)
+	}
+	if !reflect.DeepEqual(retried.Runs, start.Runs) || !reflect.DeepEqual(retried.LostWorkers, capped.LostWorkers) {
+		t.Fatalf("the retry changed the runs to %+v and the loss points to %+v; want no new entry and the count kept", retried.Runs, retried.LostWorkers)
+	}
+
+	delivered, _ := Step(retried, NewDelivered(at+500, effects[0].ID))
+	if len(delivered.Owed) != 0 {
+		t.Fatalf("the retried start's delivery left %+v owed; want none", delivered.Owed)
+	}
+	again, effects := Step(delivered, NewWorkerLost(at+1000, lost))
+	requireStopped("a loss after the retried start was delivered", again, effects)
+	if len(again.LostWorkers) != 4 {
+		t.Fatalf("the loss after the retry kept %+v; want a fourth point of the same run", again.LostWorkers)
 	}
 }
 

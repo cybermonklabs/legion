@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,6 +43,90 @@ func TestRootSignOffStillRefusesAPendingReview(t *testing.T) {
 	pool, engine := seedBasisSignOff(t, phase.Reviewing, nil)
 
 	assertBasisSignOffRefused(t, pool, engine, "SIGNOFF_OUTSIDE_ACCEPTING", "reviewing", phase.Reviewing)
+}
+
+// A root of another tree whose design-gate step rests on this issue's approval, registered through
+// the register_gate event and still in the workflow, is no input of this issue's own work. The
+// reviewer's approval of a task whose last step is the review enters its retro, and the attestation
+// settle the owner's sign-off runs enters the retro of a task whose last step is the acceptance:
+// each owes the retro exactly one start, and the other root stays at work on its own tree. The
+// removed cross-root hold skipped the first entry and refused the second.
+func TestReviewAndAttestationDoNotHoldRetroOrMerge(t *testing.T) {
+	t.Parallel()
+	t.Run("review_enters_retro", func(t *testing.T) {
+		t.Parallel()
+		reviewEntersRetro(t, true)
+	})
+	t.Run("attestation_settle_enters_retro", func(t *testing.T) {
+		t.Parallel()
+		pool, engine := seedBasisSignOff(t, phase.Accepting, approvedBasis())
+		assertOtherRootRestsOnTheAncestor(t, pool)
+		assertBasisSignOffStartsRetro(t, pool, engine)
+	})
+}
+
+// The control of the review case: the same review approval with no root on the issue's approval.
+func TestReviewEntersRetroWithNoOtherRootOnItsApproval(t *testing.T) {
+	t.Parallel()
+	reviewEntersRetro(t, false)
+}
+
+// reviewEntersRetro walks the ancestor's line `implementer reviewer`, which has no acceptance step,
+// to its review, registers the other root on the ancestor's approval where otherRoot asks for it,
+// approves the review and requires one start of the ancestor's retro.
+func reviewEntersRetro(t *testing.T, otherRoot bool) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := gatedStepEngine(config.DesignGateRootIssues, nil)
+	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T", LastDispatchSeq: 1})
+	seedTreeLifecycle(t, pool, basisAncestor)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
+		Branch: "legion/" + basisAncestor, HeadSHA: "head", Failing: []string{}})
+	if otherRoot {
+		registerResting(t, pool, applyFacts(t, pool, engine))
+	}
+	reviewingWithoutAcceptance(t, pool, engine, basisAncestor)
+	if otherRoot {
+		assertOtherRootRestsOnTheAncestor(t, pool)
+	}
+
+	approvesReviewOf(t, pool, engine, basisAncestor)
+
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), basisAncestor, starts)
+	}
+	if otherRoot {
+		if got := phaseOf(t, pool, gatedRoot); got != phase.Implementing {
+			t.Fatalf("the other root %s moved to %s; want it still implementing", gatedRoot, got)
+		}
+	}
+}
+
+// assertOtherRootRestsOnTheAncestor fails unless every gate resting on the ancestor's approval is
+// the other root's, and that root is in the workflow on a tree of its own with no parent: it is
+// neither a member nor a child of the ancestor.
+func assertOtherRootRestsOnTheAncestor(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var gates []record.DesignGate
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		gates, err = record.NewStore().GatesRestingOn(t.Context(), tx, basisAncestor)
+		return err
+	})
+	if len(gates) == 0 {
+		t.Fatalf("no gate rests on the approval of %s: the fixture registered none", basisAncestor)
+	}
+	for _, gate := range gates {
+		if gate.Issue != gatedRoot {
+			t.Fatalf("the gates resting on %s = %+v; want %s's alone", basisAncestor, gates, gatedRoot)
+		}
+	}
+	other := issueRecord(t, pool, gatedRoot)
+	if other == nil || !record.InWorkflow(*other) || other.Tree != gatedRoot || other.Parent != nil {
+		t.Fatalf("the other root = %+v; want it in the workflow on a tree of its own, with no parent", other)
+	}
 }
 
 func seedBasisSignOff(t *testing.T, at phase.Phase, basis *record.GateBasis) (*pgxpool.Pool, *Engine) {
