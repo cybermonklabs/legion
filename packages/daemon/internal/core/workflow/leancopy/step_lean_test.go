@@ -4399,6 +4399,31 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// A fenced refusal leaves its fact unspent (Refusal.Unspent): the architect's move back read
+			// generation 4 while the issue stands at 3, so the same request is judged again.
+			name:   "backward_fenced_unspent",
+			start:  s6Witness(3),
+			events: []workflow.Event{staleArchitectBack()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the architect's move back on a stale generation", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code != "BACKWARD_STALE_GENERATION" || !f.Unspent {
+					t.Errorf("the architect's move back on a stale generation was refused %+v, want BACKWARD_STALE_GENERATION, unspent", f)
+				}
+			},
+		},
+		{
+			// An ordinary refusal spends its fact: the tester's move back that names no phase.
+			name:   "backward_refused_spent",
+			start:  s6Witness(3),
+			events: []workflow.Event{workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester, Reason: "r", By: "t", Entry: 1})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the tester's move back that names no phase", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code == "" || f.Unspent {
+					t.Errorf("the tester's move back that names no phase was refused %+v, want a refusal that spends its fact", f)
+				}
+			},
+		},
 		retryEntersUnentered(false),
 		retryEntersUnentered(true),
 		{
@@ -4748,6 +4773,12 @@ func childOpenAt3() workflow.State {
 func childHeldBack() workflow.Event {
 	return workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester, To: workflow.Implementing,
 		Reason: "the head fails", By: "t", Entry: 1})
+}
+
+// staleArchitectBack is the architect's move back of task a to implementing, read at generation 4.
+func staleArchitectBack() workflow.Event {
+	return workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Architect, To: workflow.Implementing,
+		Reason: "the head fails", Generation: 4})
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
@@ -5865,6 +5896,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	hoursCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_hours_later" })]
 	heldCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "move_back_held_names_its_reason" })]
 	entryCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_reowes_other_entry" })]
+	fencedCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "backward_fenced_unspent" })]
 	available := []workflow.Event{workflow.NewAgentAvailable(300, 3)}
 	for _, c := range []struct {
 		name   string
@@ -5893,6 +5925,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_lost_entry_ignored", leancopy.Copy, lostEntryIgnored, entryCase.start, entryCase.events, 0, "State.Owed[0]"},
 		{"go_held_reason_as_cause", leancopy.Copy, heldReasonAsCause, heldCase.start, heldCase.events, 0, "effects[0].Owe.Reason"},
 		{"go_held_move_posts", leancopy.Copy, heldMovePosts, heldCase.start, heldCase.events, 0, "State.LastEffect"},
+		{"lean_unspent_dropped", leancopy.FaultUnspentDropped, goWorkflow, fencedCase.start, fencedCase.events, 0, "effects[0].Refuse.Unspent"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
