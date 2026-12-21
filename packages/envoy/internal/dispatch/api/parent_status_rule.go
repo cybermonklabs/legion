@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -159,140 +158,6 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 // request and no credential.
 func parentStatusRuleWriter() issueWriter {
 	return issueWriter{actor: parentStatusRuleActor}
-}
-
-// childReopenRuleText describes requests for new work, not the daemon's rollback of a close.
-const childReopenRuleText = "In a listed project or below an issue of a listed project, only a person " +
-	"or the child's project controller can request new work by reopening a closed child. Other requests receive 409 ISSUE_CLOSED. "
-
-// acceptanceUndoRuleText applies only to plain PATCH. An undo may not undo a person's later close.
-const acceptanceUndoRuleText = "The issue's proven Legion daemon can use a status-only PATCH with expected_sequence " +
-	"to restore the status that preceded its own current acceptance close. It cannot reopen other closes. " +
-	"When a person later closes an ancestor, the undo is refused with 409 ACCEPTANCE_UNDO_SUPERSEDED. "
-
-type closedIssueFields uint8
-
-const (
-	closedStatus closedIssueFields = 1 << iota
-	closedSidecar
-	closedOther
-)
-
-// fieldsOnClosedIssue separates a status write from the metadata a closed issue can still take.
-// External links are metadata only if they add no new URL, so links can move to a replacement.
-func fieldsOnClosedIssue(call issueWriteCall, before model.Issue, componentsProvided, updatesOther bool) closedIssueFields {
-	input := call.fields
-	var fields closedIssueFields
-	if input.Status != nil {
-		fields |= closedStatus
-	}
-	if input.Rank != nil || componentsProvided || input.ExternalLinks != nil || call.gates != nil {
-		fields |= closedSidecar
-	}
-	if updatesOther || input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || input.Route != nil ||
-		input.Advances != nil || input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks) {
-		fields |= closedOther
-	}
-	return fields
-}
-
-func (fields closedIssueFields) permits(reopening bool) bool {
-	return fields != 0 && fields&closedOther == 0 && (fields&closedStatus == 0 || reopening)
-}
-
-type patchReopenDecision uint8
-
-const (
-	reopenNoCheck patchReopenDecision = iota
-	reopenAsController
-	reopenAcceptanceUndo
-)
-
-func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call issueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
-	if !rule.childReopenNeedsController(call.writer, before, chain) {
-		return reopenNoCheck, nil
-	}
-	// A status-change step or a marked write is not a plain fenced status rollback.
-	if fields == closedStatus && call.step == nil && call.writeID == "" && call.fields.ExpectedSeq != nil && call.writer.provesProjectDaemon(before.Project) {
-		undo, err := call.canUndoAcceptanceClose(ctx, tx, before, chain)
-		if err != nil {
-			return reopenNoCheck, err
-		}
-		if undo {
-			return reopenAcceptanceUndo, nil
-		}
-	}
-	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, tx, call.writer, before.Project))
-}
-
-func (decision patchReopenDecision) recheck(ctx context.Context, tx pgx.Tx, writer issueWriter, project string) error {
-	if decision != reopenAsController {
-		return nil
-	}
-	// A publication can replace the controller during ask restoration.
-	return requireChildReopenController(lockProjectStatusControllerMatch(ctx, tx, writer, project))
-}
-
-// acceptancePreviousStatus marks only the acceptance close that the proven daemon can roll back.
-func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, closing bool) string {
-	if closing && after.Parent != nil && call.fields.RefuseOpenForeignChildren && call.writer.provesProjectDaemon(before.Project) {
-		return before.Status
-	}
-	return ""
-}
-
-// canUndoAcceptanceClose runs once the writer holds the child and all its ancestors. It checks the
-// child's current close and keeps any later close of an ancestor by a person.
-func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (bool, error) {
-	var undo, superseded bool
-	err := q.QueryRow(ctx, `
-		with child_close as (
-			select id, payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3
-				and (payload->>'closed_at')::timestamptz = $4 as matches
-			from events where issue_key = $1 and type = 'issue.closed'
-			order by seq desc limit 1
-		)
-		select coalesce((select matches from child_close), false),
-			exists (
-				select 1 from issues i
-				join child_close on child_close.matches
-				cross join lateral (
-					select id, actor from events where issue_key = i.key and type = 'issue.closed'
-					order by seq desc limit 1
-				) closer
-				where i.key = any($5) and i.closed_at is not null
-					and closer.id > child_close.id and closer.actor->>'kind' = 'user'
-			)
-	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&undo, &superseded)
-	if err != nil {
-		return false, fmt.Errorf("read the current acceptance close of %s: %w", before.Key, err)
-	}
-	if undo && superseded {
-		return false, errorf(apicode.AcceptanceUndoSuperseded, "a person closed an ancestor after the daemon closed this issue")
-	}
-	return undo, nil
-}
-
-// childReopenNeedsController covers a closed child in, or under an issue in, a listed project.
-// A person's own writes and Dispatch's startup repair do not use the published controller.
-func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
-	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
-		return false
-	}
-	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
-		return rule.holds(legionProjectOf(key))
-	})
-}
-
-// requireChildReopenController preserves the closed-issue refusal for an unbound writer.
-func requireChildReopenController(matches bool, err error) error {
-	if err != nil {
-		return err
-	}
-	if !matches {
-		return errorf(apicode.IssueClosed, "only a person or the project's controller can reopen a closed child issue")
-	}
-	return nil
 }
 
 // statusChangeOptions is the two options of a status change (POST
@@ -863,6 +728,8 @@ func (rule ParentStatusRule) ancestorsToReopen(chain []string, rows map[string]i
 	}
 }
 
+// previewReopenAbove names the closed ancestors that a reopen would move. It filters the
+// answer for the caller and writes nothing.
 func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule ParentStatusRule, issue model.Issue) ([]statusChangeEntry, error) {
 	above, err := refs.IssueAncestors(ctx, tx, issue.Key)
 	if err != nil {

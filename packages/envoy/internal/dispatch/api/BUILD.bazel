@@ -216,6 +216,7 @@ go_library(
         "own_dismiss.go",
         "owner.go",
         "p0_scope.go",
+        "parent_status_reopen_authority.go",
         "parent_status_repair.go",
         "parent_status_rule.go",
         "person_nodes.go",
