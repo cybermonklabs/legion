@@ -8,27 +8,22 @@
 # it to the same session again after 30 s, 60 s and 120 s; the sixth turn in a row tells the
 # project's controller, once, and holds nothing; an OpenAI `finish_reason: content_filter` with no
 # fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the
-# issue for nobody; an HTTP 400, a client error that is none of 401, 403, 408 and 429, fails the claim and
-# holds its issue for its architect; and `legion claims stop`,
-# `legion claims retry --fresh-session` and `legion claims list` — the built binary against that
-# daemon — drive and read the claims the first and the fourth leave
-# (packages/daemon/internal/daemon/provider_error_retry_live_test.go, which this script builds with
-# `-tags e2e`, and packages/daemon/internal/daemon/localruntime_live_test.go, the runtime that
-# starts a pane with no tmux). Each check prints `== <name>`, what it observed and `ok <name>`; the
-# first that fails ends the run non-zero, naming it.
+# issue for nobody. An HTTP 400 fails the tester's claim without holding its issue. At the
+# configured limit of one lost worker per run, the architect is told why it failed and that
+# automatic restarts stopped. The built `legion claims stop`, `legion claims retry --fresh-session`
+# and `legion claims list` drive the planner and tester. The tester gets the same testing entry's
+# task in the new session. This script builds provider_error_retry_live_test.go with `-tags e2e`;
+# localruntime_live_test.go starts the panes without tmux. Each check prints `== <name>`, what it
+# observed and `ok <name>`; the first that fails ends the run non-zero, naming it.
 #
 # R3's other two operations — the compaction `legion claims compact` and the controller's
 # `compact` run, and the fresh session the controller's `fresh_session` runs — are
 # scripts/e2e/claim-compaction.sh's, a proof of the same shape with four panes of its own: the
 # two runs would otherwise share a wall clock.
 #
-# The whole run took 317 s measured in a Legion worker pod (omp/18.16.0), the driver 300 s of it:
-# the ladder's first three gaps are waited out where they are real (30 s, 60 s and 120 s of wall
-# clock between the daemon's sends), its fourth and fifth are driven on the daemon's own clock, and
-# three panes each start Oh My Pi once. The ladder is measured from the daemon's own first send of
-# the task the planner's claim holds from the moment it boots, which is what that phase's start
-# left pending on it; the other two panes answer a warm-up task of their own before the step that
-# drives them (the driver's seed says why each claim holds one).
+# The first three ladder gaps use wall clock between the daemon's sends (30 s, 60 s and 120 s).
+# The fourth and fifth are driven on the daemon's clock. The planner's task is pending at boot
+# and each of the other two panes answers its own warm-up task before its provider is armed.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk, bash, tar, bun and python3, as
