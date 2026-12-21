@@ -22,7 +22,10 @@
 // call, except to the AfterFunc of a package AfterFuncPackages lists or to a Go method, which run
 // it on a goroutine of its own and so in a transaction of its own; a go statement is passed over
 // for the same reason, and a deferred call counts toward what a function takes but not toward its
-// order. A branch that ends in a return or a panic carries nothing past its if.
+// order. A branch that ends in a return or a panic carries nothing past its if. A call in
+// os.Exit's arguments holds nothing after it, in its function or that function's callers, since
+// the process ends with its value; the copy lock it takes is still ordered after what came before
+// it.
 //
 // It orders calls, not statements: what a statement takes is read into the function whose body
 // holds it and ordered only where that function is called. Nor does it tell transactions apart,
@@ -226,7 +229,8 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 // takes is what each function of p takes: its own statements' locks, and what each call it makes
-// runs, a call of a go statement left out.
+// runs, a call of a go statement left out and a call in os.Exit's arguments only for the copy
+// lock: a function never returns from such a call's path holding what it took.
 func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 	reach := map[*program.Func]Effect{}
 	for _, fn := range p.Functions {
@@ -254,8 +258,12 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 				if call.Call.Flags&program.InGo != 0 {
 					continue
 				}
+				taken := ^Effect(0)
+				if call.Call.Flags&program.InExit != 0 {
+					taken = CopyLock
+				}
 				for callee := range Callees(call) {
-					effect |= reach[callee]
+					effect |= reach[callee] & taken
 				}
 			}
 			if effect != reach[fn] {
@@ -268,10 +276,14 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 
 // reportOffences reports each call of fn that takes the copy lock after a call that, on some
 // path that reaches it, took a pending row or appended an event and holds it still: a call of a
-// function of OwnTransactionFunctions has committed what it took once it returns.
+// function of OwnTransactionFunctions has committed what it took once it returns, and a call in
+// os.Exit's arguments holds nothing past the exit.
 func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Func]Effect, own map[*program.Func]bool) {
 	held := make([]Effect, len(fn.Calls))
 	for index, call := range fn.Calls {
+		if call.Call.Flags&program.InExit != 0 {
+			continue
+		}
 		for callee := range Callees(call) {
 			if !own[callee] {
 				held[index] |= reach[callee]

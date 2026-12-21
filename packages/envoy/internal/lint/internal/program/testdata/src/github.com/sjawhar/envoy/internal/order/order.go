@@ -1,4 +1,6 @@
-package order // want package:`\Q") internal/order (declares 12): order.a {event}; order.b {event}; order.c {event}; order.e {event}; order.Branches {0 order.a, 1 order.b, 2 order.c after 0}; order.Loop {0 order.a after 0 1, 1 order.b after 0 1, 2 order.c after 0 1}; order.Switch {0 order.a, 1 order.b, 2 order.c after 0}; order.Select {0 order.a, 1 order.b, 2 order.c after 1}; order.Returned {returns 0 (result 0 of call 0) or nil, 0 order.e, 1 order.a}; order.Deferred {0 order.c, 1 order.a defer, 2 order.b go}; order.Arguments {0 order.e, 1 order.take after 0 error 0 (result 0 of call 0)}; order.take {event}}\E$`
+package order // want package:`\Q") internal/order (declares 14): order.a {event}; order.b {event}; order.c {event}; order.e {event}; order.Branches {0 order.a, 1 order.b, 2 order.c after 0}; order.Loop {0 order.a after 0 1, 1 order.b after 0 1, 2 order.c after 0 1}; order.Switch {0 order.a, 1 order.b, 2 order.c after 0}; order.Select {0 order.a, 1 order.b, 2 order.c after 1}; order.Returned {returns 0 (result 0 of call 0) or nil, 0 order.e, 1 order.a}; order.Deferred {0 order.c, 1 order.a defer, 2 order.b go}; order.Arguments {0 order.e, 1 order.take after 0 error 0 (result 0 of call 0)}; order.take {event}; order.Exited {0 order.code exit, 1 order.c after 0}; order.code {event}}\E$`
+
+import "os"
 
 // Each of a, b, c and e appends an event, so the summary keeps it and each call of it.
 
@@ -81,3 +83,16 @@ func Arguments() {
 }
 
 func take(err error) { _ = "insert into events (name) values ('take')" }
+
+// Exited: a call in os.Exit's arguments is marked, and the call after the if is not.
+func Exited(ok bool) {
+	if ok {
+		os.Exit(code())
+	}
+	c()
+}
+
+func code() int {
+	_ = "insert into events (name) values ('code')"
+	return 0
+}

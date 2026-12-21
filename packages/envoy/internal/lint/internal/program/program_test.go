@@ -38,7 +38,8 @@ func TestAStoredFunctionIsReached(t *testing.T) {
 
 // The path order of each call: an if's, a for's, a range's, a switch's and a select's branches
 // merged, a path ended at a return and at a panic, a loop's body read twice, a go and a defer
-// statement passed over, and an argument's call before the call it is passed to.
+// statement passed over, an argument's call before the call it is passed to, and a call in
+// os.Exit's arguments marked.
 func TestThePathOrderMergesBranchesAndEndsAtReturn(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/order")

@@ -15,11 +15,12 @@ import (
 // statement, a function passed to a call, to time.AfterFunc, to the AfterFunc of the module's
 // clock and of its fake, to the AfterFunc of a package AfterFuncPackages does not list and to a Go
 // method, an interface call, a call through a variable and through a field, a literal, a branch
-// that ends at its panic, an update of a pending row and a function that runs in a transaction of
-// its own. The plant, a pending row cleared before the copy lock in docs' copiedAskSources, is
-// reported by each of the three roots that hold docs, at docs' own line; a helper package no main
-// package imports is reported by the test package that imports it, at the helper's line; and the
-// same shape in that test's own _test.go file is not reported.
+// that ends at its panic, an update of a pending row, a function that runs in a transaction of
+// its own and a call in os.Exit's arguments, which holds no pending row past the exit but whose
+// copy lock is still ordered. The plant, a pending row cleared before the copy lock in docs'
+// copiedAskSources, is reported by each of the three roots that hold docs, at docs' own line; a
+// helper package no main package imports is reported by the test package that imports it, at the
+// helper's line; and the same shape in that test's own _test.go file is not reported.
 func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) {
 	t.Parallel()
 	plant := "copylockorder: docs.copiedAskSources calls docs.lockProjectCopies, which takes the copy lock, after docs.clearSettlementPending, which takes a pending row (internal/dispatch/docs/docs.go:78:12)."

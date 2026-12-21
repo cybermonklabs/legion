@@ -591,6 +591,9 @@ const (
 	Unordered
 	// ReadArgs marks a call whose string arguments Args holds.
 	ReadArgs
+	// InExit marks a call in the arguments of a call of os.Exit, which ends the process with
+	// their value, so no path that runs it returns.
+	InExit
 )
 
 // Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
