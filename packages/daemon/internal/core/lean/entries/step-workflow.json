@@ -88,6 +88,7 @@
       "Cores.Workflow.Faults.RoundEndedWaits",
       "Cores.Workflow.ResetRerun",
       "Cores.Workflow.Faults.ResetReruns",
+      "Cores.Workflow.Faults.SupersededRunDelivered",
       "Cores.Workflow.Faults.ResetWithdrawsHeld",
       "Cores.Workflow.Faults.RerunRunEnds",
       "Cores.Workflow.Faults.ResetJoinsWaiting",
@@ -191,8 +192,11 @@
       "Cores.Workflow.Faults.HeldReviewDropped",
       "Cores.Workflow.ClarifyFailure",
       "Cores.Workflow.Faults.ClarifySilent",
+      "Cores.Workflow.Faults.OnMainOutsideMoves",
       "Cores.Workflow.Witnesses.ClearedEntryReview",
       "Cores.Workflow.Faults.ClearedEntryMoves",
+      "Cores.Workflow.Faults.RoundOnlyGate",
+      "Cores.Workflow.Faults.ReturnKeepsState",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -5736,6 +5740,16 @@
       "test": "TestLean_MergedRejectionRules_tellRejection_rule"
     },
     {
+      "name": "Workflow.MergedRejectionRules.settleRound_onMain_outside_stays",
+      "module": "Cores.Workflow.MergedRejectionRules",
+      "test": "TestLean_MergedRejectionRules_settleRound_onMain_outside_stays"
+    },
+    {
+      "name": "Workflow.MergedRejectionRules.tellRejection_completion_asks_no_clarification",
+      "module": "Cores.Workflow.MergedRejectionRules",
+      "test": "TestLean_MergedRejectionRules_tellRejection_completion_asks_no_clarification"
+    },
+    {
       "name": "Workflow.Faults.MergedReturns.facts",
       "module": "Cores.Workflow.Faults.MergedReturns",
       "test": "TestLean_Faults_MergedReturns_facts"
@@ -5791,6 +5805,11 @@
       "test": "TestLean_ClarifyFailure_clarify_at_completion"
     },
     {
+      "name": "Workflow.ClarifyFailure.clarify_at_review",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarify_at_review"
+    },
+    {
       "name": "Workflow.ClarifyFailure.clarify_again_silent",
       "module": "Cores.Workflow.ClarifyFailure",
       "test": "TestLean_ClarifyFailure_clarify_again_silent"
@@ -5814,6 +5833,46 @@
       "name": "Workflow.Faults.ClarifySilent.control_here",
       "module": "Cores.Workflow.Faults.ClarifySilent",
       "test": "TestLean_Faults_ClarifySilent_control_here"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.fires_moves",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_fires_moves"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.refutes_moves",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_refutes_moves"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.control_moves",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_control_moves"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.control_moves_here",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_control_moves_here"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.fires_clarify",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_fires_clarify"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.refutes_clarify",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_refutes_clarify"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.control_clarify",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_control_clarify"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutsideMoves.control_clarify_here",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_control_clarify_here"
     },
     {
       "name": "Workflow.step_merged_never_back",
@@ -6896,6 +6955,21 @@
       "test": "TestLean_Faults_ResetReruns_control_readAfterHeld_here"
     },
     {
+      "name": "Workflow.Faults.SupersededRunDelivered.copy_is",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "test": "TestLean_Faults_SupersededRunDelivered_copy_is"
+    },
+    {
+      "name": "Workflow.Faults.SupersededRunDelivered.fires",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "test": "TestLean_Faults_SupersededRunDelivered_fires"
+    },
+    {
+      "name": "Workflow.Faults.SupersededRunDelivered.control_here",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "test": "TestLean_Faults_SupersededRunDelivered_control_here"
+    },
+    {
       "name": "Workflow.Faults.ResetWithdrawsHeld.fires_episodeZero",
       "module": "Cores.Workflow.Faults.ResetWithdrawsHeld",
       "test": "TestLean_Faults_ResetWithdrawsHeld_fires_episodeZero"
@@ -7196,9 +7270,9 @@
       "test": "TestLean_Faults_RoundTakeThrough_takes_once_passed"
     },
     {
-      "name": "Workflow.Faults.RoundTakeThrough.main_rerun_passes",
+      "name": "Workflow.Faults.RoundTakeThrough.main_rerun_review_tells",
       "module": "Cores.Workflow.Faults.RoundTakeThrough",
-      "test": "TestLean_Faults_RoundTakeThrough_main_rerun_passes"
+      "test": "TestLean_Faults_RoundTakeThrough_main_rerun_review_tells"
     },
     {
       "name": "Workflow.MergeKept.returnWork_cleared",
@@ -8239,6 +8313,66 @@
       "name": "Workflow.HeldCompletion.review_at_implementing_keeps",
       "module": "Cores.Workflow.HeldCompletion",
       "test": "TestLean_HeldCompletion_review_at_implementing_keeps"
+    },
+    {
+      "name": "Workflow.HeldCompletion.round_only_keeps",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_round_only_keeps"
+    },
+    {
+      "name": "Workflow.HeldCompletion.round_only_at_implementing",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_round_only_at_implementing"
+    },
+    {
+      "name": "Workflow.Faults.RoundOnlyGate.fires",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "test": "TestLean_Faults_RoundOnlyGate_fires"
+    },
+    {
+      "name": "Workflow.Faults.RoundOnlyGate.refutes",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "test": "TestLean_Faults_RoundOnlyGate_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RoundOnlyGate.refutes_push",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "test": "TestLean_Faults_RoundOnlyGate_refutes_push"
+    },
+    {
+      "name": "Workflow.Faults.RoundOnlyGate.refutes_merging",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "test": "TestLean_Faults_RoundOnlyGate_refutes_merging"
+    },
+    {
+      "name": "Workflow.Faults.RoundOnlyGate.control",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "test": "TestLean_Faults_RoundOnlyGate_control"
+    },
+    {
+      "name": "Workflow.Faults.RoundOnlyGate.control_here",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "test": "TestLean_Faults_RoundOnlyGate_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.fires",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_fires"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.refutes",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.control",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_control"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.control_here",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_control_here"
     },
     {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
@@ -12312,6 +12446,66 @@
       "valid_test": "TestLean_Faults_ClarifySilent_control"
     },
     {
+      "id": "on-main-outside-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "refutes": "Workflow.MergedRejectionRules.settleRound_onMain_outside_stays",
+      "witness": "Workflow.Faults.OnMainOutsideMoves.refutes_moves",
+      "test": "TestLean_Faults_OnMainOutsideMoves_refutes_moves",
+      "valid": "Workflow.Faults.OnMainOutsideMoves.control_moves",
+      "valid_test": "TestLean_Faults_OnMainOutsideMoves_control_moves"
+    },
+    {
+      "id": "completion-asks-clarification",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainOutsideMoves",
+      "refutes": "Workflow.MergedRejectionRules.tellRejection_completion_asks_no_clarification",
+      "witness": "Workflow.Faults.OnMainOutsideMoves.refutes_clarify",
+      "test": "TestLean_Faults_OnMainOutsideMoves_refutes_clarify",
+      "valid": "Workflow.Faults.OnMainOutsideMoves.control_clarify",
+      "valid_test": "TestLean_Faults_OnMainOutsideMoves_control_clarify"
+    },
+    {
+      "id": "round-only-fact-is-gate-event",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "refutes": "Workflow.HeldCompletion.round_only_keeps",
+      "witness": "Workflow.Faults.RoundOnlyGate.refutes",
+      "test": "TestLean_Faults_RoundOnlyGate_refutes",
+      "valid": "Workflow.Faults.RoundOnlyGate.control",
+      "valid_test": "TestLean_Faults_RoundOnlyGate_control"
+    },
+    {
+      "id": "push-is-gate-event",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "refutes": "Workflow.HeldCompletion.round_only_keeps",
+      "witness": "Workflow.Faults.RoundOnlyGate.refutes_push",
+      "test": "TestLean_Faults_RoundOnlyGate_refutes_push",
+      "valid": "Workflow.Faults.RoundOnlyGate.control",
+      "valid_test": "TestLean_Faults_RoundOnlyGate_control"
+    },
+    {
+      "id": "merge-state-read-tells-merger",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RoundOnlyGate",
+      "refutes": "Workflow.HeldCompletion.round_only_keeps",
+      "witness": "Workflow.Faults.RoundOnlyGate.refutes_merging",
+      "test": "TestLean_Faults_RoundOnlyGate_refutes_merging",
+      "valid": "Workflow.Faults.RoundOnlyGate.control",
+      "valid_test": "TestLean_Faults_RoundOnlyGate_control"
+    },
+    {
+      "id": "return-keeps-passed-state",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "refutes": "Workflow.Rows.returnWork_eq",
+      "witness": "Workflow.Faults.ReturnKeepsState.refutes",
+      "test": "TestLean_Faults_ReturnKeepsState_refutes",
+      "valid": "Workflow.Faults.ReturnKeepsState.control",
+      "valid_test": "TestLean_Faults_ReturnKeepsState_control"
+    },
+    {
       "id": "merged-passed-pull-request-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.MergedStands",
@@ -12510,6 +12704,16 @@
       "test": "TestLean_Faults_ResetReruns_refutes_readAfterHeld",
       "valid": "Workflow.Faults.ResetReruns.control_readAfterHeld",
       "valid_test": "TestLean_Faults_ResetReruns_control_readAfterHeld"
+    },
+    {
+      "id": "superseded-run-reads-delivered",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "refutes": "Workflow.ResetRerun.ResetOwesUndelivered",
+      "witness": "Workflow.Faults.SupersededRunDelivered.refutes",
+      "test": "TestLean_Faults_SupersededRunDelivered_refutes",
+      "valid": "Workflow.Faults.SupersededRunDelivered.control",
+      "valid_test": "TestLean_Faults_SupersededRunDelivered_control"
     },
     {
       "id": "reset-withdraws-no-episode-start",

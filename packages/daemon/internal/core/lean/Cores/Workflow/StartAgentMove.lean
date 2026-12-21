@@ -812,9 +812,9 @@ theorem fixed_stuckRound (st : Stepping) (t : Task) (row : Row) (rd : Round) (by
     simp only [Rows.id_pure, Rows.id_run, fixed_ite_known, fixed_ite_arch, fixed_ite_agents, fixed_ite_owed,
       ite_self, emit_eq]
 
-theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    Fixed st.s (tellRejection st t row other).s := by
-  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape st t row other
+theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    Fixed st.s (tellRejection st t row other by_).s := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts st t row other by_
   rw [hs]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -909,8 +909,9 @@ theorem merging_of_reviewRerun {t : Task} (h : reviewRerun t = true) : (standing
 set_option backward.split false in
 set_option maxHeartbeats 4000000 in
 /-- The review round keeps the invariant: a rejection returns the work (leaving the merge's reruns at a rerun), an
-approval moves on, a rejection on work on main moves on after its tell (N4), a rerun's round passes that run
-(`rerunPassed`), and the rest writes only rows, decisions of linked pull requests and effects. -/
+approval moves on, a rejection on work on main tells, and at the reviewer's completion moves on after its tell (N4), a
+rerun's round passes that run (`rerunPassed`), and the rest writes only rows, decisions of linked pull requests and
+effects. -/
 theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time)
     (carried : Handoff) (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (settleRound st ti row by_ at' carried ended worked).s := by
@@ -927,10 +928,11 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (by_ : String) 
     exact hrejL
   have hO : ∀ X : Stepping, Fixed st.s X.s → AgentInv (roundOpens X ti by_ worked).s := fun X hf =>
     roundOpens_keeps X ti by_ worked (hf.keeps h)
-  have hT : ∀ (other : Nat), Fixed st.s (tellRejection st (st.s.tasks.getD ti default) row other).s := fun other =>
-    fixed_tellRejection _ _ _ _
-  have hTL : ∀ (other : Nat), ti < (tellRejection st (st.s.tasks.getD ti default) row other).s.tasks.length :=
-    fun other => by rw [(hT other).1]; exact hti
+  have hT : ∀ (other : Nat) (b : String), Fixed st.s (tellRejection st (st.s.tasks.getD ti default) row other b).s :=
+    fun other b => fixed_tellRejection _ _ _ _ _
+  have hTL : ∀ (other : Nat) (b : String),
+      ti < (tellRejection st (st.s.tasks.getD ti default) row other b).s.tasks.length :=
+    fun other b => by rw [(hT other b).1]; exact hti
   unfold settleRound
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -938,11 +940,12 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (by_ : String) 
     | exact returnWork_keeps _ _ _ _ _ _ _ hrejL hrejK
     | exact returnWork_keeps _ _ _ _ _ _ _ hcl (clearReruns_keeps _ _ hrejK)
     | exact moveOn_keeps _ _ _ _ _ happL happK
-    | exact moveOn_keeps _ _ _ _ _ (hTL _) ((hT _).keeps h)
-    | exact rerunPassed_keeps _ _ _ _ ((hT _).keeps h)
-        ((congrArg (fun l => standing (l.getD ti default) == Merging) (hT _).1).trans (merging_of_reviewRerun ‹_›))
+    | exact (hT _ _).keeps h
+    | exact moveOn_keeps _ _ _ _ _ (hTL _ _) ((hT _ _).keeps h)
+    | exact rerunPassed_keeps _ _ _ _ ((hT _ _).keeps h)
+        ((congrArg (fun l => standing (l.getD ti default) == Merging) (hT _ _).1).trans (merging_of_reviewRerun ‹_›))
     | exact rerunPassed_keeps _ _ _ _ h (merging_of_reviewRerun ‹_›)
-    | exact hO _ (hrej.trans (fixed_tellRejection _ _ _ _))
+    | exact hO _ (hrej.trans (fixed_tellRejection _ _ _ _ _))
     | exact hO _ happ
     | exact hO _ (fixed_tellStuckMergeState _ _ _ _ _)
     | exact hO _ (fixed_stuckRound _ _ _ _ _)

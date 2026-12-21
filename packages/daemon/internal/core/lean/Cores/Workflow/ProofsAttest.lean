@@ -55,8 +55,8 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
     | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hcontra⟩
 
-/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)), and the engine's
-clarification (`tellClarification`): at most one role message, to the reviewer's role. -/
+/-- What LEGION's rejection that returns nothing tells at the reviewer's completion (2026-12-17 22:48Z (i)(b), (iii),
+(iv)): at most one role message, to the reviewer's role. -/
 def ReviewerTells (l : List Effect) : Prop :=
   l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer
 
@@ -73,40 +73,93 @@ theorem TellsOnly.tasks {st p : Stepping} (h : TellsOnly st p) : p.s.tasks = st.
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
   rw [hs]
 
-/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message, or does nothing. -/
+/-- What a rejection that returns nothing tells at any fact (Go `review.go:741-767` at ee7c1f79): at most one tell to
+the reviewer's role, a role message, or, outside the reviewer's completion, a prompt (`EffectTell`, main's engine's cap
+prompt: the failure on main and the engine's clarification). -/
+def ReviewerPrompts (l : List Effect) : Prop :=
+  l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer ∨
+    f.kind = EffectTell ∧ f.tell.role = Reviewer
+
+/-- A step that writes only the state's told records and its effect allocator, and appends only the reviewer's tell
+or prompt (`ReviewerPrompts`). -/
+def PromptsOnly (st p : Stepping) : Prop :=
+  (∃ told last, p.s = { st.s with told, lastEffect := last }) ∧
+  (∃ msgs, p.effects = st.effects ++ msgs ∧ ReviewerPrompts msgs) ∧ p.«at» = st.«at»
+
+theorem PromptsOnly.refl (st : Stepping) : PromptsOnly st st :=
+  ⟨⟨st.s.told, st.s.lastEffect, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
+
+theorem PromptsOnly.tasks {st p : Stepping} (h : PromptsOnly st p) : p.s.tasks = st.s.tasks := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
+  rw [hs]
+
+theorem TellsOnly.prompts {st p : Stepping} (h : TellsOnly st p) : PromptsOnly st p := by
+  obtain ⟨hs, ⟨msgs, he, hl, hm⟩, ha⟩ := h
+  exact ⟨hs, ⟨msgs, he, hl, fun f hf => Or.inl (hm f hf)⟩, ha⟩
+
+/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message or a prompt, or does nothing. -/
+theorem tellReviewerOnce_prompts (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
+    (words : String → String → String) : PromptsOnly st (tellReviewerOnce st t row other kind prompt words) := by
+  unfold tellReviewerOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact PromptsOnly.refl st
+  · split
+    · split
+      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts, EffectTell]⟩, rfl⟩
+      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
+
+/-- `tellReviewerOnce` with no prompt writes its told record and tells the reviewer by a role message, or does
+nothing. -/
 theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
+    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind false words) := by
   unfold tellReviewerOnce
   dsimp only [Id.run, pure, bind]
   split
   · exact TellsOnly.refl st
   · split
-    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
-/-- `tellClarification` writes its told record and asks the reviewer by a role message, or does nothing. -/
+/-- `tellClarification` writes its told record and asks the reviewer by a prompt, or does nothing. -/
 theorem tellClarification_shape (st : Stepping) (t : Task) (row : Row) (inputs : List String) :
-    TellsOnly st (tellClarification st t row inputs) := by
+    PromptsOnly st (tellClarification st t row inputs) := by
   unfold tellClarification
   dsimp only [Id.run, pure, bind]
   split
-  · exact TellsOnly.refl st
+  · exact PromptsOnly.refl st
   · split
-    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
-    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts, EffectTell]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
 
-/-- `tellRejection` tells only (`TellsOnly`). -/
-theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    TellsOnly st (tellRejection st t row other) := by
+/-- `tellRejection` tells or prompts only (`PromptsOnly`), at any fact. -/
+theorem tellRejection_prompts (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    PromptsOnly st (tellRejection st t row other by_) := by
   unfold tellRejection
   split
   · split
-    · exact tellClarification_shape _ _ _ _
-    · exact tellReviewerOnce_shape _ _ _ _ _ _
+    · split
+      · exact tellClarification_shape _ _ _ _
+      · exact PromptsOnly.refl st
+    · exact tellReviewerOnce_prompts _ _ _ _ _ _ _
+  · exact PromptsOnly.refl st
+
+/-- At the reviewer's completion `tellRejection` tells only (`TellsOnly`): role messages, and no clarification. -/
+theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    TellsOnly st (tellRejection st t row other byCompletion) := by
+  unfold tellRejection
+  split
+  · split
+    · simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      exact TellsOnly.refl st
+    · simp only [bne_self_eq_false, Bool.and_false]
+      exact tellReviewerOnce_shape _ _ _ _ _ _
   · exact TellsOnly.refl st
 
-theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    (tellRejection st t row other).s.tasks = st.s.tasks := (tellRejection_shape st t row other).tasks
+theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    (tellRejection st t row other by_).s.tasks = st.s.tasks := (tellRejection_prompts st t row other by_).tasks
 
 /-- The round (`openRound`, LEGION 2026-12-17 23:07Z; INFRA-6532 spec R7 revised 2026-12-19) writes only the effect
 allocator, appends its effect, and records its episode as the task's round (`RoundSet`). -/

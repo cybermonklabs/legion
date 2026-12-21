@@ -1727,10 +1727,12 @@ theorem Ok.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
     | exact h.lines
     | (split <;> simpa [emit] using h.lines)
 
-theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Ok s e A st) : Ok s e A (tellReviewerOnce st t row other kind words) := by
-  ok_unfold [Workflow.tellReviewerOnce]
-  repeat' ok_step
+theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Ok s e A st) :
+    Ok s e A (tellReviewerOnce st t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' ok_step
 
 theorem Ok.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ok s e A st) :
     Ok s e A (tellClarification st t row inputs) := by
@@ -1783,12 +1785,14 @@ theorem Ok.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord}
   · exact Ok.openRound h
   · exact h
 
-theorem Ok.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ok s e A st) :
-    Ok s e A (tellRejection st t row other) := by
+theorem Ok.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Ok s e A st) :
+    Ok s e A (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Ok.tellClarification h
+    · split
+      · exact Ok.tellClarification h
+      · exact h
     · exact Ok.tellReviewerOnce h
   · exact h
 
@@ -3275,8 +3279,8 @@ theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
     split
     · exact hretc
     · exact hret
-  have hmain : ∀ other, MovesOn s e (Workflow.tellRejection st (st.s.tasks.getD ti default) row other) ti := by
-    intro other hd
+  have hmain : ∀ other b, MovesOn s e (Workflow.tellRejection st (st.s.tasks.getD ti default) row other b) ti := by
+    intro other b hd
     obtain ⟨-, hti, hmo, -⟩ := hset hd
     rw [tellRejection_tasks]
     exact ⟨hti, hmo⟩
@@ -3291,7 +3295,7 @@ theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
     | exact hret
     | exact hretc
     | exact @hreti _ _
-    | exact hmain _
+    | exact hmain _ _
     | exact hmv
 
 /-- Each task the settle can move on is, by the event, to enter the place after its own: the tasks that
@@ -4171,8 +4175,9 @@ theorem Ok.roundAfter {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st
        · exact hr.settlesAt h.settings.1
        · exact hr.settlesAt h.settings.1)
 
-/-- S3: the widened `pull_request` event: the gate's own at implementing, else the review event or the change, then the
-round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), the gate's own at implementing, else the review event or the change, then the round, which a passed task
+on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e.pullRequest.cause ≠ "") :
     Good s e (roundEvent s t e.pullRequest).2 := by
   unfold roundEvent
@@ -4181,6 +4186,8 @@ theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e
   · exact good_nil
   · rename_i hfound
     have hf : (taskIndex s.tasks e.pullRequest.task).2 = true := by simpa using hfound
+    split
+    · exact good_nil
     split
     · rename_i himp
       refine good_pullRequestEvent he ?_

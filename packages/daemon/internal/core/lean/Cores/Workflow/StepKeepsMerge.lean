@@ -583,8 +583,8 @@ theorem Stays.tellStuckMergeState {x : Stepping} {t : Task} {row : Row} {r : Rou
 theorem Stays.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Stays id x) :
     Stays id (stuckRound x t row r by_) := Stays.tasks h (C5Reach.stuckRound_tasks x t row r by_)
 
-theorem Stays.tellRejection {x : Stepping} {t : Task} {row : Row} {o : Nat} (h : Stays id x) :
-    Stays id (tellRejection x t row o) := Stays.tasks h (tellRejection_tasks x t row o)
+theorem Stays.tellRejection {x : Stepping} {t : Task} {row : Row} {o : Nat} {b : String} (h : Stays id x) :
+    Stays id (tellRejection x t row o b) := Stays.tasks h (tellRejection_tasks x t row o b)
 
 theorem Stays.tellPullRequestAtAnotherHead {x : Stepping} {t : Task} {c : String} {pr : PullRequest}
     (h : Stays id x) : Stays id (tellPullRequestAtAnotherHead x t c pr) := Stays.tasks h rfl
@@ -1159,9 +1159,9 @@ theorem Stays.settleRound {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {
   have mT : ∀ (o : Nat) (c' : Handoff) (n' : Notice) (w' : StepRecord),
       ¬ reviewRerun (x.s.tasks.getD ti default) = true →
       ((reviewRound x.s (x.s.tasks.getD ti default) row at').outcome == .roundRejected) = true →
-      Stays id (Workflow.moveOn (Workflow.tellRejection x (x.s.tasks.getD ti default) row o) ti c' n' w') :=
+      Stays id (Workflow.moveOn (Workflow.tellRejection x (x.s.tasks.getD ti default) row o by_) ti c' n' w') :=
     fun o c' n' w' h1 h2 =>
-      Stays.moveOn (Stays.tellRejection h) (fR _ (tellRejection_tasks _ _ _ _) (free_rejected h h1 h2))
+      Stays.moveOn (Stays.tellRejection h) (fR _ (tellRejection_tasks _ _ _ _ _) (free_rejected h h1 h2))
   have rR : ∀ (rt : Int64) (c' : Handoff) (reason : String) (n' : Notice) (w' : StepRecord),
       ¬ reviewRerun (x.s.tasks.getD ti default) = true →
       ((reviewRound x.s (x.s.tasks.getD ti default) row at').outcome == .roundRejected) = true →
@@ -1176,6 +1176,7 @@ theorem Stays.settleRound {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
+    | with_reducible exact Stays.tellRejection h
     | with_reducible exact Stays.rerunPassed (Stays.tellRejection h)
     | with_reducible exact Stays.rerunPassed h
     | (with_reducible refine mT _ _ _ _ ?_ ?_ <;> assumption)
@@ -1486,8 +1487,9 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
        simp_all)
 
 set_option maxHeartbeats 1000000 in
-/-- S3's widened `pull_request` event: the review event or the change, from the input's tasks (`AllAt`), then the round,
-which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, from the input's tasks (`AllAt`), then the round, which a passed task
+on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
@@ -1496,6 +1498,8 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
   split
   · exact hS
   · split
+    · exact hS
+    split
     · exact stays_pullRequestEvent hS
     · have hE : ∀ (Y : Stepping) (c : Prop) [Decidable c] (by_ : String), Stays id Y →
           Stays id (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_) := by

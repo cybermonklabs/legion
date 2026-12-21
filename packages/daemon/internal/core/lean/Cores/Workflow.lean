@@ -217,8 +217,12 @@ import Cores.Workflow.Witnesses.HeldReview
 import Cores.Workflow.Faults.HeldReviewDropped
 import Cores.Workflow.ClarifyFailure
 import Cores.Workflow.Faults.ClarifySilent
+import Cores.Workflow.Faults.OnMainOutsideMoves
 import Cores.Workflow.Witnesses.ClearedEntryReview
 import Cores.Workflow.Faults.ClearedEntryMoves
+import Cores.Workflow.Faults.RoundOnlyGate
+import Cores.Workflow.Faults.ReturnKeepsState
+import Cores.Workflow.Faults.SupersededRunDelivered
 import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound

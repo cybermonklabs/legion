@@ -144,7 +144,7 @@ def mainMerge : Event := gateEvent "h3" "main" (approval true) false
 def baseChange : Event := gateEvent "h2" "release" (approval true) false
 
 theorem newWork_resets : ResetEvent (merging true) newWork :=
-  ⟨rfl, by decide, Or.inl ⟨by decide, by decide, by decide⟩⟩
+  ⟨rfl, by decide, Or.inl ⟨by decide, by decide, by decide, by decide⟩⟩
 
 /-! ## `reset`: the gate takes the pull request as the event carries it -/
 

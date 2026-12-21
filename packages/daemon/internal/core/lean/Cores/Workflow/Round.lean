@@ -116,8 +116,8 @@ theorem roundEvent_earlier (s : State) (at_ : Core.Time) (p : PullRequestEvent) 
   unfold roundEvent
   cases found
   · simp only [hti, Bool.not_false, ↓reduceIte]
-  · simp only [hti, hc, hrv, reviewOn_comment, Bool.not_true, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false,
-      Bool.and_false, Bool.false_and, beq_self_eq_true]
+  · simp only [hti, hc, hrv, reviewOn_comment, roundOnly_review, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+      bne_self_eq_false, Bool.and_false, Bool.false_and, beq_self_eq_true]
 
 /-- G1: a review given for an earlier run of the review step decides nothing (INFRA-3570 spec v109, R27, "A review of
 an earlier run"). -/
@@ -751,7 +751,7 @@ theorem settleRound_unreturned (st : Stepping) (ti : Nat) (row : Row) (by_ : Str
     (hr : (rejectedAttestation st (st.s.tasks.getD ti default) row).1 = false) :
     settleRound st ti row by_ at_ c n w =
       roundOpens (tellRejection (rejectedAttestation st (st.s.tasks.getD ti default) row).2
-        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at_).other) ti by_ w := by
+        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at_).other by_) ti by_ w := by
   unfold settleRound
   simp only [Id.run, ho, hon, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
   generalize rejectedAttestation st (st.s.tasks.getD ti default) row = p at hr ⊢
@@ -777,20 +777,24 @@ def SettleKeepsMergedWork
       ¬ (f.kind = EffectEndStep ∧ f.step.result = ResultFailed)
 
 /-- N4 as LEGION confirmed it (2026-12-18 07:39Z), with the order of 15:32Z: a request for changes on work that is on
-main tells the reviewer that the failure is main's (`tellRejection`), and the step passes. At a review step that runs
-again in place at the merge, "its step passes" is that run passing (`rerunPassed`), so the next stale step runs and the
-merger is told once they all passed; elsewhere the task moves on. -/
+main tells the reviewer that the failure is main's (`tellRejection`), and at the reviewer's completion the step passes;
+at any other fact nothing moves (8594292a, Go `review.go:411-420` at ee7c1f79: main's engine applied no such
+rejection). At a review step that runs again in place at the merge, "its step passes" is that run passing
+(`rerunPassed`), so the next stale step runs and the merger is told once they all passed; elsewhere the task moves
+on. -/
 theorem settleRound_onMain (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at_ : Core.Time) (c : Handoff)
     (n : Notice) (w : StepRecord)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at_).outcome = .roundRejected)
     (hon : onMain (st.s.tasks.getD ti default) = true) :
     settleRound st ti row by_ at_ c n w =
       (let t := st.s.tasks.getD ti default
-       let told := tellRejection st t row (reviewRound st.s t row at_).other
-       if reviewRerun t then rerunPassed told ti (rolePlace t Reviewer) w else moveOn told ti c n w) := by
+       let told := tellRejection st t row (reviewRound st.s t row at_).other by_
+       if by_ != byCompletion then told
+       else if reviewRerun t then rerunPassed told ti (rolePlace t Reviewer) w else moveOn told ti c n w) := by
   unfold settleRound
   simp only [Id.run, hr, hon, beq_self_eq_true, ↓reduceIte]
-  cases hrr : reviewRerun (st.s.tasks.getD ti default) <;> simp only [hrr, Bool.false_eq_true, ↓reduceIte] <;> rfl
+  cases hb : (by_ != byCompletion) <;> cases hrr : reviewRerun (st.s.tasks.getD ti default) <;>
+    simp only [hb, hrr, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 /-! ### A frame through the copy's functions, by the head of each term
 
@@ -1367,8 +1371,8 @@ theorem Adds.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
   frame_unfold [Workflow.moveOn]
   repeat' frame_step
 
-theorem Adds.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Adds a x) : Adds a (tellReviewerOnce x t row other kind words) := by
+theorem Adds.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Adds a x) : Adds a (tellReviewerOnce x t row other kind prompt words) := by
   frame_unfold [Workflow.tellReviewerOnce]
   repeat' frame_step
 
@@ -1377,8 +1381,8 @@ theorem Adds.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs :
   frame_unfold [Workflow.tellClarification]
   repeat' frame_step
 
-theorem Adds.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : Adds a x) :
-    Adds a (tellRejection x t row other) := by
+theorem Adds.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Adds a x) :
+    Adds a (tellRejection x t row other by_) := by
   frame_unfold [Workflow.tellRejection]
   repeat' frame_step
 
@@ -1584,8 +1588,8 @@ theorem Keys.passAttested {a x : Stepping} {ti : Nat} (h : Keys a x) : OnP (Keys
     · exact h.trans (KeysKept.put hk)
     · exact h
 
-theorem Keys.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Keys a x) : Keys a (tellReviewerOnce x t row other kind words) := by
+theorem Keys.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Keys a x) : Keys a (tellReviewerOnce x t row other kind prompt words) := by
   frame_unfold [Workflow.tellReviewerOnce]
   repeat' frame_step
 
@@ -1594,8 +1598,8 @@ theorem Keys.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs :
   frame_unfold [Workflow.tellClarification]
   repeat' frame_step
 
-theorem Keys.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : Keys a x) :
-    Keys a (tellRejection x t row other) := by
+theorem Keys.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Keys a x) :
+    Keys a (tellRejection x t row other by_) := by
   frame_unfold [Workflow.tellRejection]
   repeat' frame_step
 
@@ -1630,19 +1634,20 @@ theorem NoRound.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r :
   frame_unfold [Workflow.tellStuckMergeState]
   repeat' frame_step
 
-theorem NoRound.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+theorem NoRound.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
     {words : String → String → String} (h : NoRound a x) :
-    NoRound a (tellReviewerOnce x t row other kind words) := by
-  frame_unfold [Workflow.tellReviewerOnce]
-  repeat' frame_step
+    NoRound a (tellReviewerOnce x t row other kind prompt words) := by
+  cases prompt
+  all_goals frame_unfold [Workflow.tellReviewerOnce, Bool.false_eq_true, eq_self_iff_true, ite_true, ite_false]
+  all_goals repeat' frame_step
 
 theorem NoRound.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String}
     (h : NoRound a x) : NoRound a (tellClarification x t row inputs) := by
   frame_unfold [Workflow.tellClarification]
   repeat' frame_step
 
-theorem NoRound.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NoRound a x) :
-    NoRound a (tellRejection x t row other) := by
+theorem NoRound.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : NoRound a x) : NoRound a (tellRejection x t row other by_) := by
   frame_unfold [Workflow.tellRejection]
   repeat' frame_step
 
@@ -1861,11 +1866,12 @@ theorem moveOn_pass (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : S
 
 /-- G5 (INFRA-3570 R7: "A task whose work is already on main does not return ... its step passes"; R27, "Work on main";
 N4, which LEGION confirmed at 2026-12-18 07:39Z, with the order of 15:32Z): a request for changes on a task whose work is
-on main sends it back nowhere: its count of returns does not grow and no run of it ends failed. At a review step that
-runs again at the merge the run passes (`rerunPassed`, which ends it passed); elsewhere the task moves on. Restated from
-the brief with `w.result ≠ ResultFailed`: the settle ends the run with the record its caller hands it (`moveOn` keeps a
-named result), and every caller hands one with no result (`endingOf`); a caller that names `failed` ends that run failed
-itself. -/
+on main sends it back nowhere: its count of returns does not grow and no run of it ends failed. At the reviewer's
+completion, at a review step that runs again at the merge the run passes (`rerunPassed`, which ends it passed);
+elsewhere the task moves on; at any other fact the reviewer is told and nothing moves (8594292a). Restated from the
+brief with `w.result ≠ ResultFailed`: the settle ends the run with the record its caller hands it (`moveOn` keeps a
+named result), and every caller hands one with no result (`endingOf`); a caller that names `failed` ends that run
+failed itself. -/
 theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
   intro st ti row by_ at_ c n w
   dsimp only
@@ -1873,15 +1879,17 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
   rw [settleRound_onMain st ti row by_ at_ c n w hr hon]
   dsimp only
   have hK : Keys st (tellRejection st (st.s.tasks.getD ti default) row
-      (reviewRound st.s (st.s.tasks.getD ti default) row at_).other) := Keys.tellRejection (Keys.refl st)
+      (reviewRound st.s (st.s.tasks.getD ti default) row at_).other by_) := Keys.tellRejection (Keys.refl st)
   have hA := Adds.tellRejection (t := st.s.tasks.getD ti default) (row := row)
-    (other := (reviewRound st.s (st.s.tasks.getD ti default) row at_).other) (Adds.refl st)
+    (other := (reviewRound st.s (st.s.tasks.getD ti default) row at_).other) (by_ := by_) (Adds.refl st)
   have hdrop : ∀ x : Stepping, Adds st x → ∀ f ∈ x.effects.drop st.effects.length,
       ¬ (f.kind = EffectEndStep ∧ f.step.result = ResultFailed) := by
     intro x hx f hf
     obtain ⟨l, hl, hn⟩ := hx
     rw [hl, List.drop_left] at hf
     exact hn f hf
+  split
+  · exact ⟨congrArg (fun x => x.2.2.1) (hK.2 ti), hdrop _ hA⟩
   split
   · refine ⟨?_, hdrop _ (Adds.rerunPassed hA)⟩
     rw [rerunPassed_pass _ ti _ w (hK.1 ▸ hti)]

@@ -312,7 +312,7 @@ def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried :
   let target := returnPlace t returnTo
   if target == 0 then
     return st
-  t := { t with wait := "" }
+  t := { t with wait := "", state := TaskRunning }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -327,14 +327,16 @@ def settleRoundMovedBack (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      let told := tellRejection st t row r.other
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOnMovedBack told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       st := clearReruns st ti
     return returnWorkMovedBack st ti 0 carried r.body ended worked

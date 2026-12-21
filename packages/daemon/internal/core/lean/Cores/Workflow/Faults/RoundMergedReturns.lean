@@ -61,7 +61,7 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked

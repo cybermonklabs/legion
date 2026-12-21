@@ -76,7 +76,7 @@ theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
   have hcr : e.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr hn hJ hl hm
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm
   rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hW] at h1
   exact hne h1
 
@@ -89,7 +89,8 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   have hs : step (heldAt e) (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
         (PullRequestRules.implementerRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
-    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hcr hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
+      RoundRules.ite_t hS, RoundRules.ite_f hW]
   have h1 := h (heldAt e) e hk hc
   rw [← pull_request_event_rule (heldAt e) e hk hc, forever_at, he] at h1
   exact hne (h1.trans hs)
@@ -100,7 +101,7 @@ theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequ
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, -, hS, hW, -, hno⟩ := hf
   have hcr : e.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr hn hJ hl hS hW
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 

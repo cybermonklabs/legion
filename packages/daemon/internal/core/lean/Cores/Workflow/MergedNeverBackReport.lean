@@ -561,9 +561,10 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
-/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: at implementing the gate's own
-event; elsewhere the review event or the change, then the round after it, which skips a passed task on main
-(`roundEvent`'s guard, LEGION 2026-12-17 22:52Z), so the round reads the reference's `Low` of its task. -/
+/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: nothing at a fact only the round
+reads where no round stands or is held (`roundOnly`); at implementing the gate's own event; elsewhere the review event or
+the change, then the round after it, which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17
+22:52Z), so the round reads the reference's `Low` of its task. -/
 theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (roundEvent s t p) := by
   have hN := hc.1
@@ -579,6 +580,8 @@ theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc :
     exact mout_same hN []
   have hti := hfound rfl
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact mout_same hN []
   split
   · exact mout_pullRequestEvent s t p hc
   have hE : ∀ X : Stepping, KeepsMerged { s, effects := [], «at» := t } X → ∀ by_ : String,

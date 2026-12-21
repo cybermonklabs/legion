@@ -103,7 +103,7 @@ def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run
       if standing t != Merging then
         return resetOn st ti (.review rv)
       if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0
+        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti

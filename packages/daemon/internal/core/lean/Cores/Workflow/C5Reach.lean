@@ -859,7 +859,8 @@ theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} 
     | with_reducible exact waits_returnWork (by rw [hrt]; exact h) (hs.same hrt)
     | (with_reducible refine waits_returnWork (waits_clearReruns ?_) (srcAt_clearReruns (hs.same hrt)); rw [hrt]; exact h)
     | with_reducible exact waits_moveOn (by rw [hat]; exact h) (hs.same hat)
-    | with_reducible exact waits_moveOn (by rw [tellRejection_tasks]; exact h) (hs.same (tellRejection_tasks _ _ _ _))
+    | (with_reducible exact (by rw [tellRejection_tasks]; exact h))
+    | with_reducible exact waits_moveOn (by rw [tellRejection_tasks]; exact h) (hs.same (tellRejection_tasks _ _ _ _ _))
     | with_reducible exact waits_rerunPassed h
     | with_reducible exact waits_rerunPassed (by rw [tellRejection_tasks]; exact h)
     | (refine waits_roundSet ?_ (roundOpens_tasks _ _ _ _)
@@ -1043,6 +1044,7 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (a
     | (rw [ids_returnWork _ _ _ _ _ _ _ (by rw [ids_clearReruns, hrt]; exact hN)
           (by rw [clearReruns_length, hrt]; exact hti), ids_clearReruns, hrt])
     | (rw [ids_moveOn _ _ _ _ _ (by rw [hat]; exact hN) (by rw [hat]; exact hti), hat])
+    | (rw [tellRejection_tasks])
     | (rw [ids_moveOn _ _ _ _ _ (by rw [tellRejection_tasks]; exact hN) (by rw [tellRejection_tasks]; exact hti),
           tellRejection_tasks])
     | (rw [ids_rerunPassed, tellRejection_tasks])

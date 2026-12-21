@@ -955,7 +955,12 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+  -- The return enters the task running (Go 3b377c07), so it is entered as no done task (`EnterOK.notDone`), which
+  -- `kd_step` may already close, leaving the stepping the return starts from (`hr`).
+  all_goals first
+    | exact hr
+    | exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+    | exact EnterOK.notDone (KeepsDone.fresh_at hr hti') rfl (by dsimp only; decide)
 
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by
@@ -1224,10 +1229,10 @@ theorem KeepsDone.changeOn {a x : Stepping} {ti : Nat} {p : PullRequestEvent} (h
   ok_unfold [Workflow.changeOn]
   repeat' kd_step
 
-/-- The tell of a rejection on work on main writes no task, no evidence and not the plan (`tellRejection_shape`). -/
-theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsDone a x) :
-    KeepsDone a (tellRejection x t row other) := by
-  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape x t row other
+/-- The tell of a rejection on work on main writes no task, no evidence and not the plan (`tellRejection_prompts`). -/
+theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsDone a x) : KeepsDone a (tellRejection x t row other by_) := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts x t row other by_
   exact ⟨h.1, by rw [hs]; exact h.2.1, by rw [hs]; exact h.2.2.1, by rw [hs]; exact h.2.2.2.1,
     fun i => by rw [hs]; exact h.task i⟩
 

@@ -543,9 +543,12 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     let target := returnTarget t
     if target != 0 then target else t.«at»
 
-/-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
-is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
-own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
+/-- Go's `returnWork` (`core/workflow/step.go:367-395` at CoreDeletions-2's c4ff4dda). A return to another place than
+the task's leaves its place: each start still owed to it there is mooted, no longer wanted, before the return writes it
+(`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its own place, the step run again, leaves nothing, and its entry
+withdraws the start owed there as any entry does. The return leaves its step's wait behind and sets the task running
+(Go 3b377c07, `step.go:389`): a passed task off main that a request for changes returns runs again at the place it
+reaches. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -560,7 +563,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   if target == 0 then
     return st
   st := leftFrom st t target
-  t := { t with wait := "" }
+  t := { t with wait := "", state := TaskRunning }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -644,14 +647,16 @@ caused it, which a notice carries (INFRA-3570 spec v109, R27). Each exit that mo
 reviewer's completion (`roundOpens`, LEGION 2026-12-17 23:07Z). S3 changes three things: a round stuck on any cause is
 told once for each head and cause (`stuckRound`, N2); a request for changes on work that is on main (`onMain`, LEGION
 2026-12-18 00:51Z and 03:00Z) returns nothing, the reviewer is told once that the failure is main's (`tellRejection`,
-22:48Z and 22:52Z), and the step passes (N4, 23:05Z; R7: "its step passes"); and the round of a review step that runs
-again at the merge ends there with no move of the task (point 2 of 23:31Z). At such a rerun "its step passes" means
-that run passes, so the rerun is read before the work on main (LEGION 2026-12-18 15:32Z): the rejected rerun on work
-already on main is `rerunPassed`, the reviewer is still told once that the failure is main's, the next stale step runs,
-and the merger is told only once every stale step passed again (R24's order; A8). A rejection that returns no work
-(`rejectedAttestation`) tells the reviewer what `rejectionTell` says (`tellRejection`), the clarification of a decided
-rejection that names no failed input included: the engine at 3e5132c7 asked it inside its `rejectedAttestation`, where
-that returned no work (`workflow/attestation.go:449-455`). -/
+22:48Z and 22:52Z), and at the reviewer's completion the step passes (N4, 23:05Z; R7: "its step passes"), while at any
+other fact nothing moves, as main's engine applied no such rejection (Go `review.go:411-420` at ee7c1f79, 8594292a);
+and the round of a review step that runs again at the merge ends there with no move of the task (point 2 of 23:31Z).
+At such a rerun "its step passes" means that run passes, so the rerun is read before the work on main (LEGION
+2026-12-18 15:32Z): the rejected rerun on work already on main is `rerunPassed`, the reviewer is still told once that
+the failure is main's, the next stale step runs, and the merger is told only once every stale step passed again (R24's
+order; A8). A rejection that returns no work (`rejectedAttestation`) tells the reviewer what `rejectionTell` says
+(`tellRejection`), the clarification of a decided rejection that names no failed input included outside the reviewer's
+completion: the engine at 3e5132c7 asked it inside its `rejectedAttestation`, where that returned no work
+(`workflow/attestation.go:449-455`). -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -659,16 +664,20 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      -- The failure is main's, so the run passes. At a rerun that is `rerunPassed`: the next stale step runs, and the
-      -- merger is told once they all passed (LEGION 2026-12-18 15:32Z). Elsewhere the task moves on (N4).
-      let told := tellRejection st t row r.other
+      -- The failure is main's. Outside the reviewer's completion nothing moves, as main's engine applied no such
+      -- rejection (2b8147d7 `workflow/attestation.go:541-575`): the reviewer is told once, approves, then passes the
+      -- step. At the completion the run passes: at a rerun that is `rerunPassed`, the next stale step runs, and the
+      -- merger is told once they all passed (LEGION 2026-12-18 15:32Z); elsewhere the task moves on (N4).
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       -- Q2: the return leaves the merge, and the stale steps run again in order on the way back; the request for
       -- changes already ended the approval (`reviewOn`, A5(d)).
@@ -924,13 +933,33 @@ pull request it carries, which a notice it causes names (INFRA-3570 spec v109, R
 the task's round stands (`roundAfter`), keeps the yes/no approval of the task's own pull request (`Approval`; spec v117,
 R13; the owner's answer to D7), and keeps the round's wait on GitHub as one obligation (N1). -/
 
+/-- The causes of a widened `pull_request` event the round reads by name (Go `core/workflow/types.go:524-535` at
+CoreDeletions-2's 1d26d7c0): a review event, a merge-state read, a failed merge-state read, a change of the draft flag
+alone and a push to the branch. Only the review round reads the last four (`roundOnly`). Any other cause is a change of
+the pull request, which names the notice it causes. -/
 def CauseReview : String := "review"
 def CauseMergeState : String := "merge_state"
+def CauseMergeStateUnread : String := "merge_state_unread"
+def CauseDraft : String := "draft"
+def CausePush : String := "push"
 
 /-- The summary of the fact `by_` in a round's notice: the engine's words for a read of GitHub's merge state
-(`byMergeState`), any other summary as it is. Used only for the summary: `roundAfter` reads the cause itself to end a
-deferred technical read. -/
-def summaryOf (by_ : String) : String := if by_ == CauseMergeState then byMergeState else by_
+(`byMergeState`), a failed read of it (`byMergeStateUnread`), a change of the draft flag alone (`byDraft`) and a push to
+the branch (`byPush`), any other summary as it is. Used only for the summary: `roundAfter` reads the cause itself to end
+a deferred technical read (Go `summaryOf`, `core/workflow/approval.go:652-664` at 1d26d7c0). -/
+def summaryOf (by_ : String) : String :=
+  if by_ == CauseMergeState then byMergeState
+  else if by_ == CauseMergeStateUnread then byMergeStateUnread
+  else if by_ == CauseDraft then byDraft
+  else if by_ == CausePush then byPush
+  else by_
+
+/-- The cause names a change only the review round reads: GitHub's merge-state answer, a failed read of it, a change of
+the draft flag alone, or a push to the branch, which records only the head on its way. Main's engine raised the core no
+event of these: its round read them where it stood, and the implementing gate's event was raised only at opened,
+reopened, synchronize, merge and close (Go `roundOnly`, `core/workflow/approval.go:666-673` at 1d26d7c0). -/
+def roundOnly (cause : String) : Bool :=
+  cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
 
 /-- Ten seconds between GitHub's clock and the daemon's (INFRA-3570 spec v109, R27, "A review of an earlier run"; the
 engine's `answerSkew`), in runner milliseconds. -/
@@ -938,16 +967,18 @@ def answerSkew : Int64 := 10000
 
 def HeadChecksConcluded : String := "concluded"
 
-/-- Go's `rerunDelivered`: the start of `t`'s step at `place` was delivered: the run of that step's role there of the
-highest entry stands, `s` no longer owes it, and no start of `t` waits for its agent at that place (a held start raises
-no entry, so the highest run is an earlier one). -/
+/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
+`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
+that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
+highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
+has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
 def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
   else
     let (run, ran) := entryRun s.runs t.id place step.role
     ran && run.given &&
-      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && o.entry == run.entry)
+      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
 
 /-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
 (`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
@@ -1165,7 +1196,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       if standing t != Merging then
         return resetOn st ti (.review rv)
       if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0
+        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti
@@ -1283,15 +1314,18 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
 
-/-- The widened `pull_request` event (S3). At implementing, a change of the task's own pull request is the implementing
-gate's, as before (`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then
-the round settles (`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the
-event writes the round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes
-such a task except to close it). -/
+/-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:714-749` at 1d26d7c0). A change
+only the review round reads (`roundOnly`) changes nothing where the round neither stands nor is held from its place. At
+implementing, any other change of the task's own pull request is the implementing gate's, as before
+(`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then the round settles
+(`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the event writes the
+round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes such a task except
+to close it). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer

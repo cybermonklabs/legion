@@ -1199,16 +1199,18 @@ def reconciled (s : State) (at_ : Core.Time) : Stepping :=
       lastEffect := s.lastEffect + Int64.ofNat ms.length },
     effects := ms, «at» := at_ }
 
-/-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared (at a review its
-round cleared, INFRA-6532 spec R7 revised 2026-12-19: `roundTask`), returns to its place (`target`), its pass count
-raised, and the place entered moved back, from the taken step once `T` left its place for another (`LeavesFor`, LEGION
-2026-12-19 04:37:14Z); after the run's end, at a review, the round's wait on GitHub in the state the return leaves
-(`waitRead`, R3). -/
+/-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared and running (Go
+3b377c07: a passed task off main that a request for changes returns runs again; at a review its round cleared,
+INFRA-6532 spec R7 revised 2026-12-19: `roundTask`), returns to its place (`target`), its pass count raised, and the
+place entered moved back, from the taken step once `T` left its place for another (`LeavesFor`, LEGION 2026-12-19
+04:37:14Z); after the run's end, at a review, the round's wait on GitHub in the state the return leaves (`waitRead`,
+R3). Restated for Go 3b377c07 (old form: the entered task `{ T with wait := "", «at» := n, pass := T.pass + 1 }`). -/
 def Returns (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := roundTask s r
   let n := target s r
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
-  EntersFrom (LeavesFor (takenR s t r) T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true
+  EntersFrom (LeavesFor (takenR s t r) T n) s t r s' effs
+    { T with wait := "", state := TaskRunning, «at» := n, pass := T.pass + 1 } true
     (returnReason s t r) tail
 
 /-- What every taken report does (rule 17): the key applied with its body, and `movedAt` the time. -/
@@ -2804,14 +2806,15 @@ theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = targetOf t r
 theorem LeavesFor_tasks (B : Stepping) (T : Task) (d : Int64) : (LeavesFor B T d).s.tasks = B.s.tasks := by
   unfold LeavesFor; split <;> rfl
 
-/-- A fail whose inputs return nothing returns the task, its wait cleared, to its place (doc.go "To return"), from the
-stepping it leaves its place in (`LeavesFor`). -/
+/-- A fail whose inputs return nothing returns the task, its wait cleared and running (Go 3b377c07), to its place
+(doc.go "To return"), from the stepping it leaves its place in (`LeavesFor`). Restated for Go 3b377c07 (old form: `T₂`
+without `state := TaskRunning`). -/
 theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
-    let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    let T₂ := { T with wait := "", state := TaskRunning, «at» := n', pass := T.pass + 1 }
     returnWork st ti rt c reason n w =
       (emit (enter { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
@@ -2858,31 +2861,49 @@ theorem settleRound_rejected {st : Stepping} {ti : Nat} {row : Row} {by_ : Strin
   simp only [hr, hm, hrr, rejectedAttestation_off h hm, beq_self_eq_true, ↓reduceIte, Bool.not_true,
     Bool.false_eq_true, Id.run_pure, Id.run_bind]
 
-/-- R6 (N4, LEGION 2026-12-17 23:05Z, confirmed 2026-12-18 07:39Z; the on-main fact of 00:51Z and 03:00Z): the rejected
-review round of a task whose work is on main and that runs no review step again at its merge tells the reviewer once
-that the failure is main's (`tellRejection`), and the task moves on: its step passes. -/
-theorem settleRound_mergedRejected {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
+/-- R6 (N4, LEGION 2026-12-17 23:05Z, confirmed 2026-12-18 07:39Z; the on-main fact of 00:51Z and 03:00Z): at the
+reviewer's completion the rejected review round of a task whose work is on main and that runs no review step again at
+its merge tells the reviewer once that the failure is main's (`tellRejection`), and the task moves on: its step
+passes. -/
+theorem settleRound_mergedRejected {st : Stepping} {ti : Nat} {row : Row} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (hm : onMain (st.s.tasks.getD ti default) = true)
     (hrr : reviewRerun (st.s.tasks.getD ti default) = false)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
-    settleRound st ti row by_ at' c n w =
+    settleRound st ti row byCompletion at' c n w =
       moveOn (tellRejection st (st.s.tasks.getD ti default) row
-        (reviewRound st.s (st.s.tasks.getD ti default) row at').other) ti c n w := by
+        (reviewRound st.s (st.s.tasks.getD ti default) row at').other byCompletion) ti c n w := by
   unfold settleRound
-  simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true, Id.run_pure, Id.run_bind]
+  simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true, Id.run_pure, Id.run_bind,
+    bne_self_eq_false]
 
-/-- R5 with R6 at a rerun (LEGION 2026-12-18 15:32Z): the rejected round of a review step that runs again at the merge,
-on work already on main, tells the reviewer once that the failure is main's and passes that run (`rerunPassed`). -/
-theorem settleRound_rerunMergedRejected {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
+/-- 8594292a (Go `review.go:411-420` at ee7c1f79): outside the reviewer's completion the rejected review round of a
+task whose work is on main tells the reviewer once (`tellRejection`) and moves nothing, as main's engine applied no
+such rejection. -/
+theorem settleRound_mergedRejected_outside {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
+    {c : Handoff} {n : Notice} {w : StepRecord} (hm : onMain (st.s.tasks.getD ti default) = true)
+    (hby : by_ ≠ byCompletion)
+    (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
+    settleRound st ti row by_ at' c n w =
+      tellRejection st (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other
+        by_ := by
+  have hb : (by_ != byCompletion) = true := bne_iff_ne.mpr hby
+  unfold settleRound
+  simp only [hr, hm, hb, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+
+/-- R5 with R6 at a rerun (LEGION 2026-12-18 15:32Z): at the reviewer's completion the rejected round of a review step
+that runs again at the merge, on work already on main, tells the reviewer once that the failure is main's and passes
+that run (`rerunPassed`). -/
+theorem settleRound_rerunMergedRejected {st : Stepping} {ti : Nat} {row : Row} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (hm : onMain (st.s.tasks.getD ti default) = true)
     (hrr : reviewRerun (st.s.tasks.getD ti default) = true)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
-    settleRound st ti row by_ at' c n w =
+    settleRound st ti row byCompletion at' c n w =
       rerunPassed (tellRejection st (st.s.tasks.getD ti default) row
-        (reviewRound st.s (st.s.tasks.getD ti default) row at').other) ti
+        (reviewRound st.s (st.s.tasks.getD ti default) row at').other byCompletion) ti
         (rolePlace (st.s.tasks.getD ti default) Reviewer) w := by
   unfold settleRound
-  simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+  simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, bne_self_eq_false,
+    Bool.false_eq_true]
 
 /-- R5 at a rerun (LEGION 2026-12-17 23:31Z, point 2): the approved round of a review step that runs again at the merge
 passes that run (`rerunPassed`). -/
@@ -2906,7 +2927,7 @@ theorem settleRound_rerunRejected {st : Stepping} {ti : Nat} {row : Row} {by_ : 
         returnWork (clearReruns (rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti) ti 0 c
           (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w
       else roundOpens (tellRejection (rejectedAttestation st (st.s.tasks.getD ti default) row).2
-        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other) ti by_ w := by
+        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other by_) ti by_ w := by
   unfold settleRound
   simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, Bool.false_eq_true]
   generalize rejectedAttestation st (st.s.tasks.getD ti default) row = p
@@ -4291,10 +4312,10 @@ theorem target_ne (hf : Failed s t r) : target s r ≠ 0 := by
   refine targetOf_ne _ (at_ne_zero_of_stepAt (stepAt_ok_of_standing (X := Case.stands s r) rfl ?_ ?_ ?_ ?_ ?_))
   all_goals rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide
 
-/-- The task a return puts at its target, its wait cleared and its pass count raised (at a review its round cleared,
-`roundTask`). -/
+/-- The task a return puts at its target, its wait cleared, running (Go 3b377c07) and its pass count raised (at a review
+its round cleared, `roundTask`). -/
 def returned (s : State) (r : Report) : Task :=
-  { roundTask s r with wait := "", «at» := target s r, pass := (roundTask s r).pass + 1 }
+  { roundTask s r with wait := "", state := TaskRunning, «at» := target s r, pass := (roundTask s r).pass + 1 }
 
 /-- `LeavesFor` is `B` itself, or `B` with `T` gone from its place, as the destination says. -/
 theorem leavesFor_cases (B : Stepping) (T : Task) (d : Int64) :
@@ -4675,7 +4696,7 @@ theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hm : Me
       (completedRow s t r) t).other
   generalize tellRejection (takenR s t r) ((takenR s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)
     (reviewRound (takenR s t r).s ((takenR s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r) t).other
-    = X at hA hT
+    byCompletion = X at hA hT
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := id hT
   have hXt : X.s.tasks = (takenR s t r).s.tasks := by rw [hs]
   obtain ⟨h1, h2, h3⟩ := advancesFrom_of (B := X) hv (by rw [hXt, takenR_length]; exact hlt)
@@ -7465,10 +7486,11 @@ theorem Al.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' al_step
 
-theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Al L st) : Al L (tellReviewerOnce st t row other kind words) := by
-  ok_unfold [Workflow.tellReviewerOnce]
-  repeat' al_step
+theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Al L st) : Al L (tellReviewerOnce st t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' al_step
 
 theorem Al.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Al L st) :
     Al L (tellClarification st t row inputs) := by
@@ -7484,12 +7506,14 @@ theorem Al.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' al_step
 
-theorem Al.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Al L st) :
-    Al L (tellRejection st t row other) := by
+theorem Al.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Al L st) :
+    Al L (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Al.tellClarification h
+    · split
+      · exact Al.tellClarification h
+      · exact h
     · exact Al.tellReviewerOnce h
   · exact h
 
@@ -9057,7 +9081,7 @@ theorem settleRound_rejectedK {st : Stepping} {ti : Nat} {row : Row} {by_ : Stri
         returnWork (rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti 0 c
           (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w
       else roundOpens (tellRejection (rejectedAttestation st (st.s.tasks.getD ti default) row).2
-        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other) ti by_ w := by
+        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other by_) ti by_ w := by
   unfold settleRound
   simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, Bool.false_eq_true]
   generalize rejectedAttestation st (st.s.tasks.getD ti default) row = p
@@ -9078,7 +9102,8 @@ def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (reason : String) (s : Sta
   let T := B.s.tasks.getD i default
   let n := targetOf T rt
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
-  EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true reason tail
+  EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", state := TaskRunning, «at» := n, pass := T.pass + 1 }
+    true reason tail
 
 /-- On an attesting plan, a valid fail: a test or step fail, or a review round the reviewer rejects whose rejection of
 its inputs holds (`rejectedAttestation`). -/
@@ -9612,13 +9637,13 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   rcases leavesFor_cases B T (targetOf T rt) with hB | hB
   · rw [hB]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (T' := { T with wait := "", state := TaskRunning, «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt }) hB0
     unfold preSettle at he
     exact he
   · rw [hB]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (T' := { T with wait := "", state := TaskRunning, «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt }) hB0
     unfold preSettle at he
     exact he
@@ -10042,10 +10067,10 @@ theorem clause_mergedRejected_attest (hv : Valid s r) (ha : s.attests = true) (h
     (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other
   replace hA : afterTaken s t r = readStep s t r (rateStep s t r (moveOn
       (tellRejection (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
-        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other)
+        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other byCompletion)
       (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := hA
   generalize tellRejection (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
-    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other = X at hA hT
+    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other byCompletion = X at hA hT
   obtain ⟨⟨told, last, hs⟩, ⟨msgs, he, hmsgs⟩, -⟩ := id hT
   obtain ⟨-, k2, -, -, k5, k6⟩ := takenSt_frame (t := t) hc ha
   have hlt' := takenSt_lt (t := t) hv ha
@@ -10605,7 +10630,7 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
         rw [hBT, onMain_round]; exact hm
       rw [settleRound_rerunMergedRejected hm' hrr' ho', hBT, rolePlace_round]
       exact ⟨_, tellRejection_shape _ _ _ _, rerunPassed_passes
-        (waitOnGitHub_tasks_zero (hX0 _ (tellRejection_tasks _ _ _ _) _)) (waitOnGitHub_prefix _ _)⟩
+        (waitOnGitHub_tasks_zero (hX0 _ (tellRejection_tasks _ _ _ _ _) _)) (waitOnGitHub_prefix _ _)⟩
     · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
         rw [hBT, reviewRerun_round]; exact hrr
       have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
@@ -10631,7 +10656,7 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
           (completedRow s t r)).1 = false := hj
       rw [settleRound_rerunRejected hm' hrr' ho']
       simp only [hj', Bool.false_eq_true, ↓reduceIte]
-      exact hBR.trans ((roundSet_roundOpens ((tellRejection_tasks _ _ _ _).trans hrt) _ _).trans
+      exact hBR.trans ((roundSet_roundOpens ((tellRejection_tasks _ _ _ _ _).trans hrt) _ _).trans
         (C5Reach.waitOnGitHub_tasks _ _))
     · have h1' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
           (completedRow s t r) t).outcome ≠ .roundApproved := by

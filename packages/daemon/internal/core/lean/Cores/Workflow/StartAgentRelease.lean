@@ -846,10 +846,10 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
     | (with_reducible refine (fixed_decideEach _ _ _ _ _ _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
-    | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+    | (with_reducible refine (fixed_tellRejection _ _ _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
-    | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+    | (with_reducible refine (fixed_tellRejection _ _ _ _ _).keeps ?_
        refine (fixed_startApproval _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
@@ -884,8 +884,9 @@ theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < s
       | exact hT _ (settleRound_keeps _ _ _ _ _ _ _ _ hti (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
   · exact hT _ h
 
-/-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review or the
-change, then the round after it, which a passed task on main skips (`roundEvent`'s guard). -/
+/-- S3's widened pull request event keeps the invariant: nothing at a fact only the round reads where no round stands or
+is held (`roundOnly`), the implementing gate's own event, or the review or the change, then the round after it, which a
+passed task on main skips (`roundEvent`'s guard). -/
 theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (roundEvent s at_ p).1 := by
   unfold roundEvent
@@ -912,6 +913,8 @@ theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
     split
     · exact hY
     · exact roundAfter_keeps _ _ _ (hlen _ hids) hY
+  split
+  · exact h
   split
   · exact pullRequest_keeps s at_ p h
   · refine hE _ ?_ ?_ _ _

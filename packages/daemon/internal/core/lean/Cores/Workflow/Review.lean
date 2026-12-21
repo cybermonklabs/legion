@@ -114,11 +114,16 @@ def stuckRoleMessageWords (reason : String) : String :=
 /-! ## S3's words: what caused a notice, and what the merger and the reviewer are told -/
 
 /-- The summary of a round's notice: the fact that caused it (INFRA-3570 spec v109, R27; the engine's `by`). A
-pull-request event's own cause is its summary, but for a read of GitHub's merge state, whose words are the engine's
-`byMergeState` (`internal/workflow/review.go:1337` at 0d2156a2); these two are the round's own. -/
+pull-request event's own cause is its summary, but for a read of GitHub's merge state, a failed read of it, a change of
+the draft flag alone and a push to the branch, whose words are the engine's (`summaryOf`; `byMergeState`,
+`internal/workflow/review.go:1337` at 0d2156a2; the others Go `core/workflow/words_review.go:15-22` at CoreDeletions-2's
+1d26d7c0); the first two are the round's own. -/
 def byAnswer : String := "the reviewer's review"
 def byOtherReview : String := "a review that is not the reviewer's answer"
 def byMergeState : String := "GitHub's merge state for the head"
+def byMergeStateUnread : String := "a read of GitHub's merge state for the head that failed"
+def byDraft : String := "GitHub's draft flag of the pull request"
+def byPush : String := "a push"
 
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
 def mergeMayWords (pr : PullRequest) (head : String) : String :=
@@ -492,9 +497,10 @@ def rejectedPull (s : State) (t : Task) (row : Row) (other : Nat) : String × St
 
 /-- Tells `t`'s reviewer once what `words` says of the rejected pull request and head (`rejectedPull`): the told record
 of `kind` is keyed on the issue, its generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt, the pull
-request and the head, and a second rejection with the same key tells nothing. The role message goes where
-`tellStuckMergeState`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
-def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+request and the head, and a second rejection with the same key tells nothing. The words go to the reviewer's claim,
+where the issue's key is an issue key: as a prompt (`EffectTell`, main's engine's cap prompt) where `prompt`, else as a
+role message, where `tellStuckMergeState`'s goes. -/
+def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
     (words : String → String → String) : Stepping := Id.run do
   let (pull, head) := rejectedPull st.s t row other
   let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
@@ -504,9 +510,14 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
   let mut st := { st with s.told := putTold st.s.told told }
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
-    st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
+    if prompt then
+      st := (emit st { (default : Effect) with
+        kind := EffectTell
+        tell := { claim := reviewer, role := Reviewer, task := t.id, why := words pull head } }).2
+    else
+      st := (emit st { (default : Effect) with
+        kind := EffectRoleMessage
+        message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
   return st
 
 /-- The engine's words of the clarification it asked a reviewer for (`clarifyAttestationFailure` at 3e5132c7,
@@ -527,8 +538,8 @@ def clarificationTold (s : State) (t : Task) (row : Row) : Told :=
 
 /-- The engine's `clarifyAttestationFailure` (3e5132c7, `workflow/attestation.go:649-667`): asks `t`'s reviewer once to
 complete the review naming every failed input of the round, which reads `inputs` (`clarificationWords`). Its told record
-is `clarificationTold`, and a second rejection with the same key tells nothing. The role message goes where
-`tellReviewerOnce`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
+is `clarificationTold`, and a second rejection with the same key tells nothing. The prompt goes to the reviewer's
+claim, as the engine's cap prompt did (`EffectTell`), where the issue's key is an issue key. -/
 def tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : List String) : Stepping := Id.run do
   let told := clarificationTold st.s t row
   if st.s.told.contains told then
@@ -537,8 +548,8 @@ def tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : List Stri
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := clarificationWords t.id row.decision.head inputs } }).2
+      kind := EffectTell
+      tell := { claim := reviewer, role := Reviewer, task := t.id, why := clarificationWords t.id row.decision.head inputs } }).2
   return st
 
 /-- Go's `rejectedAttestation`: whether the rejection of `t`'s round returns work. LEGION's decisions of 2026-12-17
@@ -615,15 +626,21 @@ def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (Str
   return none
 
 /-- Go's `tellRejection`: a rejection of `t`'s round that returns nothing tells `t`'s reviewer once what
-`rejectionTell` says: the clarification by `tellClarification` (the engine's `clarifyAttestationFailure` at 3e5132c7,
-which its `rejectedAttestation` called where it returned no work, `workflow/attestation.go:449-455`; `settleRound`
-calls this where `rejectedAttestation` returns no work), the other kinds by `tellReviewerOnce`. -/
-def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Stepping :=
+`rejectionTell` says; `by_` names the fact that settles the round (`settleRound`'s `by_`). At the reviewer's completion
+(`byCompletion`) it tells as main's core does (2b8147d7 `core/workflow/review.go:518-552`): a role message of the
+failure on main or of the undecided linked pull request, and no clarification. At any other fact (a review, or the
+round's re-ask at a pull-request fact) it tells what main's engine told there, which S3 deletes (2b8147d7
+`workflow/attestation.go:541-575` `rejectionReturnsWork` and `757-776` `clarifyAttestationFailure`): the failure on main
+and the clarification as a prompt to the reviewer's claim (`EffectTell`, carried as a cap prompt; `tellClarification`,
+`tellReviewerOnce`), and the undecided linked pull request as the core's role message, which main's engine never told
+(Go `review.go:741-767` at ee7c1f79). -/
+def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) : Stepping :=
   match rejectionTell st.s t row other with
   | some (kind, failed) =>
-    if kind == ToldFailureClarification then tellClarification st t row failed
+    if kind == ToldFailureClarification then
+      if by_ != byCompletion then tellClarification st t row failed else st
     else
-      tellReviewerOnce st t row other kind fun pull head =>
+      tellReviewerOnce st t row other kind (kind == ToldFailureOnMain && by_ != byCompletion) fun pull head =>
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 

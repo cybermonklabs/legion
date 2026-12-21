@@ -85,9 +85,9 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (settleRound x ti row by_ at' c n w) := by
-  have hT : ∀ (y : Stepping) (o : Nat), KeepsPast a y →
-      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o) := fun y o hy => by
-    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape y (x.s.tasks.getD ti default) row o
+  have hT : ∀ (y : Stepping) (o : Nat) (b : String), KeepsPast a y →
+      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o b) := fun y o b hy => by
+    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts y (x.s.tasks.getD ti default) row o b
     exact KeepsPast.same hy (by rw [hs]) (by rw [hs])
   unfold Workflow.settleRound
   dsimp only
@@ -114,9 +114,10 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     rw [clearReruns_state]; exact hstR
   repeat' split
   all_goals first
-    | exact KeepsPast.rerunPassed (hT x _ h)
-    | exact KeepsPast.moveOn (hT x _ h)
-    | exact KeepsPast.roundOpens (hT R2 _ hR)
+    | exact hT x _ _ h
+    | exact KeepsPast.rerunPassed (hT x _ _ h)
+    | exact KeepsPast.moveOn (hT x _ _ h)
+    | exact KeepsPast.roundOpens (hT R2 _ _ hR)
     | exact KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC
     | exact KeepsPast.returnWork hR hti' hstR
     | exact KeepsPast.rerunPassed h
@@ -308,8 +309,9 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
-/-- S3: the widened `pull_request` event: the review event or the change, which make no task done (`din_reviewOn`,
-`din_changeOn`), then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, which make no task done (`din_reviewOn`, `din_changeOn`), then the
+round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (roundEvent s t p) := by
   have hk0 : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsDone.refl _ hN
@@ -320,6 +322,8 @@ theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   · rename_i hf
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+    split
+    · exact pastOut_same hN []
     split
     · exact pastOut_pullRequestEvent _ _ _ hN
     · try dsimp only

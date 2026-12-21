@@ -60,7 +60,7 @@ theorem refutes_ends : ¬ HoldEndsRule guarded := by
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h onMainHeld 300 event.pullRequest 0 ho hcr hn hJ hl hm
+  have h1 := h onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm
   rw [show NewPullRequest 300 event.pullRequest = event from rfl, guarded_at, RoundRules.ite_t hS,
     RoundRules.ite_t hW] at h1
   exact hne h1
@@ -73,8 +73,8 @@ theorem refutes_rule : ¬ PullRequestEventRule guarded := by
   have hs : step onMainHeld (NewPullRequest 300 event.pullRequest) =
       PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
         (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
-    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hcr hn hJ hl hm, RoundRules.ite_t hS,
-      RoundRules.ite_t hW]
+    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
+      RoundRules.ite_t hS, RoundRules.ite_t hW]
   have h1 := h onMainHeld event rfl hc
   rw [← pull_request_event_rule onMainHeld event rfl hc, guarded_at] at h1
   exact hne (h1.trans hs)
