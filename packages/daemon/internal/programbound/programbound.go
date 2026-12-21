@@ -9,8 +9,10 @@
 // script, can take longer to start and answer than the real program's bound allows: at a box load
 // of about 1,100 a git behind a one-line script ran past `legion gh`'s 30 s for its configuration
 // read, and the row read the kill as a refusal. A program that never answers still fails its row by
-// name, at the deadline less a margin. A binary such a test builds and runs carries the deadline in
-// at link time (linkedDeadline), which no environment or flag of a released binary can set.
+// name, at the deadline less a margin. The standalone CLI test fixture reads
+// its deadline from a file that only its test build knows how to read. The
+// pre-push harness may link a deadline instead (linkedDeadline). Neither
+// mechanism is configurable through a released command's environment or flags.
 package programbound
 
 import (
@@ -25,11 +27,9 @@ import (
 // test's alarm panics the binary. It is testwait.Receive's.
 const Margin = 30 * time.Second
 
-// linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
-// nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
-// (legionLinkFlags) and the push step's harness in internal/leakguard (buildKit); empty in every
-// other build, release and image builds included.
+// linkedDeadline is the test binary's deadline in RFC 3339 with nanoseconds.
+// The pre-push harness supplies it with a linker flag; release and image builds
+// leave it empty.
 var linkedDeadline string
 
 var (

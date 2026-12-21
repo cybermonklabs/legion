@@ -18,9 +18,8 @@ import "strings"
 //   - A `legion` that a test builds links it with NoNetworkLinked.
 //     That binary has no other way to receive a stand-in.
 //     A test that needs a curl read builds a binary of its own.
-//     The `legion` that Bazel builds for the tmux runtime's real-tmux tests
-//     (//packages/daemon/cmd/legion:legion_test_nonetwork) writes this path in its x_defs, since
-//     Bazel cannot read this constant: a change here changes that target too.
+//     The CLI and tmux test binaries that Bazel builds share the x_defs in
+//     cmd/legion/BUILD.bazel. Keep those literals in sync with these constants.
 const NoCurl = "/nonexistent/legion-test-names-no-curl"
 
 // NoGitHub is the origin of a test guard's Git reads with no credential (leakguard.Options.LsRemoteOrigin).
@@ -34,7 +33,7 @@ const NoCurl = "/nonexistent/legion-test-names-no-curl"
 // The guard then refuses the read without asking github.com.
 // With the ordinary origin and no stand-in git, GitHub's answer would decide the test.
 // cmd/legion's TestMain sets this origin, and NoNetworkLinked links it into a built `legion`.
-// The Bazel target that NoCurl's doc names writes it in its x_defs too.
+// The same Bazel x_defs set this value for both standalone test binaries.
 const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 
 // NoNetworkLinked links NoCurl as the guards' curl and NoGitHub as their anonymous Git origin in a test's built `legion`.
@@ -46,8 +45,8 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 // cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks this module's tests for builds of `legion` that lack it.
 const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
 
-// LegionLinkFlags is the -X flags that cmd/legion's tests and the push step's
-// harness in internal/leakguard (buildKit) link into each `legion` they build to run: NoNetworkLinked,
+// LegionLinkFlags is the -X flags the pre-push test harness links into its `legion`:
+// NoNetworkLinked,
 // NoCurl as the curl of its record of a TLS handshake timeout (tlsTimeoutCurl) and stamps as that
 // record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
 // the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of

@@ -53,11 +53,6 @@ func legionBuildCandidate(src []byte) bool {
 // the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
 // it. The shim only reads the check's install (internal/shim, leakguard.Installed).
 var legionBuildsReachingNoGuardRead = map[string]string{
-	"cmd/legion/cli_test.go#legionBuildCommand": "it links the ldflags its caller names: legionBuild and " +
-		"startLegionBuild name legionLinkFlags, which composes leakguardtest.LegionLinkFlags and which the " +
-		"built-legion cases of TestNoGuardOfTheseTestsReachesTheNetwork hold, and goBuildLegion's callers, " +
-		"releaseBuild and TestVersionContractsPrintsTheBuildsEntriesAndItsOrder, name a release's stamps and run " +
-		"the legion they build as `legion version` alone",
 	"internal/runtime/sandbox/boundary_test.go#buildLegion": "it runs an issue pod's one init container alone, `legion " +
 		"workspace-init provision` (initRig.initialize), and the rig's PATH holds no `legion` for the clone's `!legion " +
 		"git-credential` helper to start",
