@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -81,12 +80,4 @@ func heldStream(t *testing.T) (*testnats.Server, *testnats.Hooks, *natsgo.Conn, 
 		t.Fatalf("create the stream: %v", err)
 	}
 	return srv, hooks, conn, js
-}
-
-// skipWithout skips t on a nats-server that has no point.
-func skipWithout(t *testing.T, point testnats.Point) {
-	t.Helper()
-	if ok, why := point.Exists(); !ok {
-		t.Skipf("nats-server %s has no %s: %s", natsserver.VERSION, point, why)
-	}
 }

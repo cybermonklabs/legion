@@ -35,7 +35,7 @@ func AwaitStreamDeleteCleanups(t testing.TB) {
 	t.Helper()
 	// One buffer serves every read: each dump is read whole before the next is taken.
 	buf := make([]byte, 1<<20)
-	dump := func() []byte {
+	awaitStreamDeleteCleanups(t, func() []byte {
 		for {
 			n := runtime.Stack(buf, true)
 			if n < len(buf) {
@@ -43,7 +43,12 @@ func AwaitStreamDeleteCleanups(t testing.TB) {
 			}
 			buf = make([]byte, 2*len(buf))
 		}
-	}
+	})
+}
+
+// awaitStreamDeleteCleanups is AwaitStreamDeleteCleanups on the goroutine dumps dump reads.
+func awaitStreamDeleteCleanups(t testing.TB, dump func() []byte) {
+	t.Helper()
 	testwait.Until(t, "no goroutine of a nats-server stream delete to be running", func() (int, bool) {
 		running, hasServerFrame := streamDeleteCleanups(dump())
 		if !hasServerFrame {
