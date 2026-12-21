@@ -400,7 +400,7 @@ export async function startRun(
     } else {
       set({
         ...state,
-        conversation: follows === undefined ? [run.id] : [...(state.conversation ?? []), run.id],
+        conversation: [run.id],
         runs,
         starting: undefined,
       });

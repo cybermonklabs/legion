@@ -97,7 +97,7 @@ export async function streamGoingRunEvents(
           after = next;
         },
         signal,
-        after
+        "0"
       );
     } catch (error) {
       if (!(error instanceof NetworkError)) throw error;
