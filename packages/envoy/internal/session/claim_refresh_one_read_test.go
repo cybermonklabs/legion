@@ -140,7 +140,7 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
 	// names the option of each call); no row here judges an age.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionRequestWait(untilGiveUp(t)))
 	const sessionID = "ses_refresh_raced_by_server"
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own", Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 4}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
