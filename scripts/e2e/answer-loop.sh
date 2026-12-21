@@ -3039,8 +3039,13 @@ passed_on_read() {
     return 1
   }
   if [ "$1" = working-copy ]; then
+    local claims
+    local -a tokens
+    claims=$(claims_cmd list --json) || return 1
+    mapfile -t tokens < <(jq -r --arg tree "${agent["$store:root"]}" \
+      '.claims[]? | select(.tree == $tree) | .token // empty' <<<"$claims")
     log=$(aearly_launch_log_since "${4:-}") &&
-      aearly_no_worker_launch "$log" "${agent["$store:planner.token"]}" || {
+      aearly_no_worker_launch "$log" "${tokens[@]}" || {
       read_said+="; the parked worker launched or its launch evidence is missing"
       return 1
     }
