@@ -1,0 +1,77 @@
+load("@rules_itest//:itest.bzl", "service_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":defs.bzl", "plant_base_env_test")
+
+# c-run-values' plants (scratch only, never merged). Each without external must be refused.
+sh_test(
+    name = "plant_github_run_id",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+    env_inherit = ["GITHUB_RUN_ID"],
+)
+
+plant_base_env_test(
+    name = "plant_base_sha_macro",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+)
+
+sh_test(
+    name = "plant_runner_name",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+    env_inherit = ["RUNNER_NAME"],
+)
+
+sh_test(
+    name = "plant_inner_registry_head",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+    env_inherit = ["REGISTRY_HEAD_SHA"],
+    tags = ["manual", "ci-service-inner"],
+)
+
+service_test(
+    name = "plant_public_of_inner",
+    services = [],
+    test = ":plant_inner_registry_head",
+    data = ["//:bazel_pins"],
+)
+
+# The same plants tagged external, which must pass.
+sh_test(
+    name = "plant_github_run_id_external",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+    env_inherit = ["GITHUB_RUN_ID"],
+    tags = ["external"],
+)
+
+plant_base_env_test(
+    name = "plant_base_sha_macro_external",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+    tags = ["external"],
+)
+
+sh_test(
+    name = "plant_inner_of_external",
+    srcs = ["plant.sh"],
+    data = ["//:bazel_pins"],
+    env_inherit = ["REGISTRY_HEAD_SHA"],
+    tags = ["manual", "ci-service-inner"],
+)
+
+service_test(
+    name = "plant_external_public",
+    services = [],
+    test = ":plant_inner_of_external",
+    data = ["//:bazel_pins"],
+    tags = ["external"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

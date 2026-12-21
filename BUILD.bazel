@@ -1361,6 +1361,7 @@ filegroup(
         "//scripts/sessions:all_files",
         "//skills:all_files",
         "//tests/models:all_files",
+        "//tests/plant:all_files",
         "//tools:all_files",
         "//tools/bazelci/bep:all_files",
         "//tools/bazelci/ciruns:all_files",
