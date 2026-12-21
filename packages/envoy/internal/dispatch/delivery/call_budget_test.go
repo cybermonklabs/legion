@@ -116,14 +116,14 @@ func TestTheSecondStepReservesThePagesGitHubServes(t *testing.T) {
 	}
 	var asked []int
 	facts, _, made, err := fetchAttributionFacts(t.Context(), noPageWaits{}, fake.newTestClient(), "acme", "widgets", "acme/widgets", 4205,
-		func(pagesLeft int) error {
+		historyOptions{reserve: func(pagesLeft int) error {
 			asked = append(asked, pagesLeft)
 			if !budget.tryReserve(pagesLeft) {
 				return errBackfillBudgetSpent
 			}
 			reserved += pagesLeft
 			return nil
-		})
+		}})
 	budget.settle(reserved, made)
 	if err != nil || len(facts.CommitMessages) != 4205 {
 		t.Fatalf("the read answered %d messages: %v; want the 4,205 of the whole history", len(facts.CommitMessages), err)

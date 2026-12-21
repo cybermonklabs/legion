@@ -96,6 +96,11 @@ type AgentPublisher interface {
 // builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
 type CIRecords = delivery.CIRecords
 
+// CommitHistories is delivery.CommitHistories, the process's memo of whole histories that
+// DepsInput.CommitHistories holds, named in this package for package routes, which builds
+// DepsInput: routes names the type here, and imports no delivery.
+type CommitHistories = delivery.CommitHistories
+
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
@@ -176,7 +181,8 @@ type Deps struct {
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
 	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
-	// Attributor does.
+	// Attributor does, and of CommitHistories, so its history reads share the process's memo of
+	// whole histories with that Attributor's.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -508,6 +514,11 @@ type DepsInput struct {
 	// issue write changes (delivery.Attributor.WithMergeWindow), and the tail route serves these
 	// alone (Deps.MergeWindowRepos). None is the window off.
 	MergeWindowRepos []string
+	// CommitHistories is the process's memo of whole histories (delivery.CommitHistories), which
+	// cmd/dispatch makes once and gives the delivery reconcile's, the intakes' and the merge
+	// window's Attributor too: Deps.Attributor's history reads read it, and a writer's whole read
+	// fills it (delivery.Attributor.WithCommitHistories). Nil reads every history from GitHub.
+	CommitHistories *delivery.CommitHistories
 	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
 	// none. See Deps.MergeWindowQueueCaps.
@@ -698,7 +709,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHubConnections:        connections,
 		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
+		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos).WithCommitHistories(input.CommitHistories),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,

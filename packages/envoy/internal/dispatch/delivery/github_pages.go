@@ -91,19 +91,68 @@ func appendPage[Item any](items, page []Item) []Item {
 	return append(items, page...)
 }
 
+// callSlotsKey is the key of the call slots a context carries (WithCallSlots).
+type callSlotsKey struct{}
+
+// WithCallSlots is ctx carrying slots call slots, a delivery value the api's results computation
+// installs: every page a delivery read on ctx asks (askGitHubPage) takes one for each of its tries,
+// for the length of that try alone, so the reads of one computation, side by side or not, keep at
+// most slots calls to GitHub in flight, and the connections the client takes for its rate-limit
+// ledger before each call with them. No slot is held across a wait between tries or another
+// goroutine's work, and a wait for one ends when its context does.
+func WithCallSlots(ctx context.Context, slots int) context.Context {
+	return context.WithValue(ctx, callSlotsKey{}, make(chan struct{}, slots))
+}
+
+// hasCallSlots reports whether ctx carries call slots (WithCallSlots).
+func hasCallSlots(ctx context.Context) bool {
+	_, carries := ctx.Value(callSlotsKey{}).(chan struct{})
+	return carries
+}
+
+// takeCallSlot takes one of the call slots ctx carries, waiting for one while every one is taken,
+// and answers its release; a context that carries none takes nothing. A wait whose ctx ends takes
+// no slot and answers ctx's cause, and a slot taken as ctx ends is given back before it answers.
+func takeCallSlot(ctx context.Context) (func(), error) {
+	slots, _ := ctx.Value(callSlotsKey{}).(chan struct{})
+	if slots == nil {
+		return func() {}, nil
+	}
+	select {
+	case slots <- struct{}{}:
+		if ctx.Err() != nil {
+			<-slots
+			return nil, context.Cause(ctx)
+		}
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
 // worth asking again for, and returns the last try's answer. Before each retry it waits
 // githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during
-// that wait ends the page with the last try's answer.
+// that wait ends the page with the last try's answer. Each try takes one of the call slots ctx
+// carries for its own length (WithCallSlots), and a history read's meter counts its time
+// (historyMeter).
 //
 // Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
 // notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
 // try's notes are kept. A page GitHub answers 502 once and then reads is no failure of the pass,
 // and one it answers 502 every try is the last try's 502.
 func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+	meter := historyMeterOf(ctx)
 	for attempt := 1; ; attempt++ {
+		release, err := takeCallSlot(ctx)
+		if err != nil {
+			return nil, 0, nil, err
+		}
 		asked, held := githubreads.Hold(ctx)
+		started := time.Now()
 		body, status, header, err := ask(asked)
+		meter.add(time.Since(started))
+		release()
 		if retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue

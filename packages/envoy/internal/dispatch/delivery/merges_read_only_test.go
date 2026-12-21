@@ -49,9 +49,10 @@ func TestMergeReadsOfRequestHeadsMatchStoredMergeMetadata(t *testing.T) {
 			if len(questions) == 0 {
 				t.Fatal("no head questions were enumerated")
 			}
-			want := foldOracle(t, ctx, pool, attributor, row.steps, questions)
+			stand := newFoldStandIn(t, pool, foldHistory{name: row.name, steps: row.steps})
+			want := foldOracle(t, ctx, pool, attributor, row.steps, stand, questions)
 			for _, question := range questions {
-				got, err := foldRead(ctx, pool, attributor, answers, question)
+				got, err := foldRead(ctx, pool, attributor, answers, stand, question)
 				if err != nil {
 					t.Errorf("%s, the read-only read: %v", question, err)
 					continue

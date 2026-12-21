@@ -217,7 +217,8 @@ type comparisonReader struct {
 	// its speculative reads, its walk and its merge-time refreshes (fills), so the read pages one
 	// pull request's commits once however many of its commits name that pull request, and whether
 	// or not a refresh of it named it first (delivery.CommitMessageReads). It is dropped with the
-	// read.
+	// read. A writer's fills the process's memo of whole histories (CommitMessageReads.Writer); a
+	// read-only caller's fills nothing.
 	messages delivery.CommitMessageReads
 	// failedDiscoveries is, by check issue, the repositories, lowercased, where a discovery of a
 	// result commit's pull requests failed in this read (discoveryFailed): the read of the
@@ -390,6 +391,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		// Taken before any bases are read, so a completion it counts is in every one of them.
 		completionMark: s.commitPulls.Completions(),
 	}
+	reader.messages.Writer = !reader.readOnly
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
 	return reader
 }
@@ -933,7 +935,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
 		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, read.repo, read.sha, c.server.resultsNow())
+			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, c.answers, read.repo, read.sha, c.server.resultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
@@ -1442,7 +1444,7 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string
 func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
 		return c.server.deps.Attributor.ReadCommitPulls(
-			ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, repo, sha, now)
+			ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, c.answers, repo, sha, now)
 	}
 	// The fetch stamps its heads, but application is the serial read's observation moment.
 	for index := range read.pulls.Heads {

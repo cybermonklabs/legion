@@ -3,7 +3,9 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -507,6 +509,42 @@ func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
 			t.Errorf("#962 after a complete copy of the replaced head = %+v, want it at h2 with h2's keys and not history decided", got)
 		}
 	})
+}
+
+// TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain: an envelope that completes the attribution of
+// a pull request Dispatch holds no row of, by a source a history could outrank (a body trailer,
+// read with no history), stores it complete and proven at this build's rule, so the reconcile does
+// not read the pull request again: with the event time an envelope carries, and with none, as a
+// publisher before that field sends. The row the write locks before it judges the attribution again
+// (insertHeadForAttribution) is no complete write of the release before for the whole-read trigger
+// to take trust from, and the event's write, no newer than that row, keeps its rule.
+func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 761)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("an envelope whose body trailer names a held issue paged its commits; no history outranks that trailer")
+		mustEncode(t, w, []any{})
+	})
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	for number, updated := range map[int]string{761: "2026-02-04T00:00:00Z", 762: ""} {
+		if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+			"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/widgets", "number": strconv.Itoa(number),
+			"title": "The work", "body": "Dispatch: " + issue, "head_ref": "topic", "head_repo": "acme/widgets",
+			"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "base_ref": "main",
+			"url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), "updated_at": updated,
+		}, number); err != nil {
+			t.Fatalf("record #%d's head: %v", number, err)
+		}
+		row := readWholeReadRow(t, ctx, pool, number)
+		if row.issue != issue || !row.complete || !row.marked || !row.checked || row.rule != AttributionRuleVersion {
+			t.Errorf("#%d (updated_at %q) = %+v, want %s complete, with the marker, read at rule %d", number, updated, row, issue, AttributionRuleVersion)
+		}
+		if offered(t, ctx, pool, number) {
+			t.Errorf("the reconcile offers #%d (updated_at %q) again, whose envelope proved its credit", number, updated)
+		}
+	}
 }
 
 // TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261220230601 leaves unproven,

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -801,6 +802,10 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
 // document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
 // compares nothing, and answers a nil reader (results_as_of.go).
+//
+// A read that may ask GitHub runs as one results computation (startResultsComputation): on its call
+// slots, its history reads stopped at the results history deadline, where a history read leaves its
+// pull request incomplete.
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
@@ -847,10 +852,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	ciHeads := 0
 	if !atCut {
 		if s.deps.GitHub != nil {
-			if err := s.takeResultsRead(ctx); err != nil {
+			computation, done, err := s.startResultsComputation(ctx, issueKey)
+			if err != nil {
 				return issueCheckResults{}, nil, 0, err
 			}
-			defer func() { <-s.resultsReads }()
+			defer done()
+			ctx = computation
 		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
@@ -1488,7 +1495,10 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // and it is answered before the database is read, since no head this read found could be used.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
-// the result read exactly as it would have been without the call.
+// the result read exactly as it would have been without the call. Its history reads stop at a
+// deadline of their own (historyDeadline, on the server's clock), so POST /results answers inside
+// the client's bound; a history stopped there leaves its pull request's row incomplete and unread,
+// for the reconcile to read whole.
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -1501,8 +1511,10 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if known {
 		return
 	}
+	stop, release := s.clock().WithTimeoutCause(ctx, s.historyDeadline(), errResultsHistoryDeadline)
+	defer release()
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+		delivery.WithHistoryDeadline(ctx, stop, nil), s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}

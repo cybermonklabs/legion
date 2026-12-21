@@ -159,7 +159,7 @@ func TestAHistoryCallIsCountedUnderItsOwnCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pulls, err := delivery.NewAttributor().ReadCommitPulls(githubrate.WithCaller(t.Context(), "api"), storetest.Open(t).Pool, client, nil, "acme/widgets", head, time.Now())
+	pulls, err := delivery.NewAttributor().ReadCommitPulls(githubrate.WithCaller(t.Context(), "api"), storetest.Open(t).Pool, client, nil, delivery.HeadAnswers{}, "acme/widgets", head, time.Now())
 	if err != nil || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete {
 		t.Fatalf("the read answered %+v: %v; want pull request 7 attributed from its commit history", pulls, err)
 	}

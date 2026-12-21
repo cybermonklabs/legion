@@ -120,7 +120,9 @@ func (startup *startupState) openDatabase() {
 	// reconcile, the intakes and the merge window share the one Attributor built here
 	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
 	// takes the window's approval check, none where the window does not run: its evaluator's
-	// snapshots read approval by it, and its intake asks the reconcile for reads of it.
+	// snapshots read approval by it, and its intake asks the reconcile for reads of it. Both take
+	// the process's one memo of whole histories (built.CommitHistories), so a history one of them
+	// read whole answers the other's read of it with no call.
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
@@ -130,8 +132,9 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		os.Exit(1)
 	}
+	commitHistories := delivery.NewCommitHistories()
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince)
+		WithMergeableReadSince(mergeableReadSince).WithCommitHistories(commitHistories)
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -266,6 +269,7 @@ func (startup *startupState) openDatabase() {
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
+	startup.commitHistories = commitHistories
 	startup.webDistDir = webDistDir
 	startup.dashboardBuild = dashboardBuild
 	startup.fileStore = fileStore

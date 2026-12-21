@@ -1094,7 +1094,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
 	}
 
-	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
+	if err := in.attributor.completePullRequest(ctx, in.clock, in.tuning.log, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1135,14 +1135,15 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 // write does where no source above commit trailers names an issue — and nil when it has not. A
 // non-nil read spares this the same history read a second time; a nil one reads it whole
 // (fetchCommitMessages), taking the count, base and head FetchPullRequest read (fetched.history)
-// rather than reading the pull request again. Its pages wait between their tries on waits, the
-// caller's clock (readGitHubPage).
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
+// rather than reading the pull request again, the process's memo of whole histories with it. Its
+// pages wait between their tries on waits, the caller's clock (readGitHubPage), and its line of
+// calls goes to logger, the caller's (historyReadMessage).
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {
-		options := historyOptions{pull: fetched.history}
+		options := historyOptions{pull: fetched.history, memo: a.histories, fills: true, logger: logger}
 		if fetched.history != nil {
-			options.head = fetched.history.head
+			options.head, options.base = fetched.history.head, fetched.history.base
 		}
 		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number, options)
 		if err != nil {

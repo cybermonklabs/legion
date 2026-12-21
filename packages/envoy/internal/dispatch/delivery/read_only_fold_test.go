@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -40,7 +44,10 @@ type resultsHeadsRead struct {
 // (internal/lint/headsreads) holds the package to it and to answeredReads, answerShapes and
 // processHolds, TestEachHeadsReadOnTheResultsPathIsOneStatement holds each read to sending its one
 // statement, and TestTheReadOnlyFoldAnswersAsTheWritersPath asks each read of it its questions
-// (foldQuestions).
+// (foldQuestions). The read of the stored rows a commit-pulls read's pull requests stand in for
+// their histories with (storedHistoryKeysQuery) is asked through the attribution it feeds: its
+// question compares the attribution and the history calls it made, not the keys it read or which
+// of the stored row and the request's memo of its history reads answered (foldStandIn).
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
@@ -50,13 +57,16 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
 	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
 	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
+	{read: "storedHistoryKeysQuery", function: "storedHistoryKeys", statement: "storedHistoryKeysQuery", text: storedHistoryKeysQuery},
 }
 
 // answeredReads is the functions and methods besides the reads' own that take the request's
 // answers: the one that passes them to a read's statement as its parameters
-// (headsStatement.query), and the branch reads, which read no pull_request_heads row and read a
+// (headsStatement.query), the branch reads, which read no pull_request_heads row and read a
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
+// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch), and the commit-pulls read,
+// which passes them to the read of the stored rows its pull requests' histories stand in from
+// (Attributor.ReadCommitPulls, Attributor.readCommitPulls).
 // A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
@@ -66,6 +76,8 @@ var answeredReads = []string{
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
+	"Attributor.ReadCommitPulls",
+	"Attributor.readCommitPulls",
 }
 
 // answerShapes is each type that holds GitHub's answers to one results read: the heads one
@@ -77,15 +89,17 @@ var answeredReads = []string{
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
 // processHolds is each type of the package that the server holds for the process and that a
-// results read reads (api's server.branches and server.commitPulls), with the fields it holds:
-// what a writer's read writes there, the default branches and the compare holds, and the claims,
-// the settles and the count of their completions. A read-only read reads them and writes none of
-// them (plan D32). Any other field keeps something across requests whatever type it is, such as a
-// memory of the branch answers read-only reads learned, so the code-rule analyzer headsreads
-// reports it until this list names it.
+// results read reads (api's server.branches and server.commitPulls, and the memo of whole histories
+// the API's Attributor holds, Attributor.WithCommitHistories), with the fields it holds: what a
+// writer's read writes there, the default branches and the compare holds, the claims, the settles
+// and the count of their completions, and the whole histories a writer's read validated. A
+// read-only read reads them and writes none of them (plan D32). Any other field keeps something
+// across requests whatever type it is, such as a memory of the branch answers read-only reads
+// learned, so the code-rule analyzer headsreads reports it until this list names it.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known", "compares"},
 	"CommitPullReads": {"mu", "holds", "completions"},
+	"CommitHistories": {"mu", "held", "order", "size", "bound", "readBound"},
 }
 
 // TestEachHeadsReadOnTheResultsPathIsOneStatement holds each read of plan D30's inventory of the
@@ -112,9 +126,10 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 				attributor := NewAttributor()
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
+				stand := newFoldStandIn(t, pool, history)
 				for _, question := range foldQuestions(t, history.steps) {
 					before := len(recorder.Statements())
-					if _, err := foldRead(ctx, traced, attributor, answers, question); err != nil {
+					if _, err := foldRead(ctx, traced, attributor, answers, stand, question); err != nil {
 						t.Errorf("%s, given the request's answers: %v", question, err)
 						continue
 					}
@@ -232,16 +247,17 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 					questions = append(questions, question)
 				}
 			}
+			stand := newFoldStandIn(t, pool, history)
 			got := map[string]string{}
 			for _, question := range questions {
-				answer, err := foldRead(ctx, pool, attributor, answers, question)
+				answer, err := foldRead(ctx, pool, attributor, answers, stand, question)
 				if err != nil {
 					t.Errorf("%s, the read-only read: %v", question, err)
 					continue
 				}
 				got[question.String()] = answer
 			}
-			want := foldOracle(t, ctx, pool, attributor, history.steps, questions)
+			want := foldOracle(t, ctx, pool, attributor, history.steps, stand, questions)
 			for _, question := range questions {
 				if answer, read := got[question.String()]; read && answer != want[question.String()] {
 					t.Errorf("%s: the read-only read answered\n\t%s\nwant the writer's path's\n\t%s", question, answer, want[question.String()])
@@ -474,6 +490,40 @@ func foldHistories() []foldHistory {
 			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
 			answered(timed(based(incomplete(head(5, sha("1"))), "release"), at(6), nil)),
 		}},
+		// Pull request 8, which no issue links, so its commits decide (foldGitHubOf): a delivery's
+		// whole read at sha 1, whose keys name foldIssue; the request's whole read at sha 2, whose
+		// history names no issue. The old head's keys stand in for nothing at the new head: the
+		// writer's write keeps the new head's keys, and the read-only read answers the new head's
+		// history from the request's memo, so both credit nobody with no history call.
+		{"a whole-read answer at a new head over a row whose keys are of the old head", []foldStep{
+			delivered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(historyRead(head(8, sha("2")), true), at(6), read(20))),
+		}},
+		// A delivery's whole read at sha 1 on main, whose keys name foldIssue; the request's complete
+		// read at sha 1 on release, which a body trailer decided before the commits, so it read no
+		// history. The base moved, so the writer's write keeps no keys, and only the base keeps the
+		// stored keys from standing in at release, where the history names no issue.
+		{"a complete answer at the same head on another base over a row whose keys name an issue", []foldStep{
+			delivered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(based(sourced(credited(head(8, sha("1")), foldIssue), "title_body"), "release"), at(6), read(20))),
+		}},
+		// A delivery's whole read at sha 1, whose keys name foldIssue; then the request's complete
+		// answers at sha 2 and back at sha 1, each decided by a body trailer before the commits, so
+		// neither read the history. The writer's write at sha 2 drops the keys and its write back at
+		// sha 1 keeps none, so the read-only laying keeps none either (laid_heads' keys_kept), though
+		// its last answer has the stored row's head and base: both sides read the history at sha 1,
+		// which names no issue, and credit nobody.
+		{"answers that move the head away and back over a row whose keys name an issue", []foldStep{
+			delivered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(sourced(credited(head(8, sha("2")), foldIssue), "title_body"), at(6), read(20))),
+			answered(timed(sourced(credited(head(8, sha("1")), foldIssue), "title_body"), at(7), read(21))),
+		}},
+		// No row; the request's whole read at sha 1, whose history names foldIssue in a commit
+		// trailer, before a later read of the same pull request: the read-only read takes the
+		// history from the request's memo, the writer's its stored keys, and neither calls GitHub.
+		{"an answer of the request that read the history before a later read of the pull request", []foldStep{
+			answered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(20))),
+		}},
 	}
 }
 
@@ -705,9 +755,10 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 // foldQuestions is every question the fold test asks of each read of resultsHeadsReads in a
 // history: the heads of each issue, whether each commit of each repository a step names heads a
 // stored pull request and whether one there is unattributed for each issue, the merged branch
-// of each issue and of foldLinkingIssue in deliveryRepo, the newest head of each issue, and each
-// row a refresh would stamp, its completeness among its columns. A read it has no question for
-// fails the test.
+// of each issue and of foldLinkingIssue in deliveryRepo, the newest head of each issue, each
+// row a refresh would stamp, its completeness among its columns, and the attribution of a
+// commit-pulls read of each pull request at each head and base a step names (foldStandIn). A read
+// it has no question for fails the test.
 func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	t.Helper()
 	var questions []foldQuestion
@@ -746,6 +797,17 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 					}
 				}
 			}
+		case "storedHistoryKeysQuery":
+			asked := map[[4]string]bool{}
+			for _, step := range steps {
+				for _, head := range step.pulls.Heads {
+					key := [4]string{head.Repo, fmt.Sprint(head.Number), head.HeadSHA, head.BaseRef}
+					if !asked[key] {
+						asked[key] = true
+						questions = append(questions, foldQuestion{read: read.read, args: key[:]})
+					}
+				}
+			}
 		default:
 			t.Fatalf("the fold test asks nothing of the read %s", read.read)
 		}
@@ -762,7 +824,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 // writer's read runs in the transaction, through attributor as the read-only read's does. No
 // transaction of the oracle commits, so the read-only reads beside it read the rows the writers
 // left.
-func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
+func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, stand *foldStandIn, questions []foldQuestion) map[string]string {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -781,7 +843,7 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	}
 	answers := map[string]string{}
 	for _, question := range questions {
-		answer, err := foldRead(ctx, tx, attributor, HeadAnswers{}, question)
+		answer, err := foldRead(ctx, tx, attributor, HeadAnswers{}, stand, question)
 		if err != nil {
 			t.Fatalf("%s, the writer's read: %v", question, err)
 		}
@@ -843,8 +905,9 @@ func foldColumn[T any](value *T) string {
 
 // foldRead asks question of its read on q, through attributor, with answers: the pool and the
 // request's answers for the read-only read, and the oracle's transaction and none for the
-// writer's.
-func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
+// writer's. stand is the history's GitHub stand-in, which a commit-pulls read's attribution reads
+// through (foldStandIn.attribute).
+func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, stand *foldStandIn, question foldQuestion) (string, error) {
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
@@ -886,8 +949,138 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 			return fmt.Sprintf("%s, %t", value, found), err
 		}
 		return fmt.Sprintf("%s, %t, proof %+v", value, found, *head.stamp), nil
+	case "storedHistoryKeysQuery":
+		return stand.attribute(ctx, q, attributor, answers, question.args)
 	}
 	return "", fmt.Errorf("no read answers %s", question.read)
+}
+
+// foldStandIn is the GitHub stand-in of one fold history's commit-pulls questions
+// (storedHistoryKeysQuery): GitHub's answer for a pull request at a head and base names its own
+// repository as the head's and no source stronger than the commits, and lists the history at that
+// head (foldGitHubOf), so where no stored keys and no request's memo answer it, the attribution
+// reads it, one call. A question reads the stored rows on the queryer it is asked on, one
+// statement, and attributes on the history's untraced pool through the stand-in, which counts the
+// history calls.
+type foldStandIn struct {
+	pool   *store.Pool
+	client *githubapp.Client
+	github foldGitHub
+	steps  []foldStep
+	calls  atomic.Int32
+	mu     sync.Mutex
+	head   string
+}
+
+// foldGitHub is what a fold history's stand-in lists as each head's history, by the head; a head it
+// names nothing for lists two commits that name no issue.
+type foldGitHub struct {
+	histories map[string][]string
+}
+
+// foldGitHubOf is the stand-in's history at each head, by the history's name: the histories whose
+// question reaches the commits, of pull request 8, which no issue links.
+func foldGitHubOf(name string) foldGitHub {
+	trailed := []string{"the work\n\nDispatch: " + foldIssue}
+	return map[string]foldGitHub{
+		"a whole-read answer at a new head over a row whose keys are of the old head": {
+			histories: map[string][]string{sha("1"): trailed},
+		},
+		"an answer of the request that read the history before a later read of the pull request": {
+			histories: map[string][]string{sha("1"): trailed},
+		},
+	}[name]
+}
+
+func newFoldStandIn(t *testing.T, pool *store.Pool, history foldHistory) *foldStandIn {
+	t.Helper()
+	stand := &foldStandIn{pool: pool, github: foldGitHubOf(history.name), steps: history.steps}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		stand.calls.Add(1)
+		messages := stand.historyAt(stand.asked())
+		commits := make([]githubapp.Commit, len(messages))
+		for i, message := range messages {
+			commits[i] = githubapp.Commit{SHA: fmt.Sprintf("%040x", i+1), Message: message}
+		}
+		writeListPage(t, w, r, commits)
+	})
+	stand.client = fake.newTestClient()
+	return stand
+}
+
+func (s *foldStandIn) asked() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.head
+}
+
+func (s *foldStandIn) historyAt(head string) []string {
+	if messages, held := s.github.histories[head]; held {
+		return messages
+	}
+	return []string{"a step of the work", "another step of the work"}
+}
+
+// reads is a memo of one request's history reads of its own, seeded as headCommitMessages.commitReads
+// seeds one, with the stand-in's history at each head an answer of the history's request read the
+// whole history at: no question's read fills another's.
+func (s *foldStandIn) reads() *CommitMessageReads {
+	done := make(chan struct{})
+	close(done)
+	reads := &CommitMessageReads{reads: map[historyKey]*commitMessageRead{}}
+	for _, step := range s.steps {
+		if step.writer != foldAnswered {
+			continue
+		}
+		for _, head := range step.pulls.Heads {
+			if head.historyKeys != nil {
+				reads.reads[historyKey{repo: strings.ToLower(head.Repo), number: head.Number, head: head.HeadSHA}] = &commitMessageRead{done: done, messages: s.historyAt(head.HeadSHA)}
+			}
+		}
+	}
+	return reads
+}
+
+// attribute is a commit-pulls read's attribution of the pull request args name, its repository, its
+// number, its head and its base: the stored rows read on q with answers (storedHistoryKeys), then
+// the attribution of GitHub's answer for it, whose stored keys stand in for its history where that
+// row holds them at that head and base, and whose history the request's memo (reads) answers
+// where it holds it. The answer names the credit, its source, its completeness and the history
+// calls it made.
+func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, args []string) (string, error) {
+	repo, head, base := args[0], args[2], args[3]
+	var number int
+	if _, err := fmt.Sscan(args[1], &number); err != nil {
+		return "", err
+	}
+	stored, err := storedHistoryKeys(ctx, q, repo, []int32{int32(number)}, answers)
+	if err != nil {
+		return "", err
+	}
+	answer, err := json.Marshal(map[string]any{
+		"number": number, "title": fmt.Sprintf("Pull request %d", number), "body": "", "state": "open",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": "2026-11-20T09:30:00Z",
+		"head": map[string]any{"ref": "legion/work", "sha": head, "repo": map[string]any{"full_name": repo}},
+		"base": map[string]any{"ref": base, "repo": map[string]any{"full_name": repo}},
+	})
+	if err != nil {
+		return "", err
+	}
+	var payload pullRequestPayload
+	if err := json.Unmarshal(answer, &payload); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.head = head
+	s.mu.Unlock()
+	before := s.calls.Load()
+	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false, repo, payload, stored[number].keysFor(payload))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("credits %q from %s, complete %t, %d history calls",
+		creditedTo(attributed.issueKey), attributed.source, attributed.complete, s.calls.Load()-before), nil
 }
 
 // describeAttributedHeads is heads in short, in their order: each pull request's number, branch,

@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -118,6 +119,70 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
 	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+}
+
+// TestTheRequestLineCountsHistoryCalls: the line counts, as github_history_calls, the requests its
+// request sent to GitHub, through GitHubTransport, under the caller kind of a pull request's history
+// read (HistoryCaller), which github_calls counts too. It is written right after github_calls, and
+// only on a line whose request sent one, so a line with none, as every line the pins above hold,
+// reads as it did. A request sent on a context Detached masks adds nothing to either.
+func TestTheRequestLineCountsHistoryCalls(t *testing.T) {
+	t.Parallel()
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
+	t.Cleanup(github.Close)
+	client := &http.Client{Transport: GitHubTransport(nil)}
+	send := func(t *testing.T, ctx context.Context, kind string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(githubrate.WithCaller(ctx, kind), http.MethodGet, github.URL, nil)
+		if err != nil {
+			t.Fatalf("build the request: %v", err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("send the request: %v", err)
+		}
+		_ = response.Body.Close()
+	}
+	for _, row := range []struct {
+		name   string
+		serve  func(t *testing.T, ctx context.Context)
+		want   string
+		absent bool
+	}{
+		{name: "two history calls beside a call of another kind",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, ctx, HistoryCaller)
+				send(t, ctx, "api")
+				send(t, ctx, HistoryCaller)
+			},
+			want: ` roster_wait_ms=0 github_calls=3 github_history_calls=2 credential=shared-token`},
+		{name: "calls of another kind alone",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, ctx, "api")
+			},
+			want: ` roster_wait_ms=0 github_calls=1 credential=shared-token`, absent: true},
+		{name: "a history call on a context Detached masks",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, Detached(ctx), HistoryCaller)
+			},
+			want: ` roster_wait_ms=0 github_calls=0 credential=shared-token`, absent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				row.serve(t, r.Context())
+			}), nil, slog.New(slog.NewTextHandler(logged, nil))).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			got := line(t, logged)
+			carries(t, got, row.want)
+			if row.absent && strings.Contains(got, "github_history_calls=") {
+				t.Errorf("access-log line %q names github_history_calls, want it left out where the request sent no history call", got)
+			}
+		})
+	}
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum

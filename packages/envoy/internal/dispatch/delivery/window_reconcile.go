@@ -1991,7 +1991,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	if err != nil {
 		return err
 	}
-	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), false)
+	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.logger, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), false)
 	failure := errors.Join(err, read.refusal)
 	if failure != nil {
 		marked := false
@@ -2198,7 +2198,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			}
 			continue
 		}
-		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now(), true)
+		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.logger, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now(), true)
 		if _, limited := githubapp.AsRateLimit(err); limited {
 			return err
 		}

@@ -255,13 +255,15 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 // complete, and nothing else: the pull request (its title, body, head branch and the repository
 // that branch lives in, "" where GitHub names none) and then its whole history
 // (fetchCommitMessagesWithToken), which takes the pull request's count, base and head from that
-// read rather than reading it again, and runs reserve, the backfill's second step of its
-// reservation, once the comparison's page 1 names its total. A complete row already holds every
-// other fact FetchPullRequest reads, its first commit's time included, so the backfill makes one
-// call plus the history's rather than FetchPullRequest's two plus them. It answers how many calls
-// it made, a failed one included (retries inside readGitHubPage aside), for the backfill's call
-// budget.
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, reserve func(pagesLeft int) error) (attributionFacts, string, int, error) {
+// read rather than reading it again. history is what the caller asks of the history read beside
+// them: the backfill's second step of its reservation, run once the comparison's page 1 names its
+// total, the process's memo of whole histories, which answers it with no call where it holds the
+// history at that base and head, and where its line of calls goes. A complete row already holds
+// every other fact FetchPullRequest reads, its first commit's time included, so the backfill makes
+// one call plus the history's rather than FetchPullRequest's two plus them. It answers how many
+// calls it made, a failed one included (retries inside readGitHubPage aside), for the backfill's
+// call budget.
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, history historyOptions) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
@@ -271,9 +273,9 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	if err != nil {
 		return attributionFacts{}, "", 1, err
 	}
-	history := historyOf(payload)
-	options := historyOptions{head: payload.Head.SHA, pull: &history, reserve: reserve}
-	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number, options)
+	pull := historyOf(payload)
+	history.head, history.base, history.pull = payload.Head.SHA, payload.Base.SHA, &pull
+	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number, history)
 	if err != nil {
 		return attributionFacts{}, "", 1 + pages, err
 	}

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -93,13 +95,84 @@ type serverResultsState struct {
 	// nil in production.
 	checkStatesHooks checkStatesHooks
 	// resultsReads holds the GitHub-capable results computations of this process to
-	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
-	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64
-	// concurrent GitHub calls. The job intake's eight and reconcile's eight bring these components
-	// to 80, below GitHub's documented limit of 100.
+	// resultsComputationConcurrency (8). Each computation keeps at most resultsReadConcurrency (8)
+	// GitHub calls in flight by construction: every page its delivery reads ask takes one of the
+	// computation's call slots for the length of that call alone (delivery.WithCallSlots,
+	// startResultsComputation), whichever worker or history read asks it, and its read of the
+	// check runs, which runs apart from those reads, reads at most ciHeadReadConcurrency (8) heads
+	// at once. So results account for at most 64 concurrent GitHub calls. The job intake's eight
+	// and reconcile's eight bring these components to 80, below GitHub's documented limit of 100.
 	// The first read creates the channel, including on servers constructed directly in tests.
 	resultsReads     chan struct{}
 	resultsReadsOnce sync.Once
+	// resultsCallSlots is how many GitHub calls one results computation keeps in flight
+	// (callSlots); zero, which every server the deployment builds leaves it, means
+	// resultsReadConcurrency. Only a test sets it (testServerOptions' resultsCallSlots), to show
+	// what a computation of one slot leaves of its side-by-side reads.
+	resultsCallSlots int
+	// resultsHistoryDeadline is how long a results read's history reads may run from the moment it
+	// starts to wait for its results slot, and a recorded result's read-through's from its own
+	// start (historyDeadline); zero, which every server the deployment builds leaves it, as
+	// NewGateReader's bare server does, means resultsHistoryTimeout. Only a test sets it
+	// (testServerOptions' resultsHistoryDeadline), to stop a history it holds without waiting 40 s.
+	resultsHistoryDeadline time.Duration
+}
+
+// resultsHistoryTimeout bounds a results read's history reads, from the moment the read starts to
+// wait for its results slot (startResultsComputation): 40 s inside the client's 60 s, since the
+// check runs' read (ciReadDeadline, 10 s) comes after the comparison and both end before the client
+// gives up. It is a guard: a history of 4,205 commits, read 250 a page at about 1 s a page, ends
+// some 15 s before it. A recorded result's read-through takes the same bound for its own history
+// reads (readThroughPullRequests), so POST /results answers inside the client's bound too.
+const resultsHistoryTimeout = 40 * time.Second
+
+// errResultsHistoryDeadline is the cause a history read stopped at the results history deadline
+// carries (resultsHistoryTimeout).
+var errResultsHistoryDeadline = errors.New("the results read's history deadline passed")
+
+// historyStopMessage is the line a history read the results history deadline stopped writes
+// (startResultsComputation).
+const historyStopMessage = "dispatch: a results read's history read stopped at the results history deadline"
+
+// callSlots is how many GitHub calls one results computation keeps in flight (resultsCallSlots).
+func (s *server) callSlots() int {
+	return cmp.Or(s.resultsCallSlots, resultsReadConcurrency)
+}
+
+// historyDeadline is how long a results read's history reads may run (resultsHistoryDeadline).
+func (s *server) historyDeadline() time.Duration {
+	return cmp.Or(s.resultsHistoryDeadline, resultsHistoryTimeout)
+}
+
+// startResultsComputation takes a results slot for one GitHub-capable results computation of
+// issueKey (takeResultsRead) and answers ctx made the computation's, with the release of both: its
+// callSlots call slots (delivery.WithCallSlots), and a deadline for its history reads
+// (delivery.WithHistoryDeadline), armed on the server's clock before the wait for the slot, so the
+// time the read waits for one comes out of it. The deadline is a delivery value that only the
+// history reads apply, so the comparison's other reads and deriveCIResults keep their own bounds.
+// A history read it stops writes historyStopMessage through the server's logger: the pull request
+// and head it read, the calls it made, its comparison's pages left (-1 where page 1 had not
+// answered), the time its calls waited on GitHub, and the time the read waited for its results
+// slot, so a stop a slot wait caused is told from one GitHub's pace caused.
+func (s *server) startResultsComputation(ctx context.Context, issueKey string) (context.Context, func(), error) {
+	waitedFrom := s.clock().Now()
+	stop, release := s.clock().WithTimeoutCause(ctx, s.historyDeadline(), errResultsHistoryDeadline)
+	if err := s.takeResultsRead(ctx); err != nil {
+		release()
+		return nil, nil, err
+	}
+	slotWait := s.clock().Now().Sub(waitedFrom)
+	stopped := func(read delivery.HistoryStop) {
+		s.log().Info(historyStopMessage,
+			"issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
+			"calls", read.Calls, "pages_left", read.PagesLeft,
+			"github_wait_ms", read.GitHubWait.Milliseconds(), "results_slot_wait_ms", slotWait.Milliseconds(),
+			"error", errResultsHistoryDeadline)
+	}
+	return delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.callSlots()), stop, stopped), func() {
+		<-s.resultsReads
+		release()
+	}, nil
 }
 
 // resultsReadConcurrency bounds the concurrent GitHub reads one results computation starts at once,

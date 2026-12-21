@@ -1745,27 +1745,37 @@ func (g *pullsGate) release() {
 // writer's and the read-only token of one identity (newParityIdentity), the parity stand-in GitHub
 // with the row's own answers and holds before its script (discoveryGitHub), the results clock,
 // which stands still until the row moves it, and an issue of parityRepo. ids and names are each
-// recorded result's id by the name the row gave it, and the other way round.
+// recorded result's id by the name the row gave it, and the other way round. identity is the
+// identity its stack was built of, which a row that runs a second Dispatch beside it builds that
+// one's stack of.
 type discoveryRig struct {
-	stack  *parityStack
-	served *server
-	caller *brokerCaller
-	clock  *parityClock
-	github *discoveryGitHub
-	issue  string
-	ids    map[string]string
-	names  map[string]string
+	identity *parityPair
+	stack    *parityStack
+	served   *server
+	caller   *brokerCaller
+	clock    *parityClock
+	github   *discoveryGitHub
+	issue    string
+	ids      map[string]string
+	names    map[string]string
 }
 
 func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 	t.Helper()
+	return newDiscoveryRigWith(t, appKey, project, nil)
+}
+
+// newDiscoveryRigWith is newDiscoveryRig whose server configure sets more of the options of, where
+// configure is not nil (parityPair.stackWith).
+func newDiscoveryRigWith(t *testing.T, appKey, project string, configure func(*testServerOptions)) *discoveryRig {
+	t.Helper()
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stack(t, "the row's Dispatch", parityWriterToken)
+	stack := identity.stackWith(t, "the row's Dispatch", parityWriterToken, configure)
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]discoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	issue := issueInRepository(t, stack.rig.handler, project, parityRepo, "Work whose commits GitHub is asked about")
 	return &discoveryRig{
-		stack: stack, served: stack.rig.served, caller: identity.caller, clock: identity.clock,
+		identity: identity, stack: stack, served: stack.rig.served, caller: identity.caller, clock: identity.clock,
 		github: github, issue: issue.Key, ids: map[string]string{}, names: map[string]string{},
 	}
 }

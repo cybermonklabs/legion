@@ -1,22 +1,30 @@
 package delivery
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
 // historyCaller is the caller kind of every call to GitHub a pull request's history read makes
 // (githubrate.WithCaller): its commit list's pages, its read of the pull request and its
 // comparison's pages, beneath whichever caller asked for the history, so the rate reading and
-// envoy_dispatch_github_requests_total count history reads apart.
-const historyCaller = "commit_history"
+// envoy_dispatch_github_requests_total count history reads apart, and the request line counts them
+// as github_history_calls (accesslog.HistoryCaller).
+const historyCaller = accesslog.HistoryCaller
 
 // errHistoryTooLong is the comparison's answer for a history past maxHistoryCommits
 // (githubapp.CompareCommitList), which the same read meets again.
@@ -74,6 +82,10 @@ type historyOptions struct {
 	// key the request's memo keeps the read under (CommitMessageReads), and the head a read of the
 	// pull request must still answer.
 	head string
+	// base is the base commit the caller holds the pull request at, "" where it holds none: with
+	// head, the key the process's memo of whole histories answers the read under before any page
+	// (CommitHistories).
+	base string
 	// pull is what the caller's own read of the pull request (`GET pulls/{n}`) says of its history
 	// (historyOf), nil where it made none: then the read reads the pull request where it needs it.
 	pull *pullHistory
@@ -85,6 +97,220 @@ type historyOptions struct {
 	reserve func(pagesLeft int) error
 	// bound, where set, is the deadline of the read's own (the intake's, intakeTuning.historyTimeout).
 	bound func(context.Context) (context.Context, context.CancelFunc)
+	// memo is the process's memo of whole histories (Attributor.WithCommitHistories), nil for an
+	// Attributor that holds none, whose reads read every time.
+	memo *CommitHistories
+	// fills is whether a whole history this read validates through a comparison fills memo: a
+	// writer's read. The zero value fills nothing.
+	fills bool
+	// logger, where set, is where the read writes one line of the calls it made (historyReadMessage):
+	// the Delivery reads set it, and the results reads, which the request line counts
+	// (accesslog's github_history_calls), leave it nil.
+	logger *slog.Logger
+}
+
+// historyReadMessage is the line a Delivery read whose attribution needs a history writes of it
+// (historyOptions.logger), whoever answers it: GitHub, the process's memo or the intake's memo of
+// its last read, with the repository, the number, the calls the read made and whether the history
+// is whole.
+const historyReadMessage = "dispatch delivery: a pull request's history was read"
+
+// commitHistoryMemoFloor is the least the process's memo of whole histories holds, and its bound
+// where the process's memory is not known: about 64 MiB, at least 30 histories of some 4,200
+// commits whose messages are 1.9 MB as a decoded []string, which is as many such histories as one
+// large issue's results read needs and as many again for the intakes and the reconcile. A process
+// holds a share of its memory between this and memorybudget.Ceiling (NewCommitHistories).
+const commitHistoryMemoFloor = 64 << 20
+
+// commitHistoryReadBytes bounds one history the memo keeps: a history whose messages pass it is
+// read from GitHub at each read, as before.
+const commitHistoryReadBytes = 16 << 20
+
+// commitHistoryEntryBytes is what one kept history costs beside its messages (its key, the map's
+// slot and the list's element), and commitMessageHeaderBytes what each message costs beside its
+// bytes, its string header.
+const (
+	commitHistoryEntryBytes  = 1 << 10
+	commitMessageHeaderBytes = 16
+)
+
+// CommitHistories is the process's memo of the whole histories its history reads validated
+// through a comparison (fetchCommitMessagesWithToken): each one's messages, oldest first, by the
+// repository, lowercased, and the base and head commits the comparison was made between, which fix
+// those messages. cmd/dispatch makes one and gives it to each Attributor it builds
+// (Attributor.WithCommitHistories), the API's among them, so a history one request or pass read
+// answers a later read of the same base and head with no call. It holds answers and never a read
+// under way, so no read waits on another's. Only a writer's whole read fills it (historyOptions.fills),
+// never a read-only caller's, and never a read that was cancelled, failed, capped or did not add
+// up. It drops the history it kept longest ago first once it holds more than its bound, and keeps
+// no history past its bound on one history. A nil memo holds nothing.
+type CommitHistories struct {
+	mu        sync.Mutex
+	held      map[commitHistoryKey]*list.Element
+	order     list.List // of *commitHistory, the history kept longest ago first
+	size      int64
+	bound     int64
+	readBound int64
+}
+
+// commitHistoryKey is the key CommitHistories keeps a history under.
+type commitHistoryKey struct {
+	repo, base, head string
+}
+
+// commitHistory is one history CommitHistories keeps, with what it counts it at (historyMemoSize).
+type commitHistory struct {
+	key      commitHistoryKey
+	messages []string
+	size     int64
+}
+
+// NewCommitHistories is a memo of whole histories held to a share of the process's memory limit
+// (memorybudget.Share), at least commitHistoryMemoFloor.
+func NewCommitHistories() *CommitHistories {
+	return newCommitHistories(memorybudget.Share(memorybudget.Limit(), commitHistoryMemoFloor, memorybudget.Ceiling), commitHistoryReadBytes)
+}
+
+// newCommitHistories is a memo of whole histories that holds bound bytes in all, and none past
+// readBound on one history.
+func newCommitHistories(bound, readBound int64) *CommitHistories {
+	return &CommitHistories{bound: bound, readBound: readBound}
+}
+
+// historyMemoSize is what CommitHistories counts a history of messages at: each message's bytes and
+// its string header, and commitHistoryEntryBytes beside them.
+func historyMemoSize(messages []string) int64 {
+	size := int64(commitHistoryEntryBytes)
+	for _, message := range messages {
+		size += int64(len(message)) + commitMessageHeaderBytes
+	}
+	return size
+}
+
+// at is the history m keeps of repoFull between base and head, and whether it keeps one. A nil m,
+// and a caller that holds no base or no head, are answered nothing.
+func (m *CommitHistories) at(repoFull, base, head string) ([]string, bool) {
+	if m == nil || base == "" || head == "" {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	element, held := m.held[commitHistoryKey{repo: strings.ToLower(repoFull), base: base, head: head}]
+	if !held {
+		return nil, false
+	}
+	// Clipped, so a caller that appends to the messages it is handed copies them.
+	return slices.Clip(element.Value.(*commitHistory).messages), true
+}
+
+// keep records messages as the whole history of repoFull between base and head, and drops the
+// histories kept longest ago until m holds no more than its bound. A history past m's bound on one
+// history is not kept.
+func (m *CommitHistories) keep(repoFull, base, head string, messages []string) {
+	if m == nil || base == "" || head == "" {
+		return
+	}
+	size := historyMemoSize(messages)
+	if size-commitHistoryEntryBytes > m.readBound {
+		return
+	}
+	key := commitHistoryKey{repo: strings.ToLower(repoFull), base: base, head: head}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if element, held := m.held[key]; held {
+		m.size -= element.Value.(*commitHistory).size
+		m.order.Remove(element)
+	}
+	if m.held == nil {
+		m.held = map[commitHistoryKey]*list.Element{}
+	}
+	m.held[key] = m.order.PushBack(&commitHistory{key: key, messages: slices.Clip(messages), size: size})
+	m.size += size
+	for m.size > m.bound {
+		oldest := m.order.Front()
+		kept := oldest.Value.(*commitHistory)
+		m.order.Remove(oldest)
+		delete(m.held, kept.key)
+		m.size -= kept.size
+	}
+}
+
+// HistoryStop is what a history read the results read's history deadline stopped had made
+// (WithHistoryDeadline): the pull request it read, the head its caller held it at, the calls it
+// made, the pages of its comparison it had not read, -1 where page 1 had not answered so none is
+// known, and the time its calls waited on GitHub.
+type HistoryStop struct {
+	Repo       string
+	Number     int
+	Head       string
+	Calls      int
+	PagesLeft  int
+	GitHubWait time.Duration
+}
+
+// historyDeadlineKey is the key of the history deadline a context carries (WithHistoryDeadline).
+type historyDeadlineKey struct{}
+
+// historyDeadline is the deadline a context carries for its history reads: stop, which ends at it
+// with its cause, and report, told what each read it stops had made.
+type historyDeadline struct {
+	stop   context.Context
+	report func(HistoryStop)
+}
+
+// WithHistoryDeadline is ctx carrying a deadline for its history reads alone
+// (fetchCommitMessagesWithToken), a delivery value as the call slots are (WithCallSlots): each
+// history read on it stops once stop ends, with stop's cause, which its error unwraps to, and tells
+// report what it had made (HistoryStop) where report is not nil. Every other read on ctx goes on
+// as it would. A read that stops this way while its caller still waits is incomplete and
+// unanswered: commitReadRefusedForGood does not count it, so the reconcile reads it again.
+func WithHistoryDeadline(ctx, stop context.Context, report func(HistoryStop)) context.Context {
+	return context.WithValue(ctx, historyDeadlineKey{}, &historyDeadline{stop: stop, report: report})
+}
+
+// bound is ctx ending when d's stop does, with its cause, and the release of that hold.
+func (d *historyDeadline) bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithCancelCause(ctx)
+	unhook := context.AfterFunc(d.stop, func() { cancel(context.Cause(d.stop)) })
+	return bounded, func() {
+		unhook()
+		cancel(context.Canceled)
+	}
+}
+
+// historyStoppedError is a history read a history deadline stopped (WithHistoryDeadline): what it
+// had made, and the deadline's cause, which it unwraps to.
+type historyStoppedError struct {
+	stop  HistoryStop
+	cause error
+}
+
+func (e *historyStoppedError) Error() string {
+	return fmt.Sprintf("the history read of %s PR #%d stopped at its deadline after %d calls: %v", e.stop.Repo, e.stop.Number, e.stop.Calls, e.cause)
+}
+
+func (e *historyStoppedError) Unwrap() error { return e.cause }
+
+// historyMeterKey is the key of the meter a history read under a deadline counts its calls' time
+// on (askGitHubPage).
+type historyMeterKey struct{}
+
+// historyMeter is the time the calls of one history read waited on GitHub, for its HistoryStop.
+type historyMeter struct {
+	waited atomic.Int64
+}
+
+// historyMeterOf is the meter ctx carries, nil for none.
+func historyMeterOf(ctx context.Context) *historyMeter {
+	meter, _ := ctx.Value(historyMeterKey{}).(*historyMeter)
+	return meter
+}
+
+// add counts one call's time; a nil meter counts nothing.
+func (m *historyMeter) add(spent time.Duration) {
+	if m != nil {
+		m.waited.Add(int64(spent))
+	}
 }
 
 // fetchCommitMessages reads a pull request's whole history (fetchCommitMessagesWithToken) asking
@@ -104,7 +330,8 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 // installation token, by readGitHubPage's rule, and waits between its tries on waits. It also
 // answers how many pages it asked GitHub for, of the list, the pull request and the comparison,
 // a failed one included, so a caller can count what a read cost (reconcileAttributionInputs' call
-// budget). Every call runs under historyCaller, and under options.bound where it is set.
+// budget). Every call runs under historyCaller, under options.bound where it is set, and under the
+// history deadline ctx carries where it carries one (WithHistoryDeadline).
 //
 // GitHub's list of a pull request's commits holds its newest 250 at most and names no page after
 // them, so a list under pullRequestCommitListCap from a walk that maxCommitPages did not cap is
@@ -116,12 +343,49 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 // among them. Any miss is a *commitListIncompleteError, and a comparison past maxHistoryCommits is
 // errHistoryTooLong. A read of the pull request whose head is not the caller's (options.head) is a
 // miss too: the history read is of another head than the one the caller writes.
-func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) ([]string, int, error) {
+//
+// The process's memo of whole histories (options.memo) answers the read with no call where it holds
+// the history between the pull request's base and head: before any page where the caller holds
+// both (options.base, options.head), and else once the read of the pull request names them, before
+// any page of the comparison. A whole comparison a writer's read validated fills it (options.fills).
+func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) (messages []string, calls int, err error) {
+	repoFull := owner + "/" + repo
+	if options.logger != nil {
+		defer func() {
+			options.logger.Info(historyReadMessage, "repo", repoFull, "number", number, "calls", calls, "whole", err == nil)
+		}()
+	}
+	if remembered, held := options.memo.at(repoFull, options.base, options.head); held {
+		return remembered, 0, nil
+	}
 	ctx = githubrate.WithCaller(ctx, historyCaller)
 	if options.bound != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = options.bound(ctx)
 		defer cancel()
+	}
+	// firstLeft is the comparison's pages after page 1, once page 1 names its total, and compared
+	// the pages of it GitHub answered, which a read its deadline stops counts its pages left by.
+	firstLeft, compared := -1, 0
+	if deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline); deadline != nil {
+		caller, meter := ctx, &historyMeter{}
+		var release context.CancelFunc
+		ctx, release = deadline.bound(context.WithValue(ctx, historyMeterKey{}, meter))
+		defer release()
+		defer func() {
+			if err == nil || caller.Err() != nil || deadline.stop.Err() == nil {
+				return
+			}
+			left := -1
+			if firstLeft >= 0 {
+				left = firstLeft - (compared - 1)
+			}
+			stopped := HistoryStop{Repo: repoFull, Number: number, Head: options.head, Calls: calls, PagesLeft: left, GitHubWait: time.Duration(meter.waited.Load())}
+			messages, err = nil, &historyStoppedError{stop: stopped, cause: context.Cause(deadline.stop)}
+			if deadline.report != nil {
+				deadline.report(stopped)
+			}
+		}()
 	}
 	list, calls, err := client.PullRequestCommitList(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 	capped := errors.Is(err, githubapp.PageLimitError(maxCommitPages))
@@ -160,11 +424,23 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	if !capped && want == len(list) {
 		return commitMessagesOf(list), calls, nil
 	}
-	compared, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, commitPageLimit,
-		token, pageRetry(waits), func(total, pagesLeft int) error {
+	if remembered, held := options.memo.at(repoFull, pull.base, pull.head); held {
+		return remembered, calls, nil
+	}
+	retry := pageRetry(waits)
+	countedRetry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+		body, status, header, err := retry(ctx, ask)
+		if err == nil && status == http.StatusOK {
+			compared++
+		}
+		return body, status, header, err
+	}
+	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, commitPageLimit,
+		token, countedRetry, func(total, pagesLeft int) error {
 			if total != want {
 				return incomplete(total, "the comparison counts another number of commits")
 			}
+			firstLeft = pagesLeft
 			if options.reserve != nil {
 				return options.reserve(pagesLeft)
 			}
@@ -174,19 +450,23 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	if err != nil {
 		return nil, calls, err
 	}
-	if len(compared) == 0 || compared[len(compared)-1].SHA != pull.head {
-		return nil, calls, incomplete(len(compared), "the comparison does not end at the head")
+	if len(commits) == 0 || commits[len(commits)-1].SHA != pull.head {
+		return nil, calls, incomplete(len(commits), "the comparison does not end at the head")
 	}
-	held := make(map[string]struct{}, len(compared))
-	for _, commit := range compared {
+	held := make(map[string]struct{}, len(commits))
+	for _, commit := range commits {
 		held[commit.SHA] = struct{}{}
 	}
 	for _, commit := range list {
 		if _, ok := held[commit.SHA]; !ok {
-			return nil, calls, incomplete(len(compared), "the comparison lacks the listed commit "+commit.SHA)
+			return nil, calls, incomplete(len(commits), "the comparison lacks the listed commit "+commit.SHA)
 		}
 	}
-	return commitMessagesOf(compared), calls, nil
+	messages = commitMessagesOf(commits)
+	if options.fills {
+		options.memo.keep(repoFull, pull.base, pull.head, messages)
+	}
+	return messages, calls, nil
 }
 
 func commitMessagesOf(commits []githubapp.Commit) []string {
@@ -213,77 +493,118 @@ type historyKey struct {
 // the same head attribute it twice, and the second attribution takes the first's answer, whether
 // it read the messages or failed, rather than reading the history again: one read fetches each key
 // from GitHub once. A push between two of its reads is a new head, which reads the new head's
-// history. A results read attributes side by side in its speculative reads
-// (api/results_comparison.go, comparisonReader.prefetchCommitPulls), so a caller of a key whose
-// read is under way waits for that read's answer, and its merge-time refresh reads through the same
-// memo (api/results_merge.go, refreshMerge; Attributor.RefreshPullRequestHead,
-// Attributor.ReadPullRequestHead), taking the pull request a history read already read
-// (readPullRequestHead). The reader makes one and drops it with its request, so no answer reaches
-// another request (ReadCommitPulls). Nil holds nothing and reads every time, which every other
-// caller of the attribution passes: the record-time read-through, the reconcile and the intakes,
-// but for an `edited` envelope that an intake's memo of its last commit read answers
+// history. A results read attributes side by side, in its speculative reads
+// (api/results_comparison.go, comparisonReader.prefetchCommitPulls) and within one commit-pulls
+// read (readCommitPulls), so a caller of a key whose read is under way waits for that read's
+// answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
+// refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead), taking the pull
+// request a history read already read (readPullRequestHead). A read whose caller went away (its
+// request ended, or the worker that started it was cancelled) is no answer of its key: a caller
+// waiting on it reads the history again on its own context. A read the results read's history
+// deadline stopped (WithHistoryDeadline) is its key's answer for the rest of the request, an
+// incomplete one.
+//
+// The reader makes one and drops it with its request, so what it holds reaches no other request.
+// What answers a later request is the process's memo of whole histories (CommitHistories), which
+// holds a whole history's messages and never a read under way or a failure, and which a read
+// through this memo fills only where Writer says so. Nil holds nothing and reads every time, which
+// every other caller of the attribution passes: the record-time read-through, the reconcile and
+// the intakes, but for an `edited` envelope that an intake's memo of its last commit read answers
 // (headCommitMessages.commitReads).
 type CommitMessageReads struct {
-	mu    sync.Mutex
-	reads map[historyKey]*commitMessageRead
-	pulls map[pullRequestKey]*pullRequestRead
+	// Writer is whether the request the memo holds the reads of writes what it reads (the
+	// comparison reader's, where its caller is not read-only): only a writer's whole read fills
+	// the process's memo of whole histories (CommitHistories), as a read-only caller's read stores
+	// nothing and keeps nothing after its request (branch.go, D32). The zero value fills nothing.
+	Writer bool
+	mu     sync.Mutex
+	reads  map[historyKey]*commitMessageRead
+	pulls  map[pullRequestKey]*pullRequestRead
 }
 
 // commitMessageRead is one history read CommitMessageReads holds: done is closed once messages
-// and err hold its answer.
+// and err hold its answer, and abandoned says, by then, that its caller went away, so it is no
+// answer of its key.
 type commitMessageRead struct {
-	done     chan struct{}
-	messages []string
-	err      error
+	done      chan struct{}
+	messages  []string
+	err       error
+	abandoned bool
 }
 
 // pullRequestRead is one read of a pull request CommitMessageReads holds: done is closed once
-// payload and err hold its answer.
+// payload and err hold its answer, and abandoned says, by then, that its caller went away.
 type pullRequestRead struct {
-	done    chan struct{}
-	payload pullRequestPayload
-	err     error
+	done      chan struct{}
+	payload   pullRequestPayload
+	err       error
+	abandoned bool
 }
 
 // read is pull request number's history at options.head and the error of its read
 // (fetchCommitMessagesWithToken), read once for each key of m: a later caller of the key takes the
 // first's answer, waiting for it while it is under way, and gives up when its own ctx ends first.
-// A nil m reads every time.
+// A read whose own ctx ended under it is no answer: m forgets it, and a caller that waited on it
+// reads the history again on its own ctx. The read fills the process's memo of whole histories
+// where m is a writer's (Writer). A nil m reads every time, and fills it where options say so.
+// Where options.logger is set, a caller m answers with no read writes its line too, of no call.
 func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) ([]string, error) {
-	options.reads = m
 	if m == nil {
 		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number, options)
 		return messages, err
 	}
+	options.reads, options.fills = m, m.Writer
 	key := historyKey{repo: strings.ToLower(owner + "/" + repo), number: number, head: options.head}
-	m.mu.Lock()
-	held, found := m.reads[key]
-	if !found {
-		if m.reads == nil {
-			m.reads = map[historyKey]*commitMessageRead{}
+	for {
+		m.mu.Lock()
+		held, found := m.reads[key]
+		if !found {
+			if m.reads == nil {
+				m.reads = map[historyKey]*commitMessageRead{}
+			}
+			held = &commitMessageRead{done: make(chan struct{})}
+			m.reads[key] = held
 		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.reads[key] = held
-	}
-	m.mu.Unlock()
-	if found {
+		m.mu.Unlock()
+		if !found {
+			held.messages, _, held.err = fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number, options)
+			if ctx.Err() != nil {
+				m.forget(func() { delete(m.reads, key) }, func() bool { return m.reads[key] == held })
+				held.abandoned = true
+			}
+			close(held.done)
+			// Clipped, so a caller that appends to its messages copies them rather than writing
+			// into another caller's.
+			return slices.Clip(held.messages), held.err
+		}
 		select {
 		case <-held.done:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-	} else {
-		held.messages, _, held.err = fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number, options)
-		close(held.done)
+		if held.abandoned {
+			continue
+		}
+		if options.logger != nil {
+			options.logger.Info(historyReadMessage, "repo", owner+"/"+repo, "number", number, "calls", 0, "whole", held.err == nil)
+		}
+		return slices.Clip(held.messages), held.err
 	}
-	// Clipped, so a caller that appends to its messages copies them rather than writing into
-	// another caller's.
-	return slices.Clip(held.messages), held.err
+}
+
+// forget runs drop under m's lock where still says the read it drops is still the one m holds.
+func (m *CommitMessageReads) forget(drop func(), still func() bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if still() {
+		drop()
+	}
 }
 
 // pullRequest is pull request number of owner/repo as GitHub answers it (fetchPullRequestPayload,
 // under a token token answers) and the calls it made, read once for each key of m as read reads a
-// history: a later caller takes the first's answer, and a nil m reads every time.
+// history: a later caller takes the first's answer, a read whose ctx ended under it is forgotten
+// and read again by a caller that waited on it, and a nil m reads every time.
 func (m *CommitMessageReads) pullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (pullRequestPayload, int, error) {
 	fetch := func() (pullRequestPayload, int, error) {
 		current, err := token()
@@ -297,26 +618,34 @@ func (m *CommitMessageReads) pullRequest(ctx context.Context, waits pageClock, c
 		return fetch()
 	}
 	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
-	m.mu.Lock()
-	held, found := m.pulls[key]
-	if !found {
-		if m.pulls == nil {
-			m.pulls = map[pullRequestKey]*pullRequestRead{}
+	for {
+		m.mu.Lock()
+		held, found := m.pulls[key]
+		if !found {
+			if m.pulls == nil {
+				m.pulls = map[pullRequestKey]*pullRequestRead{}
+			}
+			held = &pullRequestRead{done: make(chan struct{})}
+			m.pulls[key] = held
 		}
-		held = &pullRequestRead{done: make(chan struct{})}
-		m.pulls[key] = held
-	}
-	m.mu.Unlock()
-	if found {
+		m.mu.Unlock()
+		if !found {
+			var calls int
+			held.payload, calls, held.err = fetch()
+			if ctx.Err() != nil {
+				m.forget(func() { delete(m.pulls, key) }, func() bool { return m.pulls[key] == held })
+				held.abandoned = true
+			}
+			close(held.done)
+			return held.payload, calls, held.err
+		}
 		select {
 		case <-held.done:
-			return held.payload, 0, held.err
 		case <-ctx.Done():
 			return pullRequestPayload{}, 0, ctx.Err()
 		}
+		if !held.abandoned {
+			return held.payload, 0, held.err
+		}
 	}
-	var calls int
-	held.payload, calls, held.err = fetch()
-	close(held.done)
-	return held.payload, calls, held.err
 }

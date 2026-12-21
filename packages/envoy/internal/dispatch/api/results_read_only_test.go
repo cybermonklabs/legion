@@ -1554,6 +1554,15 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 // document service on a fake clock of its own. Its own reads present token.
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
+	return p.stackWith(t, who, token, nil)
+}
+
+// stackWith is stack whose server configure sets more of the options of, where configure is not
+// nil: a row that reads the server's lines, runs its server on a clock of its own, gives it the
+// process's memo of whole histories, puts it on another stack's database, or holds its results
+// computations to fewer call slots.
+func (p *parityPair) stackWith(t *testing.T, who, token string, configure func(*testServerOptions)) *parityStack {
+	t.Helper()
 	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}, documentClock: clocktest.New(time.Now())}
 	// A row's GitHub answers a page 502 or 500 on purpose: the read's waits between its tries run on
 	// a fake of their own that moves to each wait as the read arms it (clocktest.Fake.MoveAtEachArm),
@@ -1561,12 +1570,16 @@ func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	// delivery's own tests hold (TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock).
 	pageWaits := clocktest.New(time.Now())
 	pageWaits.MoveAtEachArm(t)
-	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
 		documentClock: stack.documentClock,
 		pageWaits:     pageWaits,
-	})
+	}
+	if configure != nil {
+		configure(&options)
+	}
+	stack.rig = newBrokerTokenRigOn(t, options)
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)
 	stack.rig.broker.Says(parityReadOnlyToken, p.narrowed)

@@ -661,7 +661,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, head.Repo, head.Number, now, false)
+		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.logger(), r.pool, r.github, r.events, head.Repo, head.Number, now, false)
 		if err == nil {
 			return nil
 		}
@@ -835,12 +835,15 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	if !budget.reserve(reserved) {
 		return nil
 	}
-	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number, func(pagesLeft int) error {
-		if !budget.tryReserve(pagesLeft) {
-			return errBackfillBudgetSpent
-		}
-		reserved += pagesLeft
-		return nil
+	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number, historyOptions{
+		memo: r.attributor.histories, fills: true, logger: r.logger(),
+		reserve: func(pagesLeft int) error {
+			if !budget.tryReserve(pagesLeft) {
+				return errBackfillBudgetSpent
+			}
+			reserved += pagesLeft
+			return nil
+		},
 	})
 	budget.settle(reserved, calls)
 	if err != nil {
@@ -933,7 +936,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
+	if err := r.attributor.completePullRequest(ctx, r.clock, r.logger(), r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited

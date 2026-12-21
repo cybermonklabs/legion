@@ -217,6 +217,9 @@ type AppContextOptions struct {
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
+	// CommitHistories is the process's memo of whole histories, which cmd/dispatch makes once and
+	// gives its own Attributor too; see api.DepsInput.
+	CommitHistories *api.CommitHistories
 	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
 	MergeWindowQueueCaps mergewindow.QueueCaps
@@ -382,6 +385,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		MergeWindowRepos:         opts.MergeWindowRepos,
+		CommitHistories:          opts.CommitHistories,
 		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,

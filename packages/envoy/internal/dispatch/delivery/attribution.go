@@ -209,6 +209,9 @@ func commitTrailerKeys(messages []string) []string {
 }
 
 // attributionFacts is what GitHub says about one pull request that the attribution reads.
+// historyKeys is the keys of the whole history a stored row's whole read holds, which stand in for
+// the commit messages where its read is answered from that row and no messages were read
+// (readCommitPulls, storedHistory.keysFor): nil wherever messages were read or none stands in.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -216,6 +219,7 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	historyKeys    *commitKeys
 }
 
 // githubIssuePath matches the path a citation carries, `/<owner>/<repo>/issues/<n>`, and no host
@@ -310,13 +314,17 @@ func isHostByte(b byte) bool {
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	mentions, trailers := uniqueKeys(facts.CommitMessages...), commitTrailerKeys(facts.CommitMessages)
+	if facts.CommitMessages == nil && facts.historyKeys != nil {
+		mentions, trailers = facts.historyKeys.mentions, facts.historyKeys.trailers
+	}
 	return AttributionInputs{
 		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
 		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(facts.CommitMessages...),
+		CommitKeys:        mentions,
 		BodyTrailerKeys:   trailerKeys(facts.Body),
-		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
+		CommitTrailerKeys: trailers,
 	}
 }
 
@@ -702,8 +710,9 @@ func resolvedCandidatesQuery() string {
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
 // none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
+// default, waits the clock its own reads wait on between a page's tries (WithPageWaits), the
+// real clock by default, and histories the process's memo of whole histories
+// (WithCommitHistories), which every Attributor cmd/dispatch builds holds, none by default.
 type Attributor struct {
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
@@ -715,6 +724,7 @@ type Attributor struct {
 	windowQuery        string
 	mergeInRead        headsStatement
 	waits              pageClock
+	histories          *CommitHistories
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
@@ -748,6 +758,16 @@ func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 // (askGitHubPage). waits is a clock, never nil. It answers a.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
+	return a
+}
+
+// WithCommitHistories gives a the process's memo of whole histories (CommitHistories), which every
+// history read a makes reads before it asks GitHub and a writer's whole read fills: the one memo
+// cmd/dispatch makes, which the reconcile's, the intakes' and the merge window's Attributor and the
+// API's (api.NewDeps) all hold. With none, as NewAttributor leaves it, every read reads GitHub. It
+// answers a.
+func (a *Attributor) WithCommitHistories(histories *CommitHistories) *Attributor {
+	a.histories = histories
 	return a
 }
 

@@ -1809,6 +1809,7 @@ go_test(
         "results_each_head_test.go",
         "results_failed_discovery_test.go",
         "results_head_rule_rig_test.go",
+        "results_history_cost_test.go",
         "results_latency_test.go",
         "results_line_test.go",
         "results_linked_test.go",

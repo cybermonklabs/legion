@@ -333,26 +333,42 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a merge-time refresh and a discovery that name one pull request", func(t *testing.T) {
-		t.Parallel()
-		for _, caller := range discoveryCallers {
-			t.Run(caller.who, func(t *testing.T) {
-				t.Parallel()
-				fixture := newRefreshedPullFixture(t)
-				_, requests := fixture.origin.read(t, fixture, caller, "the read that refreshes pull request 52 and discovers it")
-				ledger := ledgerOf(requests)
-				for _, asked := range []keyedKey{
-					{row: pullRow, key: pullKey(parityRepo, "52")},
-					{row: commitPullsRow, key: pullsKey(parityRepo, refreshedResultCommit)},
-					{row: pullCommitsRow, key: messagesKey(parityRepo, 52)},
-				} {
-					if counted := ledger[asked]; counted == nil || counted.fetches != 1 {
-						t.Errorf("the read fetched %s %v, want one fetch: the refresh and the discovery each need it", asked.key, counted)
+	for _, fixture := range []struct {
+		name        string
+		pastTheList bool
+		keys        []keyedKey
+	}{
+		{"a merge-time refresh and a discovery that name one pull request", false, []keyedKey{
+			{row: pullRow, key: pullKey(parityRepo, "52")},
+			{row: commitPullsRow, key: pullsKey(parityRepo, refreshedResultCommit)},
+			{row: pullCommitsRow, key: messagesKey(parityRepo, 52)},
+		}},
+		// The refresh and the history read each need the read of the pull request, which carries
+		// the count of its commits, its base and its head: they ask it once between them.
+		{"a merge-time refresh and a discovery that name one merged pull request past the 250 commits GitHub lists", true, []keyedKey{
+			{row: pullRow, key: pullKey(parityRepo, "52")},
+			{row: commitPullsRow, key: pullsKey(parityRepo, refreshedResultCommit)},
+			{row: pullCommitsRow, key: messagesKey(parityRepo, 52)},
+			{row: historyRow, key: historyKeyOf(parityRepo, refreshedHistoryBase, refreshedPullHead)},
+		}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
+			for _, caller := range discoveryCallers {
+				t.Run(caller.who, func(t *testing.T) {
+					t.Parallel()
+					refreshed := newRefreshedPullFixture(t, fixture.pastTheList)
+					_, requests := refreshed.origin.read(t, refreshed, caller, "the read that refreshes pull request 52 and discovers it")
+					ledger := ledgerOf(requests)
+					for _, asked := range fixture.keys {
+						if counted := ledger[asked]; counted == nil || counted.fetches != 1 || (asked.row == pullRow && counted.requests != 1) {
+							t.Errorf("the read fetched %s %v, want one fetch, of one request for the pull request: the refresh and the discovery each need it", asked.key, counted)
+						}
 					}
-				}
-			})
-		}
-	})
+				})
+			}
+		})
+	}
 	t.Run("a key a stored fact answers", func(t *testing.T) {
 		t.Parallel()
 		fixture := newKeyedFixture(t, false)
@@ -525,13 +541,15 @@ type standInRequest struct {
 	page, status    int
 }
 
-// keyedHistory is one open pull request of parityRepo past the 250 commits GitHub lists, titled
-// with no issue's key, from the branch legion/x into main: its base commit and its commits, oldest
-// first, the last its head, none of whose messages names an issue.
+// keyedHistory is one pull request of parityRepo past the 250 commits GitHub lists, titled with no
+// issue's key, from the branch legion/x into main: its base commit and its commits, oldest first,
+// the last its head, none of whose messages names an issue. It is open, or merged as merge says
+// where merge is set.
 type keyedHistory struct {
 	number  int
 	base    string
 	commits []string
+	merge   *linkedMerge
 }
 
 // keyedCommitsJSON is the commits of shas as GitHub lists them, each with a message that names no
@@ -608,13 +626,19 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		g.mu.Unlock()
 		switch {
 		case long:
-			writeJSON(w, map[string]any{
+			pull := map[string]any{
 				"number": history.number, "title": "Tidy the build", "body": "",
 				"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", parityRepo, history.number),
 				"state":    "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z", "commits": len(history.commits),
 				"head": map[string]any{"ref": "legion/x", "sha": history.commits[len(history.commits)-1], "repo": map[string]any{"full_name": parityRepo}},
 				"base": map[string]any{"ref": "main", "sha": history.base, "repo": map[string]any{"full_name": parityRepo}},
-			})
+			}
+			if merged := history.merge; merged != nil {
+				pull["title"], pull["state"], pull["merged"], pull["updated_at"] = merged.title, "closed", true, linkedReadUpdatedAt
+				pull["merged_at"], pull["merge_commit_sha"] = merged.mergedAt, merged.mergeCommit
+				pull["head"] = map[string]any{"ref": merged.headRef, "sha": merged.headSHA, "repo": map[string]any{"full_name": parityRepo}}
+			}
+			writeJSON(w, pull)
 		case held:
 			merge.serve(w, standInRepo(r), r.PathValue("number"))
 		default:
@@ -906,11 +930,13 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 }
 
 // The commits of newRefreshedPullFixture: the final head of its pull request 52, the merge
-// commit 52 merged as, and the commit of k1's pass, which 52 carries behind its head.
+// commit 52 merged as, the commit of k1's pass, which 52 carries behind its head, and the base
+// commit 52's history is compared from where it is past the 250 commits GitHub lists.
 const (
 	refreshedPullHead     = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 	refreshedPullMerge    = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
 	refreshedResultCommit = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+	refreshedHistoryBase  = "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
 )
 
 // newRefreshedPullFixture builds a Dispatch on the key table's stand-in whose issue, of
@@ -919,8 +945,10 @@ const (
 // build's, so a read that orders the two refreshes it from GitHub (refreshMerge). Once the pass is
 // recorded, GitHub answers 52 merged at refreshedPullHead, titled with no issue's key, and names
 // it for refreshedResultCommit, so the refresh of 52 and the discovery of the pass's commit both
-// attribute it from its commit messages (delivery's attributeHead).
-func newRefreshedPullFixture(t *testing.T) *keyedFixture {
+// attribute it from its commit messages (delivery's attributeHead). Where pastTheList, 52 holds
+// 300 commits from refreshedHistoryBase, refreshedResultCommit the one before its head, past the
+// 250 GitHub lists (A3), so each attribution reads its whole history.
+func newRefreshedPullFixture(t *testing.T, pastTheList bool) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, false)}
 	fixture.origin = fixture.process(t, nil)
@@ -944,7 +972,16 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 		title: "Tidy the build", headRef: "legion/tidy", headSHA: refreshedPullHead, base: "main",
 		mergeCommit: refreshedPullMerge, mergedAt: "2026-11-20T12:00:00Z",
 	}
-	github.merged[pullKey(parityRepo, "52")] = merge
+	if pastTheList {
+		history := keyedHistory{number: 52, base: refreshedHistoryBase, merge: &merge}
+		for i := range 298 {
+			history.commits = append(history.commits, fmt.Sprintf("e0%038x", i))
+		}
+		history.commits = append(history.commits, refreshedResultCommit, refreshedPullHead)
+		github.histories[pullKey(parityRepo, "52")] = history
+	} else {
+		github.merged[pullKey(parityRepo, "52")] = merge
+	}
 	github.pulls[pullsKey(parityRepo, refreshedResultCommit)] = fmt.Sprintf(`[{"number":52,"title":%q,"body":"",
 		"html_url":"https://github.com/%s/pull/52","state":"closed","merged_at":%q,"merge_commit_sha":%q,
 		"updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,

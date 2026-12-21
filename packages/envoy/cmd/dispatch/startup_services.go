@@ -189,9 +189,12 @@ func (startup *startupState) configureRuntime() {
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
-	// this process's evaluator judges by.
+	// this process's evaluator judges by. It reads and fills this process's memo of whole
+	// histories, the one the delivery reconcile's, the intakes' and the merge window's Attributor
+	// holds (openDatabase).
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
+	built.CommitHistories = startup.commitHistories
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}

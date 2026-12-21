@@ -27,7 +27,8 @@
 //
 // The four timing fields and github_calls are on every line write emits, immediately after bytes
 // and before the optional fields, and read zero when nothing was counted; a member's line (Member)
-// carries none.
+// carries none. github_history_calls, the calls of them a pull request's history read sent,
+// follows github_calls on the line of a request that sent one, and is left out of every other.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
 //
@@ -228,7 +229,8 @@ func (rec *recorder) log() *slog.Logger {
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
 // session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
-// github_calls (GitHubTransport). They add through the request's context (TimingOf), so work run
+// github_calls, and those of them a pull request's history read sent, as github_history_calls
+// (GitHubTransport). They add through the request's context (TimingOf), so work run
 // on another context - the server's lifetime, a background worker's, a context Detached masks -
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
@@ -239,11 +241,12 @@ func (rec *recorder) log() *slog.Logger {
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
-	database    atomic.Int64
-	statements  atomic.Int64
-	poolWait    atomic.Int64
-	rosterWait  atomic.Int64
-	githubCalls atomic.Int64
+	database     atomic.Int64
+	statements   atomic.Int64
+	poolWait     atomic.Int64
+	rosterWait   atomic.Int64
+	githubCalls  atomic.Int64
+	historyCalls atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -283,7 +286,8 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
-// whatever GitHub answers. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
+// whatever GitHub answers, and each of them whose context carries HistoryCaller to its
+// github_history_calls too. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
 // githuboauth.New), so an answer a client serves from its cache, and a request a rate limit holds
 // before it is sent, add nothing, and a revalidation GitHub answers 304 adds one. A shared fetch
 // keeps the values of the context of the request that started it (githubapp's ttlCache.get,
@@ -296,6 +300,11 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
 
+// HistoryCaller is the caller kind (githubrate.WithCaller) of every call to GitHub a pull
+// request's history read makes (delivery's fetchCommitMessagesWithToken): the requests of it a
+// request sends are its line's github_history_calls, beside github_calls, which counts them too.
+const HistoryCaller = "commit_history"
+
 type gitHubTransport struct {
 	base http.RoundTripper
 }
@@ -304,6 +313,9 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 	ctx := request.Context()
 	if timing := TimingOf(ctx); timing != nil && githubrate.Counted(ctx) {
 		timing.githubCalls.Add(1)
+		if githubrate.CallerOf(ctx) == HistoryCaller {
+			timing.historyCalls.Add(1)
+		}
 	}
 	return t.base.RoundTrip(request)
 }
@@ -1150,6 +1162,12 @@ const (
 	// none records zero.
 	fieldGitHubCalls = "github_calls"
 
+	// fieldGitHubHistoryCalls counts those of github_calls a pull request's history read sent
+	// (HistoryCaller): its commit list's pages, its read of the pull request and its comparison's
+	// pages (delivery's fetchCommitMessagesWithToken). It is written right after github_calls, and
+	// only on the line of a request that sent one.
+	fieldGitHubHistoryCalls = "github_history_calls"
+
 	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one
 	// form, so the line tells the forms of one path apart without its query. api.readShape in
 	// internal/dispatch/api/read_shape.go owns its members and their spelling, built from the
@@ -1296,7 +1314,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
 	// Keep the fixed fields in the declaration order above, before every optional field;
-	// read_shape is the first optional field.
+	// github_history_calls, where written, follows github_calls, and read_shape is the first
+	// optional field after them.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,
@@ -1315,6 +1334,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
+	}
+	if history := rec.timing.historyCalls.Load(); history > 0 {
+		attrs = append(attrs, fieldGitHubHistoryCalls, history)
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

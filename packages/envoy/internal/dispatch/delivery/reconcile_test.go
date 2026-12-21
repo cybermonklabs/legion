@@ -1565,81 +1565,94 @@ func sizedHistory(number, pageSize int) *servedHistory {
 		})}
 }
 
-// TestOneReconcilePassCompletesASizedHistory: one reconcile pass, cold, over the sized case
+// TestOneReconcilePassCompletesASizedHistory: one reconcile pass over the sized case
 // (sizedHistory), whose head row no read has reached and whose delivery row's attribution inputs
 // no read has reached, refreshes the head row complete in the head pass (reconcilePullRequestHeads)
-// and completes the delivery row's inputs in the backfill within attributionBackfillCalls, the
-// backfill's read costing 21 calls: the pull request, the commit list's 3 pages and the
-// comparison's 17. Both read the whole history, so the delivery row stores the session only the
-// oldest commit names, which GitHub's cut list leaves out.
+// and completes the delivery row's inputs in the backfill within attributionBackfillCalls. Both
+// read the whole history, so the delivery row stores the session only the oldest commit names,
+// which GitHub's cut list leaves out. Cold, with no memo of whole histories, the backfill's read
+// costs 21 calls: the pull request, the commit list's 3 pages and the comparison's 17. Warm, the
+// head pass's read fills the process's memo (CommitHistories), and the backfill's read costs the
+// one call of its read of the pull request, whose base and head the memo answers the history at.
 func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	const number = 10241
-	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	noRuns(t, fake)
-	var mu sync.Mutex
-	var served []string
-	h := sizedHistory(number, 0)
-	h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		served = append(served, what)
-		return false
-	}
-	serveHistory(t, fake, h)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: "acme/widgets", Number: number, HeadSHA: h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "open",
-	}); err != nil {
-		t.Fatalf("store the head of #%d: %v", number, err)
-	}
-	seedUnreadAttribution(t, ctx, pool, number)
+	for _, row := range []struct {
+		name       string
+		attributor func() *Attributor
+		backfill   map[string]int
+	}{
+		{"cold", NewAttributor, map[string]int{"pull": 1, "list": 3, "compare": 17}},
+		{"warm", func() *Attributor { return NewAttributor().WithCommitHistories(NewCommitHistories()) }, map[string]int{"pull": 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			const number = 10241
+			fake := newFakeGitHub(t)
+			fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+				mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
+			})
+			noRuns(t, fake)
+			var mu sync.Mutex
+			var served []string
+			h := sizedHistory(number, 0)
+			h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				served = append(served, what)
+				return false
+			}
+			serveHistory(t, fake, h)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: "acme/widgets", Number: number, HeadSHA: h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatalf("store the head of #%d: %v", number, err)
+			}
+			seedUnreadAttribution(t, ctx, pool, number)
 
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), row.attributor()).runOnce(ctx)
 
-	var complete bool
-	var checked *time.Time
-	if err := pool.QueryRow(ctx, `select attribution_complete, checked_at from pull_request_heads where repo = 'acme/widgets' and number = $1`,
-		number).Scan(&complete, &checked); err != nil {
-		t.Fatalf("read the head of #%d: %v", number, err)
-	}
-	if !complete || checked == nil {
-		t.Errorf("the head of #%d after the pass is complete = %t and read at %v; want complete and read", number, complete, checked)
-	}
-	if read := readStoredPullRequest(t, ctx, pool, number); read.Attribution == nil || read.Attribution.HeadRepo == nil || !reflect.DeepEqual(read.Sessions, []string{"ses-oldest"}) {
-		t.Errorf("#%d after the pass holds inputs %+v and sessions %v; want its inputs read and the session of its oldest commit", number, read.Attribution, read.Sessions)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	// The backfill's read begins at the second read of the pull request: the head pass's refresh
-	// reads it first, and its history read takes that read's count, base and head.
-	backfill := -1
-	for i, what := range served {
-		if what == "pull" && i > 0 {
-			backfill = i
-			break
-		}
-	}
-	if backfill < 0 {
-		t.Fatalf("the pass served %v; want a read of the pull request by the head pass and one by the backfill", served)
-	}
-	count := func(calls []string) map[string]int {
-		counted := map[string]int{}
-		for _, what := range calls {
-			counted[what]++
-		}
-		return counted
-	}
-	want := map[string]int{"pull": 1, "list": 3, "compare": 17}
-	if got := count(served[:backfill]); !maps.Equal(got, want) {
-		t.Errorf("the head pass made %v calls of the history, want %v", got, want)
-	}
-	if got := count(served[backfill:]); !maps.Equal(got, want) || len(served[backfill:]) > attributionBackfillCalls {
-		t.Errorf("the backfill made %v calls of the history, want %v: 21, within its %d", got, want, attributionBackfillCalls)
+			var complete bool
+			var checked *time.Time
+			if err := pool.QueryRow(ctx, `select attribution_complete, checked_at from pull_request_heads where repo = 'acme/widgets' and number = $1`,
+				number).Scan(&complete, &checked); err != nil {
+				t.Fatalf("read the head of #%d: %v", number, err)
+			}
+			if !complete || checked == nil {
+				t.Errorf("the head of #%d after the pass is complete = %t and read at %v; want complete and read", number, complete, checked)
+			}
+			if read := readStoredPullRequest(t, ctx, pool, number); read.Attribution == nil || read.Attribution.HeadRepo == nil || !reflect.DeepEqual(read.Sessions, []string{"ses-oldest"}) {
+				t.Errorf("#%d after the pass holds inputs %+v and sessions %v; want its inputs read and the session of its oldest commit", number, read.Attribution, read.Sessions)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			// The backfill's read begins at the second read of the pull request: the head pass's refresh
+			// reads it first, and its history read takes that read's count, base and head.
+			backfill := -1
+			for i, what := range served {
+				if what == "pull" && i > 0 {
+					backfill = i
+					break
+				}
+			}
+			if backfill < 0 {
+				t.Fatalf("the pass served %v; want a read of the pull request by the head pass and one by the backfill", served)
+			}
+			count := func(calls []string) map[string]int {
+				counted := map[string]int{}
+				for _, what := range calls {
+					counted[what]++
+				}
+				return counted
+			}
+			if got, want := count(served[:backfill]), (map[string]int{"pull": 1, "list": 3, "compare": 17}); !maps.Equal(got, want) {
+				t.Errorf("the head pass made %v calls of the history, want %v", got, want)
+			}
+			if got := count(served[backfill:]); !maps.Equal(got, row.backfill) || len(served[backfill:]) > attributionBackfillCalls {
+				t.Errorf("the backfill made %v calls of the history, want %v, within its %d", got, row.backfill, attributionBackfillCalls)
+			}
+		})
 	}
 }
 

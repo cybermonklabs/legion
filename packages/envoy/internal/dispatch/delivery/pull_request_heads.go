@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A pull request's head is what a recorded check result is measured against: a `before_merge`
@@ -1076,10 +1078,15 @@ func upsertHeadKeys(column string) string {
 		" when " + upsertHeadLaying.unmoved + " then stored." + column + " end"
 }
 
+// insertHeadForAttribution is the row a write of a pull request Dispatch holds no row of inserts
+// to lock before it judges the attribution again (upsertPullRequestHeadInTx), which the write then
+// lands on. It is written incomplete: under the column's default, complete, the whole-read trigger
+// would read it as a complete write with no marker and cap its rule at 14, which an event's write
+// no newer than this row keeps (headLaidRules), so the reconcile would read the pull request again.
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-		event_at, checked_at, attribution_rule, issue_key, attribution_source)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (repo, number) do nothing`
+		event_at, checked_at, attribution_rule, issue_key, attribution_source, attribution_complete)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
 // (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
@@ -1450,6 +1457,11 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 //     step carries by place, so each row also carries head_code and state_code, the codes of its
 //     head and its state (HeadAnswers.Add): the stored row's from its own head, looked up once
 //     among the answers' heads, 0 where no answer names it, and from its state (storedStateCode).
+//     It also carries keys_kept, whether it still holds the stored row's commit keys as the
+//     writer's write keeps them (upsertHeadKeys): true from the stored row, and kept only while
+//     each answer laid on applies at the row's head and base and read no history, since an answer
+//     lays no key lists; the stored keys stand in for a history only where it holds
+//     (answeredHistoryKeysRelation).
 //     Each row names the place of the answer it lays next
 //     (next_place, 0 after the last). The rules carry each text column over and never read it, so
 //     a row holds in each text column the place of the answer whose value it is, or 0 for the
@@ -1554,6 +1566,10 @@ func answeredHeadsRelation(first int, keeps string) string {
 		lay("history_read", historyRead) + ", " +
 		layAs("history_decided", "(excluded.whole_read and excluded.history_read and excluded.history_decided)",
 			"case when "+read.keep+" then stored.history_decided else excluded.whole_read and excluded.history_decided and "+historyRead+" end")
+	// keys_kept is whether the laid row still holds the stored row's commit keys, as upsertHeadKeys
+	// keeps them: from the stored row, while every answer laid on applies at its head and base and
+	// read no history, since a laid answer lays no key lists (answeredHistoryKeysRelation).
+	layingKeys := layAs("keys_kept", "false", "(stored.keys_kept and not excluded.history_read and "+read.unmoved+")")
 	// unnest is the answers as rows, with only the columns names lists, and their places.
 	unnest := func(names ...string) string {
 		arrays := make([]string, len(names))
@@ -1587,9 +1603,9 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, head_code, base_code, state_code, whole_read, history_read, history_decided, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
+	laid_heads (repo, number, next_place, found, head_code, base_code, state_code, whole_read, history_read, history_decided, keys_kept, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
 		select coalesce(stored.repo, answer.repo),
-			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, ` + startedProof + `,
+			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, ` + startedProof + `, stored.repo is not null,
 			` + strings.Join(started, ", ") + `,
 			` + strings.Join(stored, ", ") + `
 		from answered_heads answer
@@ -1602,7 +1618,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		where answer.step = 1 and ` + kept + `
 		union all
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
-			true, ` + layingCodes + `, ` + layingProof + `,
+			true, ` + layingCodes + `, ` + layingProof + `, ` + layingKeys + `,
 			` + strings.Join(laying, ",\n\t\t\t") + `,
 			` + strings.Join(carried, ", ") + `
 		from laid_heads stored
@@ -2130,6 +2146,104 @@ const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha 
 // headsStoredAtCommit is the pull request of each row stored for repository $1, compared without
 // case, whose head is commit $2: its repository in lower case and its number.
 const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+
+// storedHistory is what one pull request's stored row, as the reads of the caller's request see it
+// (HeadAnswers), says of the whole history a write read (storedHistoryKeys): its base branch, the
+// rule that judged it, whether its credit is proven (complete, with the marker), and the keys of the
+// whole history its write read, with the head they were read at, nil where it holds none.
+type storedHistory struct {
+	baseRef  string
+	rule     int
+	proven   bool
+	keys     *commitKeys
+	keysHead string
+}
+
+// keysFor is the keys that stand in for the history of payload, GitHub's answer for the pull request
+// the row is of, and nil where none does. The row's keys stand in only where it is proven at
+// payload's base branch and under AttributionRuleVersion, and its keys were read at payload's head:
+// then they are the keys of the history at that head, which a whole read of it would read again.
+// The stand-in is for the commit history alone: the links, the cited issue, the branch, the title
+// and the body of payload still decide first (attributeHead). It matches the base branch, not the
+// base commit the process's memo keys on (CommitHistories), so a base that takes in some of the
+// head's commits, as a stacked parent merged with a merge commit does, keeps the keys of the larger
+// history until the head moves.
+func (r storedHistory) keysFor(payload pullRequestPayload) *commitKeys {
+	if !r.proven || r.keys == nil || r.baseRef != payload.Base.Ref || r.rule != AttributionRuleVersion || r.keysHead != payload.Head.SHA {
+		return nil
+	}
+	return r.keys
+}
+
+// storedHistoryKeysRelation and answeredHistoryKeysRelation are history_keys, the commit keys of
+// each stored row as a read of the results path sees them, beside pull_request_heads in the two
+// forms of storedHistoryKeysRead: the writer's, every stored row's keys; and the read-only
+// caller's, the stored row's keys where the request's answers laid on it kept them (laid_heads'
+// keys_kept, as upsertHeadKeys keeps them), and none where an answer moved its head or base or read
+// the history, since a laid answer lays no key lists. A history an answer read is in the request's
+// memo of its history reads (CommitMessageReads), so the read-only caller makes no call for it.
+const (
+	storedHistoryKeysRelation = `history_keys (repo, number, trailer_keys, mention_keys, keys_head) as not materialized (
+		select repo, number, attribution_commit_trailer_keys, attribution_commit_keys, attribution_commit_keys_head
+		from public.pull_request_heads)`
+	answeredHistoryKeysRelation = `history_keys (repo, number, trailer_keys, mention_keys, keys_head) as not materialized (
+		select stored.repo, stored.number, stored.attribution_commit_trailer_keys, stored.attribution_commit_keys,
+			stored.attribution_commit_keys_head
+		from public.pull_request_heads stored
+		where not exists (
+			select from laid_heads laid
+			where laid.repo = stored.repo and laid.number = stored.number and laid.next_place = 0 and not laid.keys_kept))`
+)
+
+// storedHistoryKeysQuery is storedHistoryKeys' statement after its WITH list, $1 the repository and
+// $2 the numbers of its pull requests: the row of each that wins among the spellings of its
+// repository (headWinsItsSpellings), with its base branch, its rule, whether its credit is proven
+// and the commit keys it holds (history_keys).
+var storedHistoryKeysQuery = `
+	select h.number, h.base_ref, h.attribution_rule, h.attribution_whole_read, k.trailer_keys, k.mention_keys, k.keys_head
+	from pull_request_heads h
+	left join history_keys k on k.repo = h.repo and k.number = h.number
+	where lower(h.repo) = lower($1) and h.number = any($2::integer[]) and ` + headWinsItsSpellings
+
+// storedHistoryKeysRead is storedHistoryKeysQuery whole, for both callers, laying the answers of the
+// pull requests it reads alone.
+var storedHistoryKeysRead = headsStatement{
+	writer: "with recursive " + storedHeadsRelation + ",\n\t" + storedHistoryKeysRelation + "\n" + storedHistoryKeysQuery,
+	answered: "with recursive " + answeredHeadsRelation(3, `lower(answer.repo) = lower($1) and answer.number = any($2::integer[])`) +
+		",\n\t" + answeredHistoryKeysRelation + "\n" + storedHistoryKeysQuery,
+}
+
+// storedHistoryKeys is what the stored row of each of repoFull's pull requests numbers says of the
+// whole history a write read (storedHistory), by number, one statement over the rows the caller's
+// request sees, its answers laid on (HeadAnswers): what a commit-pulls read's pull requests' stored
+// keys stand in for their histories from (readCommitPulls). A pull request no row is stored for is
+// not in the answer.
+func storedHistoryKeys(ctx context.Context, q store.Queryer, repoFull string, numbers []int32, answers HeadAnswers) (map[int]storedHistory, error) {
+	query, args := storedHistoryKeysRead.query(answers, repoFull, numbers)
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored histories of the pull requests of %s: %w", repoFull, err)
+	}
+	defer rows.Close()
+	stored := map[int]storedHistory{}
+	for rows.Next() {
+		var number int
+		var row storedHistory
+		var trailers, mentions []string
+		var keysHead *string
+		if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead); err != nil {
+			return nil, fmt.Errorf("read the stored histories of the pull requests of %s: %w", repoFull, err)
+		}
+		if keysHead != nil {
+			row.keys, row.keysHead = &commitKeys{trailers: nonNil(trailers), mentions: nonNil(mentions)}, *keysHead
+		}
+		stored[number] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the stored histories of the pull requests of %s: %w", repoFull, err)
+	}
+	return stored, nil
+}
 
 // PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200
@@ -2713,7 +2827,13 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	issue, source := attributedTo(facts.Repo, headRepo, picked)
 	attributed.issueKey, attributed.source = issue, string(source)
 	attributed.reason = attributionReasonOf(facts.Repo, headRepo, picked, passed, func(candidate attributionCandidate) string {
-		return candidate.decidingInput(facts.URL, facts.HeadRef, inputs.CitedIssues, &facts)
+		texts := &facts
+		if facts.CommitMessages == nil && (candidate.rank == rankCommitTrailer || candidate.rank == rankCommitMention) {
+			// A commit rank with no messages read is one stored keys decided (attributionFacts.historyKeys):
+			// its input is named as the walk of the stored rows names it.
+			texts = nil
+		}
+		return candidate.decidingInput(facts.URL, facts.HeadRef, inputs.CitedIssues, texts)
 	})
 	if err != nil || len(candidates) == 0 {
 		return attributed, err
@@ -2773,25 +2893,42 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // results routes call this too, and their contexts carry none, so the note changes nothing there.
 //
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
-// reach whoever reads that intake's lines; the readers below, which the reconcile and the results
-// routes call, pass slog.Default(), where those callers write. The history's pages wait between
-// their tries on waits, the caller's clock (readGitHubPage). messages is the results read's memo of
-// its history reads, so one read reads one pull request's history at one head once however many
-// of its commits name that pull request (CommitMessageReads), the intake's last read of a pull
-// request's history for an `edited` envelope at that read's head and base
-// (headCommitMessages.commitReads), and nil for every other caller. history is what the caller
-// holds of the pull request: the head it writes, its count, base and head where it read the pull
-// request, and the intake's deadline of the read's own.
+// reach whoever reads that intake's lines; the reconcile passes its own (Reconcile.log), and the
+// results routes slog.Default(), where they write. The history's pages wait between their tries on
+// waits, the caller's clock (readGitHubPage). messages is the results read's memo of its history
+// reads, so one read reads one pull request's history at one head once however many of its commits
+// name that pull request (CommitMessageReads), the intake's last read of a pull request's history
+// for an `edited` envelope at that read's head and base (headCommitMessages.commitReads), and nil
+// for every other caller. history is what the caller holds of the pull request: the head it writes,
+// its count, base and head where it read the pull request, the intake's deadline of the read's own,
+// whether a whole read fills the process's memo of whole histories and where it writes its line of
+// calls; the read takes the memo itself (Attributor.WithCommitHistories).
+//
+// facts.historyKeys, the keys of a stored whole read at this head and base (storedHistory.keysFor),
+// stand in for the history: the attribution judges with them and reads none.
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, facts attributionFacts, headRepo string, number int, history historyOptions) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
-	if err != nil || !attributed.commitMessagesCanDecide() {
+	if err != nil || !attributed.commitMessagesCanDecide() || facts.historyKeys != nil {
 		return attributed, err
 	}
 	owner, repo, err := refs.SplitGitHubRepo(facts.Repo)
 	if err != nil {
 		return headAttributionResult{source: string(sourceNone)}, err
 	}
-	read, readErr := messages.read(ctx, waits, client, token, owner, repo, number, history)
+	read, readErr := a.readHistory(ctx, waits, client, token, messages, owner, repo, number, history)
+	return a.attributeWithHistory(ctx, logger, pool, facts, headRepo, number, attributed, read, readErr)
+}
+
+// readHistory is the history attributeHead reads of owner/repo's pull request number, through
+// messages, the process's memo of whole histories with it.
+func (a *Attributor) readHistory(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, owner, repo string, number int, history historyOptions) ([]string, error) {
+	history.memo = a.histories
+	return messages.read(ctx, waits, client, token, owner, repo, number, history)
+}
+
+// attributeWithHistory is attributeHead's attribution once its history read answered read and
+// readErr, from attributed, the attribution before it.
+func (a *Attributor) attributeWithHistory(ctx context.Context, logger *slog.Logger, pool *store.Pool, facts attributionFacts, headRepo string, number int, attributed headAttributionResult, read []string, readErr error) (headAttributionResult, error) {
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -2804,7 +2941,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		return attributed, nil
 	}
 	facts.CommitMessages = read
-	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
+	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
 	attributed.messages = read
 	return attributed, err
 }
@@ -2862,8 +2999,16 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // nil (attributeHead), asking the App for a token before each page, as readGitHubPage's rule asks
 // of a read of more than two requests. A payload of the pull request's own read (`GET pulls/{n}`)
 // gives the history read its count, base and head; the list form of a commit's pull requests
-// carries no count, and the history read reads the pull request where it needs them. Both GitHub
-// readers below build their attribution here. Its reads wait between their tries on waits.
+// carries no count, and the history read reads the pull request where it needs them. Either form
+// gives the process's memo of whole histories its base and head, which answer it before any page.
+// Both GitHub readers below build their attribution here. Its reads wait between their tries on
+// waits, and its lines go to logger.
+//
+// stored is the keys of the pull request's stored whole read that stand in for its history
+// (storedHistory.keysFor), nil where none does. writer is whether a whole read with no request's
+// memo fills the process's memo; a read through messages fills it where messages is a writer's
+// (CommitMessageReads.Writer). A read with no request's memo is a Delivery read or the
+// record-time read-through's, and writes its line of calls to logger (historyReadMessage).
 //
 // An answer naming no head repository is a deleted fork's, and its attribution is complete: a
 // head outside the pull request's own repository reads no commit messages, so its title, body and
@@ -2871,25 +3016,56 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // incomplete, as an envelope naming none is (headAttribution), no read would ever complete its
 // row, and the results read would take it on every read for a pull request whose attribution may
 // yet name the result's issue (HeadStoredAt).
-func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
-	headRepo := headRepositoryOf(payload, repoFull)
-	token := func() (string, error) {
+func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, repoFull string, payload pullRequestPayload, stored *commitKeys) (headAttributionResult, error) {
+	read := payloadRead(repoFull, payload, stored, messages == nil, writer, logger)
+	attributed, err := a.attributeHead(ctx, waits, logger, pool, client, tokenFor(ctx, client, repoFull), messages, read.facts, read.headRepo, payload.Number, read.history)
+	return read.finished(attributed, err)
+}
+
+// payloadAttribution is what attributePayload attributes one pull request GitHub answered from:
+// its facts, the stored keys among them where they stand in, the repository its head lives in, and
+// what its history read holds of it.
+type payloadAttribution struct {
+	facts    attributionFacts
+	headRepo string
+	history  historyOptions
+}
+
+// payloadRead is payload's attribution's inputs (payloadAttribution): delivery, a read with no
+// request's memo, writes its line of calls to logger, and writer fills the process's memo.
+func payloadRead(repoFull string, payload pullRequestPayload, stored *commitKeys, delivery, writer bool, logger *slog.Logger) payloadAttribution {
+	read := payloadAttribution{facts: payloadFacts(repoFull, payload), headRepo: headRepositoryOf(payload, repoFull)}
+	read.facts.historyKeys = stored
+	read.history = historyOptions{head: payload.Head.SHA, base: payload.Base.SHA, fills: writer}
+	if payload.Commits != nil {
+		pull := historyOf(payload)
+		read.history.pull = &pull
+	}
+	if delivery {
+		read.history.logger = logger
+	}
+	return read
+}
+
+// finished is attributed and err as attributePayload answers them: complete where the answer names
+// no head repository (a deleted fork's).
+func (p payloadAttribution) finished(attributed headAttributionResult, err error) (headAttributionResult, error) {
+	if err == nil && p.headRepo == "" {
+		attributed.complete = true
+	}
+	return attributed, err
+}
+
+// tokenFor asks client for repoFull's installation token on ctx, as each page of a history read
+// does (readGitHubPage).
+func tokenFor(ctx context.Context, client *githubapp.Client, repoFull string) func() (string, error) {
+	return func() (string, error) {
 		owner, repo, err := refs.SplitGitHubRepo(repoFull)
 		if err != nil {
 			return "", err
 		}
 		return client.RepositoryToken(ctx, owner, repo)
 	}
-	history := historyOptions{head: payload.Head.SHA}
-	if payload.Commits != nil {
-		pull := historyOf(payload)
-		history.pull = &pull
-	}
-	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, token, messages, payloadFacts(repoFull, payload), headRepo, payload.Number, history)
-	if err == nil && headRepo == "" {
-		attributed.complete = true
-	}
-	return attributed, err
 }
 
 // payloadFacts is the four facts of a pull request GitHub answered that the attribution reads.
@@ -2944,7 +3120,7 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
+	_, err := a.freshPullRequestHead(ctx, a.waits, slog.Default(), pool, client, broker, messages, repoFull, number, now, false)
 	return err
 }
 
@@ -2975,7 +3151,7 @@ func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	read, err := a.freshPullRequestHead(ctx, a.waits, slog.Default(), pool, client, broker, nil, repoFull, number, now, false)
 	return read.head, read.answered, err
 }
 
@@ -2988,14 +3164,14 @@ func (a *Attributor) servesWindow(repo string) bool {
 // settle the merge window's pending link read.
 // An owed read keeps the generation it already holds so its refusal can delay it.
 // Its reads wait between their tries on waits, the caller's clock: the reconcile's
-// (Reconcile.clock) or the merge window reconcile's (WindowReconcile.clock). Neither shares a
-// commit-message memo; RefreshPullRequestHead, the results route's, reads through
-// freshPullRequestHead on the Attributor's page clock with the read's own.
+// (Reconcile.clock) or the merge window reconcile's (WindowReconcile.clock), and its lines go to
+// logger, the caller's. Neither shares a commit-message memo; RefreshPullRequestHead, the results
+// route's, reads through freshPullRequestHead on the Attributor's page clock with the read's own.
 func (a *Attributor) refreshPullRequestHead(
-	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
+	read, err := a.freshPullRequestHead(ctx, waits, logger, pool, client, broker, nil, repoFull, number, now, owedRead)
 	return read.answered && read.head.AttributionComplete, err
 }
 
@@ -3007,13 +3183,13 @@ type headRefresh struct {
 
 // freshPullRequestHead shares the write and attribution recheck between fresh
 // close-step reads and the window's owed reads, which keep their selected generation.
-// Its reads wait between their tries on waits, and its commit-message read goes through
-// messages, the results read's memo or nil (readPullRequestHead).
+// Its reads wait between their tries on waits, its lines go to logger, and its commit-message read
+// goes through messages, the results read's memo or nil (readPullRequestHead).
 func (a *Attributor) freshPullRequestHead(
-	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, owedRead bool,
 ) (headRefresh, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, logger, pool, client, messages, repoFull, number, now)
 	if stamp {
 		if !owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
@@ -3061,13 +3237,14 @@ type headRead struct {
 }
 
 // readPullRequestHead is the shared GitHub read of a refresh, whose reads wait between their
-// tries on waits and whose read of the pull request and of its history go through messages, the
-// results read's memo or nil (CommitMessageReads.pullRequest, attributePayload): a merge-time
-// refresh takes the pull request a history read of its request already read. stamp means that
-// the caller must mark the existing row checked, without replacing it or recording its merge
-// again.
+// tries on waits, whose lines go to logger and whose read of the pull request and of its history go
+// through messages, the results read's memo or nil (CommitMessageReads.pullRequest,
+// attributePayload): a merge-time refresh takes the pull request a history read of its request
+// already read. A refresh with no memo is a Delivery read, whose whole history fills the process's
+// memo of whole histories. stamp means that the caller must mark the existing row checked, without
+// replacing it or recording its merge again.
 func (a *Attributor) readPullRequestHead(
-	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
+	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
@@ -3088,7 +3265,7 @@ func (a *Attributor) readPullRequestHead(
 		}
 		return headRead{}, false, err
 	}
-	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, repoFull, payload)
+	attributed, err := a.attributePayload(ctx, waits, logger, pool, client, messages, messages == nil, repoFull, payload, nil)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -3130,7 +3307,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, slog.Default(), pool, client, messages, repoFull, number, now)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err
@@ -3191,6 +3368,11 @@ func RepositoryUnreadable(err error) bool {
 // failure can cost the commit-message reads of the pull requests after the failed row, which
 // change nothing stored.
 //
+// It reads its histories in turn, with no request's memo (ReadCommitPulls), each under the history
+// deadline ctx carries (WithHistoryDeadline, api's readThroughPullRequests), and a stored whole
+// read stands in for a history as on the results path (storedHistoryKeys). A whole history it
+// validates fills the process's memo, as a writer's read does (CommitHistories).
+//
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is
 // written with no event.
@@ -3198,7 +3380,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, nil, repoFull, sha, now)
+	pulls, readErr := a.readCommitPulls(ctx, pool, client, nil, true, HeadAnswers{}, repoFull, sha, now)
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
@@ -3240,37 +3422,160 @@ type CommitPulls struct {
 //
 // messages is the results read's memo of the history reads its attributions make, which a read's
 // commit-pulls reads share, side by side and in turn, so one read reads one pull request's
-// history at one head once (CommitMessageReads); the record-time read-through passes nil.
+// history at one head once (CommitMessageReads); the record-time read-through passes nil. answers
+// is the caller's request's (HeadAnswers), which the read of the stored rows takes.
+//
+// Before it attributes the pull requests, the read reads their stored rows in one statement
+// (storedHistoryKeys): a row a whole history read proved at a pull request's head and base, with
+// its keys, stands in for that pull request's history read (storedHistory.keysFor), so no process
+// reads that history again once one proved the row.
+//
+// On a context that carries call slots (WithCallSlots), with a request's memo, the read reads the
+// histories its pull requests need side by side: it attributes each from what GitHub answered for
+// it, starts the history of each whose commits can decide in a goroutine of its own on a hold mark
+// of its own (poolguard.ForConcurrentRead), through the request's memo, which keeps one read for
+// each key, and then attributes them in GitHub's order, waiting for each history it needs. It
+// never cancels a history it started, and returns only once every one of them has ended, on every
+// path. Every other caller, the record-time read-through and every Delivery caller among them,
+// reads its histories in turn.
 func (a *Attributor) ReadCommitPulls(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, answers HeadAnswers, repoFull, sha string, now time.Time,
+) (CommitPulls, error) {
+	return a.readCommitPulls(ctx, pool, client, messages, false, answers, repoFull, sha, now)
+}
+
+// readCommitPulls is ReadCommitPulls, writer saying whether a whole read with no request's memo
+// fills the process's memo of whole histories: the record-time read-through's does.
+func (a *Attributor) readCommitPulls(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, answers HeadAnswers, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
 	owner, repo, _, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return CommitPulls{}, err
 	}
 	payloads, err := fetchCommitPullPayloads(ctx, a.waits, client, owner, repo, sha)
+	if err != nil || len(payloads) == 0 {
+		return CommitPulls{}, err
+	}
+	numbers := make([]int32, len(payloads))
+	for index, payload := range payloads {
+		numbers[index] = int32(payload.Number)
+	}
+	stored, err := storedHistoryKeys(ctx, pool, repoFull, numbers, answers)
 	if err != nil {
 		return CommitPulls{}, err
 	}
+	reads := make([]payloadAttribution, len(payloads))
+	for index, payload := range payloads {
+		reads[index] = payloadRead(repoFull, payload, stored[payload.Number].keysFor(payload), messages == nil, writer, slog.Default())
+	}
+	attribute := func(index int) (headAttributionResult, error) {
+		read := reads[index]
+		attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client, tokenFor(ctx, client, repoFull), messages,
+			read.facts, read.headRepo, payloads[index].Number, read.history)
+		return read.finished(attributed, err)
+	}
+	if messages != nil && hasCallSlots(ctx) {
+		histories := a.startHistories(ctx, pool, client, messages, owner, repo, payloads, reads)
+		defer histories.started.Wait()
+		attribute = histories.attribute
+	}
 	var pulls CommitPulls
-	for _, payload := range payloads {
+	for index, payload := range payloads {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, repoFull, payload)
+		attributed, err := attribute(index)
 		if err != nil {
 			return pulls, err
 		}
 		head := headRow(repoFull, payload, attributed, nil)
 		if attributed.complete {
-			facts := payloadFacts(repoFull, payload)
+			facts := reads[index].facts
 			facts.CommitMessages = attributed.messages
 			head.CheckedAt = &now
-			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepositoryOf(payload, repoFull)}
+			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: reads[index].headRepo}
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
 	return pulls, nil
+}
+
+// sideBySideHistories is the histories one commit-pulls read started side by side
+// (Attributor.startHistories): for each pull request it reached, its attribution from what GitHub
+// answered for it and that attribution's error, and its history, nil where it needs none; and the
+// count of the goroutines still reading.
+type sideBySideHistories struct {
+	ctx        context.Context
+	attributor *Attributor
+	pool       *store.Pool
+	payloads   []pullRequestPayload
+	reads      []payloadAttribution
+	first      []headAttributionResult
+	errs       []error
+	histories  []*startedHistory
+	started    sync.WaitGroup
+}
+
+// startedHistory is one history a commit-pulls read started: done is closed once messages and
+// err hold its answer.
+type startedHistory struct {
+	done     chan struct{}
+	messages []string
+	err      error
+}
+
+// startHistories attributes each of payloads in GitHub's order from what GitHub answered for it
+// (headAttribution), and starts the history read of each whose commits can decide and whose stored
+// keys do not stand in, each in a goroutine of its own, through messages. It stops at the first
+// attribution that fails, which ends the read.
+func (a *Attributor) startHistories(ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
+	owner, repo string, payloads []pullRequestPayload, reads []payloadAttribution,
+) *sideBySideHistories {
+	s := &sideBySideHistories{
+		ctx: ctx, attributor: a, pool: pool, payloads: payloads, reads: reads,
+		first: make([]headAttributionResult, len(payloads)), errs: make([]error, len(payloads)), histories: make([]*startedHistory, len(payloads)),
+	}
+	for index, read := range reads {
+		s.first[index], s.errs[index] = a.headAttribution(ctx, slog.Default(), pool, read.facts, read.headRepo)
+		if s.errs[index] != nil {
+			break
+		}
+		if !s.first[index].commitMessagesCanDecide() || read.facts.historyKeys != nil {
+			continue
+		}
+		history := &startedHistory{done: make(chan struct{})}
+		s.histories[index] = history
+		s.started.Add(1)
+		go func() {
+			defer s.started.Done()
+			defer close(history.done)
+			readCtx, err := poolguard.ForConcurrentRead(ctx)
+			if err != nil {
+				history.err = err
+				return
+			}
+			history.messages, history.err = a.readHistory(readCtx, a.waits, client, tokenFor(readCtx, client, owner+"/"+repo), messages,
+				owner, repo, payloads[index].Number, read.history)
+		}()
+	}
+	return s
+}
+
+// attribute is the attribution of the pull request at index, which startHistories reached: its
+// attribution from what GitHub answered for it, with its history once that has ended where it
+// started one.
+func (s *sideBySideHistories) attribute(index int) (headAttributionResult, error) {
+	read := s.reads[index]
+	attributed, err := s.first[index], s.errs[index]
+	if err == nil {
+		if history := s.histories[index]; history != nil {
+			<-history.done
+			attributed, err = s.attributor.attributeWithHistory(s.ctx, slog.Default(), s.pool, read.facts, read.headRepo, s.payloads[index].Number,
+				attributed, history.messages, history.err)
+		}
+	}
+	return read.finished(attributed, err)
 }
 
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
@@ -3392,7 +3697,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
 			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
 			in.headCommits.commitReads(repoFull, number, payload), facts, headRepo, number,
-			historyOptions{head: payload["head_sha"], bound: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			historyOptions{head: payload["head_sha"], fills: true, logger: in.tuning.log, bound: func(ctx context.Context) (context.Context, context.CancelFunc) {
 				return in.clock.WithTimeout(ctx, in.tuning.historyTimeout())
 			}})
 		if limited, ok := githubapp.AsRateLimit(err); ok {
