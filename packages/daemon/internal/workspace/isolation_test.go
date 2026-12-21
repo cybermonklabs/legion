@@ -873,6 +873,7 @@ func TestTheRunnerRefusesASymlinkedLayoutDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		runSetup(t, ws.Dir, "jj", "status")
+		runSetup(t, ws.Dir, "jj", "bookmark", "create", ws.Bookmark, "-r", "@")
 		runSetup(t, ws.Clone, "jj", "git", "push", "--remote", "origin", "--bookmark", ws.Bookmark, "--allow-empty-description")
 		symlink := filepath.Dir(ws.Dir)
 		copied := moveBehindASymlink(t, symlink)
