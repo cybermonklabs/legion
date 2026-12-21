@@ -1,9 +1,8 @@
 // Package fixtureimports holds the exemption of issuecolumns.Writers that rests on what the
-// server imports: a writer marked ServerImportsNone may write an issue's status, labels or parent
-// past the Legion status guard (refuseLegionStatusWrite) only because no request reaches it, since
-// no package of the server imports its package (today the delivery history fixture,
-// internal/dispatch/delivery/deliveryseed). A server package that imported it would let a request
-// reach writes the guard never judges.
+// server imports: a fixture marked ServerImportsNone may write an issue's status, labels or parent
+// outside the production issue-write paths because no server package imports it. A server package
+// that imported the delivery history fixture (internal/dispatch/delivery/deliveryseed) would let a
+// request reach writes that bypass the parent-status check in those paths.
 //
 // The rule is judged in the pass of the server, cmd/dispatch, alone: the server program is every
 // package of the module its non-test files import, directly or through another (package
