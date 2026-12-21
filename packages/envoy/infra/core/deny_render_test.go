@@ -257,10 +257,9 @@ func TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender(t *testing.T) 
 	})
 }
 
-// The release render's pod-template annotations are main's, the session user's key and the
-// callout lines' digest, with the deny-render annotation added, so the release changes the pod
-// template once and rolls each clustered hub's pods once. main's render and the release's carry
-// different deny digests.
+// The default render's pod-template annotations are the session user's key, the callout lines'
+// digest and the deny-render annotation, which names the render's own deny digest; that digest
+// differs from the one of default-render-main.golden, a render without the barrier deny.
 func TestTheReleaseRenderRollsTheHubOnce(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "envoy-infra.sjawhar.dev/deny-render", core.DenyRenderAnnotation)

@@ -31,7 +31,7 @@ NATS_MUTANT_PACKAGES=(
 	scripts
 )
 
-# check_patches checks every mutant patch under <root>, prints a FAIL: line for each that does not
+# check_patches checks every mutant patch under <tree>, prints a FAIL: line for each that does not
 # apply or is refused and a summary line, and exits as this test does.
 check_patches() (
 	shopt -s nullglob dotglob

@@ -99,18 +99,18 @@ const keptZZ = bus.KeptTopicPrefix + "zz."`)
 
 // scanModule is the module's production packages, parsed, and those the scan takes.
 type scanModule struct {
-	root, path string
-	fset       *token.FileSet
-	packages   map[string]*scanPackage
-	order      []string
-	checked    map[string]*types.Package
-	infos      map[string]*types.Info
+	path     string
+	fset     *token.FileSet
+	packages map[string]*scanPackage
+	order    []string
+	checked  map[string]*types.Package
+	infos    map[string]*types.Info
 }
 
 type scanPackage struct {
-	path, dir string
-	files     []*ast.File
-	imports   []string
+	path    string
+	files   []*ast.File
+	imports []string
 }
 
 // moduleRoot is the directory of the module's go.mod, above this package's: the module directory
@@ -139,7 +139,7 @@ func loadModule(t *testing.T, root string) *scanModule {
 	t.Helper()
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	require.NoError(t, err)
-	m := &scanModule{root: root, fset: token.NewFileSet(), packages: map[string]*scanPackage{}, checked: map[string]*types.Package{}, infos: map[string]*types.Info{}}
+	m := &scanModule{fset: token.NewFileSet(), packages: map[string]*scanPackage{}, checked: map[string]*types.Package{}, infos: map[string]*types.Info{}}
 	for line := range strings.Lines(string(mod)) {
 		if path, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
 			m.path = strings.Trim(strings.TrimSpace(path), `"`)
@@ -184,7 +184,7 @@ func loadModule(t *testing.T, root string) *scanModule {
 		}
 		p := m.packages[importPath]
 		if p == nil {
-			p = &scanPackage{path: importPath, dir: dir}
+			p = &scanPackage{path: importPath}
 			m.packages[importPath] = p
 		}
 		p.files = append(p.files, file)

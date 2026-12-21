@@ -23,7 +23,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 // accountLayout set to first-hold puts the step's server tag and its accounts block, every static
 // user in CLIENTS and the callout's account CLIENTS, into the hub's rendered auth.conf, and rolls
 // the pods: the callout annotation differs from the unset hub's. Unset, the hub renders the
-// single-account text it rendered before the input existed. A value that names no step, a step
+// single-account text, with no accounts block and no step tag. A value that names no step, a step
 // on a hub with no callout, and edge machines without a step are each refused naming their input.
 func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	t.Parallel()

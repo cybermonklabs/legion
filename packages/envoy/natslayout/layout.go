@@ -218,8 +218,8 @@ type CatchupStorageCall struct {
 // Inputs are what a step's declaration takes beyond itself: the edge machines whose inbox prefixes
 // the delivery exports name, the context source's crossings and fan-out's readers, which the
 // topology's rows give (TopologyInputs), catch-up's live subjects, and catch-up's storage calls
-// with the subjects catch-up's change has each of its target streams capture beyond those this
-// module declares, by the stream's name.
+// with the subjects each of catch-up's target streams captures beyond those this module declares,
+// by the stream's name.
 type Inputs struct {
 	EdgeMachines          []string
 	ContextSourceServices []ContextService

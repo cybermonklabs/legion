@@ -1,9 +1,8 @@
 // Package native holds the names of the native listener's stores and subjects that the NATS
-// layout, its grants and the bus name before the native listener's own packages exist: the
-// mailbox stream, the agent-input cut, the presence, position, transfer and context-record
-// buckets, and catch-up's subject prefix. Each is written here by hand with the string the native
-// listener's generated names give it, so the branch that generates them deletes this file, or the
-// names it duplicates, whole. It imports nothing, so every package may take a name from it.
+// layout, its grants and the bus name: the mailbox stream, the agent-input cut, the presence,
+// position, transfer and context-record buckets, and catch-up's subject prefix. Each is written
+// here by hand with the string the native listener's generated names give it. It imports nothing,
+// so every package may take a name from it.
 package native
 
 const (

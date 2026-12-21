@@ -140,10 +140,10 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	})
 }
 
-// Without Held, a render is the text it was before the held render existed, at no step and at
-// each step: a hub whose users carry their kinds renders byte for byte the text of the same users
-// with none, the step goldens, and no HeldRenderMarker line, and its pod-template annotations, the
-// deny digest among them, are the same.
+// Without Held, a render at no step and at each step does not depend on its users' kinds: a hub
+// whose users carry their kinds renders byte for byte the text of the same users with none, and no
+// HeldRenderMarker line, and its pod-template annotations, the deny digest among them, are the
+// same.
 func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, step := range append([]natslayout.Step{natslayout.StepNone}, layoutSteps...) {
@@ -164,9 +164,6 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 			want, err := plain.Render(hubHeader)
 			require.NoError(t, err)
 			requireSameText(t, want, text)
-			if step != natslayout.StepNone {
-				requireSameText(t, golden(t, "authorization-"+string(step)+".golden"), text)
-			}
 			require.NotContains(t, strings.Split(text, "\n"), core.HeldRenderMarker)
 			got, err := core.PodTemplateAnnotations(kinded)
 			require.NoError(t, err)

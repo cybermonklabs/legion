@@ -44,7 +44,7 @@ const (
 	lastStreamHeader   = "Nats-Last-Stream"
 )
 
-// The two client-deny forms of the context records' flow control, as the spec writes them.
+// The two client-deny forms of the context records' flow control, written out by hand.
 var contextFlowForms = []string{"$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
 
 // flowControlFlag is the server configuration that turns nats-server's v2 acknowledgement and

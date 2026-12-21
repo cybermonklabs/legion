@@ -269,9 +269,8 @@ func DenyRenderDigestOf(authConf []byte) (string, error) {
 // PodTemplateAnnotations are the pod-template annotations a's render calls for: the fallback
 // user's key (NoAuthUserAnnotation) with a noAuthUser, the callout lines' digest
 // (AuthCalloutAnnotation) with a callout, and always the deny digest of its text
-// (DenyRenderAnnotation), so the release that adds that annotation rolls each clustered hub once.
-// It refuses an authorization Validate refuses. A component adds the annotations of its own
-// values beside them.
+// (DenyRenderAnnotation). It refuses an authorization Validate refuses. A component adds the
+// annotations of its own values beside them.
 func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
 	text, err := a.Render(nil)
 	if err != nil {

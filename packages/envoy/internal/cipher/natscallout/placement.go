@@ -80,8 +80,8 @@ func withPublish(grant natsgrant.Permissions, rows []string) natsgrant.Permissio
 // (natslayout.StepFromTags), the one carrier of a server's step: each server's render writes its
 // own, so during a roll each server's connections follow the step that server renders. A server
 // that names no step, the default render's, gets the empty layout, which places no one, so every
-// user is placed as before any step. A tag of the step prefix that names no step this release
-// carries, and two such tags, are refused layout_unknown.
+// user is placed in the account Settings.Account names (admit). A tag of the step prefix that
+// names no step this release carries, and two such tags, are refused layout_unknown.
 func requestLayout(req Request) (natslayout.Layout, *Refusal) {
 	step, err := natslayout.StepFromTags(req.ServerTags)
 	if err != nil {

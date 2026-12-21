@@ -6,9 +6,8 @@ import "github.com/sjawhar/envoy/natscred"
 // ClickHouse's reader, admitted by its own credential. They are named here, beside the grants,
 // because the layout declaration places identities by kind, and internal/cipher/config, which the
 // declaration may not import, takes each kind's string from this list, so a kind has one spelling.
-// The auth service does not admit KindFanout, KindCatchupStore, KindCatchupAnswer or
-// KindCatchupCensus yet: the declaration places each, and that placement takes effect when the
-// kind's own change adds its admission.
+// The auth service admits no client of KindFanout, KindCatchupStore, KindCatchupAnswer or
+// KindCatchupCensus; the declaration places each all the same.
 const (
 	KindDispatch          = "dispatch"
 	KindListener          = "listener"

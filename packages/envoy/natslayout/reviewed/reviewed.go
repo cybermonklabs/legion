@@ -2,9 +2,9 @@
 // judged by: the placements of each step, the protected family table with each family's class, the
 // first hold's closed crossing list and legion lanes, the route-exclusion subjects, the residual
 // exceptions, the supported operations of today's clients and the fixture grants of the writers
-// and cut writer sets. Each file is written from the approved spec's text and the publisher
-// census, apart from the code it judges, so a change to that code cannot move the expectation
-// with it. Every family pattern the verifier and the tests name comes from here.
+// and cut writer sets. Each file is written apart from the code it judges, so a change to that
+// code cannot move the expectation with it. Every family pattern the verifier and the tests name
+// comes from here.
 //
 // The files are embedded and decoded strictly: a field a row lacks, or one it holds beyond those
 // named here, refuses the whole file, so no row is read as a default.
@@ -66,7 +66,7 @@ const (
 	// its writers' own account, where every identity is a named writer of it.
 	ClassNeverJoins Class = "never-joins"
 	// ClassMayJoin: the family's writers sit in CLIENTS, and it crosses from there once a reviewed
-	// change names its writers and accepts the exposure until the serving-account step.
+	// change names its writers and accepts the exposure.
 	ClassMayJoin Class = "may-join"
 	// ClassNoCrossing: no crossing carries the family at all.
 	ClassNoCrossing Class = "no-crossing"
@@ -191,7 +191,7 @@ func SupportedOperations() []SupportedOperation {
 }
 
 // WriterGrants are the fixture grants of the family writers and readiness readers that no builder
-// of this module holds yet, by identity.
+// of this module holds, by identity.
 func WriterGrants() map[string]Grant {
 	grants := make(map[string]Grant, len(loaded().writerGrants))
 	for identity, grant := range loaded().writerGrants {
@@ -348,7 +348,7 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 		if !slices.Contains([]Class{ClassNeverJoins, ClassMayJoin, ClassNoCrossing}, row.Class) {
 			return fmt.Errorf("the family %s has the class %q, which is none of the three", row.Pattern, row.Class)
 		}
-		if err := knownOnce(row.Writers, identities, "writer"); err != nil {
+		if err := knownOnce(row.Writers); err != nil {
 			return fmt.Errorf("the family %s: %w", row.Pattern, err)
 		}
 		if slices.Contains(row.Except, "") {
@@ -556,14 +556,14 @@ func decodeCutWriters(raw []byte, into *reviewedData) error {
 	return nil
 }
 
-// knownOnce refuses a value of values that known does not hold, or that values holds twice.
-func knownOnce(values, known []string, what string) error {
-	for index, value := range values {
-		if !slices.Contains(known, value) {
-			return fmt.Errorf("the %s %q is no reviewed identity", what, value)
+// knownOnce refuses a writer that is no reviewed identity, or one named twice.
+func knownOnce(writers []string) error {
+	for index, writer := range writers {
+		if !slices.Contains(identities, writer) {
+			return fmt.Errorf("the writer %q is no reviewed identity", writer)
 		}
-		if slices.Contains(values[:index], value) {
-			return fmt.Errorf("the %s %s is named twice", what, value)
+		if slices.Contains(writers[:index], writer) {
+			return fmt.Errorf("the writer %s is named twice", writer)
 		}
 	}
 	return nil

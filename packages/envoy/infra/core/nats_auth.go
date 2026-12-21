@@ -340,11 +340,11 @@ func isSubjectPattern(s string) bool {
 // users' (renderStep), for the declaration's inputs from topology's rows and EdgeMachines
 // (natslayout.TopologyInputs), once the verifier and the render's check pass it; each refusal is an
 // InputError naming accountLayout, or accountLayoutEdgeMachines for the edge machines, which are
-// refused without a step. Validate stays the same for every render, since StartScript shares it.
+// refused without a step. Validate refuses neither, since StartScript shares it.
 //
 // With Held, each user holds its held grant (withHeldGrants), which the verifier then judges, and
 // HeldRenderMarker's line follows the header; a user whose kind the held render does not know is
-// refused. Without it the text is byte for byte what it was before the held render existed.
+// refused. Without it no user's grant changes and the text holds no HeldRenderMarker line.
 func (a Authorization) Render(header []string) (string, error) {
 	if err := a.Validate(); err != nil {
 		return "", err

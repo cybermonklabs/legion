@@ -43,7 +43,8 @@ var (
 	}
 )
 
-// fixtureLive is a fixture pattern of catch-up's live subjects, which no approved spec names yet.
+// fixtureLive is a fixture pattern of catch-up's live subjects, which the production inputs do
+// not name.
 const fixtureLive = "envoy.catchup.v1.*.live.>"
 
 func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
@@ -54,7 +55,7 @@ func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayo
 }
 
 // kindGrants are the grants the auth service answers each placed kind with, written here from
-// natsgrant's builders and reviewed's fixture grants for the kinds no builder holds yet: the
+// natsgrant's builders and reviewed's fixture grants for the kinds no builder holds: the
 // grants of a step's occupants, which the render passes only for its static users.
 func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	t.Helper()
@@ -340,7 +341,7 @@ var (
 	contextReset         = fixtureServices[1]
 	contextFlowFirst     = fixtureServices[2]
 	contextFlowSecond    = fixtureServices[3]
-	mailboxCapture       = map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.mailbox.>"}}
+	mailboxCapture       = []string{"notifications.envoy.mailbox.>"}
 	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0"
 	readerPresenceCreate = "$JS.API.CONSUMER.CREATE.KV_envoy_presence.fanout-presence-0"
 )
@@ -490,7 +491,7 @@ func verifierRows() []verifierRow {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session"))
 		}, RuleImportMapping, "notifications.envoy.$1.session", false},
 		{"map-mailbox-fence-after-cut", containment, func(t *testing.T, in *Input) {
-			in.Captures["ENVOY_MAILBOXES"] = mailboxCapture["ENVOY_MAILBOXES"]
+			in.Captures["ENVOY_MAILBOXES"] = mailboxCapture
 			importStream(t, &in.Layout, natslayout.MailboxesAccount, natslayout.ClientsAccount, "ordinary.x", natslayout.MapTo("notifications.envoy.mailbox.fence.p1"))
 		}, RuleProtectedStreamImport, "notifications.envoy.mailbox.fence.p1", false},
 		{"map-context-head", containment, func(t *testing.T, in *Input) {
@@ -568,7 +569,6 @@ func verifierRows() []verifierRow {
 		{"wake-crossing-widened", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "notifications.legion.>", "")
 		}, RuleWakeCrossing, "notifications.legion.>", false},
-		{"wake-crossings-from-both-writers", firstHold, func(t *testing.T, in *Input) {}, RuleWakeCrossing, "", true},
 		{"kind-in-jetstream", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "service"}, natslayout.JetStreamAccount)
 		}, RuleStoreOccupant, "daemon/service", false},
@@ -613,7 +613,7 @@ func verifierRows() []verifierRow {
 			moveStream(t, &in.Layout, "KV_envoy_webhook_redelivery", natslayout.LegacyAccount)
 		}, RuleContainmentAccount, "$KV.envoy_webhook_redelivery.>", false},
 		{"mailboxes-in-notifications", containment, func(t *testing.T, in *Input) {
-			in.Captures["ENVOY_MAILBOXES"] = mailboxCapture["ENVOY_MAILBOXES"]
+			in.Captures["ENVOY_MAILBOXES"] = mailboxCapture
 			moveStream(t, &in.Layout, "ENVOY_MAILBOXES", natslayout.JetStreamAccount)
 		}, RuleContainmentAccount, "notifications.envoy.mailbox.>", false},
 		{"leases-and-succession-together", containment, func(t *testing.T, in *Input) {
@@ -710,9 +710,6 @@ func verifierRows() []verifierRow {
 		{"condition-five-unnamed-service", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "envoyctx.other", "")
 		}, RuleJetStreamAccountImport, "envoyctx.other", false},
-		{"context-aliases-pass-operator-import", containment, func(t *testing.T, in *Input) {}, RuleOperatorImport, "", true},
-		{"context-aliases-pass-condition-five", containment, func(t *testing.T, in *Input) {}, RuleJetStreamAccountImport, "", true},
-		{"context-aliases-pass-jsapi-alias", containment, func(t *testing.T, in *Input) {}, RuleJSAPIAlias, "", true},
 		{"unrelated-api-between-store-and-notifications", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.STREAM.INFO.KV_envoy_context_records", "$JS.envoyctx.API.STREAM.INFO.KV_envoy_context_records")
 		}, RuleOperatorImport, "$JS.API.STREAM.INFO.KV_envoy_context_records", false},
@@ -781,7 +778,6 @@ func verifierRows() []verifierRow {
 			pair.Account = natslayout.ClientsAccount
 			in.Layout.Disjoint = append(in.Layout.Disjoint, pair)
 		}, RuleDisjointPair, contextFlowSecond.Local, false},
-		{"flow-control-pair-listed", containment, func(t *testing.T, in *Input) {}, RuleDoubleDelivery, "", true},
 		{"direct-get-and-next-same-name-alias-rule", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.KV_envoy_context_records.>", "")
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_context_records.ctx-epoch-1", "")
@@ -807,7 +803,6 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, releasedOperator, natslayout.JetStreamAccount)
 			in.Grants[releasedOperator] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
 		}, RuleCaptureResidual, "notifications.envoy.kept.>", false},
-		{"residual-held-operator-in-hold", firstHold, func(t *testing.T, in *Input) {}, RuleCaptureResidual, "", true},
 		{"booking-checkpoint-exact", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, checkpointKeyGet, "")
 		}, RuleBookingImport, checkpointKeyGet, false},

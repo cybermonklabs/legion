@@ -171,7 +171,7 @@ type ClusteredNatsHubArgs struct {
 	// The deployment may make a Dispatch project private, as gcp:NatsHub's privateProjects.
 	PrivateProjects bool `pulumi:"privateProjects,optional"`
 	// The account layout step the hub's auth.conf declares, as natslayout.ParseStep reads it:
-	// unset or "", the single-account text, as before this input existed; first-hold or
+	// unset or "", the single-account text with no step tag; first-hold or
 	// containment, that step's accounts block, its callout account and its server tag, which need
 	// authCallout. Any other value is refused. A change of step rolls the pods, since the step's
 	// tag sits in the callout lines the pod template's annotation hashes.

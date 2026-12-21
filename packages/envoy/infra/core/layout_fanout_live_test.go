@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,38 +29,14 @@ type stepRig struct {
 	callout *rigCallout
 }
 
-// startStepRig starts step's render, from in (its production inputs where nil) and mutated by
-// mutate where not nil, with added's users, and calloutd under the hold row phase.
-func startStepRig(t *testing.T, step natslayout.Step, in *natslayout.Inputs, mutate func(*natslayout.Layout), phase string, added ...*rigStatic) *stepRig {
+// startStepRig starts step's render, from in (its production inputs where nil), with added's users,
+// and calloutd under the hold row phase.
+func startStepRig(t *testing.T, step natslayout.Step, in *natslayout.Inputs, phase string, added ...*rigStatic) *stepRig {
 	t.Helper()
 	h := newRigHub(t, step)
 	l := h.layout(t, in)
-	if mutate != nil {
-		mutate(&l)
-	}
 	s := startRigServer(t, "layout-"+string(step), "", withStatic(t, h.text(t, l), added...))
 	return &stepRig{hub: h, l: l, s: s, callout: h.startCallout(t, []string{s.url}, phase)}
-}
-
-// holder is the account l holds stream in.
-func (r *stepRig) holder(t *testing.T, stream string) string {
-	t.Helper()
-	for _, a := range r.l.Accounts {
-		if a.JetStream != nil && slicesContains(a.JetStream.Streams, stream) {
-			return a.Name
-		}
-	}
-	t.Fatalf("the step holds no %s", stream)
-	return ""
-}
-
-func slicesContains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // fixture is a static test user under reviewed's fixture grant of identity, in account, connected
@@ -214,7 +191,7 @@ func TestTheReadinessGetAnswersOnceInClientsAndRole(t *testing.T) {
 func holderOf(t *testing.T, l natslayout.Layout, stream string) string {
 	t.Helper()
 	for _, a := range l.Accounts {
-		if a.JetStream != nil && slicesContains(a.JetStream.Streams, stream) {
+		if a.JetStream != nil && slices.Contains(a.JetStream.Streams, stream) {
 			return a.Name
 		}
 	}
@@ -345,7 +322,7 @@ func TestTheFanoutTakeoverReadKeepsEveryReply(t *testing.T) {
 func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 	t.Parallel()
 	buckets := []string{kvStream(native.PresenceBucket), kvStream(native.PositionsBucket)}
-	run := func(t *testing.T, mutate func(*natslayout.Layout)) (*stepRig, *rigClient) {
+	run := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
 		h := newRigHub(t, natslayout.StepFirstHold)
 		l := h.layout(t, nil)
@@ -360,16 +337,16 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 		for _, b := range buckets {
 			createIn(t, side.Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
 		}
-		return &stepRig{hub: h, l: l, s: s}, static(t, s.url, reader.name, reader.seed)
+		return static(t, s.url, reader.name, reader.seed)
 	}
-	_, c := run(t, nil)
+	c := run(t, nil)
 	for _, b := range buckets {
 		got := answers(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
 		require.Len(t, got, 1, "%s's info", b)
 		require.NotContains(t, string(got[0].Data), `"error"`, "%s's info", b)
 	}
 	t.Run("without-info", func(t *testing.T) {
-		_, c := run(t, func(l *natslayout.Layout) {
+		c := run(t, func(l *natslayout.Layout) {
 			for i := range l.Accounts {
 				if l.Accounts[i].Name == natslayout.FanoutAccount {
 					imports := l.Accounts[i].ServiceImports[:0]

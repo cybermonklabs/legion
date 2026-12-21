@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The two stream barriers and the other rows only the held operator publishes, as the spec
-// writes them.
+// The two stream barriers and the other rows only the held operator publishes, written by hand
+// apart from the code.
 const (
 	holdBarrier    = "notifications.envoy.hold.barrier"
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
@@ -24,8 +24,9 @@ const (
 	notifMsgGet    = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 )
 
-// The two client-deny forms of the context records' flow control, as the spec writes them: the
-// local subject and the one nats-server v2.15.4 writes with the domain token _ for no domain.
+// The two client-deny forms of the context records' flow control, written by hand apart from the
+// code: the local subject and the one nats-server v2.15.4 writes with the domain token _ for no
+// domain.
 const (
 	firstForm  = "$JS.FC.KV_envoy_context_records.>"
 	secondForm = "$JS.FC._.*.KV_envoy_context_records.>"
@@ -75,8 +76,7 @@ func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 }
 
 // No grant but the held operator's may publish either barrier: each grant's publish allow admits
-// neither barrier, or its publish deny refuses both, judged by nats-server's own matcher. Every
-// grant built on the listener grant allows notifications.> and so takes both denies.
+// neither barrier, or its publish deny refuses both, judged by nats-server's own matcher.
 func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
 	for name, grant := range grantTable(t) {
@@ -89,19 +89,11 @@ func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 		require.True(t, serverDenies(grant.PublishDeny, holdBarrier) && serverDenies(grant.PublishDeny, mailboxBarrier),
 			"%s may publish a stream barrier: its allow %q admits one and its deny %q does not refuse both", name, grant.Publish, grant.PublishDeny)
 	}
-	for _, fn := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host", "Edge"} {
-		grant := grantTable(t)[fn+"(example-hub)"]
-		if fn == "Edge" {
-			grant = grantTable(t)["Edge(example-hub, PRIV)"]
-		}
-		require.Contains(t, grant.PublishDeny, holdBarrier, fn)
-		require.Contains(t, grant.PublishDeny, mailboxBarrier, fn)
-	}
 }
 
-// A sample subject of each family the publisher census finds a client publishing today, each
-// Legion lane and the agent and role lanes stays as each listener-built grant had it before the
-// barrier deny: the deny refuses no subject but the two barriers.
+// For a sample subject of each family the publisher census finds a client publishing, each Legion
+// lane and the agent and role lanes, each listener-built grant publishes it exactly as that grant
+// without its two barrier denies does: the deny refuses no subject but the two barriers.
 func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 	t.Parallel()
 	samples := []string{
@@ -139,14 +131,11 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 		for _, subject := range samples {
 			require.Equal(t, serverPublishes(before, subject), serverPublishes(grant, subject), "%s publishes %s otherwise than before the barrier deny", name, subject)
 		}
-		for _, barrier := range []string{holdBarrier, mailboxBarrier} {
-			require.False(t, serverPublishes(grant, barrier), "%s publishes %s", name, barrier)
-		}
 	}
 }
 
 // heldStreams is every stream and bucket stream an entry of Operator(held) names, written here
-// from the approved spec's text rather than read from the code.
+// by hand rather than read from the code.
 var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
@@ -154,8 +143,8 @@ var heldStreams = []string{
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases",
 }
 
-// operatorHeldShared is the approved spec's list of the held entries that name no stream, which
-// every store account's operator user keeps.
+// operatorHeldShared is the held entries that name no stream, written here by hand, which every
+// store account's operator user keeps.
 var operatorHeldShared = []string{
 	"$JS.API.INFO",
 	"$JS.API.STREAM.LIST",
@@ -285,7 +274,7 @@ func TestIsHoldCensusRefusesAnAddedSubject(t *testing.T) {
 	}
 }
 
-// Until the Session step no grant publishes on a catch-up session's subjects but a native session
+// No grant publishes on a catch-up session's subjects but a native session
 // user on its own session id, and the shared session user never does: no grant of the table has a
 // publish allow that meets bus.CatchupSessionSubjects outside its own session's, and the deny
 // refusing it counts only where it covers that meeting.

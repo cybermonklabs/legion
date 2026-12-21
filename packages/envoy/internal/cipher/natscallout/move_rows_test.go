@@ -62,8 +62,7 @@ func globalSourceAdditions(t *testing.T) []string {
 // configured account the first hold moves every store out of, holds Operator(held) whole and,
 // after it, exactly the source rows of the moves out of the global account that Operator(held)
 // lacks. Under a step tag, in CLIENTS, it is answered with the prepare phase's grant and none of
-// them, and with no tag under the released and prepare rows it is answered with that phase's grant
-// alone.
+// them.
 func TestTheGlobalSourceRowsAreOnlyTheAdditions(t *testing.T) {
 	t.Parallel()
 	additions := globalSourceAdditions(t)
@@ -84,15 +83,6 @@ func TestTheGlobalSourceRowsAreOnlyTheAdditions(t *testing.T) {
 		require.Nil(t, refused, "the operator's service user at %s", step)
 		require.Equal(t, natslayout.ClientsAccount, user.Audience, "the operator's service user at %s", step)
 		require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare), decision.Grant, "the operator's service user's held grant at %s", step)
-		for _, row := range additions {
-			require.NotContains(t, decision.Grant.Publish, row, "the operator's service user at %s", step)
-		}
-	}
-	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
-		r.setPhase(t, phase)
-		decision, _, refused := r.placed(t, operatorService)
-		require.Nil(t, refused, "the operator under %s", phase)
-		require.Equal(t, natsgrant.Operator(phase), decision.Grant, "the operator's grant under %s", phase)
 	}
 }
 

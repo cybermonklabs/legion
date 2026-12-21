@@ -29,8 +29,8 @@ import (
 // default.
 const placementAccount = envoyAccount
 
-// The tags a server's render writes for each step this release carries, as the spec spells them,
-// written apart from natslayout.StepTag.
+// The tags a server's render writes for each step this release carries, written by hand apart from
+// natslayout.StepTag, so the test holds StepTag to them.
 const (
 	firstHoldTag   = "envoy-layout-first-hold"
 	containmentTag = "envoy-layout-containment"
@@ -40,7 +40,7 @@ const (
 var stepTags = map[string]string{"first-hold": firstHoldTag, "containment": containmentTag}
 
 // storeOperatorUsers are the operator users of each step's store accounts, with the account each
-// sits in, as the spec names them, written apart from the declaration.
+// sits in, written by hand apart from the declaration.
 var storeOperatorUsers = map[string]map[string]string{
 	"first-hold": {"operator-notifications": "JETSTREAM"},
 	"containment": {
@@ -182,8 +182,8 @@ func audience(user *jwt.UserClaims) string {
 }
 
 // The step that a request's server names in its tags chooses where its client is placed. With no
-// step tag, or with the private-projects tag alone, the client is placed as before any step, in the
-// configured account. Beside the private-projects tag, a step tag places the client as that step
+// step tag, or with the private-projects tag alone, the client is placed in the configured
+// account. Beside the private-projects tag, a step tag places the client as that step
 // declares: a JetStream reader in CLIENTS at the first hold, and in JETSTREAM's reader account at
 // the containment cut. A tag under the step prefix that names no step this release carries, and two
 // step tags, are refused layout_unknown whatever the client: no server is answered under a step
@@ -221,8 +221,8 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}
 }
 
-// With no step tag, which the default render carries, the auth service places every client as
-// before any step, in the account BROKER_NATS_ACCOUNT names: a client of each kind config declares,
+// With no step tag, which the default render carries, the auth service places every client in the
+// account BROKER_NATS_ACCOUNT names: a client of each kind config declares,
 // read from config's source, ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
@@ -275,8 +275,8 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 }
 
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
-// client of: the static users, which the hub's render places, and the kinds whose own change makes
-// the auth service admit them, fan-out's and catch-up's.
+// client of: the static users, which the hub's render places, and fan-out's and catch-up's kinds,
+// which it does not admit.
 var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-census", "catchup-answer"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
@@ -566,7 +566,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 }
 
 // During a roll from the default render to a step's, each server's requests are placed by that
-// server's own tag: on a server that names no step, as before any step, in the configured account;
+// server's own tag: on a server that names no step, in the configured account;
 // on a server whose render names the first hold, in that step's CLIENTS. The two servers carry
 // their own configuration, as the pods of a rolling hub do, and the auth service's replicas decide
 // with the same Decide and BROKER_NATS_ACCOUNT, $G, for both.
@@ -733,7 +733,7 @@ func unknownPlacedKinds(placements []natslayout.Placement, known []string) []nat
 }
 
 // Each placement of each step's declaration names a kind this auth service knows: a kind config
-// declares, read from config's source, a kind natsgrant names that config does not admit yet,
+// declares, read from config's source, a kind natsgrant names that config does not admit,
 // ClickHouse's reader, a session or a static user; a misspelt kind is caught. Each placement of a
 // kind config declares names a CONNECT user that asks for an entry of that kind, so the occupant
 // it places is one a client can present.

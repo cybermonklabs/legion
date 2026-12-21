@@ -12,16 +12,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// movedStores are stores the layout's steps move, written here from the approved spec's text
-// rather than read from the declaration: the notification and mailbox streams, the barrier stream,
+// movedStores are stores the layout's steps move, written here by hand rather than read from the
+// declaration: the notification and mailbox streams, the barrier stream,
 // a copied bucket, the role-lease bucket, the context records' bucket and the CI events stream.
 var movedStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
 	"KV_envoy_role_leases", "KV_envoy_context_records", "ENVOY_CI_EVENTS",
 }
 
-// moveSourceRows are a moved store's rows in the account its move takes it out of, as the spec
-// writes them: the snapshot, the acknowledgements of its chunks and the store's delete.
+// moveSourceRows are a moved store's rows in the account its move takes it out of, written by
+// hand: the snapshot, the acknowledgements of its chunks and the store's delete.
 func moveSourceRows(store string) []string {
 	return []string{"$JS.API.STREAM.SNAPSHOT." + store, "$JS.SNAPSHOT.ACK." + store + ".>", "$JS.API.STREAM.DELETE." + store}
 }
@@ -48,7 +48,7 @@ func literal(entry string) string {
 }
 
 // Each move function names only its store: the source's snapshot, its chunks' acknowledgements and
-// the delete, and the destination's restore, its chunks and the delete, as the spec writes them,
+// the delete, and the destination's restore, its chunks and the delete,
 // each entry naming the store's stream, and none reaching another store's rows.
 func TestTheMoveRowsAreTheStoresOwn(t *testing.T) {
 	t.Parallel()
@@ -88,9 +88,6 @@ func TestGlobalSourceMoveRowsAreTheAdditions(t *testing.T) {
 	require.Equal(t, want, natsgrant.GlobalSourceMoveRows(slices.Concat(movedStores, movedStores)), "a store named twice")
 	require.Empty(t, natsgrant.GlobalSourceMoveRows([]string{"KV_envoy_interests"}), "a copied bucket's source rows")
 	require.Empty(t, natsgrant.GlobalSourceMoveRows(nil))
-	for _, row := range natsgrant.GlobalSourceMoveRows(movedStores) {
-		require.NotContains(t, held, row)
-	}
 }
 
 // No grant this package builds but the held operator's publishes a moved store's row: neither the

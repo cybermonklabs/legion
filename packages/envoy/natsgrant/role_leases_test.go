@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The three role-lease keys, as the spec writes them, and the roles bucket's barrier key, a key of
+// The three role-lease keys, written by hand, and the roles bucket's barrier key, a key of
 // another bucket that no role-lease deny names.
 const (
 	droppedRebuilt = "$KV.envoy_role_leases.dropped.rebuilt.>"
@@ -20,7 +20,7 @@ const (
 	rolesBarrier   = "$KV.envoy_roles.hold.barrier"
 )
 
-// overlappedRoleLeaseKeys is each role-lease key, in the spec's order, that some subject matches
+// overlappedRoleLeaseKeys is each role-lease key, in RoleLeaseKeys' order, that some subject matches
 // together with an entry of allow, by nats-server's relation (SubjectsCollide), or every key for
 // an empty allow, which admits every subject.
 func overlappedRoleLeaseKeys(allow []string) []string {
@@ -42,7 +42,7 @@ func admittedRoleLeaseKeys(grant natsgrant.Permissions) []string {
 	})
 }
 
-// insideRoleLeaseKeys is each role-lease key, in the spec's order, that an entry of entries lies
+// insideRoleLeaseKeys is each role-lease key, in RoleLeaseKeys' order, that an entry of entries lies
 // inside: every subject the entry matches, the key matches too (SubjectMatchesFilter). Such an
 // entry of the held operator is a held row on that key.
 func insideRoleLeaseKeys(entries []string) []string {
@@ -55,8 +55,8 @@ func insideRoleLeaseKeys(entries []string) []string {
 	return keys
 }
 
-// The keys an accessor hands out are the spec's three, in its order, and a caller that changes its
-// list changes no other caller's.
+// The keys an accessor hands out are the three role-lease keys, in their order, and a caller that
+// changes its list changes no other caller's.
 func TestRoleLeaseKeysAreTheSpecsKeys(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, []string{droppedRebuilt, leaseBarrier, accountsMoved}, natsgrant.RoleLeaseKeys())

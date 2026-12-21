@@ -132,12 +132,13 @@ func CutWriters(step natslayout.Step) Grants {
 	return grants
 }
 
-// InputFor is l's input with grants: the captures of every stream l places (the notification
-// stream's carried subjects, each topology store's subjects, the intake receiver's delivery
-// stream's subjects and its object store's chunks and metadata, each bucket's keys), each
-// account's consumers that topology and the intake stores declare on the streams l places there,
-// and the writer sets each planned cut leaves at l's step. It names no consumer of the context
-// source: those come from the tests.
+// InputFor is l's input with grants: the captures of the notification stream (its carried
+// subjects), each bucket (its keys), each topology stream (its subjects) and the intake receiver's
+// delivery stream (its subjects) and object store (its chunks and metadata) that l places, and of
+// no other stream l places, the hold barrier, the mailboxes and catch-up's requests among them;
+// each account's consumers that topology and the intake stores declare on the streams l places
+// there; and the writer sets each planned cut leaves at l's step. It names no consumer of the
+// context source: those come from the tests.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {
@@ -159,9 +160,6 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 		Captures:         map[string][]string{},
 		AccountConsumers: map[string][]string{},
 		rows:             readReviewed(l.Step),
-	}
-	if in.CutWriters == nil {
-		in.CutWriters = Grants{}
 	}
 	for o, grant := range grants {
 		in.Grants[o] = grant
@@ -509,7 +507,7 @@ func (j *judge) firstHoldAPI(account string, i natslayout.ServiceImport) bool {
 		i.Subject == jsAPI+">" && i.Alias == "" && i.From == j.holder(bus.Stream)
 }
 
-// subjectUnder reports whether every subject pattern matches, pattern match too: the server's
+// subjectUnder reports whether every subject pattern matches, filter matches too: the server's
 // filter containment.
 func subjectUnder(pattern, filter string) bool { return server.SubjectMatchesFilter(pattern, filter) }
 

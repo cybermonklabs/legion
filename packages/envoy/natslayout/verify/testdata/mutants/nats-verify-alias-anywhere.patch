@@ -3,11 +3,11 @@
 # must fail: TestTheVerifierRefuses/alias-under-jsapi
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -886,7 +886,6 @@
+@@ -884,7 +884,6 @@
  			case alias == "":
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "a JetStream API request crosses into a store account under its own name, which the account's own JetStream also answers")
  			case strings.HasPrefix(alias, jsAPI):
 -				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under %s", alias, jsAPI)
  			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
- 			case slices.Contains(reserved, tokens[1]) || slices.Contains(jetStreamDomains, tokens[1]):
+ 			case slices.Contains(reserved, tokens[1]):

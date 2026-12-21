@@ -38,5 +38,5 @@ type ContextSourceRows struct {
 }
 
 // ContextSourceCrossing is the context records' source's crossing rows: none, since no stream
-// sources that bucket yet.
+// sources that bucket.
 func ContextSourceCrossing() ContextSourceRows { return ContextSourceRows{} }

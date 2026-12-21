@@ -55,12 +55,12 @@ func requireAnswered(t *testing.T, conn *natsgo.Conn, subject string) {
 	require.NotEmpty(t, got, "no answer to %s", subject)
 }
 
-// With no step tag, Cipher's real decisions place every callout kind main admits, the operator in
-// each phase, ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here,
-// as on main, each completing one operation: its first reviewed request is answered, the probe's
-// own subject comes back to it, a session receives a delivery. The hold census user is placed in
-// $SYS while the row is held, its CONNZ answered, and refused released, so its grant never sits in
-// the configured account.
+// With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
+// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
+// completing one operation: its first reviewed request is answered, the probe's own subject comes
+// back to it, a session receives a delivery. The hold census user is placed in $SYS while the row
+// is held, its CONNZ answered, and refused released, so its grant never sits in the configured
+// account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)

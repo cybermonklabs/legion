@@ -9,7 +9,7 @@ import (
 )
 
 // ordinaryChartValues is the nats chart's config values in the shape the clustered hub gives them:
-// JetStream on, its file store, monitoring, and main's merge, which holds only the include of the
+// JetStream on, its file store, monitoring, and its merge, which holds only the include of the
 // auth.conf core renders.
 func ordinaryChartValues() map[string]any {
 	return map[string]any{

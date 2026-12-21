@@ -20,9 +20,8 @@ import (
 // declaredSteps are the steps the declaration carries.
 var declaredSteps = []Step{StepFirstHold, StepContainment}
 
-// containmentHolders is the account the containment cut places each store in, as the ten-account
-// table of the consumer-create containment writes it, the stores named by the names this module
-// defines. Every store sits in JETSTREAM at the first hold.
+// containmentHolders is the account the containment cut places each store in, written by hand
+// with the store names this module defines. Every store sits in JETSTREAM at the first hold.
 var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
@@ -476,8 +475,8 @@ func TestEachStepsOperatorUsersTogetherHoldTheHeldGrant(t *testing.T) {
 }
 
 // A response threshold needs a response type: the declaration's thresholds each carry one, catch-up's
-// session export the threshold R and each reader export two minutes, and an export with a threshold
-// and no type is refused naming its subject.
+// session export CatchupSessionResponseThreshold and each reader export two minutes, and an export
+// with a threshold and no type is refused naming its subject.
 func TestAThresholdNeedsAResponseType(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, 30*time.Minute, CatchupSessionResponseThreshold)
@@ -559,7 +558,7 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 // Fan-out's readers are exactly the consumers the topology rows declare on the presence and
 // position buckets, each named by its stream and durable; a consumer of any other store is none,
 // and with no consumer rows there is no reader and fan-out's account imports no consumer call.
-// Production's table declares none yet.
+// Production's table declares none.
 func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 	t.Parallel()
 	consumer := func(durable string) topology.Consumer {
@@ -838,8 +837,8 @@ func containmentHolderAt(step Step, stream string) string {
 	return containmentHolders[stream]
 }
 
-// fixtureCatchupRequests is a fixture subject of the catch-up requests stream, whose subjects no
-// approved spec names yet.
+// fixtureCatchupRequests is a fixture subject of the catch-up requests stream, to which this
+// module gives no subjects.
 const fixtureCatchupRequests = "layout.catchup.requests.>"
 
 // catchupDurables are catch-up's two durables, each with the stream it reads.
@@ -849,7 +848,7 @@ var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS
 // stores, a put and a direct get of each bucket, the stored publishes of the visibility record,
 // the dead letters and a request, and an info, a pull and the acknowledgements of each of its two
 // durables; with the requests stream's fixture subject and the notification stream's two catch-up
-// families, which no stream of this module captures yet.
+// families, which no stream of this module captures.
 func fixtureCatchupInputs() Inputs {
 	single, streamed := topology.ResponseSingleton, topology.ResponseStream
 	calls := []CatchupStorageCall{
@@ -982,7 +981,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 // empty, reaches catch-up's census subject, or overlaps a capture of another stream, a bucket's
 // keys, an object store's subjects and another added subject among them. With no captures added,
 // a stored publish on the requests stream, on the mailbox stream, or on a notification subject no
-// planned change captures is refused.
+// stream captures is refused.
 func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T) {
 	t.Parallel()
 	single := topology.ResponseSingleton

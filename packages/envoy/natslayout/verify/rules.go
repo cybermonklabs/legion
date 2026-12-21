@@ -88,8 +88,8 @@ func (j *judge) family(pattern string) (reviewed.Family, bool) {
 func (j *judge) writerAccounts(f reviewed.Family) []string { return f.WriterAccounts[string(j.l.Step)] }
 
 // capturedFamilies are the families a stream of account captures at the step: those the family
-// table says the account captures, whose captures the streams' own subject lists may not carry
-// yet, and those a capture of the account overlaps.
+// table says the account captures, whose captures the streams' own subject lists may not carry,
+// and those a capture of the account overlaps.
 func (j *judge) capturedFamilies(account string) []reviewed.Family {
 	captures := j.captures(account)
 	var out []reviewed.Family
@@ -438,7 +438,7 @@ func deleteImport(j *judge) {
 	}
 }
 
-// The crossings the booking layer took and the layout keeps out, judged on the exported subject
+// The role and fan-out accounts' imports, judged on the exported subject
 // each service import reaches, whatever local subject it arrives under: the role account takes no
 // import that meets a checkpoint key's direct get or covers the stream-level direct get, whose
 // request body names the key, and neither the role nor the fan-out account takes one that covers
@@ -589,7 +589,7 @@ func createsOn(subject, stream string) bool {
 	}, func(create string) bool { return natsgrant.SubjectsOverlap(subject, create) })
 }
 
-// containmentAccount, condition 1: a store account holds several streams only if every consumer
+// containmentAccount: a store account holds several streams only if every consumer
 // creator in it writes every subject the other streams capture, since a push consumer's delivery
 // can aim at any subject of its stream's account. A creator in an account is an account that
 // imports a consumer create of one of its streams, or an occupant placed there whose grant holds
@@ -638,7 +638,7 @@ func (j *judge) otherCaptures(a natslayout.Account, s, creator string, writes fu
 	}
 }
 
-// fiveTokenCreate, condition 3: no grant holds the create subject that names no consumer, nor the
+// fiveTokenCreate: no grant holds the create subject that names no consumer, nor the
 // durable create.
 func fiveTokenCreate(j *judge) {
 	if j.l.Step != natslayout.StepContainment {
@@ -653,7 +653,7 @@ func fiveTokenCreate(j *judge) {
 	}
 }
 
-// deliveryPrefix, condition 4: an account's stream imports from different accounts are disjoint,
+// deliveryPrefix: an account's stream imports from different accounts are disjoint,
 // since the server shadows a delivery prefix in every account that exports a matching import.
 func deliveryPrefix(j *judge) {
 	for a := range j.l.Accounts {
@@ -673,7 +673,7 @@ func deliveryPrefix(j *judge) {
 	}
 }
 
-// jetStreamAccountImport, condition 5: no subject imported into a store account overlaps a capture
+// jetStreamAccountImport: no subject imported into a store account overlaps a capture
 // there, and a store account imports only the JetStream API and the declared context-source
 // services as services.
 func jetStreamAccountImport(j *judge) {
@@ -699,7 +699,7 @@ func jetStreamAccountImport(j *judge) {
 	}
 }
 
-// streamConfigCut, condition 6: no writer set the planned cuts leave holds a create or update of
+// streamConfigCut: no writer set the planned cuts leave holds a create or update of
 // the notification stream or of a bucket, nor the CI events stream's create or its durables'
 // creates.
 func streamConfigCut(j *judge) {
@@ -737,7 +737,7 @@ func streamConfigCut(j *judge) {
 	}
 }
 
-// freeNameDeny, condition 2: every grant that can create a consumer in the notification stream
+// freeNameDeny: every grant that can create a consumer in the notification stream
 // under one of the context source's names denies both its create subjects.
 func freeNameDeny(j *judge) {
 	if j.l.Step != natslayout.StepContainment {
@@ -789,7 +789,7 @@ func (j *judge) exports(each func(account, subject string, to []string)) {
 	}
 }
 
-// doubleDelivery, rule 1: no subject an account's clients or server can publish reaches two of its
+// doubleDelivery: no subject an account's clients or server can publish reaches two of its
 // service imports, the server's own $JS.API.> import of a store account counted, less the direct
 // gets and pull next requests it drops, unless the two are a listed pair.
 func doubleDelivery(j *judge) {
@@ -816,7 +816,7 @@ func (j *judge) listed(account, x, y string) bool {
 	})
 }
 
-// disjointPair, rule 2: the one listing is the context source's flow-control pair in the account
+// disjointPair: the one listing is the context source's flow-control pair in the account
 // that holds the notification stream; its forms share no subject, each lies under exactly one of
 // its imports, its deny covers every subject both imports match, and no client grant of the
 // account allows such a subject.
@@ -862,15 +862,12 @@ func btoi(b bool) int {
 	return 0
 }
 
-// jetStreamDomains are the JetStream domains of the servers a store account can reach: none, since
-// the hub's chart refuses every domain.
-var jetStreamDomains []string
-
-// jsapiAlias, rule 3: a JetStream API request a store account imports from another account, but a
+// jsapiAlias: a JetStream API request a store account imports from another account, but a
 // direct get or a pull next request, crosses under an alias: a literal under $JS.<alias>.API.
-// whose alias token is no JetStream token or domain, onto one literal subject, covered by no other
+// whose alias token is no JetStream token, onto one literal subject, covered by no other
 // import of the account and no protected family, and naming no stream or consumer of the account.
 func jsapiAlias(j *judge) {
+	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
 	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 	for _, a := range j.l.Accounts {
 		if a.JetStream == nil {
@@ -890,8 +887,8 @@ func jsapiAlias(j *judge) {
 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under %s", alias, jsAPI)
 			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
-			case slices.Contains(reserved, tokens[1]) || slices.Contains(jetStreamDomains, tokens[1]):
-				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token or domain", tokens[1])
+			case slices.Contains(reserved, tokens[1]):
+				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])
 			}
 			if !literal(i.Subject) {
 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "it maps onto more than one subject")

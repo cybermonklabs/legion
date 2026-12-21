@@ -355,8 +355,7 @@ func requireRefused(t *testing.T, result Result, err error, causes ...string) {
 	}
 }
 
-// The users of the fixture hub, as core's builders grant them, and the session user and the auth
-// service's. Public keys only.
+// keyed is a static nkey user with p's grants and a seed.
 func keyed(name, nkey string, p core.Permissions) core.User {
 	return core.User{Name: name, NKey: nkey, Publish: &p.Publish, Subscribe: &p.Subscribe, HasSeed: true}
 }
@@ -366,6 +365,8 @@ const (
 	handKey     = "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW"
 )
 
+// hubUsers are the users of the fixture hub, as core's builders grant them, and the session
+// user and the auth service's. Public keys only.
 func hubUsers(t *testing.T) []core.User {
 	t.Helper()
 	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})
@@ -402,13 +403,12 @@ func render(t *testing.T, a core.Authorization) string {
 	return text
 }
 
-// releaseRender is the hub's render at this release, behind its callout, with users beside the
-// hub's own.
+// releaseRender is the hub's render behind its callout, with users beside the hub's own.
 func releaseRender(t *testing.T, users ...core.User) string {
 	return render(t, hubAuthorization(t, users...))
 }
 
-// mainRender is the render before this release: the same users without the barrier deny.
+// mainRender is the hub's render with neither barrier subject in any user's publish deny.
 func mainRender(t *testing.T) string {
 	t.Helper()
 	a := hubAuthorization(t)

@@ -60,10 +60,9 @@ const (
 	rigEdge         = "layout-edge"
 )
 
-// rigHub is the hub a live test renders: the callout's keys with the directory calloutd reads
-// them from, the authorization, and each static user's seed by name.
+// rigHub is the hub a live test renders: the directory calloutd reads the callout's keys from, the
+// authorization, and each static user's seed by name.
 type rigHub struct {
-	keys   testnats.CalloutKeys
 	keyDir string
 	auth   core.Authorization
 	seeds  map[string]string
@@ -75,7 +74,7 @@ func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 	keys := testnats.NewCalloutKeys(t)
 	dir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(dir))
-	h := &rigHub{keys: keys, keyDir: dir, seeds: map[string]string{rigAuth: keys.ServiceSeed}}
+	h := &rigHub{keyDir: dir, seeds: map[string]string{rigAuth: keys.ServiceSeed}}
 	keyed := func(name string, kind core.UserKind, machineID string, webhook bool) core.User {
 		seed, key := testnats.User(t)
 		h.seeds[name] = seed
@@ -240,7 +239,7 @@ type rigServiceEntry struct {
 	kind, entry, user, inbox string
 }
 
-// rigServices are an entry of every kind main's auth service admits, each its own account.
+// rigServices are an entry of every kind the auth service admits, each its own account.
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
@@ -438,7 +437,7 @@ type rigSessionsRoute struct {
 	sessions map[string]rigSession
 }
 
-// rigSession is one session's key, token and the broker's answer about it.
+// rigSession is one session: its id, its proof key and its token.
 type rigSession struct {
 	id    string
 	key   *ecdsa.PrivateKey

@@ -38,11 +38,9 @@ func productionInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 }
 
 // grantSnapshot is a read-only snapshot of every applied hub stack's static users and deployed
-// services, as the tester takes it (TestTheBarrierDenyHoldsOnASnapshot): when it was taken, and
-// each stack by its index.
+// services, as the tester takes it (TestTheBarrierDenyHoldsOnASnapshot): each stack by its index.
 type grantSnapshot struct {
-	TakenAt string          `json:"takenAt"`
-	Stacks  []snapshotStack `json:"stacks"`
+	Stacks []snapshotStack `json:"stacks"`
 }
 
 // snapshotStack is one applied hub stack: its component type; why it could not be read, "" for a
@@ -150,10 +148,10 @@ func (in snapshotInput) grant() (core.Permissions, bool) {
 // the callout's service user among them, its listener or its session user. No entry may admit one
 // of the four subjects every static user is refused (core.AdmittedRequiredDenySubjects, whose whole
 // answer it judges). An entry is judged as deployed, but a builder-key user's, the listener's and
-// the session user's, which are judged as this tree renders them (snapshotInput.grant): their
-// deployed entries admit the barriers until a release carrying the barrier deny is pinned. Each
-// deployed entry that admits a role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects'
-// rule) is reported, by stack, user index and key, and refused not.
+// the session user's, which are judged as this tree renders them (snapshotInput.grant), since their
+// deployed entries come from the builders of the release the stack pins. Each deployed entry that
+// admits a role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects' rule) is reported, by
+// stack, user index and key, and refused not.
 func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []string) {
 	if stack.Unread != "" {
 		return []string{fmt.Sprintf("stacks[%d] (%s) is unread: %s", index, stack.Type, stack.Unread)}, nil
@@ -224,10 +222,10 @@ func contextInputs() natslayout.Inputs {
 	}
 }
 
-// The fixture of catch-up's storage: a subject of the catch-up requests stream, whose subjects no
-// approved spec names yet; the filter of catch-up's retirement durable; the notification stream's
-// two catch-up families, which no stream of this module captures yet; catch-up's buckets, each by
-// its stream; and its two durables, each with the stream it reads.
+// The fixture of catch-up's storage: a fixture subject of the catch-up requests stream; the filter
+// of catch-up's retirement durable; the notification stream's two catch-up families, which no
+// stream of this module captures; catch-up's buckets, each by its stream; and its two durables,
+// each with the stream it reads.
 const (
 	catchupRequestsFixture = "layout.catchup.requests.>"
 	catchupRetirements     = "notifications.envoy.retire.*"

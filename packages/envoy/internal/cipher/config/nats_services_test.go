@@ -578,12 +578,12 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 	}
 }
 
-// The operator entry is asked for by more than one CONNECT user: service, as before any layout
-// step, the hold's census user, and the operator user of each store account of each layout step,
+// The operator entry is asked for by more than one CONNECT user: service, the hold's census
+// user, and the operator user of each store account of each layout step,
 // operator-<account word>, which each step that declares the account places in it. Every one of
 // them asks for the one entry, so each is answered under the entry's one name. An entry of every
-// other kind is asked for by its one user. The users and accounts below are the spec's, written
-// apart from the declaration.
+// other kind is asked for by its one user. The users and accounts below are written by hand,
+// apart from the declaration, so the test holds the declaration to them.
 func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	t.Parallel()
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"

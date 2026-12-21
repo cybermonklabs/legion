@@ -804,7 +804,7 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		}
 		return kept
 	}
-	// The four as the spec writes them, beside no role-lease key.
+	// The four written out by hand, apart from core.RequiredDenySubjects, beside no role-lease key.
 	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
 	require.Equal(t, natsgrant.RoleLeaseKeys(), core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, natsgrant.RoleLeaseKeys()),
 		"the role-lease row's user admits every role-lease key")

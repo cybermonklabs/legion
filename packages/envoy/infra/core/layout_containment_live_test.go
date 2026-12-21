@@ -25,18 +25,18 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The containment render's Dispatch grant keeps main's _INBOX.> subscribe, and a Dispatch client's
+// The containment render's Dispatch grant keeps its _INBOX.> subscribe, and a Dispatch client's
 // request through the cut's crossing gets its reply there.
 func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 	t.Parallel()
 	l := natsLayout(t, natslayout.StepContainment)
 	sides, added := storeSides(t, l, bus.Stream)
-	r := startStepRig(t, natslayout.StepContainment, nil, nil, "", added...)
+	r := startStepRig(t, natslayout.StepContainment, nil, "", added...)
 	text := r.hub.text(t, r.l)
 	_, rendered, ok := strings.Cut(text, "# "+rigDispatch+"\n")
 	require.True(t, ok)
 	line, _, _ := strings.Cut(rendered, "\n")
-	require.Contains(t, line, `"subscribe": {"allow": ["_INBOX.>"`, "the containment render's Dispatch grant lost main's _INBOX.> subscribe")
+	require.Contains(t, line, `"subscribe": {"allow": ["_INBOX.>"`, "the containment render's Dispatch grant lost its _INBOX.> subscribe")
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
@@ -60,7 +60,7 @@ func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 		admins[a.Name] = &rigStatic{name: "layout-admin-" + strings.ToLower(a.Name), account: a.Name, grant: adminGrant}
 		added = append(added, admins[a.Name])
 	}
-	r := startStepRig(t, natslayout.StepContainment, nil, nil, "held", added...)
+	r := startStepRig(t, natslayout.StepContainment, nil, "held", added...)
 	canaries := map[string]func() uint64{}
 	for _, a := range stores {
 		side := static(t, r.s.url, admins[a.Name].name, admins[a.Name].seed)
@@ -249,11 +249,11 @@ func TestTheHoldCensusSeesEveryContainmentAccount(t *testing.T) {
 	}
 }
 
-// The census reads the release's default render on three servers, held, with Cipher's real
-// decisions: a static listener connection and a callout-admitted service connection come back in
-// $G, the static one's authorized user its nkey public key and the service's its entry's name, and
-// a session admitted through calloutd's introspection comes back in its placed account as
-// session/<sid>; the census user in $SYS reads them.
+// The census reads the default render on three servers, held, with Cipher's real decisions: a
+// static listener connection and a callout-admitted service connection come back in $G, the static
+// one's authorized user its nkey public key and the service's its entry's name, and a session
+// admitted through calloutd's introspection comes back in its placed account as session/<sid>; the
+// census user in $SYS reads them.
 func TestTheCensusReadsTheDefaultRender(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -424,7 +424,7 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 			if step == natslayout.StepContainment {
 				others = append(others, &rigStatic{name: "fixture-legacy-everything", account: natslayout.LegacyAccount, grant: adminGrant})
 			}
-			r := startStepRig(t, step, nil, nil, "", slices.Concat(added, []*rigStatic{receiver}, others)...)
+			r := startStepRig(t, step, nil, "", slices.Concat(added, []*rigStatic{receiver}, others)...)
 			side := static(t, r.s.url, sides[deliveries].name, sides[deliveries].seed)
 			createIn(t, side.Conn, deliveries, bus.IntakeDeliverySubjects+".github.>", bus.IntakeDeliverySubjects+".slack.>", bus.IntakeDeliveryFenceSubject)
 			createIn(t, side.Conn, bodies, "$O."+bus.IntakeBodiesBucket+".C.>", "$O."+bus.IntakeBodiesBucket+".M.>")
@@ -547,7 +547,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			sides, added := storeSides(t, l, catchupStoreStreams()...)
 			catchup := &rigStatic{name: "fixture-catchup-store", account: natslayout.CatchupStoreAccount, grant: grant}
 			serving := &rigStatic{name: "fixture-catchup-serving", account: natslayout.ServingAccount, grant: grant}
-			r := startStepRig(t, step, &in, nil, "", append(added, catchup, serving)...)
+			r := startStepRig(t, step, &in, "", append(added, catchup, serving)...)
 			conns := map[string]*natsgo.Conn{}
 			side := func(stream string) *natsgo.Conn {
 				admin := sides[stream]

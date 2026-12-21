@@ -3,20 +3,20 @@
 # must fail: TestTheVerifierRefuses/alias-reserved-token
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -871,6 +871,7 @@
- // import of the account and no protected family, and naming no stream or consumer of the account.
+@@ -869,6 +869,7 @@
  func jsapiAlias(j *judge) {
+ 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
  	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 +	_ = reserved
  	for _, a := range j.l.Accounts {
  		if a.JetStream == nil {
  			continue
-@@ -889,7 +890,7 @@
+@@ -887,8 +888,6 @@
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under %s", alias, jsAPI)
  			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
--			case slices.Contains(reserved, tokens[1]) || slices.Contains(jetStreamDomains, tokens[1]):
-+			case slices.Contains(jetStreamDomains, tokens[1]):
- 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token or domain", tokens[1])
+-			case slices.Contains(reserved, tokens[1]):
+-				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])
  			}
  			if !literal(i.Subject) {
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "it maps onto more than one subject")

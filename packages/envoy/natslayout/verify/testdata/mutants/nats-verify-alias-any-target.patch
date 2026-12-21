@@ -3,9 +3,9 @@
 # must fail: TestTheVerifierRefuses/alias-maps-wide
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -892,9 +892,6 @@
- 			case slices.Contains(reserved, tokens[1]) || slices.Contains(jetStreamDomains, tokens[1]):
- 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token or domain", tokens[1])
+@@ -890,9 +890,6 @@
+ 			case slices.Contains(reserved, tokens[1]):
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])
  			}
 -			if !literal(i.Subject) {
 -				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "it maps onto more than one subject")

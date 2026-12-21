@@ -70,7 +70,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and its streams' captures.
   It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
-  At the containment step it judges `reviewed`'s cut writer sets, not the rendered listener grants, until the cut itself lands, which switches it to the rendered grants.
+  At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
@@ -137,9 +137,12 @@ The three share one module, which pins their dependency versions, and one image;
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
 
 - The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
-  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`, so production's empty input gives it no storage import until catch-up's change fills the input from its grant; the verifier judges those rows against the family table and reads only the captures the code declares, and the render's own checks judge the captures the input adds.
+  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
+  The verifier judges those rows against the family table but reads only the captures the code declares; the change that first fills the input makes that check read the captures the input adds, which count as declared captures the family table must cover.
+  Until that change this is a limit of the verifier, not a missing rule, and the render's own checks judge the captures the input adds.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
-  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none; at the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
+  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none but Dispatch's two reads on `KV_envoy_transfers` and a sender-budget caller's reads on `KV_envoy_sender_budget`, which the empty-subject guard adds into `CLIENTS`; this release renders neither, so `CLIENTS` imports none.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 
 ## Delegated credentials
 

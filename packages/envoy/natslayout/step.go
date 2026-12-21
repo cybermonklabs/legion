@@ -9,7 +9,7 @@ import (
 )
 
 // Step is one step of the layout a hub's render declares. StepNone, the default, declares no
-// account, so every client is placed as before any step.
+// account, so the auth service places every client in the one account it is configured with.
 type Step string
 
 // The steps a render can declare: none, the first hold, which moves every store and client out of

@@ -28,7 +28,7 @@ func kindsOutsideNatsgrant(kinds []NATSServiceKind) []NATSServiceKind {
 
 // Every kind of a BROKER_NATS_SERVICES entry spells a kind name natsgrant owns, so the layout
 // declaration, which places identities by natsgrant's names, and the auth service name each kind
-// alike. A kind written as a string of its own is caught.
+// alike. A kind of the list above written as a string of its own is caught.
 func TestEveryConfigKindIsANatsgrantKind(t *testing.T) {
 	t.Parallel()
 	kinds := []NATSServiceKind{

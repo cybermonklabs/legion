@@ -29,4 +29,4 @@ body: |-
   refusal and 2 on a usage error.
 time: 2026-12-21T02:17:44Z
 custom:
-  Issue: INFRA-9351
+  Issue: pr11502

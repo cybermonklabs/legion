@@ -13,7 +13,7 @@ import (
 )
 
 // The JetStream API's requests and the acknowledgements, which no held grant publishes, and the
-// reply inboxes, which the held session grant publishes no more.
+// reply inboxes, which the held session grant does not publish.
 const (
 	jetStreamAPI  = "$JS.API.>"
 	jetStreamAcks = "$JS.ACK.>"

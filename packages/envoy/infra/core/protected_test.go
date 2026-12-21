@@ -9,8 +9,9 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The four subjects every static user must be refused, as the spec writes them: both stream
-// barriers, then both forms of the context records' flow control.
+// The four subjects every static user must be refused, written out apart from
+// core.RequiredDenySubjects: both stream barriers, then both forms of the context records' flow
+// control.
 var requiredDenies = []string{
 	"notifications.envoy.hold.barrier",
 	"notifications.envoy.mailbox.hold.barrier",

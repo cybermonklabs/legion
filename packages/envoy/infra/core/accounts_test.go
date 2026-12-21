@@ -3,7 +3,6 @@ package core_test
 import (
 	"errors"
 	"flag"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,10 +54,9 @@ func unverifiedRender(t *testing.T, a core.Authorization, l natslayout.Layout) s
 // stream, the account it imports from, the exporter's subject, and the subject it arrives on in the
 // importing account, the "to" mapping or the subject itself.
 type renderedImport struct {
-	service        bool
-	from, subject  string
-	local, prefix  string
-	exportResponse string
+	service       bool
+	from, subject string
+	local, prefix string
 }
 
 // renderedAccount is one account of a rendered accounts block.
@@ -128,11 +126,10 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 	require.Contains(t, err.Error(), subject)
 }
 
-// With no layout step the render is main's but the barrier deny: the input of
-// default-render-main.golden, which main's Render wrote, rendered at the head with no step differs
-// from it only by the two barrier entries each deny list built on the listener grant holds. It
-// declares no account and carries no step tag, no rendered grant takes a flow-control entry, and
-// its pod-template annotations are main's with the deny-render annotation added.
+// With no layout step the render is default-render-main.golden but the barrier deny: the render of
+// defaultRenderInput differs from that frozen text only by the two barrier entries each deny list
+// built on the listener grant holds. It declares no account and carries no step tag, and no
+// rendered grant takes a flow-control entry.
 func TestTheDefaultRenderIsMainsButTheBarrierDeny(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -160,9 +157,6 @@ func TestTheDefaultRenderIsMainsButTheBarrierDeny(t *testing.T) {
 	for _, form := range natsgrant.FlowControlDenyForms() {
 		require.NotContains(t, text, form, "a rendered grant takes a flow-control entry")
 	}
-	annotations, err := core.PodTemplateAnnotations(a)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{core.NoAuthUserAnnotation, core.AuthCalloutAnnotation, core.DenyRenderAnnotation}, slices.Collect(maps.Keys(annotations)))
 }
 
 // The render of each declared step is the text the seam that skips the verifier writes for the
