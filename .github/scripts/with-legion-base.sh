@@ -5,12 +5,13 @@
 #
 # The Bazel targets of the checks that compare a change with its base run through it: the daemon
 # API contract check (NAME DAEMON_API_CONTRACT_BASE) and ShellCheck over the changed shell files
-# (NAME BASE). The base is the one the targets job computes with
-# .github/scripts/edited-migrations-base.sh and writes to base.txt: on a
-# pull request the first parent of its merge commit, on a merge group main's commit under the
-# group, on a dispatch its migration-base or the merge base with main. The leg passes it to the
-# tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
-# naming the variable, rather than comparing with a base of its own choosing.
+# (NAME BASE); so does ci-leg.sh's prepare, for the Dispatch boundary check's choice of check or
+# check --exact (dispatch-modules-mode.sh, NAME DISPATCH_MODULES_BASE). The base is the one the
+# targets job computes with .github/scripts/edited-migrations-base.sh and writes to base.txt: on a
+# merge group main's commit under the group, on a dispatch its migration-base or the merge base
+# with main. The leg exports it to its own steps and passes it to the tests that declare
+# env_inherit = ["LEGION_BASE_SHA"]. A run without it fails here, naming the variable, rather than
+# comparing with a base of its own choosing.
 #
 # The checkout holds that commit already: every job of .github/workflows/ci.yaml that reads
 # history runs .github/scripts/fetch-main-history.sh right after actions/checkout, which leaves

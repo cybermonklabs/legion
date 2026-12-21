@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -11,14 +12,18 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
+// table is .github/ci/test-times.json. head and runs name the runs `table` measured;
+// supplemental_heads names each later run `supplement` folded rows from, with its head.
 type table struct {
-	Head    string            `json:"head"`
-	Runs    tableRuns         `json:"runs"`
-	Targets map[string]*row   `json:"targets"`
-	Limits  map[string]*limit `json:"limits"`
+	Head              string            `json:"head"`
+	Runs              tableRuns         `json:"runs"`
+	SupplementalHeads map[string]string `json:"supplemental_heads,omitempty"`
+	Targets           map[string]*row   `json:"targets"`
+	Limits            map[string]*limit `json:"limits"`
 }
 
 type tableRuns struct {
@@ -27,9 +32,9 @@ type tableRuns struct {
 	Pair     []string `json:"pair"`
 }
 
-// row is a target's measurement: the largest uncached seconds of a pack run, and, where a pack
-// run's leg kept process samples, the most cores a pack run measured it holding (the selector
-// reserves at least that many for it when it packs legs).
+// row is a target's measurement: the largest uncached seconds of a pack run (or of the runs
+// `supplement` folded in), and, where such a run's leg kept process samples, the cores the latest
+// of them measured it holding (the selector reserves at least that many for it when it packs legs).
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
 	UncachedRuns    []string `json:"uncached_runs"`
@@ -47,11 +52,42 @@ type options struct {
 	artifacts, popFile   string
 }
 
+// packed is a target's measurement across runs: its largest sample, the cores of the latest run
+// that measured any, and the runs that executed it.
 type packed struct {
 	seconds  float64
 	cores    float64
 	coresRun string
 	runs     []string
+}
+
+// addSamples folds run id's samples into pack.
+func addSamples(pack map[string]*packed, id string, samples map[string]*sample) {
+	for label, sample := range samples {
+		p := pack[label]
+		if p == nil {
+			p = &packed{}
+			pack[label] = p
+		}
+		p.seconds = max(p.seconds, sample.pack)
+		// The latest run's cores, not the largest: a maximum over runs only ever grows, and a
+		// test that reserves more than it uses takes a leg from the tests that would have run
+		// beside it. The seconds stay the largest: a leg must hold its tests' slowest run.
+		if sample.cores > 0 && (p.coresRun == "" || runLess(p.coresRun, id)) {
+			p.cores, p.coresRun = sample.cores, id
+		}
+		p.runs = append(p.runs, id)
+	}
+}
+
+// row is the target's table row: its largest sample, rounded to 0.1 s, its runs in order, and
+// its cores, rounded to 0.01, where a run measured them.
+func (p *packed) row() *row {
+	r := &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
+	if p.cores > 0 {
+		r.Cores = new(math.Round(p.cores*100) / 100)
+	}
+	return r
 }
 
 func runTable(args []string, stdout, stderr io.Writer) int {
@@ -72,10 +108,7 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "test-times table: requires --pack-runs and --artifacts\n"+usage)
 		return 2
 	}
-	target := fromWorkingDirectory(*out)
-	if target == "" {
-		target = filepath.Join(*root, ".github", "ci", "test-times.json")
-	}
+	target := tablePath(*root, *out)
 	t, err := buildTable(options{pack: pack, ordinary: ordinary, pair: pair, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population)}, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-times table:", err)
@@ -95,6 +128,111 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "test-times: %s: ordinary %s, pair %s, setup %s minutes\n", family, minutes(l.OrdinaryMinutes), minutes(l.PairMinutes), minutes(l.SetupMinutes))
 	}
 	return 0
+}
+
+// tablePath is --out, or .github/ci/test-times.json in the checkout root.
+func tablePath(root, out string) string {
+	if target := fromWorkingDirectory(out); target != "" {
+		return target
+	}
+	return filepath.Join(root, ".github", "ci", "test-times.json")
+}
+
+func runSupplement(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("test-times supplement", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var runs runIDs
+	flags.Var(&runs, "runs", "CI runs of any event and head whose executed test times replace their targets' rows")
+	artifacts := flags.String("artifacts", "", "directory containing each run's run.json, ci-targets and BEP artifacts")
+	root := flags.String("root", defaultRoot(), "checkout root")
+	out := flags.String("out", "", "table to read and rewrite (default .github/ci/test-times.json in --root)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 || len(runs) == 0 || *artifacts == "" {
+		fmt.Fprint(stderr, "test-times supplement: requires --runs and --artifacts\n"+usage)
+		return 2
+	}
+	target := tablePath(*root, *out)
+	t, err := readTable(target)
+	var s *supplemented
+	if err == nil {
+		s, err = supplementTable(t, runs, fromWorkingDirectory(*artifacts), stderr)
+	}
+	var data []byte
+	if err == nil {
+		data, err = marshalTable(t)
+	}
+	if err == nil {
+		err = os.WriteFile(target, data, 0o644)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "test-times supplement:", err)
+		return 1
+	}
+	for _, r := range s.runs {
+		fmt.Fprintf(stdout, "test-times: run %d (%s at %s) executed %d target(s)\n", r.info.ID, r.info.Event, r.info.HeadSHA, len(r.samples))
+	}
+	fmt.Fprintf(stdout, "test-times: %d row(s) replaced, %d added, %d kept unchanged; wrote %s\n", s.replaced, s.added, s.kept, target)
+	return 0
+}
+
+// readTable reads a table. A key the table does not know is refused, since a rewrite would drop it.
+func readTable(path string) (*table, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var t table
+	if err := decoder.Decode(&t); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if t.Targets == nil {
+		return nil, fmt.Errorf("%s holds no targets", path)
+	}
+	return &t, nil
+}
+
+// supplemented is what supplementTable did: the rows it replaced, added and kept, and each run it
+// read, in the order given.
+type supplemented struct {
+	replaced, added, kept int
+	runs                  []*runRead
+}
+
+// supplementTable folds runs of any event and head into t (readPartialRun): each target they
+// executed gets the row of its largest sample across them, with the cores of the latest of them
+// that measured any, and each run joins supplemental_heads with its head. Rows of targets no run
+// executed, head, runs and limits stay as they were.
+func supplementTable(t *table, ids []string, artifacts string, warn io.Writer) (*supplemented, error) {
+	s := &supplemented{}
+	measured := map[string]*packed{}
+	for _, id := range ids {
+		r, err := readPartialRun(artifacts, id, warn)
+		if err != nil {
+			return nil, err
+		}
+		s.runs = append(s.runs, r)
+		addSamples(measured, id, r.samples)
+	}
+	for label, p := range measured {
+		if t.Targets[label] == nil {
+			s.added++
+		} else {
+			s.replaced++
+		}
+		t.Targets[label] = p.row()
+	}
+	s.kept = len(t.Targets) - s.replaced - s.added
+	if t.SupplementalHeads == nil {
+		t.SupplementalHeads = map[string]string{}
+	}
+	for _, r := range s.runs {
+		t.SupplementalHeads[strconv.FormatInt(r.info.ID, 10)] = r.info.HeadSHA
+	}
+	return s, nil
 }
 
 // marshalTable follows the repository's Biome JSON style: two-space indentation,
@@ -170,21 +308,7 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 		for label := range r.reached {
 			reached[label] = true
 		}
-		for label, sample := range r.samples {
-			p := pack[label]
-			if p == nil {
-				p = &packed{}
-				pack[label] = p
-			}
-			p.seconds = max(p.seconds, sample.pack)
-			// The latest run's cores, not the largest: a maximum over runs only ever grows, and a
-			// test that reserves more than it uses takes a leg from the tests that would have run
-			// beside it. The seconds stay the largest: a leg must hold its tests' slowest run.
-			if sample.cores > 0 && (p.coresRun == "" || runLess(p.coresRun, id)) {
-				p.cores, p.coresRun = sample.cores, id
-			}
-			p.runs = append(p.runs, id)
-		}
+		addSamples(pack, id, r.samples)
 	}
 	if len(pack) == 0 {
 		return nil, fmt.Errorf("the pack runs executed no tests; their measurements are unavailable")
@@ -221,11 +345,7 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	}
 	t := &table{Head: head, Runs: tableRuns{Pack: nonNil(o.pack), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
 	for label, p := range pack {
-		r := &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
-		if p.cores > 0 {
-			r.Cores = new(math.Round(p.cores*100) / 100)
-		}
-		t.Targets[label] = r
+		t.Targets[label] = p.row()
 	}
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)
 	if err != nil {

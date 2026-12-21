@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "legion_lib",
@@ -72,7 +72,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds,
-    # internal/runtime/tmux in the curl-less legion its real-tmux tests run, and internal/api in the
+    # internal/runtime/tmux in the no-network legion its real-tmux tests run, and internal/api in the
     # release-stamped legions this package's tests read (legion_release, legion_stray_stamp).
     visibility = [
         "//.github/scripts:__pkg__",
@@ -157,13 +157,14 @@ go_binary(
 )
 
 # The `legion` legion_test's command-line rows run (cli_test.go legionBuild): cmd/legion linked with
-# the values legionLinkFlags links into the `legion` a test builds: no curl, no TLS handshake
-# timeout stamps, no role state, no push list or push step of the pod's, and the name of the
-# variable the test binary hands its deadline on in (programbound.linkedDeadlineEnv), so each run
-# the tests make of it takes its bounds from that deadline. Built once by Bazel rather than at each
-# run of the tests, whose go build compiled legion's closure from the test's own empty Go build
-# cache: 600 to 750 s of a loaded leg (run 50321722044). Bazel cannot read a Go constant, so each
-# value is written here too, and legionBuild refuses a binary whose bytes lack one of them.
+# the values legionLinkFlags links into the `legion` a test builds: no curl, no GitHub as the origin
+# of its guards' reads with no credential (leakguardtest.NoNetworkLinked), no TLS handshake timeout
+# stamps, no role state, no push list or push step of the pod's, and the name of the variable the
+# test binary hands its deadline on in (programbound.linkedDeadlineEnv), so each run the tests make
+# of it takes its bounds from that deadline. Built once by Bazel rather than at each run of the
+# tests, whose go build compiled legion's closure from the test's own empty Go build cache: 600 to
+# 750 s of a loaded leg (run 50321722044). Bazel cannot read a Go constant, so each value is written
+# here too, and legionBuild refuses a binary whose bytes lack one of them.
 # keep
 go_binary(
     name = "legion_linked",
@@ -173,6 +174,7 @@ go_binary(
         "github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadlineEnv": "LEGION_CMD_TEST_DEADLINE",
         "main.ghRoleStateBase": "/nonexistent/legion-test-names-no-role-state",
         "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+        "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
         "main.prepushCheckPath": "/nonexistent/legion-test-names-no-prepush-check",
         "main.prepushRepositoriesFile": "/nonexistent/legion-test-names-no-prepush-repositories.txt",
         "main.tlsTimeoutCurl": "/nonexistent/legion-test-names-no-curl",
@@ -203,6 +205,11 @@ go_binary(
     testonly = True,
     srcs = ["testdata/host-git/main.go"],
 )
+
+# The census of the module's test builds of legion: it is legion_builds_census_test's, whose data
+# is //packages/daemon:tree; legion_test skips it, so a change to the daemon outside legion_test's
+# data reaches that part alone.
+LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead"]
 
 go_test(
     name = "legion_test",
@@ -291,6 +298,7 @@ go_test(
         "launcher_test.go",
         "leak_check_source_resolution_test.go",
         "leak_check_test.go",
+        "legion_builds_test.go",
         "main_test.go",
         "merge_history_report_candidates_test.go",
         "merge_history_report_test.go",
@@ -337,6 +345,10 @@ go_test(
         "workspace_init_test.go",
         "workspace_init_watchman_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LEGION_BUILDS_CENSUS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":closing_git",  # keep
         ":descriptor_git",  # keep
@@ -376,7 +388,15 @@ go_test(
         "LEGION_TEST_BUILD_LEGION_STRAY_STAMP": "$(rlocationpath //packages/daemon/internal/api:legion_stray_stamp)",
     },  # keep
     services = ["postgres"],
-    tags = ["x86_64"],  # keep
+    # resources and cpu: what its tests hold, which Bazel would otherwise count as one test's
+    # 100 MB and one CPU: 2,680 MB resident at once in run 50601219288's test-x86_64 (12) (its
+    # leg's `ci-leg: machine` line, 08:32:21Z), when they still ran the host go's builds in the
+    # checkout, with margin; cpu:2 counts it as two of the leg's four CPUs.
+    tags = [
+        "cpu:2",
+        "resources:memory:3000",
+        "x86_64",
+    ],  # keep
     tools = [
         "gh",
         "go",
@@ -472,6 +492,32 @@ go_test(
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+# The census walks every *_test.go of the daemon module in the tree of the files declared here
+# (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses
+# them alone, running no go command and reaching no network, so its passes are cached. Not
+# legion_test's env, server or tags: it runs none of the programs that env names and opens no
+# database, so it names no services and takes block-network, which a service wrapper gives
+# legion_test, as a tag of its own; and it runs none of the go list and command-line rows that
+# legion_test's CPUs, memory and x86_64 legs are for, so it runs in test-arm64. Its TestMain's
+# fixture guard runs the declared jj: a part names its own tools.
+# keep
+go_test_part(
+    name = "legion_builds_census_test",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(LEGION_BUILDS_CENSUS),
+    ],
+    data = ["//packages/daemon:tree"],
+    env = {},
+    services = [],
+    tags = ["block-network"],
+    tools = [
+        "jj",
+        "source_tree",
     ],
 )
 

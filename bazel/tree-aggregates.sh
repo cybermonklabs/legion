@@ -26,7 +26,8 @@
 # and bazel/test-inventory.sh's tree-aggregates check fails until it does. Both modes also fail on
 # a .go file under a VET_TREES directory, outside testdata, that no Go target there compiles: nogo
 # vets only the files of some target, and Gazelle leaves out a file whose //go:build line needs a
-# tag the root BUILD.bazel's `# gazelle:build_tags` does not name.
+# tag no `# gazelle:build_tags` line of its package or of a package above it declares
+# (docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md).
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's queries.
 #
 # Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's and

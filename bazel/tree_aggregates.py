@@ -425,8 +425,10 @@ def main(argv):
         failed = True
     for file in undeclared_go_files(vet_trees, sources):
         print(f"::error file={file}::{file} is in no Go target's srcs, so nogo vets nothing of it: if its //go:build line "
-              "needs a tag that the root BUILD.bazel's `# gazelle:build_tags` line does not name, add the tag there and run "
-              "`bazel run //:gazelle`, then bazel/tree-aggregates.sh")
+              "needs a tag that no `# gazelle:build_tags` line of its package's BUILD.bazel or of one above it declares, "
+              "add that line to its package's BUILD.bazel "
+              "(docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md) and run `bazel run //:gazelle`, then "
+              "bazel/tree-aggregates.sh")
         failed = True
     return 1 if failed else 0
 

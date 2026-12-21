@@ -97,13 +97,14 @@ func requireTmux(t *testing.T) string {
 }
 
 // standins is the real `legion` (whose worker-shim every pane runs) and the stand-in OMP (as
-// `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
-// (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
-// bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle. Under Bazel both are the binaries the target names
-// (testbin.Built: LEGION_TEST_BUILD_LEGION, linked with that curl by its x_defs, which the binary's
-// bytes must hold, and LEGION_TEST_BUILD_OMP_STANDIN); under go test this binary builds them in the
-// checkout.
+// `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl and
+// leakguardtest.NoGitHub as the origin of their reads with no credential
+// (leakguardtest.NoNetworkLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
+// read through that gh failed would otherwise read through the system's /usr/bin/curl, with a
+// token of the rig's bundle, and then ask github.com with ls-remote. Under Bazel both are the
+// binaries the target names (testbin.Built: LEGION_TEST_BUILD_LEGION, linked with those values by
+// its x_defs, which the binary's bytes must hold, and LEGION_TEST_BUILD_OMP_STANDIN); under go test
+// this binary builds them in the checkout.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
@@ -117,7 +118,7 @@ func standins(t *testing.T) (legion, omp string) {
 		for output, source := range map[string]string{standinLegion: "github.com/sjawhar/legion/daemon/cmd/legion", standinOMP: "testdata/omp-standin.go"} {
 			args := []string{"build", "-o", output}
 			if output == standinLegion {
-				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
+				args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
 			}
 			build := exec.Command("go", append(args, source)...)
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
@@ -137,8 +138,8 @@ func standins(t *testing.T) (legion, omp string) {
 
 // builtStandins is the `legion` and the stand-in OMP Bazel built for this test, or two empty paths
 // where its target names neither (go test). A target that names one names both, and its `legion`
-// links leakguardtest.NoCurl: a binary whose bytes do not hold that path was linked with another
-// curl, or none, and is refused.
+// links leakguardtest.NoCurl and leakguardtest.NoGitHub (leakguardtest.NoNetworkLinked): a binary
+// whose bytes do not hold both was linked with another curl or origin, or none, and is refused.
 func builtStandins() (legion, omp string, err error) {
 	legion, builtLegion, err := testbin.Built("LEGION_TEST_BUILD_LEGION")
 	if err != nil {
@@ -158,8 +159,13 @@ func builtStandins() (legion, omp string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if !strings.Contains(string(bytes), leakguardtest.NoCurl) {
-		return "", "", fmt.Errorf("the legion LEGION_TEST_BUILD_LEGION names (%s) does not hold %s, the curl leakguardtest.NoCurlLinked links: link it with x_defs main.leakguardCurl = that path", legion, leakguardtest.NoCurl)
+	for _, link := range []struct{ variable, value string }{
+		{"main.leakguardCurl", leakguardtest.NoCurl},
+		{"main.leakguardLsRemoteOrigin", leakguardtest.NoGitHub},
+	} {
+		if !strings.Contains(string(bytes), link.value) {
+			return "", "", fmt.Errorf("the legion LEGION_TEST_BUILD_LEGION names (%s) does not hold %s, a value leakguardtest.NoNetworkLinked links: link it with x_defs %s = that value", legion, link.value, link.variable)
+		}
 	}
 	return legion, omp, nil
 }

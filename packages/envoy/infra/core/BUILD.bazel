@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "core",
     srcs = [
@@ -105,6 +107,9 @@ go_test(
 # The tests of core_test's //go:build natslive files, in its build with that tag. They start the
 # NATS images of testnats.Images and a Postgres of their own (testpg) from //bazel/images, and the
 # Dispatch and listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not host go builds.
+# resources:memory: its processes held 1,886 MB at once when it built Dispatch and the listener with
+# the host go (run 50601219288's test-arm64 (2), its leg's `ci-leg: machine` line at 08:34:43Z),
+# with a tenth more (INFRA-6469).
 # keep
 go_tagged_test(
     name = "core_natslive_test",
@@ -143,5 +148,8 @@ go_tagged_test(
         "//bazel/images:ci_pgvector_textsearch",
     ],
     tag = "natslive",
-    tags = ["requires-docker"],
+    tags = [
+        "requires-docker",
+        "resources:memory:2100",
+    ],
 )

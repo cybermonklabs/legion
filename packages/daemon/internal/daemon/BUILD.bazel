@@ -4,6 +4,8 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "daemon",
     # Every .go file of the directory but the tests: a file added later is in the library with no
@@ -308,7 +310,6 @@ go_test(
     # machine. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
         "exclusive",
-        "slow",
         "x86_64",
     ],  # keep
     tools = [
@@ -527,8 +528,6 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
-    # daemon_test's tags without slow: this part is at or under 600 s uncached in
-    # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
         "exclusive",
         "x86_64",
@@ -542,8 +541,7 @@ go_test_part(
 
 # Groups 3 to 5, eight tests at a time as daemon_test runs them, from daemon_test's own tests
 # (test_groups.bzl, deal_test_groups.py, which deals the four eight-slot targets to equal shares of
-# the work), each running daemon_test's race binary (shared). daemon_test's tags without slow,
-# which only a test above 600 s uncached in .github/ci/test-times.json carries.
+# the work), each running daemon_test's race binary (shared).
 # keep
 go_test_part(
     name = "daemon_group3_test",
@@ -611,8 +609,8 @@ go_test_part(
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
-# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
-# leaves empty, so only this target's key differs between the two. It runs daemon_test's race
+# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which CI leaves empty and a developer may set by
+# hand, so only this target's key reads it. It runs daemon_test's race
 # binary (shared) with group 2's tags, as it did inside that group. Its seeds run one after another,
 # so it takes the one-server nats_jetstream service, with a Postgres server of its own.
 # keep
@@ -707,7 +705,7 @@ go_test_part(
     env = _PLUGIN_PACK_ENV,
     # Not daemon_test's server: its tests read none.
     services = [],
-    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
+    # daemon_test's tags without exclusive: no wall-clock bound of a race leg runs here.
     tags = ["x86_64"],
     tools = [
         "jj",

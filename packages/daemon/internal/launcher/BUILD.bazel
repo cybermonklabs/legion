@@ -89,7 +89,6 @@ go_test(
         "memoryguard_census_test.go",
         "memoryguard_linux_test.go",
         "memoryguard_live_test.go",
-        "memoryguard_live_verdict_test.go",
         "memoryguard_reaping_test.go",
         "memoryguard_test.go",
         "memoryguard_warmup_test.go",
@@ -99,7 +98,6 @@ go_test(
         "namespace_test.go",
         "packrefs_test.go",
         "process_linux_test.go",
-        "processrig_orphan_test.go",
         "reaporphans_test.go",
         "redial_test.go",
         "roleinit_fork_test.go",
@@ -117,7 +115,6 @@ go_test(
         "session_store_test.go",
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
-        "testpg_disk_doc_test.go",
         "testpg_disk_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
@@ -189,7 +186,6 @@ go_test(
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/startwalk",
-        "//packages/daemon/internal/testdoc",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
@@ -224,6 +220,9 @@ go_test(
 # module files (the go tool's //:go_work). It starts no database, so it names no services and takes
 # block-network, which a service wrapper gives the others, as a tag of its own. Its TestMain's
 # fixture guard runs the declared jj: a part names its own tools.
+# resources:memory: its processes held 3,169 MB at once when its walk ran the host go outside the
+# sandbox (run 50601219288's test-x86_64 (10), its leg's `ci-leg: machine` line at 08:31:23Z),
+# with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -237,6 +236,7 @@ go_test_part(
     tags = [
         "block-network",
         "requires-userns",
+        "resources:memory:3500",
         "x86_64",
     ],
     tools = [

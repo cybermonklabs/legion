@@ -557,9 +557,9 @@ func awaitConnection(t *testing.T, server *ownedServer, address string) {
 // servers; the other database tests use LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	t.Parallel()
-	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
-	// a database does. Where there is one and no pinned PgBouncer, the test skips outside CI and
-	// fails on GitHub Actions (program).
+	// The database first: a host with no LEGION_TEST_PG_DSN skips here, and GitHub Actions fails,
+	// as every test that needs a database does (testdb.ServerDSN). Where there is one and no pinned
+	// PgBouncer, the test skips outside CI and fails on GitHub Actions (program).
 	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
 	pgbouncer := program(t, pgbouncerEnv, noPool)
 	ctx := context.Background()

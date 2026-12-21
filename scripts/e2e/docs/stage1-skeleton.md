@@ -110,7 +110,8 @@ Two notes on what the script had to learn about its own surface:
 
 ## In CI
 
-On every pull request whose change reaches them, a test leg of `.github/workflows/ci.yaml` builds `//packages/daemon:nogo`, which compiles and vets the module under the e2e tag (the e2e-tagged Stage 4a harness among it), and its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`.
+On every pull request whose change reaches it, and in every merge group and train, a test leg of `.github/workflows/ci.yaml` builds `//packages/daemon:nogo`, which compiles and vets the module under the e2e tag (the e2e-tagged Stage 4a harness among it).
+In every merge group and train, its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`, whose timeout is long, so a pull request leaves it out ([the pull-request selection](../../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
 That target runs it in the sandbox, from the tree of the files it declares made a git repository of one commit (the `source_tree_git` tool), so `go build` stamps legion with that commit and `lib/built-from.sh` checks the stamp against it.
 It builds with the declared Go SDK and module proxy (the `go` tool), and `LEGION_E2E_PG_DSN` names the PostgreSQL 18 server the target starts (the `postgres` service of `bazel/go/services.bzl`), so the script runs no docker of its own there and reaches no server of the job.
 That job installs `tmux` (`.github/actions/install-tmux`), without which the daemon refuses to start, and the pinned `jj` (`.github/actions/install-jj`), which the daemon resolves at boot and refuses to start without.

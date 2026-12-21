@@ -1,6 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:build_tags capture
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+
 go_library(
     name = "bus",
     srcs = [
@@ -56,6 +60,7 @@ go_library(
         "stream.go",
         "stream_exists.go",
         "stream_state.go",
+        "subject_guard.go",
         "takeover.go",
         "testhooks.go",
     ],
@@ -68,6 +73,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
@@ -312,6 +318,7 @@ go_test(
         "stream_subjects_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
+        "subject_guard_test.go",
         "subject_not_deployed_test.go",
         "subject_project_coverage_test.go",
         "superseded_report_test.go",
@@ -333,6 +340,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
+    # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1500"],  # keep
     # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
     # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
@@ -359,6 +369,7 @@ go_test(
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",

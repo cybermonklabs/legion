@@ -8,7 +8,10 @@ run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || ''
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
-  # labeled, unlabeled: merge-window:held gates the tests; another label's run starts no job.
+  # Every event of a non-draft head, a label's too, runs the cheap checks (gate, targets, pr-title,
+  # build, the reached fast tests) and its ci-ok judges them; merge-window:held starts no build or
+  # test. A draft's events run gate, pr-title and ci-ok. Every event, a draft's too, runs quality's
+  # report, which ci-ok does not judge.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
@@ -61,13 +64,14 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
-# ref, job and release cancels the one before; groups, the bot's staging push, schedule and main
-# never cancel.
+# A pull request's runs group by head (gate cancels older heads' runs), and a newer event of a head
+# cancels its older run; a draft's run, which tests nothing, has a group of its own, so neither it
+# nor a re-run of it cancels the head's ready run (#10405); a newer dispatch of the same ref, job
+# and release cancels the one before; groups, the bot's staging push, schedule and main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -80,7 +84,7 @@ jobs:
   # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   gate:
-    if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -90,7 +94,7 @@ jobs:
       pull-requests: read
       actions: write
     outputs:
-      tests: ${{ steps.gate.outputs.tests }}
+
       decision: ${{ steps.gate.outputs.decision }}
       check: ${{ steps.gate.outputs.check }}
       why: ${{ steps.gate.outputs.why }}
@@ -110,9 +114,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
-  # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
+  # whole tree. Every work job needs it, so a refused route (its first step fails) starts none. On a
+  # pull request it selects the reached fast tests and the reached targets that `build` builds.
   targets:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -126,6 +131,8 @@ jobs:
       timeouts: ${{ steps.select.outputs.timeouts }}
       ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
       daily-timeouts: ${{ steps.select.outputs.daily-timeouts }}
+      # The build job's legs (targets.py); [1] off a pull request.
+      build-legs: ${{ steps.select.outputs.build-legs }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,9 +188,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
-      # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
-      # leg, read from the selection's base.txt). The merge bot's staging push, as a merge group,
-      # is measured from its merge base with main.
+      # The one base of the run: bazel-diff's on a pull request, and every history check's
+      # (LEGION_BASE_SHA in each leg, read from the selection's base.txt). The merge bot's staging
+      # push, as a merge group, is measured from its merge base with main.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit this run's change is measured against
         timeout-minutes: 3
@@ -197,10 +204,10 @@ jobs:
       # setup-bazel's host go runs the graph checks' `go list`.
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
-      - name: Set up Bazel and bazel-diff
+      - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          bazel-diff: true
+          bazel-diff: ${{ github.event_name == 'pull_request' }}
           host-go: 'true'
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
@@ -241,31 +248,36 @@ jobs:
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'
     runs-on: ubuntu-24.04-arm
-    # The text check's 10 minutes, the history fetch's 2, and 3 for the checkout and the held check.
-    timeout-minutes: 15
+    # The text check's 10 minutes, the history fetch's 2, the base writer's 1, and 3 for the rest:
+    # the checkout, the held check, and on a ready pull request Bun's setup and install and the two
+    # lint steps, which took 33 to 35 s together in five pull-request runs of 2026-12-21 (run
+    # 50725954919 among them).
+    timeout-minutes: 16
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 16 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       issues: read
       pull-requests: read
     steps:
-      # The text check reads .github alone.
+      # The text check reads .github alone; a ready pull request's lint reads the whole tree.
       - if: github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          sparse-checkout: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft) && '.github' || '' }}
           persist-credentials: false
       - name: Stop when the queue no longer holds this run's group
         if: github.event_name != 'schedule'
         run: .github/scripts/group-held.sh
 
-      # A merge group's text check reads the group's range from this history; a pull request's
-      # reads its pull request from GitHub's API.
+      # A merge group's text check reads the group's range from this history, and a ready pull
+      # request's base writer reads its base from it; a pull request's text check reads its pull
+      # request from GitHub's API, so there a failed fetch fails the ShellCheck step alone.
       - name: Fetch HEAD's and main's history, without their files
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || github.event_name == 'pull_request' && !github.event.pull_request.draft
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
 
@@ -278,11 +290,44 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
+      # Lint that decides on a ready pull request: Biome and ShellCheck, whose Bazel targets are
+      # external, so a pull request's legs leave them out. The three setup steps before them decide
+      # nothing, and all five run after a failed text check: a failed setup fails the lint step that
+      # reads it. The base is the one base writer's answer over the commit targets checks out.
+      # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
+      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
+      - name: Find the commit ShellCheck measures the change against
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"
+
+      - name: Setup Bun
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        continue-on-error: true
+        uses: ./.github/actions/setup-bun
+
+      - name: Install the dependencies Biome reads
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        continue-on-error: true
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Check the whole tree with Biome
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        run: .github/scripts/check-biome-tree.sh
+
+      - name: Check the changed shell files with ShellCheck
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        run: |
+          LEGION_BASE_SHA=$(cat "$RUNNER_TEMP/base.txt")
+          export LEGION_BASE_SHA
+          .github/scripts/with-legion-base.sh BASE .github/scripts/shellcheck-changed.sh
+
   # The pull request's quality report, a draft's too: advisory, so ci-ok needs none of it and none
   # of its steps fails the job; quality-report-post.yaml posts its check after the run.
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   quality:
-    if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
     # Provisional ceiling: 20 minutes of known bounds (history fetch 2, base writer 1, report 14,
     # post-report margin 3), plus 5 for the checkout and the otherwise unbounded report setup.
@@ -418,10 +463,62 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
+  # A pull request's build of the reached targets no test leg builds, in packed legs, where the
+  # gate decided check; leg 1 also runs the graph checks, off the longest test leg's path.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
+  build:
+    needs: [gate, targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && github.event_name == 'pull_request' && needs.gate.outputs.decision == 'check' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.targets.outputs.build-legs) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch HEAD's and main's history, without their files
+        if: matrix.leg == 1
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      - name: Download this run's selection
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ci-targets
+          path: ${{ runner.temp }}/ci-targets
+      # setup-bazel's host go runs the graph checks' `go list` in leg 1.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
+      # --keep_going names every target that fails, not only the first; a target incompatible with
+      # this runner's platform (an x86_64-only image) is skipped, not failed.
+      - name: Build this leg's part of the targets the change reaches
+        run: |
+          list=$RUNNER_TEMP/ci-targets/build-parts/${{ matrix.leg }}.txt
+          [ -f "$list" ] || { echo "::error::the selection holds no $list, so what the change reaches is unknown"; exit 1; }
+          if [ ! -s "$list" ]; then echo "build: leg ${{ matrix.leg }} holds no target to build"; exit 0; fi
+          echo "build: leg ${{ matrix.leg }}, $(wc -l < "$list") target(s) from the selection"
+          bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="$list"
+      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+      - name: Check the graph, its inputs, the image triggers and the Go test name lists
+        if: ${{ !cancelled() && matrix.leg == 1 }}
+        run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -657,8 +754,6 @@ jobs:
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.ordinary-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: &test-env
           CI_LEG_FRESH: ${{ inputs.fresh }}
-          LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
-          LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
         run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
       # The evidence, its upload and the verdict run after a failed test step, but not once the
       # run is cancelled, so a run a newer push replaced ends in about a minute.
@@ -721,17 +816,19 @@ jobs:
           leg: ${{ matrix.leg }}
           check-run-id: ${{ job.check_run_id }}
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
-      # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
-      # the command in targets. An empty leg 1 skipped the setup above, so it sets up Bazel and
-      # host Go here (and so does a leg 1 whose restores step failed). The checks run only where one
-      # of the two Bazel setups succeeded: after a failed setup step they would fail for want of
-      # Bazel, and they are no setup step, so the merge bot would read the leg as the change's
-      # failure. The fallback setup and the check also need this run's selection download
-      # (steps.selection), since the check reads its ci-executed.json.
+      # after its tests, beside the other legs, so they do not hold every leg back. A pull request
+      # runs them in build's leg 1 instead, and other routes run the command in targets. An empty
+      # leg 1 skipped the setup above, so it sets up Bazel and host Go here (and so does a leg 1
+      # whose restores step failed). The checks run only where one of the two Bazel setups
+      # succeeded: after a failed setup step they would fail for want of Bazel, and they are no
+      # setup step, so the merge bot would read the leg as the change's failure. The fallback setup
+      # and the check also need this run's selection download (steps.selection), since the check
+      # reads its ci-executed.json.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+
       - name: Set up Bazel for the graph checks
         id: graph-bazel
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: ./.github/actions/setup-bazel
         with:
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
@@ -744,13 +841,13 @@ jobs:
           # analyse the tree, so it gains as the legs do.
           repo-contents: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' && (steps.setup-bazel.outcome == 'success' || steps.graph-bazel.outcome == 'success') }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.checkout.outcome == 'success' && steps.selection.outcome == 'success' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' && (steps.setup-bazel.outcome == 'success' || steps.graph-bazel.outcome == 'success') }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -801,7 +898,7 @@ jobs:
       # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests
       # (bazel/rc/ci-test-env.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -810,7 +907,8 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
       # Go leaves extracted modules read-only, so make them writable before restoring another entry.
-      # Every leg with a test restores go-envoy-test for the two-build wrappers' Dispatch builds.
+      # Every leg with a test but a pull request's restores go-envoy-test for the two-build wrappers'
+      # Dispatch builds, which are external (ci-leg.sh restores' host-go says why).
       - name: Make the module cache writable for the go-envoy-test restore
         if: steps.restores.outputs.go-envoy-test == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
@@ -888,8 +986,8 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
       # The image builds' builder: the docker-container driver on the pinned BuildKit, with no
-      # GitHub provenance staged into a predicate.
-      - if: steps.restores.outputs.empty != 'true'
+      # GitHub provenance staged into a predicate; not on a pull request (restores' buildx).
+      - if: steps.restores.outputs.buildx == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
@@ -934,7 +1032,7 @@ jobs:
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
@@ -996,8 +1094,8 @@ jobs:
     # private-names too, judged wherever it ran: main's ruleset requires ci-ok, not the scan's own
     # check run. ci-ok posts only once the scan ended, and on the merge bot's staging push, where the
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
-    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
+    needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1018,9 +1116,10 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-bot staging run, whatever its jobs did: the bot reads attempt 1 alone, so this attempt judges a tree it is not waiting on."
           exit 1
       - *checkout
-      - uses: ./.github/actions/setup-bun
+      - if: github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check'
+        uses: ./.github/actions/setup-bun
       - name: Account for every browser target's rows
-        if: needs.gate.outputs.tests != 'none' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+        if: github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check'
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh

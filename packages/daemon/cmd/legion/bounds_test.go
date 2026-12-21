@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -15,6 +17,11 @@ import (
 // does the `legion` these tests build, which is linked to (programbound.linkedDeadlineEnv); the
 // legion binary of a release or an image reads no such variable.
 const testDeadlineEnv = "LEGION_CMD_TEST_DEADLINE"
+
+// productBoundsEnv names the zero time as the deadline, which namedTestDeadline reads as none: it
+// keeps the product's timers in a copy that would otherwise inherit this test binary's deadline.
+// Tests that read a timer's own stop pass it explicitly.
+var productBoundsEnv = testDeadlineEnv + "=" + (time.Time{}).Format(time.RFC3339Nano)
 
 // testBoundMargin is how long before the test binary's deadline a wait of a test here gives up:
 // the time a row whose fact never came has to fail by name, and its cleanups to run, before go
@@ -52,8 +59,8 @@ func boundByTheEnvironment() error {
 }
 
 // namedTestDeadline is the deadline testDeadlineEnv names to this run of the binary, and false
-// where it names none: a test binary under -timeout 0 hands none on, and neither does a test that
-// runs `legion` with the product's own bounds.
+// where it names none: a test binary under -timeout 0 hands none on, and a test that runs `legion`
+// with the product's own bounds names the zero time (productBoundsEnv) or none.
 func namedTestDeadline() (time.Time, bool, error) {
 	named, ok := os.LookupEnv(testDeadlineEnv)
 	if !ok {
@@ -63,7 +70,7 @@ func namedTestDeadline() (time.Time, bool, error) {
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("%s=%q is no RFC 3339 time: %w", testDeadlineEnv, named, err)
 	}
-	return deadline, true, nil
+	return deadline, !deadline.IsZero(), nil
 }
 
 // standInContext is what a stand-in of this binary (ghRelayStandIn, ghRelayCurlStandIn) sends
@@ -108,4 +115,23 @@ func withTheDeadline(env []string) []string {
 		return append(slices.Clip(env), testDeadlineEnv+"="+deadline)
 	}
 	return env
+}
+
+// A run of this binary as `legion` under productBoundsEnv keeps the product's bounds, and a
+// stand-in it starts sends each request under a context that never ends.
+func TestTheProductBoundsEnvironmentNamesNoDeadline(t *testing.T) {
+	// Not parallel: it sets testDeadlineEnv in the whole process (t.Setenv).
+	name, value, _ := strings.Cut(productBoundsEnv, "=")
+	t.Setenv(name, value)
+	if deadline, named, err := namedTestDeadline(); err != nil || named {
+		t.Errorf("namedTestDeadline under %s = %s, %t, %v, want no deadline named", productBoundsEnv, deadline, named, err)
+	}
+	ctx, cancel, err := standInContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if deadline, ok := ctx.Deadline(); ok || ctx.Err() != nil {
+		t.Errorf("standInContext under %s has deadline %s (%t) and error %v, want a context that never ends", productBoundsEnv, deadline, ok, ctx.Err())
+	}
 }

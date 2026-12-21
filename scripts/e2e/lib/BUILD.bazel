@@ -35,14 +35,17 @@ _E2E_LIB_DATA = glob(
 ]
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
-# --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts and
-# unread-proc.test.ts, which are targets of their own. Eight workers. tar-pin-verdict.test.ts parses
-# the worker image's Dockerfile. source-scan.ts parses shell with the declared shfmt (the shfmt
-# tool, SOURCE_SCAN_SHFMT), which it holds to the release the shfmt row of .github/ci-tools.yaml
-# pins. daemon-go-job.test.ts runs `go test -json` of a stdlib fixture with the declared go, and
-# packs the Job's tools.tar and stand-in nats-server tarballs with the declared tar; the runner it
-# stages fetches those with fetch-ci-tool.sh from a file:// directory and takes the server out of
-# them with that tar, so no fetch of the target reaches the network. Both ci-tools.sh and
+# --parallel=4 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts and
+# unread-proc.test.ts, which are targets of their own. Four workers, one for each CPU of a test
+# leg's runner, so the target asks for those four (cpu:4; Bazel 8.9.0 counts a CPU request at 0.6
+# to admit it, so cpu:4 starts beside at most one running one-CPU action, where cpu:8 waited until
+# the leg ran nothing else, INFRA-6469). tar-pin-verdict.test.ts parses the worker image's
+# Dockerfile. source-scan.ts parses shell with the declared shfmt (the shfmt tool,
+# SOURCE_SCAN_SHFMT), which it holds to the release the shfmt row of .github/ci-tools.yaml pins.
+# daemon-go-job.test.ts runs `go test -json` of a stdlib fixture with the declared go, and packs
+# the Job's tools.tar and stand-in nats-server tarballs with the declared tar; the runner it stages
+# fetches those with fetch-ci-tool.sh from a file:// directory and takes the server out of them
+# with that tar, so no fetch of the target reaches the network. Both ci-tools.sh and
 # fetch-ci-tool.sh read the manifest with the declared PyYAML.
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
@@ -67,7 +70,7 @@ bun_test(
     script = "test:e2e-lib",
     tags = [
         "block-network",
-        "cpu:8",
+        "cpu:4",
     ],
     tools = [
         "go",

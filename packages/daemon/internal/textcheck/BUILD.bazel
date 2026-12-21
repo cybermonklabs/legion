@@ -56,6 +56,9 @@ go_test(
 # cmd/legion links from its source in the tree of its declared files (source_tree) against the
 # compiled types of everything else it links (legion_export_data, LEGION_TEST_GO_EXPORT_DATA), and
 # run no go command. Their data is the sources they read (legion_go_srcs) and that export data.
+# resources:memory: its processes held 1,935 MB at once when its tests still ran the host's go
+# list and packages.Load outside the sandbox (run 50601219288's test-arm64 (10), its leg's
+# `ci-leg: machine` line at 08:36:09Z), with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -72,6 +75,7 @@ go_test_part(
     env = {
         "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :legion_export_data)",
     },
+    tags = ["resources:memory:2200"],
     tools = ["source_tree"],
 )
 

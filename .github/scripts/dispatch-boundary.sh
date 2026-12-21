@@ -16,11 +16,14 @@
 # other than check or exact fails it at once.
 #
 # DISPATCH_MODULES_MODE is check or exact. ci-leg.sh's prepare sets it in the leg that runs the
-# target, from .github/scripts/dispatch-modules-mode.sh, which reads the change's history in the
-# leg's checkout (exact for its `check --exact`), and the target inherits it, so the choice is in
-# the test's key and its tree needs no history. Unset, the check is `check`, the choice of every
-# run but a pull request's change to an output. golangci-lint is the first on PATH (the target's
-# golangci_lint tool), with its cache in this run's own scratch directory.
+# target, from .github/scripts/dispatch-modules-mode.sh, which it runs through
+# .github/scripts/with-legion-base.sh: that hands the mode script the run's change base
+# (LEGION_BASE_SHA) as DISPATCH_MODULES_BASE, or passes the no-base fact CI_COMPARISON_KIND=none
+# through. The mode script reads the change from that base to HEAD in the leg's checkout (exact
+# for its `check --exact`), and the target inherits the mode, so the choice is in the test's key
+# and its tree needs no history. Unset, the check is `check`.
+# golangci-lint is the first on PATH (the target's golangci_lint tool), with its cache in this
+# run's own scratch directory.
 #
 # Run from anywhere in the checkout, with golangci-lint on PATH:
 #   .github/scripts/dispatch-boundary.sh <dispatch-modules>

@@ -191,7 +191,7 @@ func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 		"Set up Go for the graph checks", "Set up Bazel for the graph checks",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
-		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
 		"Lay out Oh My Pi from Bazel's repository",
 	} {
 		if !StagingSetupStep(name) {

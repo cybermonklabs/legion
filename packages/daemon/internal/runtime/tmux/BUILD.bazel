@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "tmux",
     srcs = [
@@ -52,7 +54,6 @@ go_test(
         "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
-        "deployment_block_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
         "experiments_test.go",
@@ -123,9 +124,9 @@ go_test(
     # no test of this package runs a go command. So it runs in the sandbox under block-network,
     # reads no server a job runs, and its passes are cached on those binaries' bytes. Its real-tmux
     # tests run the declared tmux (tools), Ubuntu 24.04's build first on PATH.
-    # Its two session-database rows (sessionstore_test.go) open a database on a Postgres server of
-    # the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
-    # (testdb.RequireUnderBazel).
+    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
+    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
+    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
@@ -167,16 +168,20 @@ go_test(
     ],
 )
 
-# The real-tmux tests' `legion`: cmd/legion linked with leakguardtest.NoCurl as its guards' curl,
-# the value leakguardtest.NoCurlLinked links, which standins finds in its bytes. Bazel cannot read a
-# Go constant, so the path is written here too, and NoCurl's doc names this target: change both
+# The real-tmux tests' `legion`: cmd/legion linked with leakguardtest.NoCurl as its guards' curl and
+# leakguardtest.NoGitHub as the origin of their reads with no credential, the values
+# leakguardtest.NoNetworkLinked links, which standins finds in its bytes. Bazel cannot read a Go
+# constant, so both values are written here too, and NoCurl's doc names this target: change both
 # together.
 # keep
 go_binary(
     name = "legion",
     testonly = True,
     embed = ["//packages/daemon/cmd/legion:legion_lib"],
-    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
+    x_defs = {
+        "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+        "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
+    },
 )
 
 # The real-tmux tests' stand-in for `omp --mode rpc` (testdata/omp-standin.go), named omp.

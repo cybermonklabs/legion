@@ -108,7 +108,7 @@ var stagingSetupSteps = [...]string{
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
-	"Set up Bazel and bazel-diff",
+
 	"Set up Bazel for the graph checks",
 	"Lay out Oh My Pi from Bazel's repository",
 	"Run actions/cache/restore",

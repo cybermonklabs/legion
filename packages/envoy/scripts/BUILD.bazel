@@ -499,8 +499,8 @@ static_binaries(
 # run the refusal scenario beside the other scenarios; their listener ports differ. Every other
 # program it runs (curl, flock, jq, setsid and the shell's utilities) is a program of the runner
 # image that no declared tool answers to, on the system directories of its PATH under --config=ci
-# (.bazelrc), and keys no test. Its evidence directory is in each shard's undeclared outputs
-# (TEST_UNDECLARED_OUTPUTS_DIR).
+# (bazel/rc/ci-test-env.bazelrc), and keys no test. Its evidence directory is in each shard's
+# undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR).
 # keep
 harness_test(
     name = "e2e_refill",
@@ -766,6 +766,8 @@ tool_harness_test(
 # The Legion rows of the linked run (internal/dispatch/legion's forced_order_quiet_test.go) open
 # their databases through storetest.Open, on the PostgreSQL server the target's services start
 # (DISPATCH_TEST_DATABASE_URL), not on a job's, so an absent database cannot turn them into skips.
+# resources:memory: its processes held 1,688 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:31:35Z), with a tenth more (INFRA-6469).
 # keep
 tool_harness_test(
     name = "forced_order_linked_test",
@@ -798,6 +800,7 @@ tool_harness_test(
     deadline = 1800,
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
+    tags = ["resources:memory:1900"],
     tools = [
         "go",
         "patch",
@@ -881,6 +884,9 @@ go_srcs(
 # without --project-access no docker, so Bazel can reuse its result. TMPDIR is the sandbox's own
 # /tmp, since the stack's port keepers serve Unix sockets under it and a socket's path holds at
 # most 107 bytes, which $TEST_TMPDIR's path alone can pass.
+# resources:memory: its processes held 1,797 MB at once when dev-stack.sh built the commands with
+# the host go (run 50601219288's test-arm64 (3), its leg's `ci-leg: machine` line at 08:28:34Z),
+# with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -903,6 +909,7 @@ harness_test(
         "TMPDIR": "/tmp",
     },
     services = ["postgres"],
+    tags = ["resources:memory:2000"],
 )
 
 # The nine commands dev-stack.sh --callout runs, in one directory under the names it runs them by
@@ -1049,6 +1056,7 @@ sh_binary(
 # population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they
 # prepare, and the browser cross-build pair of //packages/dispatch runs the same preparation in the
 # merge group, so the scheduled run and the release route run them.
+# resources:memory: each build's own, beside it in the list below.
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -1063,21 +1071,24 @@ sh_binary(
         env_inherit = inherit,
         tags = [
             "merge-group-excluded",
-            "merge-group-placement",
             "no-cache",
             "no-sandbox",
             "release-comparison",
             "requires-network",
+            "resources:memory:%d" % memory,
             "x86_64",
         ],
     )
-    for build, inherit in [
+    for build, inherit, memory in [
         (
             "first-rollout",
             [
                 "DISPATCH_BUILD_CACHE",
                 "LEGION_BASE_SHA",
             ],
+            # Its processes held 2,433 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:50:00Z), with a tenth more (INFRA-6469).
+            2700,
         ),
         (
             "previous",
@@ -1086,6 +1097,9 @@ sh_binary(
                 "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
+            # Its processes held 3,531 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:51:17Z), with a tenth more (INFRA-6469).
+            3900,
         ),
     ]
 ]

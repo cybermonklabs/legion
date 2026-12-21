@@ -64,7 +64,13 @@ go_test(
     # LEGION_PLATFORM keys (.github/scripts/platform-identity.sh). No test of this package opens a
     # database. So it runs in the sandbox under block-network, reads no server a job runs, and its
     # passes are cached.
-    tags = ["x86_64"],  # keep
+    # resources:memory: its processes held 2,929 MB at once when its tests still ran the host go in
+    # the checkout (run 50601219288's test-x86_64 (3), its leg's `ci-leg: machine` line at
+    # 08:35:28Z), with a tenth more (INFRA-6469).
+    tags = [
+        "resources:memory:3300",
+        "x86_64",
+    ],  # keep
     tools = [
         "go",
         "jj",
