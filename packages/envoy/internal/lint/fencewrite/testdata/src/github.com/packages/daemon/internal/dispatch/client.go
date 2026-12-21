@@ -40,7 +40,12 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 }
 
 func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
-	return nil, nil
+	request, err := http.NewRequestWithContext(ctx, method, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	_, err = client.Do(request)
+	return nil, err
 }
 
 func (c *HTTPClient) RaiseThroughAClient(ctx context.Context, client *http.Client, project string) error {
