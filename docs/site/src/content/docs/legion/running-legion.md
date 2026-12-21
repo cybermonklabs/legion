@@ -305,12 +305,15 @@ webhook or a separate read:
   A lost close response and a fresh read that shows the pull request open do not by themselves
   authorize another close. After a server error (5xx) followed by a read with the same head and
   clock, Legion reads the pull request's close and reopen events once. It closes again only if
-  they show no close or reopen since the attempt began, which GitHub's clock at the read before
-  the write marks. Otherwise it keeps the issue open and tells the architect once.
+  no close or reopen since the pull request's last update is by Legion's own App, compared by
+  the App bot's user id, and the others, replayed from the state the earlier events leave, end
+  with the pull request open. A response's `Date` cannot order those events against the attempt;
+  their actor does. Otherwise it keeps the issue open and tells the architect once.
   Before it reopens or closes again on either read, Legion checks that no close webhook arrived
   and the recorded pull request did not change since it read the pull request; if either did, it
-  reads GitHub again. That check reads only Legion's records, so a person's reopen and close after
-  GitHub answered the read can still be undone by the reopen when both webhooks arrive late.
+  reads GitHub again. That check reads only Legion's records. A person's reopen and close after
+  GitHub captured the state the read returns, including while that answer is on its way, can
+  still be undone by the reopen when both webhooks arrive late.
   A write that answers 404 does not settle the pull request unless a new read confirms its absence.
   Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
   settlement must read GitHub again. The comment does not hold the issue open.

@@ -267,6 +267,13 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a PATCH 5xx retries after a person's reopen two seconds before the attempt", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true, lastUpdateWasReopen: true, recentReopen: true})
 	})
+	t.Run("a PATCH 5xx retries after a person's reopen of a close the second before", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true, lastUpdateWasReopen: true, recentReopen: true,
+			splitReopen: true})
+	})
+	t.Run("a PATCH 5xx whose masked close shares the second of the last update is not retried", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, maskedInLastSecond: true})
+	})
 	t.Run("a person's close that arrives while Legion reads who closed it is not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, recloseDuringEvents: true})
 	})
@@ -315,10 +322,14 @@ type siblingCloseScenario struct {
 	timeline                       siblingTimeline
 
 	lastUpdateWasReopen, recloseDuringEvents bool
-	recentReopen                             bool
-	reopenBeforeEvents, noticedUnproved      bool
-	reopenedBeforeClose, reopenTimesOut      bool
-	laggingEvents, closerLookalike           bool
+	// recentReopen puts GitHub's Date two seconds after #1's last update; splitReopen moves the
+	// person's close of that update to the second before. maskedInLastSecond stamps the masked
+	// close and the person's reopen with #1's last update, the second the reads still show, and
+	// GitHub's Date two seconds later.
+	recentReopen, splitReopen, maskedInLastSecond bool
+	reopenBeforeEvents, noticedUnproved           bool
+	reopenedBeforeClose, reopenTimesOut           bool
+	laggingEvents, closerLookalike                bool
 }
 
 // siblingTimeline is what GitHub shows of a close attempt: #1's issue events, the bounded read
@@ -523,7 +534,11 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	// A person closed and reopened #1 an hour before the cleanup, or, with lastUpdateWasReopen, at
 	// #1's last update, which GitHub's clock at the cleanup places an hour, or two seconds, before it.
 	if scenario.lastUpdateWasReopen {
-		logEvent("closed", siblingPerson, at)
+		personClose := at
+		if scenario.splitReopen {
+			personClose = at.Add(-time.Second)
+		}
+		logEvent("closed", siblingPerson, personClose)
 		logEvent("reopened", siblingPerson, at)
 	} else {
 		logEvent("closed", siblingPerson, at.Add(-time.Hour))
@@ -721,6 +736,9 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				maskClose = false
 				writes = append(writes, "closed")
 				now := time.Now().UTC().Truncate(time.Second)
+				if scenario.maskedInLastSecond {
+					now = at
+				}
 				logEvent("closed", implementBotLogin, now)
 				logEvent("reopened", siblingPerson, now)
 				http.Error(w, "the gateway lost GitHub's answer to the close", http.StatusBadGateway)
@@ -811,9 +829,9 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 		}
 		repository := map[string]string{"full_name": "acme/widgets"}
-		if scenario.lastUpdateWasReopen {
+		if scenario.lastUpdateWasReopen || scenario.maskedInLastSecond {
 			lead := time.Hour
-			if scenario.recentReopen {
+			if scenario.recentReopen || scenario.maskedInLastSecond {
 				lead = 2 * time.Second
 			}
 			w.Header().Set("Date", at.Add(lead).UTC().Format(http.TimeFormat))

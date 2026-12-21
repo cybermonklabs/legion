@@ -126,8 +126,6 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	path := fmt.Sprintf("/pulls/%d", head.Number)
-	// readAt is GitHub's clock (its Date header) at the last read, zero where GitHub sent none.
-	var readAt time.Time
 	read := func(inFlight bool) (githubrest.PullRequest, error) {
 		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			if inFlight {
@@ -147,11 +145,9 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			return githubrest.PullRequest{}, err
 		}
 		var pull githubrest.PullRequest
-		headers, err := github.GetHeaders(ctx, path, &pull)
-		if err != nil {
+		if err := github.Get(ctx, path, &pull); err != nil {
 			return pull, err
 		}
-		readAt, _ = http.ParseTime(headers.Get("Date"))
 		if pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) ||
 			pull.Head.SHA == "" || (pull.State != "open" && pull.State != "closed") {
 			return pull, fmt.Errorf("GitHub did not return the state and head of %s#%d", head.Repo, head.Number)
@@ -202,7 +198,7 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		if !saved {
 			return settle(nil)
 		}
-		prior, updatedAt, attemptAt := before, live.UpdatedAt, readAt
+		prior, updatedAt := before, live.UpdatedAt
 		var closed githubrest.PullRequest
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, &closed)
 		var refusal *githubrest.Answer
@@ -244,24 +240,17 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		}
 		if live.State == "open" {
 			// After a server error, the same head and clock fit both a close GitHub never made and
-			// one a person reopened in the same second. Retry only if the events show no close.
+			// one a person reopened in the same second. Retry only if the events show no close
+			// of Legion's since the pull request's last update.
 			if refusal != nil && refusal.Status >= 500 && refusal.Status < 600 &&
 				live.Head.SHA == head.Head && revision == 0 && before == prior &&
-				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) {
-				// The attempt began at GitHub's clock of the read before the write. An event in
-				// that second may be older than the attempt when the pull request's own clock is
-				// in that second too.
-				since := attemptAt.Truncate(time.Second)
-				if since.Before(updatedAt) {
-					since = updatedAt
+				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) &&
+				r.siblingCloseNotWritten(ctx, github, repo, head, updatedAt) {
+				retried, err := r.retrySiblingClose(ctx, row, head, renames, revision, before)
+				if err != nil || retried {
+					return errors.Join(writeErr, err)
 				}
-				if r.siblingEventsUnchanged(ctx, github, head, since, !updatedAt.Before(since)) {
-					retried, err := r.retrySiblingClose(ctx, row, head, renames, revision, before)
-					if err != nil || retried {
-						return errors.Join(writeErr, err)
-					}
-					return errors.Join(writeErr, fmt.Errorf("%s#%d changed while Legion read its events; read GitHub again", head.Repo, head.Number))
-				}
+				return errors.Join(writeErr, fmt.Errorf("%s#%d changed while Legion read its events; read GitHub again", head.Repo, head.Number))
 			}
 			unconfirmedOpen = payload.ClosedAt == nil
 			return settle(&live)
@@ -356,50 +345,79 @@ type pullLifecycleEvent struct {
 	Event string `json:"event"`
 	Actor *struct {
 		Login string `json:"login"`
+		ID    int64  `json:"id"`
 	} `json:"actor"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// siblingEventsUnchanged says whether the pull request's issue events show no close and no reopen
-// since since, to the second, from one bounded request: the first page of its events, a hundred,
-// oldest first. A failed read, a list past that page, or an event without its actor, id or clock
-// shows nothing. With unsure set, an event in since's own second may be older than the attempt,
-// so it shows nothing either.
-func (r *outbox) siblingEventsUnchanged(ctx context.Context, github githubrest.Client, head record.CloseTaskHead,
-	since time.Time, unsure bool) bool {
-	since = since.Truncate(time.Second)
-	unchanged, seen, err := false, []string(nil), error(nil)
+// siblingCloseNotWritten says whether the pull request's issue events show that Legion's close
+// after a server error never happened, from one bounded request: the first page of its events, a
+// hundred, oldest first. The pull request's clock, updated, is the second of its last close or
+// reopen, and the events carry that clock, not the Date of a response. A close or reopen in or
+// after that second is either a person's change before the attempt or part of the attempt, and
+// only its actor tells which: Legion's App bot, compared by user id, marks the attempt. The
+// events before that second give the state the pull request entered it in; replaying the later
+// ones must reach open by actors other than Legion's App, each a close of an open pull request or
+// a reopen of a closed one, or a close is missing from the list. A failed read, a list past that
+// page, or an event without its actor, id or clock shows nothing.
+func (r *outbox) siblingCloseNotWritten(ctx context.Context, github githubrest.Client, repo ghrepo.Repository,
+	head record.CloseTaskHead, updated time.Time) bool {
+	since := updated.Truncate(time.Second)
+	notWritten, seen, err := false, []string(nil), error(nil)
 	defer func() {
 		r.log.Info("outbox read the close and reopen events of a sibling pull request", "repo", head.Repo, "pullRequest", head.Number,
-			"head", head.Head, "since", since, "unchanged", unchanged, "events", seen, "error", err)
+			"head", head.Head, "since", since, "notWritten", notWritten, "events", seen, "error", err)
 	}()
+	lease, err := r.tokens.Token(ctx, appauth.Implement, repo.Owner())
+	if err != nil {
+		return notWritten
+	}
+	bot, err := appBotUserID(lease.Identity)
+	if err != nil {
+		return notWritten
+	}
 	page, err := githubrest.GetPage[pullLifecycleEvent](ctx, github, fmt.Sprintf("/issues/%d/events?per_page=100", head.Number))
 	if err != nil {
-		return unchanged
+		return notWritten
 	}
 	if page.Next != "" || page.Redirect != "" {
 		err = errors.New("the events run past the one page read")
-		return unchanged
+		return notWritten
 	}
+	open := true
 	for _, event := range page.Items {
 		if event.Event != "closed" && event.Event != "reopened" {
 			continue
 		}
 		at := event.CreatedAt.Truncate(time.Second)
 		if !at.IsZero() && at.Before(since) {
+			open = event.Event == "reopened"
 			continue
 		}
-		actor := ""
+		actor, id := "", int64(0)
 		if event.Actor != nil {
-			actor = event.Actor.Login
+			actor, id = event.Actor.Login, event.Actor.ID
 		}
-		seen = append(seen, fmt.Sprintf("%d %s by %s at %s", event.ID, event.Event, actor, at.Format(time.RFC3339)))
-		if actor == "" || event.ID == 0 || at.IsZero() || unsure && at.Equal(since) {
-			err = fmt.Errorf("event %d does not show who acted or whether it came after the attempt", event.ID)
+		seen = append(seen, fmt.Sprintf("%d %s by %s (%d) at %s", event.ID, event.Event, actor, id, at.Format(time.RFC3339)))
+		switch {
+		case id == 0 || event.ID == 0 || at.IsZero():
+			err = fmt.Errorf("event %d does not show who acted or when", event.ID)
+			return notWritten
+		case id == bot:
+			err = fmt.Errorf("event %d is the implement App's %s", event.ID, event.Event)
+			return notWritten
+		case open != (event.Event == "closed"):
+			err = fmt.Errorf("event %d is a %s out of order: a close or reopen is missing from the list", event.ID, event.Event)
+			return notWritten
 		}
+		open = event.Event == "reopened"
 	}
-	unchanged = len(seen) == 0
-	return unchanged
+	if !open {
+		err = errors.New("the events leave the pull request closed")
+		return notWritten
+	}
+	notWritten = true
+	return notWritten
 }
 
 // closerAnswer is who made the close the pull request holds now, as one read of it as an issue shows.
