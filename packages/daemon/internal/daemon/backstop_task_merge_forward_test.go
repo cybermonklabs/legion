@@ -98,7 +98,7 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		}
 	}
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-		log: quietLogger(), backstop: time.Hour, now: time.Now}
+		log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	released, err := runner.issue(ctx, issue.Key)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", issue.Key, err)

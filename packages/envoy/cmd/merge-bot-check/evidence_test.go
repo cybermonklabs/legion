@@ -30,6 +30,36 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
+// A landing's failed target that failed to build for a cause of infrastructure, or with no log
+// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
+// reads it as unread, whatever input keys main's record holds. The same target failing on its
+// action's own error, with its log line, reads as the known failure it is.
+func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, class, log string
+		infrastructure   bool
+		unknown          bool
+	}{
+		{"an infrastructure class", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, true},
+		{"no log line", "spawn.NON_ZERO_EXIT", "", false, true},
+		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[goalRecord](t, "goal", "known-failure")
+			target := &r.Landed[0].Evidence.FailedTargets["31"].Targets[0]
+			target.Status, target.Class, target.Log, target.Infrastructure = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure
+			out := checkGoal(&r, options{})
+			named := false
+			for _, line := range out.unknown {
+				named = named || strings.Contains(line, "evidence target //tests:new failed to build")
+			}
+			if named != tc.unknown {
+				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
+			}
+		})
+	}
+}
+
 func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		z := zip.NewWriter(w)
@@ -68,7 +98,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"message":"Branch not protected","status":"404"}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
 					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
-				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
+				case strings.HasSuffix(r.URL.Path, "/attempts/1"), r.URL.Path == "/repos/acme/widgets/actions/runs/101":
 					_ = json.NewEncoder(w).Encode(fixture.Run)
 				case r.URL.Path == "/search/issues":
 					_, _ = fmt.Fprint(w, `{"total_count":1,"items":[{"number":1}]}`)
@@ -103,39 +133,35 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 	}
 }
 
-func TestGoalPassesOverEachVerdictJob(t *testing.T) {
-	for _, verdict := range []string{"ci-ok", "ci-ok (staging)", "ci-ok (dispatch)"} {
-		t.Run(verdict, func(t *testing.T) {
-			var downloaded []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
-					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []any{
-						map[string]any{"id": 10, "name": verdict, "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
-						map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
-					}})
-				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
-					_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
-				case strings.HasSuffix(r.URL.Path, "/artifacts"):
-					_, _ = fmt.Fprint(w, `{"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
-				case strings.HasSuffix(r.URL.Path, "/zip"):
-					downloaded = append(downloaded, r.URL.Path)
-					z := zip.NewWriter(w)
-					f, _ := z.Create("failed-targets.json")
-					_, _ = fmt.Fprint(f, `{"version":1,"complete":true}`)
-					_ = z.Close()
-				default:
-					t.Errorf("unexpected request %s", r.URL)
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			c := apiClient{http: server.Client(), github: server.URL}
-			evidence, err := c.evidence(t.Context(), "acme/widgets", 1)
-			if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
-				len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
-				t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
-			}
-		})
+func TestGoalPassesOverTheVerdictJob(t *testing.T) {
+	var downloaded []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []any{
+				map[string]any{"id": 10, "name": "ci-ok", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
+				map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/attempts/1"):
+			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
+		case strings.HasSuffix(r.URL.Path, "/artifacts"):
+			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/zip"):
+			downloaded = append(downloaded, r.URL.Path)
+			z := zip.NewWriter(w)
+			f, _ := z.Create("failed-targets.json")
+			_, _ = fmt.Fprint(f, `{"version":1,"complete":true}`)
+			_ = z.Close()
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c := apiClient{http: server.Client(), github: server.URL}
+	evidence, err := c.evidence(t.Context(), "acme/widgets", 1)
+	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
+		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
+		t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
 	}
 }

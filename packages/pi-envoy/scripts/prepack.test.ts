@@ -61,6 +61,7 @@ describe("omp.skills / prepack manifest contract", () => {
         "dispatch-writing-specs",
         "envoy",
         "plain-words",
+        "spec-statement-review",
         "thermonuclear-code-quality",
         "thermonuclear-deep-review",
         "using-dispatch",

@@ -51,12 +51,25 @@
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first, then dispatch image-publish.yaml on that branch. Rule 10 of check-ci-images.sh
-# says what the recipe holds. The workflow builds the image and pushes it into the package.
-# A later push adds the row, or moves its `digest:` and each pin that must run the new image,
-# onto what that build pushed. No gate moves a pin with its row: the browser image's
-# `container:` jobs of .github/workflows/ci.yaml and .github/workflows/dispatch-browser.yaml,
-# and the services, test constants and scripts that run pgvector-textsearch, move in that push
-# or stay where they are.
+# says what the recipe holds. The workflow builds the image, pushes it into the package and
+# attests it. A later push adds the row by hand, or, for a row that exists, moves it with
+# `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>`: that command reads each
+# registered platform's recipe label and runs `gh attestation verify` on the digest the build
+# printed, refuses a digest of another recipe, another image, or another signer than this
+# repository's ci-image-build.yaml on a GitHub-hosted runner, at any ref for the browser and
+# pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
+# `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
+# snapshots and history as they were. A pin that names neither, such as one written as another
+# digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
+# provenance names the ref and commit that built it, which need not be on main. The tar-build row
+# is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
+# at the digest the change base pins; after that change merges, a change of its own runs pin-built
+# on the digest the push to main printed. A dispatch of image-publish.yaml on main publishes the
+# tar-build image even with its recipe unchanged, for a pin that main did not build.
+# A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
+# its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
+# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) together in that push, because
+# rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -140,10 +153,27 @@ images:
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
   # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on.
+  # tests run Envoy on, and the NATS server of the event store's container tests
+  # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
   - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     tag: nats-2.15.4-alpine-fa092d22
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+
+  # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
+  # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),
+  # the server of the event store's container tests, which load it.
+  - upstream: docker.io/clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
+    tag: clickhouse-server-26.8.34.13-8b28eb09
+    digest: sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
+
+  # Redpanda Connect 4.123.0, an index for linux/amd64 and linux/arm64: the ReaderImage of
+  # telemetrytest's image helper, the reader of the event store's container tests, which load it. It
+  # reads the two streams the store holds and inserts each message into ClickHouse. The copy reads
+  # Docker Hub's redpandadata/connect, which holds the same index as docker.redpanda.com: the
+  # runner's copy from docker.redpanda.com was refused its manifest (image-publish run 50212214104).
+  - upstream: docker.io/redpandadata/connect:4.123.0@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
+    tag: connect-4.123.0-ab320197
+    digest: sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
 
   # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image. No dispatch job starts it:
   # a job inside a container cannot start a container it could reach, so
@@ -296,8 +326,8 @@ images:
 
   # The browser image this repository builds from the row above: image-publish.yaml's
   # browser-image job calls .github/workflows/ci-image-build.yaml to build and push it.
-  # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned at
-  # this digest by ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
+  # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
+  # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
     tag: browser-9c318601
     digest: sha256:9c3186017121053876a8aed93705c0ed40687ff964b096d18cb71272f6c6ce22

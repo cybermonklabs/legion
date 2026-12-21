@@ -17,13 +17,23 @@
 #      hostnames included); and its first word capitalized or in capitals, as a whole word or
 #      before a "_", which is the company's proper noun or a constant named after it wherever it
 #      stands, at the start of a sentence or a heading too. The lowercase English word names nothing
-#      and passes;
+#      and passes. The proper noun and the constant pass in six files of the compound-engineering
+#      package that the Pi Legion plugin bundles, and nowhere else: at each file's path below
+#      packages/pi-legion/node_modules/compound-engineering from the scan root, and while the
+#      file's whole bytes are the ones audited (the SHA-256 of each is listed below), only the
+#      whole matches listed for its listed lines pass, as many as are listed, in the order grep
+#      finds them there. A changed file loses them all, and the two words never pass there;
 #   3. a private host below `.internal.`, in any case. A reserved example host (`<name>` then
 #      `.internal.example`, optionally `.com`, `.net` or `.org`) passes, and so does the NATS
-#      client's own `this` property of that name in the one bundle that vendors it
+#      client's own `this` property of that name in the Claude plugin's bundle that vendors it
 #      (packages/claude-envoy/dist/envoy-channel.js, which reaches this check on main and through
-#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff), and nowhere
-#      else. A namespace passes too: a name holding a capital letter, then a segment spelled
+#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff). In the Pi
+#      Envoy bundle, packages/pi-envoy/dist/envoy.js, which vendors the client too, the property
+#      passes once a run, as `this`, the property and `.push`, case-sensitively, while its line
+#      and the line on each side of it are the 62 bytes the client compiles to, as audited (their
+#      SHA-256 is listed below), whatever the bundle's other bytes are; a second copy of those
+#      lines, or a changed byte in them, is refused. The property passes nowhere else. A
+#      namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
 #      a namespace share, so a host written that way passes with it. So does Lean's own option
@@ -58,7 +68,8 @@
 #      characters whose case mapping folds to a letter that grep does not count beside it (a
 #      dotless i or a capital I with a dot for an i, a Kelvin sign for a k, a long s for an s, and
 #      so on). A full case folding that turns one character into two (a sharp s into "ss") is not
-#      applied. The allowed hosts of rule 3 are exceptions to that rule alone, never to a term.
+#      applied. The allowed hosts of rule 3, and the audited upstream matches of rules 2 and 3,
+#      are exceptions to their own rule alone, never to a term or to a path.
 #
 # One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
 # and a named path's are read by the same grep over the same file list, a file's path by grep -z,
@@ -69,8 +80,8 @@
 # can change: each checks out the repository, or downloads what another job built, and runs this
 # script and system tools alone, and each reads the list from a GitHub Environment that admits runs
 # from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's site
-# scan and for .github/workflows/private-names.yaml, which checks a pull request with the base
-# branch's copy of this script). A job that runs a pull request's own workflow files holds no
+# scan and for .github/workflows/private-names.yaml, which checks a pull request into any branch
+# with main's copy of this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
 # handed a list anyway. Without it, with the variable unset or empty (no
@@ -81,18 +92,27 @@
 # pull_request_target, a merge_group, a push, a workflow_dispatch), it fails with exit 2 before it
 # scans anything: a job there that means to check the list and maps none would pass unread.
 #
+# PRIVATE_NAME_RULES selects the rules: `all`, the default, reads the four; `terms` reads the
+# fourth alone, to every line and path. .github/workflows/private-names.yaml runs check-pr-text.sh
+# with `terms` over a pull request's text on an edit of its title or body, which pr-title.yaml's
+# public-only run checks with the first three (.github/ci-notes/private-names.md says when each
+# runs). `terms` needs the list on every event, a pull request's and none included, and fails with
+# exit 2 before it scans when the list is unset or empty, so it never passes over a list it did
+# not read. It fails with exit 2 beside PRIVATE_NAME_PUBLIC_ONLY=yes, since the two together would
+# apply no rule, and so does any other value of PRIVATE_NAME_RULES.
+#
 # With no arguments it scans the repository: every file git tracks, a file under an ignored path
 # included, plus every untracked file git does not ignore (git ls-files -z), so a new file is
 # caught before it is added. The repository is the one this script sits in, or the directory
-# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
-# pull request's head and runs the base's copy of this script over the head that way, so the head's
+# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks main out beside the pull request's
+# head and runs main's copy of this script over the head that way, so the head's
 # files are read as data and its own copy of this script never runs. With arguments it scans each
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex plugin's whole package, out at their repository path below a directory of its
-# own for that package, names that directory PRIVATE_NAME_SCAN_ROOT and passes it
-# packages/claude-envoy, so each path is read from that root as the repository's own.
+# or a packed Codex or Oh My Pi plugin's whole package, out below a directory of its own for that
+# package, names that directory PRIVATE_NAME_SCAN_ROOT and passes the package's path. Claude and
+# Codex use packages/claude-envoy; the Pi plugins use packages/pi-envoy and packages/pi-legion.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
@@ -110,7 +130,8 @@
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
 # escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
 # only non-zero exits are named hits (1), and a target or search that failed, a term list the
-# event requires and the job did not map, or one a public-only run was handed (2).
+# event requires and the job did not map, one a public-only run was handed, or a `terms` run with
+# no list or beside a public-only one (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
@@ -122,25 +143,26 @@
 # names this command in its warning:
 #   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
-# name, commits, issue comments, reviews and review comments, with the base branch's copy of this
+# name, commits, issue comments, reviews and review comments, with main's copy of this
 # script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
 # before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too; and
+# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too;
+# over the whole packed Pi plugins in pi_envoy_names and pi_legion_names; and
 # over each release's rendered changelog entries, the file its publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
-# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
+# private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
 # built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
 # docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
 # plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
 # tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
 # check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
-# a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
-# is edited); and in its tests, the Bazel tests check_private_names_test,
+# a draft is marked ready and on the merge queue's group, and pr-title.yaml when an edit changes a
+# pull request's title or body); and in its tests, the Bazel tests check_private_names_test,
 # check_private_names_terms_test and check_private_names_port_test,
 # which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
 # these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here
@@ -198,7 +220,8 @@ company_rule="t""rajectory($separator|[.])?labs"
 proper_noun_rule="(^|[^[:alnum:]])(T""rajectory|T""RAJECTORY)([^[:alnum:]]|\$)"
 private_host_rule='[[:alnum:]-]+[.]internal[.][[:alnum:].-]+'
 # Whole matches of the host rule that name no private host: a reserved example host (a trailing
-# full stop is the sentence's), and the NATS client's property in the bundle that vendors it.
+# full stop is the sentence's), and the NATS client's property in the Claude plugin's bundle that
+# vendors it.
 allowed_host='[[:alnum:]-]+[.]internal[.]example([.](com|net|org))?[.]*'
 vendored_nats='packages/claude-envoy/dist/envoy-channel.js'
 vendored_property='this[.]internal[.][[:alnum:]_]+'
@@ -208,6 +231,89 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 # method after it, as src/Lean/Elab/Frontend.lean of leanprover/lean4 sets it.
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
+
+# The audited upstream matches: public text that a committed rule mistakes for a private name,
+# each held to the bytes it was audited in, so a changed copy, another path or another rule gains
+# nothing. permitted (below) reads them, each for the one rule it is listed under.
+#
+# The NATS client's property in the Pi Envoy bundle: one whole match of the host rule, read
+# case-sensitively, at that path from the scan root, while the match's line and the line on each
+# side of it are the 62 bytes the client compiles to (three lines, each ending in a line feed),
+# whose SHA-256 this is; and only the run's first such match there, so a second copy of those
+# lines is refused. The bundle's other bytes, its version stamp among them, may differ.
+pi_nats_bundle='packages/pi-envoy/dist/envoy.js'
+pi_nats_property='this[.]internal[.]push'
+pi_nats_bytes=62
+pi_nats_sha256=93d5199339a13d6379b7f9039ad982c69e997089c59111cf205b615e0a242771
+pi_nats_used=no
+# permitted_pi_nats <file> <line> <match>: whether this whole match of the host rule is that
+# property in those 62 bytes, and the run's first.
+permitted_pi_nats() {
+  local text sum
+  local -a lines=()
+  [ "$pi_nats_used" = no ] && [ "$1" = "$pi_nats_bundle" ] && [[ $3 =~ ^$pi_nats_property$ ]] &&
+    [ "$2" -ge 2 ] || return 1
+  mapfile -s $(($2 - 2)) -n 3 lines < "$1" || return 1
+  printf -v text '%s' "${lines[@]}"
+  [ "$(byte_length "$text")" = "$pi_nats_bytes" ] || return 1
+  sum=$(printf '%s' "$text" | sha256sum) || return 1
+  [ "${sum%% *}" = "$pi_nats_sha256" ] || return 1
+  pi_nats_used=yes
+}
+
+# Six files of the compound-engineering package that the Pi Legion plugin bundles, as
+# EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
+# each one's path below that package, from the scan root, and the SHA-256 of its whole raw bytes.
+# While a file's bytes are those, the whole matches of the proper-noun rule listed for its lines
+# below pass, as many as are listed, in the order grep finds them on that line; any other match,
+# and every match in a file whose bytes differ, is refused.
+audited_package='packages/pi-legion/node_modules/compound-engineering'
+declare -A audited_sha256=(
+  [docs/guides/ce-babysit-pr.md]=7417cab9fab235a624ff5aef6eeca73bc71f6f32c9047fe7e08e59a010df12cd
+  [skills/ce-babysit-pr/scripts/pr-snapshot]=d792430505be14dd0a515c3a1e8400fb5a33ddcea11be24fc8b1d49a9bf04abb
+  [skills/ce-doc-review/references/personas/product-lens-reviewer.md]=ca0348a7e35c0ba563c1fc202fd937346c27bdf065e7111d7b7b2c11cd4bde13
+  [tests/ce-babysit-pr-contract.test.ts]=e6f2dd4332975166a0c3e92bd2b5565519f0fd95bbd4a9dccef714afff481772
+  [tests/skill-eval-cell/catalog.ts]=bcee99661a0f8a0681711844f56c33b6e657e89115cb9d3aae9ed6d5a6b56874
+  [tests/skill-eval-cell/hosts.ts]=9ddbd929cef8c1e9219b3884ba0c9dca723764ee5866175c264dd1de0c32343f
+)
+# Each listed line's whole matches, keyed by <file>:<line>, one a line in grep's order. A match is
+# grep's -o output, so it holds the character the rule reads on each side of the word.
+audited_noun='T''rajectory'
+audited_caps='T''RAJECTORY'
+declare -A audited_matches=(
+  [docs/guides/ce-babysit-pr.md:159]=" $audited_noun "
+  [skills/ce-babysit-pr/scripts/pr-snapshot:105]=" $audited_noun "
+  [skills/ce-babysit-pr/scripts/pr-snapshot:109]=" $audited_noun "
+  [skills/ce-doc-review/references/personas/product-lens-reviewer.md:53]="*$audited_noun*"
+  [tests/ce-babysit-pr-contract.test.ts:82]=" ${audited_caps}_"
+  [tests/ce-babysit-pr-contract.test.ts:93]="_${audited_caps}_"
+  [tests/ce-babysit-pr-contract.test.ts:102]="_${audited_caps}_"
+  [tests/ce-babysit-pr-contract.test.ts:171]=".${audited_caps}_"
+  [tests/ce-babysit-pr-contract.test.ts:195]="_${audited_caps}_"
+  [tests/ce-babysit-pr-contract.test.ts:199]="_${audited_caps}_"
+  [tests/skill-eval-cell/catalog.ts:483]="\`$audited_caps:"$'\n'"\`$audited_caps:"
+  [tests/skill-eval-cell/catalog.ts:485]=" $audited_caps:"
+  [tests/skill-eval-cell/hosts.ts:41]="_${audited_caps}_"
+  [tests/skill-eval-cell/hosts.ts:133]="_${audited_caps}_"
+)
+declare -A audited_sums=() audited_counts=()
+# permitted_audited <file> <line> <match>: whether this whole match of the proper-noun rule is the
+# next one listed for its line of an audited file whose bytes are the audited ones.
+permitted_audited() {
+  local name=${1#"$audited_package"/} key=${1#"$audited_package"/}:$2 sum count
+  local -a listed=()
+  [ "$name" != "$1" ] && [ -n "${audited_sha256[$name]:-}" ] || return 1
+  if [ -z "${audited_sums[$name]:-}" ]; then
+    sum=$(sha256sum < "$1") || sum=unread
+    audited_sums[$name]=${sum%% *}
+  fi
+  [ "${audited_sums[$name]}" = "${audited_sha256[$name]}" ] && [ -n "${audited_matches[$key]:-}" ] ||
+    return 1
+  mapfile -t listed <<< "${audited_matches[$key]}"
+  count=${audited_counts[$key]:-0}
+  audited_counts[$key]=$((count + 1))
+  [ "$count" -lt ${#listed[@]} ] && [ "${listed[count]}" = "$3" ]
+}
 
 repository_label='names the private deployment repository or its Dispatch project key'
 company_label='names the company'
@@ -236,6 +342,20 @@ case $public_only in
     exit 2
     ;;
 esac
+rules=${PRIVATE_NAME_RULES:-all}
+case $rules in
+  all | terms) ;;
+  *)
+    echo "check-private-names: PRIVATE_NAME_RULES must be all or terms" >&2
+    exit 2
+    ;;
+esac
+if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
+  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes:" \
+    "a terms run applies the deployment's list alone and a public-only run holds none, so the two" \
+    "together apply no rule" >&2
+  exit 2
+fi
 
 lockfiles=(bun.lock go.sum go.work.sum)
 targets=("$@")
@@ -413,6 +533,11 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
     "the rules this script spells; the deployment's own list is checked where a pull request" \
     "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
+elif [ ${#terms[@]} -eq 0 ] && [ "$rules" = terms ]; then
+  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or" \
+    "empty: a terms run applies the deployment's list alone, so with none it would pass over" \
+    "text it never checked" >&2
+  exit 2
 elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
     '' | pull_request | pull_request_review)
@@ -490,8 +615,8 @@ run() {
 
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
 # example host, one of the two well-known names a pull request's text may hold, the NATS client's
-# property in the bundle that vendors it, or one of the two Lean names, which are read in the
-# match's own case.
+# property in the Claude plugin's bundle that vendors it, or one of the two Lean names, which are
+# read in the match's own case.
 allowed() {
   local match=${2,,}
   [[ $match =~ ^($allowed_host)$ ]] && return
@@ -500,21 +625,38 @@ allowed() {
   [[ $1 == "$vendored_nats" && $match =~ ^$vendored_property$ ]]
 }
 
-# search <label> <committed|term> <grep pattern option...>: appends one "line<TAB>label<TAB>path"
-# record per line of a file where the pattern (`-E -e <rule>`, or `-E -i -f <patterns file>`)
-# matches, searching every file of $files with one grep per batch xargs makes (an exit of 2 or
-# more from any batch fails the search). Each batch runs under sh with no SHELLOPTS or BASHOPTS,
-# so no option this script's caller exported (xtrace, errexit) reaches it. For a committed rule, a
-# whole match that allowed names is dropped first; a term of the fourth rule has no such exception.
+# permitted <rule> <file> <line> <match>: whether the audited upstream matches above let this
+# whole match of that committed rule pass. Two rules share the company's label, so the rule's own
+# name says which list applies.
+permitted() {
+  case $1 in
+    private_host_rule) permitted_pi_nats "$2" "$3" "$4" ;;
+    proper_noun_rule) permitted_audited "$2" "$3" "$4" ;;
+    *) return 1 ;;
+  esac
+}
+
+# search <label> <rule> <grep pattern option...>: appends one "line<TAB>label<TAB>path" record per
+# line of a file where the pattern (`-E -e <rule>`, or `-E -i -f <patterns file>`) matches,
+# searching every file of $files with one grep per batch xargs makes (an exit of 2 or more from any
+# batch fails the search). Each batch runs under sh with no SHELLOPTS or BASHOPTS, so no option
+# this script's caller exported (xtrace, errexit) reaches it. <rule> names the committed rule
+# (repository_rule, company_rule, proper_noun_rule, private_host_rule or bare_host_rule), or is
+# `term` for the fourth rule. For a committed rule, a whole match that allowed names, or that
+# permitted lets pass for that rule, is dropped first; a term has no such exception. Each match
+# is its own record, so a dropped one leaves every other match on its line standing.
 search() {
-  local label=$1 kind=$2 file rest
+  local label=$1 rule=$2 file rest
   shift 2
   : > "$matches"
   # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
   run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
     'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "$@" -- < "$files"
   while IFS= read -r -d '' file && IFS= read -r rest; do
-    if [ "$kind" = committed ] && allowed "$file" "${rest#*:}"; then continue; fi
+    if [ "$rule" != term ]; then
+      if allowed "$file" "${rest#*:}"; then continue; fi
+      if permitted "$rule" "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
+    fi
     printf '%s\t%s\t%s\0' "${rest%%:*}" "$label" "$file"
   done < "$matches" >> "$hits"
 }
@@ -529,16 +671,18 @@ search_paths() {
   done < "$matches" >> "$hits"
 }
 
-search "$repository_label" committed -E -i -e "$repository_rule"
-search "$company_label" committed -E -i -e "$company_rule"
-search "$company_label" committed -E -e "$proper_noun_rule"
-search "$private_host_label" committed -E -i -e "$private_host_rule"
-if [ "$bare_hosts" = yes ]; then
-  search "$private_host_label" committed -E -i -e "$bare_host_rule"
+if [ "$rules" = all ]; then
+  search "$repository_label" repository_rule -E -i -e "$repository_rule"
+  search "$company_label" company_rule -E -i -e "$company_rule"
+  search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
+  search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
+  if [ "$bare_hosts" = yes ]; then
+    search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
+  fi
+  search_paths "$repository_label" -E -i -e "$repository_rule"
+  search_paths "$company_label" -E -i -e "$company_rule"
+  search_paths "$company_label" -E -e "$proper_noun_rule"
 fi
-search_paths "$repository_label" -E -i -e "$repository_rule"
-search_paths "$company_label" -E -i -e "$company_rule"
-search_paths "$company_label" -E -e "$proper_noun_rule"
 if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
   search_paths "$term_label" -E -i -f "$patterns_file"
@@ -595,6 +739,11 @@ if [ -s "$hits" ]; then
   exit 1
 fi
 
+if [ "$rules" = terms ]; then
+  echo "check-private-names: no file or path names a term of PRIVATE_NAME_TERMS (${#terms[@]} terms)," \
+    "the one rule a terms run applies ($scanned)"
+  exit 0
+fi
 named="the private deployment repository or the company"
 if [ ${#terms[@]} -gt 0 ]; then
   named="the private deployment repository, the company or a term of PRIVATE_NAME_TERMS"

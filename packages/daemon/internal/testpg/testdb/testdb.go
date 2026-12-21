@@ -2,7 +2,8 @@
 // LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
 // reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
 // reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). A test is skipped without that Postgres: there is nothing to run against.
+// (CancelAfterScan). Without that Postgres there is nothing to run against: a test is skipped,
+// and on GitHub Actions, whose targets start the server, failed (ServerDSN).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -46,19 +47,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// SkipMessage is what a test is skipped with when there is no Postgres to run it against. It is
-// exported for the packages whose own skip says the same thing (internal/daemon's testDSN). It
-// names the PostgreSQL 18 image with pgvector and pg_textsearch 1.5.1 preloaded
-// (.github/ci-images.yaml's pgvector-textsearch row). The daemon's CI services use the same
-// image, and its extensions are available to the migrations that run in a scratch Dispatch
-// (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
-const SkipMessage = "LEGION_TEST_PG_DSN is unset. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
+// SkipMessage is what a test is skipped with when there is no Postgres to run it against, and
+// failed with on GitHub Actions (ServerDSN). It is exported for the packages whose own check says
+// the same thing (internal/daemon's state fixtures). It names the PostgreSQL 18 image with
+// pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+// The daemon's CI services use the same image, and its extensions are available to the migrations
+// that run in a scratch Dispatch (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
+const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
 	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
 	"Elsewhere, start one and set the variable:\n" +
 	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400 -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
+
+// RequireUnderBazel fails t where it runs as a Bazel test (TEST_SRCDIR, which Bazel sets for every
+// test it runs) and LEGION_TEST_PG_DSN is unset; anywhere else it does nothing, and Template.Clone
+// and PlainDatabase skip without the variable, or fail on GitHub Actions (ServerDSN). A test may
+// call it first when its Bazel target gives it a Postgres server: one with services = ["postgres"]
+// starts one, which sets the variable, so a run without it is a target that lost its server, and
+// the skip would report the target passed with the test not run.
+func RequireUnderBazel(t testing.TB) {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv(dsnName) == "" {
+		t.Fatalf("%s is unset in a Bazel test: its target gives it a Postgres server (services = [\"postgres\"] in the BUILD.bazel), so the target has lost that server, and a skip would report this test passed with nothing run", dsnName)
+	}
+}
 
 // Database is the URL of a new, empty database named <prefix>_<random>, dropped at the test's end,
 // for a pgx pool to open: store.Open, pgxpool, or a daemon's postgres_dsn. A pool opened on it
@@ -81,10 +95,7 @@ func Database(t testing.TB, prefix string) string {
 // pool reads (Database says which).
 func PlainDatabase(t testing.TB, prefix string) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := ServerDSN(t)
 	database, drop, err := create(dsn, prefix)
 	if err != nil {
 		t.Fatal(err)
