@@ -161,6 +161,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 }
 
 // TestTheGateAtAHeadReadsTheChecksOfItsBranches holds the gate to the ordinary read's branch
