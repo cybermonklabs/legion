@@ -213,7 +213,26 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	}},
 	// The delete sets proven_sessions false, which a refusal-build case's own project already holds
 	// (as for PATCH /api/v2/projects/{key} above), so it appends nothing.
-	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: func(map[string]string, map[string]any) ([]string, error) { return nil, nil }},
+	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: identifierNoEventChosen},
+	// An upload into an agent's conversation appends no event: the conversation owns none
+	// (artifactTarget.ownsEvents, api/agent_artifacts.go:79-85; api/artifacts.go:1188 at
+	// 58d974a3).
+	"POST /api/v1/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
+	"POST /api/v2/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
+	// A definition records its run and appends no event (api/definitions.go holds no event write);
+	// it reaches a session only by a side question on an ask (:273-281), and a refusal-build case
+	// defines words of a project document, no ask.
+	"POST /api/v1/definitions": {Choose: identifierNoEventChosen},
+	"POST /api/v2/definitions": {Choose: identifierNoEventChosen},
+	// The Inbox's mark-all and dismissal read the threads and agent replies at or before the mark
+	// the request names (readInboxReadThreads, api/inbox_read.go:616-640; its two statements, :107
+	// and :146); a refusal-build case marks through 2020-01-01, before any row of its run, so
+	// nothing changes, and a request that changes nothing appends nothing (commitInboxMarks,
+	// :594-599; the dismissal ends in it too, api/inbox_dismiss.go:414).
+	"POST /api/v1/me/inbox/read":            {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/read-by-type":    {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/dismiss":         {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/dismiss-by-type": {Choose: identifierNoEventChosen},
 	"PUT /api/v2/comments/{id}/state": {Kinds: []string{"artifact.version", "suggestion.accepted", "comment.reopened", "suggestion.rejected", "comment.resolved"},
 		Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 			switch state, _ := body["state"].(string); state {
@@ -230,6 +249,10 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 			}
 		}},
 }
+
+// identifierNoEventChosen is the choice of a route whose request, as refusal-build builds it,
+// appends no event, for the reason its entry cites.
+func identifierNoEventChosen(map[string]string, map[string]any) ([]string, error) { return nil, nil }
 
 // identifierMarkEventKinds is every kind a mark write appends.
 var identifierMarkEventKinds = []string{"user_state.updated", "user_agent_state.updated"}
