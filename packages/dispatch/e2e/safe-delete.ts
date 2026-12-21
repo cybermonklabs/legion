@@ -116,8 +116,10 @@ export async function servesSafeDelete(process: DispatchProcess): Promise<boolea
   return status === 204;
 }
 
-/** Appends to the issue `key`, on Dispatch A, an event of `type` with `payload`, a type no writer
- *  of this build need know. Answers the event's id. */
+/** Appends to the issue `key`, on Dispatch A through the `_test/events` hook, an event of `type`,
+ *  one of `artifact.removed` and `artifact.restored`, with `payload`. Answers the event's id. The
+ *  hook takes no other type (the eventtypes rule forbids a server route that writes an off-contract
+ *  type); a row that needs an event of a type no build knows uses `seedUnknownIssueEvent`. */
 export async function appendIssueEvent(
   key: string,
   type: string,
@@ -130,6 +132,29 @@ export async function appendIssueEvent(
     processHook("a", "POST", `/api/v1/issues/${key}/_test/events`, { body: { payload, type } })
   )) as { readonly id: string };
   return event.id;
+}
+
+/** Seeds into the issue `key`, in the shared database, an event of `type` with `payload`, as a
+ *  later build's server would store it, and answers the event's id. It writes the row the test
+ *  process, not a server route, so an off-contract `type` reaches the page without the server's own
+ *  code ever writing one (the eventtypes rule reads non-test server code only). It allocates the
+ *  issue's next seq and sets the author, as the server's own append does. */
+export async function seedUnknownIssueEvent(
+  key: string,
+  type: string,
+  payload: Record<string, unknown>
+): Promise<string> {
+  const id = await sql(
+    `with next as (update issues set last_seq = last_seq + 1 where key = ${sqlLiteral(key)} returning last_seq)
+     insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+     select ${sqlLiteral(key)}, last_seq, ${sqlLiteral(type)}, '{"kind":"user","id":"alice"}'::jsonb, ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now()
+     from next
+     returning id`
+  );
+  const eventId = id.trim();
+  if (!/^[0-9a-f-]{36}$/u.test(eventId))
+    throw new Error(`seedUnknownIssueEvent: ${eventId} is not an event id`);
+  return eventId;
 }
 
 /** The text of `doc`'s editor fragment: each top-level block's text, a line each. */

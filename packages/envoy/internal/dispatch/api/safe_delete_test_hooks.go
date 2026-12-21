@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -212,12 +211,21 @@ type testEventInput struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// The two event types this hook appends, both in contracts.DispatchEventTypes. The hook takes no
+// other type, so every event it writes has a type the eventtypes rule follows to a constant here;
+// a test that needs an event of a type no build knows writes it from the test process, not this
+// route (packages/dispatch/e2e/safe-delete.ts seedUnknownIssueEvent).
+const (
+	testEventArtifactRemoved  = "artifact.removed"
+	testEventArtifactRestored = "artifact.restored"
+)
+
 // appendTestEvent answers POST /api/v1/issues/{key}/_test/events: it appends to the issue an
-// event of the body's type, which may be one no writer of this build appends, with the body's
-// payload ({} where it gives none), as the caller, through the broker every write appends
-// through, publishes it once committed and answers it 201. A test feeds a page the events of a
-// build it does not run this way. An issue that does not exist is 404 ISSUE_NOT_FOUND, and a body
-// with no type 400 INVALID_BODY.
+// event of the body's type, one of artifact.removed and artifact.restored, with the body's payload
+// ({} where it gives none), as the caller, through the broker every write appends through,
+// publishes it once committed and answers it 201. A test feeds a page the removal and restore
+// events of a build it does not run this way. An issue that does not exist is 404 ISSUE_NOT_FOUND,
+// and a body whose type is neither 400 INVALID_BODY.
 func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -229,8 +237,14 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if strings.TrimSpace(input.Type) == "" {
-		writeError(w, r, apicode.InvalidBody, "type is required")
+	var eventType string
+	switch input.Type {
+	case testEventArtifactRemoved:
+		eventType = testEventArtifactRemoved
+	case testEventArtifactRestored:
+		eventType = testEventArtifactRestored
+	default:
+		writeError(w, r, apicode.InvalidBody, `type must be "artifact.removed" or "artifact.restored"`)
 		return
 	}
 	payload := input.Payload
@@ -252,7 +266,7 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(key).event(input.Type, actor, payload))
+	event, err := s.appendEvent(ctx, tx, issueOwner(key).event(eventType, actor, payload))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -121,6 +121,7 @@ import {
   documentText,
   newestVersionMarkdown,
   restoreDocument,
+  seedUnknownIssueEvent,
   servesSafeDelete,
   setSafeDeleteSwitches,
   storedHolds,
@@ -4035,8 +4036,9 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
 });
 
 // This build's own page in front of an event a later build appended, as a revert puts it: an
-// event of a type no build knows, appended by the events test hook and pinned. Each region that
-// draws the issue's events draws a line that names the type, and nothing throws.
+// event of a type no build knows, seeded straight into the issue's events in the shared database
+// (not through a server route, which writes only known types) and pinned. Each region that draws
+// the issue's events draws a line that names the type, and nothing throws.
 test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError", async ({
   browser,
 }) => {
@@ -4048,7 +4050,9 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     onA
   );
   const type = "safe_delete.unknown_type_probe";
-  const eventId = await appendIssueEvent(issue.key, type, { note: "Appended by the test hook." });
+  const eventId = await seedUnknownIssueEvent(issue.key, type, {
+    note: "Seeded as a later build's row.",
+  });
   const state = (await getMyState("alice"))[issue.key];
   await putIssueState(
     issue.key,
