@@ -137,12 +137,13 @@ func ghGraphQLRefused(errors []ghGraphQLError) bool {
 // what GitHub did with it. While an attempt is being sent, its call holds a lock on it
 // (lockAttempt), so two identical writes at the same moment are two attempts. A write whose
 // earlier attempt has no answer and is held by no call keeps that attempt's id and first looks for
-// what that attempt made (look): a comment carrying its marker, or a run of the workflow at the ref
-// whose title holds its id. It answers gh with that instead of writing again. Where it finds no
-// comment, it posts again under the same id; a dispatch, whose lost send may have started its run,
-// is never sent again, and gh is answered that its outcome is unknown. A write after an answered
-// one is a deliberate second write: it gets an id of its own, so a run of it again never takes the
-// first one's comment or run for its own.
+// what that attempt made (look): a comment carrying its marker, last or followed by the one marker
+// the airlock's proxy adds when the post goes out through it (carries), or a run of the workflow at
+// the ref whose title holds its id. It answers gh with that instead of writing again. Where it
+// finds no comment, it posts again under the same id; a dispatch, whose lost send may have started
+// its run, is never sent again, and gh is answered that its outcome is unknown. A write after an
+// answered one is a deliberate second write: it gets an id of its own, so a run of it again never
+// takes the first one's comment or run for its own.
 //
 // The journal is `<state home>/legion-gh/writes/<session>.json`, kept by the rules every store of
 // `legion gh` holds (gh_state.go). A session with no id, or a state home that is not absolute, has
@@ -427,6 +428,21 @@ func (k *ghKeyedWrite) end(fields map[string]json.RawMessage, text string) bool 
 // marker is the hidden line a keyed comment's body ends with.
 func (k *ghKeyedWrite) marker() string {
 	return "\n\n<!-- legion-key: " + k.attempt.ID + " -->"
+}
+
+// ghProxyKeyMarker is the hidden line the airlock's proxy ends a comment's text with when the
+// relay's post goes out through it: the proxy keys the hop from the relay to GitHub, as the relay
+// keys the hop from gh to the relay, so it marks the text after the relay's own marker.
+var ghProxyKeyMarker = regexp.MustCompile(`\n\n<!-- cipher-key: [0-9a-f]{16} -->$`)
+
+// carries says whether text is the comment this attempt made: it ends with the attempt's marker,
+// or with that marker and then the one marker the airlock's proxy adds after it
+// (ghProxyKeyMarker).
+func (k *ghKeyedWrite) carries(text string) bool {
+	if proxy := ghProxyKeyMarker.FindStringIndex(text); proxy != nil {
+		text = text[:proxy[0]]
+	}
+	return strings.HasSuffix(text, k.marker())
 }
 
 // begin answers the attempt of the write key to send, whether it was sent before, and the lock the
@@ -826,11 +842,10 @@ func ghKeyedAnswer(w http.ResponseWriter, status int, body []byte) {
 }
 
 // recoverREST reads the issue's comments updated since the attempt's send, less the clock margin
-// (ghKeyedSkew), a page at a time, and answers the one whose body ends with the attempt's marker,
-// as GitHub wrote it, or the status 0 where none holds it.
+// (ghKeyedSkew), a page at a time, and answers the one the attempt made (carries), as GitHub wrote
+// it, or the status 0 where none holds it.
 func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	since := k.floor().UTC().Format(time.RFC3339)
-	marker := k.marker()
 	for page := 1; page <= ghKeyedPages; page++ {
 		query := url.Values{"since": {since}, "per_page": {strconv.Itoa(ghKeyedCommentsPage)}, "page": {strconv.Itoa(page)}}
 		body, err := ghKeyedRead(r, upstream, http.MethodGet, k.path+"?"+query.Encode(), nil)
@@ -845,7 +860,7 @@ func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) (int, []b
 			var fields struct {
 				Body string `json:"body"`
 			}
-			if json.Unmarshal(comment, &fields) == nil && strings.HasSuffix(fields.Body, marker) {
+			if json.Unmarshal(comment, &fields) == nil && k.carries(fields.Body) {
 				return http.StatusCreated, comment, nil
 			}
 		}
@@ -858,12 +873,11 @@ func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) (int, []b
 
 // recoverGraphQL reads the subject's comments (ghKeyedComments), a page of ghKeyedCommentsPage at
 // a time and newest first, back to the attempt's first send less the clock margin, and answers the
-// addComment answer of the one whose body ends with the attempt's marker, its node holding the
-// fields the mutation selected, or the status 0 where there is none. A keyed mutation selects only
-// fields it can rebuild (readAddComment).
+// addComment answer of the one the attempt made (carries), its node holding the fields the
+// mutation selected, or the status 0 where there is none. A keyed mutation selects only fields it
+// can rebuild (readAddComment).
 func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	oldest := k.floor()
-	marker := k.marker()
 	before := ""
 	for page := 1; page <= ghKeyedPages; page++ {
 		variables := map[string]any{"id": k.subject, "page": ghKeyedCommentsPage}
@@ -912,7 +926,7 @@ func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) (int, 
 				older = true
 				continue
 			}
-			if strings.HasSuffix(text, marker) {
+			if k.carries(text) {
 				return http.StatusOK, k.addCommentAnswer(node), nil
 			}
 		}

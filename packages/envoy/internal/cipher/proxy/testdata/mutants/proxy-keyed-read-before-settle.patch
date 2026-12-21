@@ -4,10 +4,10 @@
 
 --- a/packages/envoy/internal/cipher/proxy/github_keyed.go
 +++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
-@@ -255,7 +255,7 @@
- // and an unmarked write is read from its run where it has a look, and otherwise, or where that
- // read finds nothing, answered that its outcome is unknown.
- func (t *githubKeyedTransport) resolve(out *http.Request, row store.GitHubWriteRow) (*http.Response, error) {
+@@ -315,7 +315,7 @@
+ 		return t.unresolved(out, row, "attempt "+row.Attempt+" was sent as a write of class "+row.Class+" and this one is of class "+t.write.class+
+ 			", served by another secret, so no read by this write's rule can say what that attempt made")
+ 	}
 -	if wait := row.LastSent.Add(keyedSettle).Sub(t.clock.Now()); wait > 0 {
 +	if wait := row.LastSent.Add(keyedSettle).Sub(t.clock.Now()); wait > 0 && false { // MUTANT: the outcome is read at once, before the settle.
  		if err := t.clock.Sleep(out.Context(), wait); err != nil {

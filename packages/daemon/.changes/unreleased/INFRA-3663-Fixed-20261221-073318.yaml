@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    `legion gh`'s relay finds the comment an earlier attempt made when the airlock's proxy also
+    marked it. A post that goes out through the proxy is keyed there too, and the proxy ends the
+    comment's text with its own `<!-- cipher-key: <id> -->` after the relay's
+    `<!-- legion-key: <id> -->`. The relay took only a text ending with its own marker for the
+    attempt's, so a run again after a lost answer read the issue every 5 seconds for 3 minutes and
+    then posted a second comment. It now takes a text ending with its marker and then that one
+    marker of the proxy's as the attempt's, and answers gh with it after one read.
+time: 2026-12-21T07:33:18Z
+custom:
+    Issue: INFRA-3663

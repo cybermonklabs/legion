@@ -447,6 +447,7 @@ A comment whose earlier attempt, made within 15 minutes, has no answer keeps tha
 That bound is borrowed: the 79 seconds it is taken from is the lag this deployment measured on GitHub's list of a workflow's runs after a dispatch, and nobody has measured the lag of an issue's comments.
 The read is the REST `?since=` list, or the subject's comments for GraphQL, a page of 20 at a time, back to the attempt's **first** send less a minute for GitHub's own clock, so a run that was cut short leaves the comment that first send made inside the next run's reading.
 Where one carries its marker, the relay answers gh with that comment and sends nothing again; those reads count on the call's `legion_gh_calls` line.
+A post that goes out through the airlock's proxy is keyed there too, and the proxy ends the text with its own `<!-- cipher-key: <id> -->` after the relay's marker, so a comment whose text ends with the relay's marker and then that one marker carries it as well: the relay covers the hop from gh to the relay, which the proxy cannot see, and the proxy the hop from the relay to GitHub.
 Where none does, the relay posts under the same attempt and stamps that send, so the settle and the bound of the next run count from it.
 A run whose gh goes away while the relay looks sends nothing and stamps nothing.
 A comment posted again after an answered one is a deliberate second post: it goes through, with an id of its own, so a run of it again after a lost answer never takes the first post's comment for its own.
