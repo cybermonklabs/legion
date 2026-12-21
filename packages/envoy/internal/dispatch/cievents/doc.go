@@ -22,7 +22,8 @@
 //   - repair.go is the repair step (RepairStep), which the delivery reconcile's pass runs: it reads
 //     the view ci_repair_needs, and for each object a later event proves owed and due by the
 //     intake's cutoff it reads the one object from GitHub and publishes the answer on the CI lane
-//     (internal/dispatch/lanerepair), where the intake applies it. It writes no table.
+//     (internal/dispatch/lanerepair), where the intake applies it. It writes none of the record;
+//     its one write is the check-state mark of a head a need gave up at.
 //     repair_readers.go holds the reader of each object kind (Readers).
 //
 // Every row keeps the facts the repair reads its due times from (first_stored_at, the delivery and

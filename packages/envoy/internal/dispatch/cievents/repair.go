@@ -54,8 +54,9 @@ var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time
 
 // RepairStep is one pass of the CI repair (plan D7): it reads ci_repair_needs, keeps the needs due
 // by the intake's cutoff, reads each owed object from GitHub once, and publishes GitHub's answer on
-// the CI lane, where the intake applies it. It writes no table, and keeps no store, queue or timer
-// of its own: the delivery reconcile's pass runs it (delivery.Reconcile.WithCIRepair).
+// the CI lane, where the intake applies it. It writes none of the record and keeps no store, queue
+// or timer of its own: the delivery reconcile's pass runs it (delivery.Reconcile.WithCIRepair). Its
+// one write is the check-state mark of a head a need gave up at (noteGaveUp).
 type RepairStep struct {
 	Pool      *store.Pool
 	Publisher *lanerepair.Publisher
@@ -66,9 +67,10 @@ type RepairStep struct {
 
 	answers *metrics.Counter
 
-	mu        sync.Mutex
-	lastStart time.Time
-	gaveUp    []metrics.GaugeSample
+	mu     sync.Mutex
+	seen   map[giveUpKey]bool // the give-ups the previous successful noteGaveUp found
+	primed bool               // whether a noteGaveUp of this process has succeeded
+	gaveUp []metrics.GaugeSample
 }
 
 // NewRepairStep is a step reading through publisher with waits, which logs to logger and keeps
@@ -433,61 +435,100 @@ func oweHead(ctx context.Context, pool *store.Pool, repo, sha string) error {
 	return nil
 }
 
+// giveUpKey is one given-up object at one head: a status context's id is 0, and one object can give
+// up at two heads.
+type giveUpKey struct {
+	kind, repo, sha, name string
+	id                    int64
+	attempt               int32
+}
+
+// givenUp is one object whose need gave up by a pass's time, as noteGaveUp logs it.
+type givenUp struct {
+	key               giveUpKey
+	repo              string
+	need              int32
+	origin, gaveUp    time.Time
+	canHold, headOpen bool
+}
+
 // noteGaveUp sets the gave-up gauge from the objects whose need gave up by now, by can_hold and
-// head_open, and logs each object whose give-up time falls after the previous pass's start once.
-// The first pass of a process logs those that gave up in the 24 hours before it. A give-up writes
-// nothing to the record, yet its head now reads the repair_gave_up gap, so for those same objects
-// it owes the check states of every pull request whose head or former head that is (oweHead).
+// head_open, and logs each new give-up once: an object at a head that the previous successful pass
+// of this process did not find given up. The first pass of a process takes as new those whose
+// give-up or newest read falls in the 24 hours before it, so a need first read more than a day
+// after its origin, which gives up the moment it is read, is new too. A give-up writes nothing to
+// the record, yet its head now reads the repair_gave_up gap, so for each new one it owes the check
+// states of every pull request whose head or former head that is (oweHead). The set of give-ups
+// seen moves only when the query and every owe succeed: a failed pass leaves its give-ups new for
+// the next. The set is the process's own: another process that takes the reconcile lease, and a
+// restart, logs and owes the last 24 hours' give-ups again.
 func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
-	s.mu.Lock()
-	since := s.lastStart
-	s.lastStart = now
-	s.mu.Unlock()
-	if since.IsZero() {
-		since = now.Add(-giveUpAfter)
-	}
-	rows, err := s.Pool.Query(ctx, `select distinct on (n.kind, lower(n.repo), n.object_id, n.object_name, n.attempt)
-			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at, n.can_hold,
+	rows, err := s.Pool.Query(ctx, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
+			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
+			coalesce(n.read_at, n.gave_up_at), n.can_hold,
 			exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
 		from ci_repair_needs n
 		where n.gave_up_at <= $1
-		order by n.kind, lower(n.repo), n.object_id, n.object_name, n.attempt, n.gave_up_at`, now)
+		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`, now)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	s.mu.Lock()
+	seen, primed := s.seen, s.primed
+	s.mu.Unlock()
 	counts := map[[2]bool]int64{}
-	type head struct{ repo, sha string }
-	var newly []head
+	current := map[giveUpKey]bool{}
+	var fresh []givenUp
 	for rows.Next() {
-		var kind, repo, sha, name string
-		var id int64
-		var attempt, needNumber int32
-		var origin, gaveUp time.Time
-		var canHold, headOpen bool
-		if err := rows.Scan(&kind, &repo, &sha, &id, &name, &attempt, &needNumber, &origin, &gaveUp, &canHold, &headOpen); err != nil {
+		var g givenUp
+		var readAt time.Time
+		if err := rows.Scan(&g.key.kind, &g.repo, &g.key.sha, &g.key.id, &g.key.name, &g.key.attempt, &g.need, &g.origin,
+			&g.gaveUp, &readAt, &g.canHold, &g.headOpen); err != nil {
 			return err
 		}
-		counts[[2]bool{canHold, headOpen}]++
-		if gaveUp.After(since) {
-			if h := (head{strings.ToLower(repo), sha}); !slices.Contains(newly, h) {
-				newly = append(newly, h)
-			}
-			s.log().Warn("dispatch ci repair: gave up", "kind", kind, "repo", repo, "head_sha", sha, "object_id", id,
-				"object_name", name, "attempt", attempt, "need", needNumber, "origin", origin, "gave_up_at", gaveUp,
-				"can_hold", canHold, "head_open", headOpen)
+		g.key.repo = strings.ToLower(g.repo)
+		counts[[2]bool{g.canHold, g.headOpen}]++
+		current[g.key] = true
+		isNew := !seen[g.key]
+		if !primed {
+			isNew = now.Sub(maxTime(g.gaveUp, readAt)) < giveUpAfter
+		}
+		if isNew {
+			fresh = append(fresh, g)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	rows.Close()
-	for _, h := range newly {
+	s.setGaveUp(counts)
+	type head struct{ repo, sha string }
+	var owed []head
+	for _, g := range fresh {
+		if h := (head{g.key.repo, g.key.sha}); !slices.Contains(owed, h) {
+			owed = append(owed, h)
+		}
+	}
+	for _, h := range owed {
 		if err := oweHead(ctx, s.Pool, h.repo, h.sha); err != nil {
 			return err
 		}
 	}
+	for _, g := range fresh {
+		s.log().Warn("dispatch ci repair: gave up", "kind", g.key.kind, "repo", g.repo, "head_sha", g.key.sha,
+			"object_id", g.key.id, "object_name", g.key.name, "attempt", g.key.attempt, "need", g.need, "origin", g.origin,
+			"gave_up_at", g.gaveUp, "can_hold", g.canHold, "head_open", g.headOpen)
+	}
+	s.mu.Lock()
+	s.seen, s.primed = current, true
+	s.mu.Unlock()
+	return nil
+}
+
+// setGaveUp sets the gave-up gauge from counts, by can_hold and head_open.
+func (s *RepairStep) setGaveUp(counts map[[2]bool]int64) {
 	samples := make([]metrics.GaugeSample, 0, 4)
 	for _, canHold := range []bool{false, true} {
 		for _, headOpen := range []bool{false, true} {
@@ -500,7 +541,14 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 	s.mu.Lock()
 	s.gaveUp = samples
 	s.mu.Unlock()
-	return nil
+}
+
+// maxTime is the later of a and b.
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // repairAnswers holds the one answers counter of each registry, which the intake and the repair
