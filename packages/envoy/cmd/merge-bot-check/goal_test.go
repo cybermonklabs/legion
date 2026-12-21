@@ -495,6 +495,10 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 			t.Parallel()
 			r := goalWeekRecord(t)
 			goalWaiting(r)
+			if tc.reason == "stack_not_proven" {
+				pr := &r.PullRequests[len(r.PullRequests)-1]
+				pr.Base, pr.Stack, pr.StackRead = "lower-layer", &goalStack{Number: 4, Trunk: "main"}, true
+			}
 			r.Groups[1].LeftOut[0].Reason = tc.reason
 			g := replayGoal(t, r, func(m map[string]any) {
 				if tc.ownReadiness != "" {

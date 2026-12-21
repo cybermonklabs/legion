@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func TestMergeBotStackSettingParses(t *testing.T) {
@@ -65,7 +66,7 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 			prs := append(githubStack(1, 3), plainPulls(4, 1)...)
 			in := windowPass(t, prs)
 			in.Mode, in.StacksProven = tc.mode, tc.proven
-			requireGroup(t, mergebot.Build(in), tc.members, rows(prs, mergebot.LeftOutStackNotProven, tc.out...))
+			requireGroup(t, mergebot.Build(in), tc.members, readyUnprovenRows(prs, tc.out...))
 		})
 	}
 }
@@ -75,11 +76,33 @@ func TestMergeBotReadyRecordsChecksForAnUnprovenStack(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
 	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
+	prs[1].FailedChecks = []string{mergebot.CIOKCheck}
 	in := windowPass(t, prs)
 	in.Mode = mergebot.ModeLand
-	want := rows(prs, mergebot.LeftOutStackNotProven, 1, 2, 3)
+	want := readyUnprovenRows(prs, 1, 2, 3)
 	want[1].Check = "ci-ok"
+	want[1].OwnReadiness = "ci_ok_not_passed"
 	requireGroup(t, mergebot.Build(in), []int{4}, want)
+}
+
+func TestMergeBotReadyKeepsAChangeToAnUnprovenLayersOwnReadiness(t *testing.T) {
+	t.Parallel()
+	in := windowPass(t, githubStack(1, 2))
+	in.Mode = mergebot.ModeLand
+	ready := mergebot.Build(in)
+	in.Results[2] = mergebot.IssueResults{Read: true, DesignGateNotOpen: true}
+	blocked := mergebot.Build(in)
+	if mergebot.SameGroup(ready, blocked) {
+		t.Fatal("the two groups omit the same stack, but must record #2's new readiness")
+	}
+}
+
+func readyUnprovenRows(prs []mergewindow.PullRequest, numbers ...int) []mergebot.LeftOut {
+	want := rows(prs, mergebot.LeftOutStackNotProven, numbers...)
+	for i := range want {
+		want[i].OwnReadiness = "ready"
+	}
+	return want
 }
 
 // The bot builds its land group with the repository's place in Stacks: a land-mode bot whose Stacks
@@ -112,7 +135,7 @@ func TestMergeBotStackSettingReachesTheLandGroup(t *testing.T) {
 			if !mergebot.RecordGroupForTest(t.Context(), bot, botRepo) || len(s.groups) != 1 {
 				t.Fatalf("the bot recorded %d groups; want one", len(s.groups))
 			}
-			requireGroup(t, s.groups[0], tc.members, rows(prs, mergebot.LeftOutStackNotProven, tc.out...))
+			requireGroup(t, s.groups[0], tc.members, readyUnprovenRows(prs, tc.out...))
 		})
 	}
 }

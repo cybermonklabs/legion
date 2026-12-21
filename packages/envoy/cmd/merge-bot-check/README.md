@@ -94,16 +94,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   redacts checks and cannot give a clean result.
 - `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
-  request is ready at a time when the latest recorded group at or before it lists the pull
-  request as a member or leaves it out `beyond_size`, or
-  when it is a member of a staging in flight then. The latest group at or before a time is, in the
+  request is ready when the latest recorded group lists it as a member, leaves it out
+  `beyond_size`, or leaves it out `stack_not_proven` with `own_readiness: "ready"`. A staging in
+  flight also makes each of its members ready. The latest group at or before a time is, in the
   order Dispatch's own lookup orders groups, the highest of the groups whose `pass_at` is at or
   before it: the highest `judgement`, then the latest `pass_at` and the highest id, since `pass_at`
-  is a pod's clock; a group with no judgement gives UNKNOWN. Where no staging in flight holds a pull
-  request and the latest group leaves it out `fact_not_read`, `not_judged` or `stack_not_proven`
-  (given before the bot judges any readiness fact), that group made no readiness judgement of the
-  pull request, so its readiness then is unknown, never "not ready". Every other reason, a window
-  wait such as `waits_for_cap` among them, makes it not ready. A
+  is a pod's clock. A group with no judgement gives UNKNOWN. If no staging in flight holds the
+  pull request, `fact_not_read` and `not_judged` mean its readiness is unknown. For a
+  `stack_not_proven` row, apply that distinction to `own_readiness`: a failed readiness check
+  means not ready, but an unread fact or an absent field means unknown. Other reasons, including
+  a window wait such as `waits_for_cap`, mean not ready. A
   pull request ready at no time in the window whose readiness is unknown at one gives UNKNOWN, and
   so does one with a record of unknown readiness before its first ready record. An hourly reading
   is UNKNOWN when one of the
