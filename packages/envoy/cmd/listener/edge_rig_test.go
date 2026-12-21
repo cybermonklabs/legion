@@ -212,14 +212,14 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 // (newRelayRigUnownedWith).
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
-	return newEdgeRigOn(t, newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...), projects, configureRelay...)
+	return newEdgeRigServingOn(t, projects, newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...), configureRelay...)
 }
 
-// newEdgeRigOn is the edge rig of a listener serving projects over rig, an unowned relay rig its
-// caller built: one whose relay a row needs started with an edge grant's receipt family, so a
-// relay socket answers its frames, or whose session-consumer connection takes options of its own
-// (relayRigOver).
-func newEdgeRigOn(t *testing.T, rig *relayRig, projects []string, configureRelay ...func(*sessionRelays)) *edgeRig {
+// newEdgeRigServingOn adds the edge's real admission and repository reader to a relay rig whose
+// connections the caller opened: so its interest registry can use a proxy separate from its
+// client, its relay can start with an edge grant's receipt family, so a relay socket answers its
+// frames, or its session-consumer connection can take options of its own (relayRigOver).
+func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	for _, configure := range configureRelay {
 		configure(rig.relays)

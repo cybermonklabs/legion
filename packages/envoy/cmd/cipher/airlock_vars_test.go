@@ -1063,7 +1063,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		s := proxyRelease(t, "GIT_CONFIG_COUNT", "ANTHROPIC_ADMIN_TOKEN")
 		child := s.requireChild(t, binary, keyDir, inherited, "GIT_CONFIG_COUNT=OTHER")
 		requireChildValue(t, child, "OTHER", capturePlaceholder(1))
-		requireGitPairs(t, child, inheritedPairs(1)[0], proxyPair("api.anthropic.com", proxyOf(t, child)))
+		requireGitPairs(t, child, slices.Concat(inheritedPairs(1), proxyPairs("api.anthropic.com", proxyOf(t, child)))...)
 	})
 	t.Run("a value named GIT_CONFIG_VALUE_0, an inherited pair's value, beside a name behind the proxy", func(t *testing.T) {
 		t.Parallel()
@@ -1090,7 +1090,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		s := proxyRelease(t, "UONE", "GIT_CONFIG_COUNT")
 		child := s.requireChild(t, binary, keyDir, inherited, "UONE=OTHER")
 		requireChildValue(t, child, "OTHER", capturePlaceholder(1))
-		requireGitPairs(t, child, inheritedPairs(1)[0], proxyPair("api.anthropic.com", proxyOf(t, child)))
+		requireGitPairs(t, child, slices.Concat(inheritedPairs(1), proxyPairs("api.anthropic.com", proxyOf(t, child)))...)
 	})
 	t.Run("UONE=OTHER whose release names GIT_CONFIG_COUNT, a count git refuses", func(t *testing.T) {
 		t.Parallel()

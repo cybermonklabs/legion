@@ -82,6 +82,7 @@ func orderFailure(sent []string) string {
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}
 	sessions := tracedConn(t, dsn, traced)

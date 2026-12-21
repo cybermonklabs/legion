@@ -603,6 +603,31 @@ type RepositoryCorrection struct {
 	At     time.Time
 }
 
+// HoldsPullRequest says whether pr, a pull request row of issue, is its issue's by its own
+// repository, so that a GitHub fact of it applies to it (workflow's ownPullRequest): the issue
+// links it, in any repository (PullRequest.Linked, dispatch://INFRA-5910 D2), or it is in the
+// issue's own repository (Issue.GitHubRepo), same saying whether two names are one repository
+// under the deployment's configured renames. issue may be nil for a row the issue links, and is
+// nil where the record holds no such issue. A row of another repository that the issue does not
+// link is none of the issue's (LeftBehind).
+func HoldsPullRequest(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool {
+	return pr.Linked || issue != nil && same(issue.GitHubRepo, pr.Repo)
+}
+
+// LeftBehind says whether pr, a pull request row of issue, is one issue left behind on another
+// repository: the issue's record carries its repository (Issue.GitHubRepo) and does not hold pr
+// (HoldsPullRequest). A correction that moved the issue leaves such rows (RepoCorrection), and so
+// does a record that came to carry its repository after the row was written; a record that carries
+// none yet left nothing behind, as the boot has still to name its repository. No GitHub fact of
+// such a row applies to its issue but its close or merge, written on the row alone (workflow's
+// writeLeftRow), and a reopen that undoes such a close (workflow's reopenLeftRow). No reader of the
+// issue's work takes it as the issue's: the start's reads, the engine's and the workflow core's
+// reading of a run that names it, and the API's completion, owed read and review of the task whose
+// run names it. A nil issue left nothing behind.
+func LeftBehind(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool {
+	return issue != nil && issue.GitHubRepo != "" && !HoldsPullRequest(issue, pr, same)
+}
+
 // RepositoryChange is a repository Dispatch has named for an issue that the daemon has not
 // applied to the record (Pending), and why it has not (Reason). The two are one value because a
 // change waits with its reason or not at all.

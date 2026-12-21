@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -12,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, " +
 			"step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and " +
 			"answer alike: start_commit and end_commit are the commits the run's task's head was at when the run " +
-			"started and when it ended, each 40 lowercase hexadecimal digits, and fix_check is the block id of the CI " +
+			"started and when it ended, each " + commitid.Words + ", and fix_check is the block id of the CI " +
 			"check a fix run fixes, which only a run of kind step names. The Legion daemon writes them under the id " +
 			"of the run, with the fields of its identity PUT /issues/{key}/steps/{id} takes, which make the record " +
 			"where the run's start and end have not landed yet; each field the record does not hold yet is set and " +

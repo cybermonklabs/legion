@@ -96,6 +96,7 @@ type Runtime interface {
 	// processes only by the locators it is given, then ends nothing at all. The sandbox deletes no
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
+	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
 	// issue's own) the git identity its commits are authored with, in the place the working copy
@@ -200,6 +201,15 @@ type Runtime interface {
 	// claim of the tree has retired and the tree's cleanup is reserved (store.CleanupReservedTree);
 	// nil once nothing of it remains. A runtime that holds nothing per tree returns nil at once.
 	CleanupTree(ctx context.Context, tree string) error
+}
+
+// RepositoryCacheSweeper is implemented by runtimes that keep repository caches.
+// The daemon runs a pass after boot reconciliation and after each periodic orphan
+// reconciliation. A pass logs individual cache failures for retry at the next pass
+// and returns the context's error if it is cut short. Each launch still ensures
+// its own repository's cache.
+type RepositoryCacheSweeper interface {
+	SweepRepositoryCaches(ctx context.Context) error
 }
 
 // ErrSessionFileMissing is a Resume whose session, named by spec.ResumeSessionFile or by the id
@@ -928,6 +938,21 @@ type GatewayClassWrite struct {
 	SandboxUID string
 }
 
+type workspaceReadBudgetKey struct{}
+
+// WithWorkspaceReadBudget gives a workspace read its own minimum command budget.
+func WithWorkspaceReadBudget(ctx context.Context, budget time.Duration) context.Context {
+	return context.WithValue(ctx, workspaceReadBudgetKey{}, budget)
+}
+
+// WorkspaceReadBudget is the larger of the read's requested budget and the runtime's default.
+func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.Duration {
+	if budget, ok := ctx.Value(workspaceReadBudgetKey{}).(time.Duration); ok {
+		return max(budget, defaultBudget)
+	}
+	return defaultBudget
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
@@ -1035,11 +1060,11 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
-// PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
-// no branch or tag on origin holds, and that is none of the merged heads the read was given nor an
-// ancestor of one. A commit with no change and no description is no work, and
-// neither is a commit a fetch left visible or a side head that no working copy and no bookmark
-// reaches (workspace.WorkRevset says why).
+// PodWorkspaceReader). Work is a commit under a workspace's working copy, a local bookmark, a
+// local tag or a side head the clone made that no branch or tag on origin holds, and that is none
+// of the merged heads the read was given nor an ancestor of one. A commit with no change and no
+// description is no work. An otherwise-unreferenced side head origin held when it entered the clone
+// is not counted either (workspace.ReadWork).
 type WorkspaceWork struct {
 	// Head is the commit id of the working copy the read was made in.
 	Head string
@@ -1101,19 +1126,27 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// ErrWorkspaceSideHeadsNotRead means an older reader answered clean without affirming that its read
+// included side heads. Its answer cannot establish that the pod holds no work.
+var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
 // the wire refuses (shimwire.WorkspaceWorkResult.Validate) is err; a reader's refusal is refused,
-// its reason, which the wire requires to be set; otherwise the answer is the work read. A refusal
-// is a read that could not be made, and never the empty read: the caller names it as an error. The
-// caller names the pod where it knows it (WorkspaceWork.PodUID).
+// its reason, which the wire requires to be set. A clean ordinary answer from a reader that did not
+// affirm side-head coverage is ErrWorkspaceSideHeadsNotRead, never an answer of no work. An older
+// reader's work-bearing answer is still work. The caller names the pod where it knows it
+// (WorkspaceWork.PodUID).
 func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
 	if err := answer.Validate(); err != nil {
 		return WorkspaceWork{}, "", err
 	}
 	if !answer.OK {
 		return WorkspaceWork{}, answer.Error, nil
+	}
+	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
+		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
 	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
 }

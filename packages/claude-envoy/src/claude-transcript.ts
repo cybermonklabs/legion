@@ -68,6 +68,10 @@ export interface ClaudeTranscriptRead extends TranscriptRead {
   /** The place above every row this read holds that starts before byte `through` of the
    *  transcript: a row that starts there or later stands at it or above. */
   readonly liveFrom: (through: number) => number
+  /** The transcript key (`claudeResponseStreamId`) this read draws each response row under, by row
+   *  uuid, for every response no step identity named when the read was made. The map holds no
+   *  reference to the read, so a caller can keep it after the read is gone. */
+  readonly responseKeys: () => ReadonlyMap<string, string>
 }
 
 export interface ClaudeTranscript {
@@ -770,6 +774,22 @@ function timelinePlaces(
   return { chains, places }
 }
 
+/** The transcript key (`claudeResponseStreamId`) each response row of `messages` is drawn under,
+ *  by row uuid, for every response no step identity named. */
+function responseKeysOf(messages: readonly NativeMessage[]): Map<string, string> {
+  const keys = new Map<string, string>()
+  for (const message of messages) {
+    if (
+      message.role !== "assistant" ||
+      message.streamId !== claudeResponseStreamId(message.group.id)
+    ) {
+      continue
+    }
+    for (const { row } of message.group.rows) keys.set(row.uuid, message.streamId)
+  }
+  return keys
+}
+
 function transcriptMessages(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
@@ -1259,6 +1279,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       return {
         liveFrom: () => Number.POSITIVE_INFINITY,
         messages: [],
+        responseKeys: () => new Map(),
         withMessageBodies: (use) =>
           use(async () => {
             throw new Error("an empty transcript has no indexed body")
@@ -1305,6 +1326,8 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     }
     // A later read adds to the rows map this snapshot shares, so the places are its own.
     const { chains, places } = timelinePlaces(snapshot, identityOf)
+    const messages = transcriptMessages(snapshot, identityOf, tagOf, options)
+    let responseKeys: Map<string, string> | undefined
     return {
       dispatchMessageIdOf: (message) =>
         message.role !== "user" || message.tag === undefined ? undefined : tagOf(message.tag),
@@ -1323,7 +1346,12 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
           ? Number.NEGATIVE_INFINITY
           : timelineStep(before, undefined, false, undefined).place
       },
-      messages: transcriptMessages(snapshot, identityOf, tagOf, options),
+      messages,
+      // Built on first use: only a restore's read asks, and every history page makes a read.
+      responseKeys: () => {
+        responseKeys ??= responseKeysOf(messages)
+        return responseKeys
+      },
       async withMessageBodies(use) {
         try {
           const file = await open(source, READ_FLAGS)

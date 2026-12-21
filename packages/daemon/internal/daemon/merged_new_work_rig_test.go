@@ -453,11 +453,11 @@ func (r *mnwRig) delivered(kind string) []markedNotice {
 // finished the row (store.RetainControllerNotice): the row's payload as the workflow queued it.
 func (r *mnwRig) retained(key string) markedNotice {
 	r.t.Helper()
-	id, ok := record.ParseOutboxKey(key)
-	if !ok {
-		r.t.Fatalf("the key %q of a delivered notice names no outbox row", key)
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		r.t.Fatalf("the key %q of a delivered notice names no outbox row and its created_at", key)
 	}
-	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, r.clock())
+	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, key, r.clock())
 	if err != nil || !found {
 		r.t.Fatalf("the notice kept for outbox row %d = found %t, %v; want the one published", id, found, err)
 	}

@@ -294,11 +294,20 @@ _held_exec() {
 # port to another process. Between two servers the port still listens and nothing answers: the
 # kernel queues a connection until the next server accepts it, so every poll of a kept port carries
 # a timeout (curl --max-time) and takes the timeout for down.
+#
+# The keeper's unix socket lives in a short directory of its own under /tmp, as rig_keeper_socket
+# records by keeper name, not in $work: a unix socket path holds at most 107 bytes, and a long
+# TMPDIR puts $work past it (a gVisor pod's TMPDIR is 54 bytes, so $work/<name>.sock was refused
+# with "AF_UNIX path too long"). The keeper removes that directory as it stops (held-port.py
+# --remove-socket-dir), so the caller's cleanup, which stops it, cleans it up as well.
+declare -gA rig_keeper_socket=()
 keep_port() {
-  local _name=$1 _port_var=$2
-  rm -f "$work/$_name.port" "$work/$_name.sock"
+  local _name=$1 _port_var=$2 _dir
+  _dir=$(mktemp -d /tmp/rig-keep.XXXXXX) || fail "keep_port: no directory under /tmp for $_name's socket"
+  rig_keeper_socket[$_name]=$_dir/socket
+  rm -f "$work/$_name.port"
   start_process "$_name" python3 "$root/scripts/e2e/lib/held-port.py" keep --port-file "$work/$_name.port" \
-    --socket "$work/$_name.sock"
+    --socket "$_dir/socket" --remove-socket-dir
   await_port_file "$_name" "$work/$_name.port" "$_port_var"
 }
 
@@ -306,7 +315,8 @@ keep_port() {
 # the service NAME, as start_held does and with the same settings, on a copy of the socket the
 # keeper KEEPER (keep_port) holds.
 start_kept() {
-  _held_exec start_kept "$1" "$3" --from "$work/$2.sock" "${@:4}"
+  [ -n "${rig_keeper_socket[$2]:-}" ] || fail "start_kept $1: no keeper named $2 (keep_port $2 first)"
+  _held_exec start_kept "$1" "$3" --from "${rig_keeper_socket[$2]}" "${@:4}"
 }
 
 # lib/report-port.sh holds report_port, which reads the port a process that bound port 0 itself

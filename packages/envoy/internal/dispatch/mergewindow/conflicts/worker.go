@@ -300,8 +300,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
-var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// A commit is its whole id in lowercase hex, 40 digits in a SHA-1 repository or 64 in a SHA-256
+// one: no ref name, no abbreviation, nothing an option. The same rule reads the object ids git
+// prints, since a clone takes its origin's object format (repository.objectFormat). It is
+// packages/contracts' COMMIT_ID_PATTERN, the rule envoy's commitid holds every Dispatch route to,
+// spelled here because this package depends on the standard library alone; a test holds the two
+// equal (TestTheWorkersCommitRuleIsTheSharedOne).
+var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
 // The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
@@ -324,11 +329,11 @@ func parseRepo(repo string) (string, error) {
 	return repo, nil
 }
 
-// parseCommit answers sha when it is a full commit SHA, and an error naming field when it is not.
+// parseCommit answers sha when it is a whole commit id, and an error naming field when it is not.
 // Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a full commit SHA (40 lowercase hex digits)", field)
+		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
 	}
 	return sha, nil
 }

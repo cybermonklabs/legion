@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -147,8 +148,8 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	if !deployProgram.MatchString(input.Program) || !resultCommitSHA.MatchString(input.Commit) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hexadecimal characters")
+	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
 	}
 	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
