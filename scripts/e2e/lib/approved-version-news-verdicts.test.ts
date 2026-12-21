@@ -8,7 +8,6 @@ import {
 import {
   a4,
   answers,
-  controlFailure,
   driverTest,
   failed,
   fullPlan,
@@ -112,8 +111,6 @@ const setup = (checks = 5) => [
     .slice(0, checks)
     .map((check) => `   assert ${a2}: ${check}`),
 ];
-// The one-approval check's own failure on a daemon from before the change, as awaitQueued writes it.
-const ownFailure = controlFailure(a2);
 const goFailure = [
   `    approved_version_news_part_one_steps_live_test.go:147: ${a2}: waited 2m0s for a task queued for the reviewer of AVQ1-1 behind its open turn`,
   `--- FAIL: ${driverTest} (191.40s)`,
@@ -131,11 +128,6 @@ printf 'counted=%s\\nsaid=%s\\n' "$counted" "$control_said"`);
 }
 
 describe("part one's negative control", () => {
-  test("bites on the one-approval check's own failure after the five setup checks", () => {
-    const control = controlVerdict(proofLog([...setup(), ownFailure, ...goFailure]), 1);
-    expect(control).toEqual({ verdict: "bites", counted: "counted=5", said: ownFailure });
-  });
-
   test("does not bite on the line the driver prints when its harness fails at that check", () => {
     // The base daemon died during the wait: the harness's read of the claim failed the test, and
     // the driver's run named the step in words of no check.

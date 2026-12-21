@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -131,44 +133,6 @@ func TestRegisterOneFailsARefusalPastTheWindowAndAnyOtherAtOnce(t *testing.T) {
 	}
 }
 
-// One stall catches only the registrations in flight, so a run that had more refused than it keeps
-// in flight fails, naming how many, though each was registered on a later send. The control is the
-// same run with the registrations in flight at least as many as the refusals, which passes.
-func TestRegisterFailsARunWithMoreRefusalsThanItKeepsInFlight(t *testing.T) {
-	var refusedOnce sync.Map
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, seen := refusedOnce.LoadOrStore(body.SessionID, true); !seen {
-			busUnanswered("1")(w)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(server.Close)
-	if err := runRegister([]string{"-url", server.URL, "-sets", "a=3,b=3", "-concurrency", "8"}); err != nil {
-		t.Fatalf("control: 6 registrations refused once each with 8 in flight = %v, want registered", err)
-	}
-	err := runRegister([]string{"-url", server.URL, "-sets", "c=3,d=3", "-concurrency", "2"})
-	if err == nil || !strings.Contains(err.Error(), "more than the 2 in flight one stall can catch") {
-		t.Fatalf("6 registrations refused once each with 2 in flight = %v, want the run failed naming the 2", err)
-	}
-	// The failure stops the run: a registration it had not sent when the third refusal came is never
-	// sent.
-	sent := 0
-	refusedOnce.Range(func(id, _ any) bool {
-		if strings.HasPrefix(id.(string), "ses_refill_c_") || strings.HasPrefix(id.(string), "ses_refill_d_") {
-			sent++
-		}
-		return true
-	})
-	if sent >= 6 {
-		t.Fatalf("the failed run sent all %d of its registrations, want it stopped at its failure", sent)
-	}
-}
-
 // A worker begins no registration it receives once the run has failed (stop closed), though the
 // sender's select can still hand it one, since that select picks at random among its ready cases.
 // The control is the same jobs with stop open, which are all registered, in order.
@@ -193,5 +157,94 @@ func TestAWorkerBeginsNoRegistrationOnceTheRunHasFailed(t *testing.T) {
 	registerJobs(jobsOf(), make(chan struct{}), register)
 	if !slices.Equal(begun, []int{0, 1}) {
 		t.Fatalf("control: a worker of a run that has not failed began %v, want [0 1]", begun)
+	}
+}
+
+// stdoutOf runs run with os.Stdout taken by a pipe, and returns run's error and what it printed.
+func stdoutOf(t *testing.T, run func() error) (string, error) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("open a pipe for the rig's output: %v", err)
+	}
+	printed := make(chan []byte)
+	go func() {
+		out, _ := io.ReadAll(reader)
+		printed <- out
+	}()
+	saved := os.Stdout
+	os.Stdout = writer
+	runErr := func() error {
+		defer func() { os.Stdout = saved }()
+		return run()
+	}()
+	_ = writer.Close()
+	out := <-printed
+	_ = reader.Close()
+	return string(out), runErr
+}
+
+// Several stalls in one registration step each refuse the registrations in flight, so their
+// refusals add up past -concurrency, though each is answered on its next send inside its own window.
+// Here two bursts, set a's and set b's with set c between them, refuse 4 registrations with 2 in
+// flight.
+func TestRegisterPassesStallsThatTogetherRefuseMoreThanItKeepsInFlight(t *testing.T) {
+	var refusedOnce sync.Map
+	var posts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if !strings.HasPrefix(body.SessionID, "ses_refill_c_") {
+			if _, seen := refusedOnce.LoadOrStore(body.SessionID, true); !seen {
+				busUnanswered("1")(w)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	printed, err := stdoutOf(t, func() error {
+		return runRegister([]string{"-url", server.URL, "-sets", "a=2,c=2,b=2", "-concurrency", "2"})
+	})
+	if err != nil {
+		t.Fatalf("two bursts that refuse 4 registrations once each with 2 in flight = %v, want registered", err)
+	}
+	if got := posts.Load(); got != 10 {
+		t.Fatalf("the rig sent %d registrations, want 10: 4 refused, 4 sent again and 2 of set c", got)
+	}
+	for _, want := range []string{"registered 6 sessions through", "4 of them were refused with an answer that says to ask again and registered on a later send"} {
+		if !strings.Contains(printed, want) {
+			t.Fatalf("the rig printed %q, want it to hold %q", printed, want)
+		}
+	}
+}
+
+// A failed run begins no registration after its failure. With one worker the count of posts does
+// not depend on how goroutines are scheduled: the 409 of the first session closes the run's stop
+// before the worker takes another job.
+func TestRegisterStopsARunAtItsFirstFailure(t *testing.T) {
+	var posts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.SessionID == "ses_refill_a_0" {
+			status(http.StatusConflict, `{"error":"asked for no session consumer","reason":"not_requested"}`)(w)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	err := runRegister([]string{"-url", server.URL, "-sets", "a=1,b=50", "-concurrency", "1"})
+	if err == nil || !strings.Contains(err.Error(), "subscribe ses_refill_a_0: 409") {
+		t.Fatalf("a run whose first registration is refused with a 409 = %v, want it failed with that 409", err)
+	}
+	if got := posts.Load(); got != 1 {
+		t.Fatalf("the failed run sent %d registrations, want 1: none after its failure", got)
 	}
 }

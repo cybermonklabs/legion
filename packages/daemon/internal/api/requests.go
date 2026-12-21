@@ -69,8 +69,8 @@ const childRouteRemovedContract = 205
 //
 // The request gate reads it (request_shapes_test.go). A record of a route that no row of
 // pluginRequests reads passes only where this table names the route at a contract above the
-// record's, so the record of this daemon's own contract never holds the route, and each route
-// here is held to routesReadingNoBody. The map is the registry's own, which no caller writes to.
+// record's, so the record of this daemon's own contract never holds the route. The map is the
+// registry's own, which no caller writes to.
 func RemovedRoutes() map[string]int { return registry().removedRoutes }
 
 // frozenRemovedRoutes is the rows of RemovedRoutes that the numbered entries removed.

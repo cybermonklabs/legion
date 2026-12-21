@@ -35,7 +35,7 @@ func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	rig.runner.notices = publisher
 	architect := mustClaimToken(t, rig.issue.Tree, claim.RoleArchitect)
 	if _, held := rig.sup.Machine(architect); !held {
-		if _, _, err := rig.sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: rig.issue.Tree,
+		if _, _, err := createPinnedForTest(t, rig.sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Tree, Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
 			t.Fatalf("create the architect of %s: %v", rig.issue.Tree, err)
 		}
@@ -493,7 +493,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	}
 	told := noReaderNoticesTold(t, rig, publisher)
 	for _, notice := range told {
-		for _, want := range []string{rig.issue.Key, readerPod, idleRigUnpushed.Head, "one commit on a working copy or a bookmark that origin does not hold",
+		for _, want := range []string{rig.issue.Key, readerPod, idleRigUnpushed.Head, "one commit that origin does not hold",
 			"No role shim of this pod was asked", "did not say in its hello that it reads a workspace"} {
 			if !strings.Contains(notice.Reason, want) {
 				t.Fatalf("the notice reads %q, want it to say %q", notice.Reason, want)

@@ -288,8 +288,19 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 //
 // It prints what `gh api ... --jq .visibility` prints, the word public, private or internal and a
 // newline, and exits 0. Where no read answers, it prints nothing on standard output, says why on
-// standard error, and exits 1, which the check reads as an unknown visibility and refuses; the
-// check prints its own refusal. A signal that reached this command before or during the reads
+// standard error, and exits 1, which the check reads as a failed try of its read. After its second
+// failed try, the pinned check reads an example-org repository once more through the secrets
+// broker (`agent-secrets GITHUB_READ` and curl, not gh). Where none of its reads answers, it
+// answers from its own cache (a public of any age, a private or internal younger than an hour, and
+// nothing after a broker 404), and otherwise as an unknown visibility, which it never counts as
+// private; the fresh read of a push's other remote takes no cached answer and keeps nothing this
+// command says on standard error. Where the check refuses for an unknown visibility, its refusal
+// names a 404 or a spent rate limit by what this command said on standard error (notFoundText's
+// "GitHub answers 404", the "rate limit" of each rateLimitError). The check reads the destination
+// of a push made under an agent-secrets GitHub profile (CIPHER_GIT_PLACEHOLDER) once with the
+// push's own credential, through the broker's proxy, before gh: it asks this command for that
+// destination only where that read gave no visibility, and answerParentLookup only where it gave
+// no answer the lookup can read. A signal that reached this command before or during the reads
 // ends it with 128+<signal>, as it ends a call gh was never started for (runGhChild,
 // endedBySignal).
 func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Repository, stdout, stderr io.Writer, call *ghCallRecord) int {

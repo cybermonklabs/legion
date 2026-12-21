@@ -1,0 +1,6 @@
+{
+  "name": "web",
+  "scripts": {
+    "e2e:run": "playwright test --config e2e/playwright.config.ts"
+  }
+}

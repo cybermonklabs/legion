@@ -2,6 +2,8 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -15,16 +17,18 @@ import (
 var recordWriters = map[string]string{
 	"Put":                "registration",
 	"PutWithin":          "registration",
+	"PutAt":              "unchanged registration",
 	"PutClearingGap":     "role claim",
 	"RenewWithin":        "edge renewal",
 	"SetRepositoryGap":   "gap set",
 	"ClearRepositoryGap": "gap clear",
+	"RewriteUnchanged":   "unchanged rewrite",
 }
 
 // recordNonWriters are the other methods of SessionRegistry: each reads, deletes a record, or
 // moves or ends the cache's watcher, and writes no record's value.
 var recordNonWriters = []string{
-	"CacheReady", "CacheSize", "CachedRegistration", "CopyRegistrations", "Delete", "DeleteIf",
+	"CacheReady", "CacheSize", "CachedRegistration", "CachedWithRevision", "CopyRegistrations", "Delete", "DeleteIf",
 	"Disconnected", "EndWatch", "EntryState", "Get", "LastSeen", "List", "ListByIDs", "LiveCount",
 	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
 	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
@@ -45,10 +49,12 @@ func TestEveryRegistryMethodIsInTheRecordWriterInventory(t *testing.T) {
 	}
 }
 
-// Every writer of a session's record: the registration's PutWithin, the role claim's refresh,
-// the edge's renewal and the gap mark's set and clear. Each stamps written_at equal to the
-// updated_at it writes, which the absence census reads as a record this build wrote last; none
-// but the registration changes the admission token; and each keeps a newer build's keys.
+// Every writer of a session's record: the registration's PutWithin, the unchanged heartbeat's
+// PutAt, the role claim's refresh, the edge's renewal, the gap mark's set and clear, and the
+// rewrite of an entry unchanged. Each that moves updated_at stamps written_at equal to it, which
+// the absence census reads as a record this build wrote last; none but the registration changes
+// the admission token (PutAt writes the token its caller gives it); and each keeps a newer build's
+// keys.
 func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -106,13 +112,37 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 		write  func() error
 	}{
 		{"role claim", true, func() error { _, _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true, nil); return err }},
-		{"edge renewal", true, func() error { return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }) }},
-		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed") }},
+		{"edge renewal", true, func() error {
+			return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
+		}},
+		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed", nil) }},
 		{"gap clear", false, func() error {
-			if err := reg.SetRepositoryGap(t.Context(), key, "owed"); err != nil {
+			if err := reg.SetRepositoryGap(t.Context(), key, "owed", nil); err != nil {
 				return err
 			}
-			return reg.ClearRepositoryGap(t.Context(), key, "owed")
+			return reg.ClearRepositoryGap(t.Context(), key, "owed", nil)
+		}},
+		{"unchanged registration", true, func() error {
+			read, err := kv.Get(key)
+			if err != nil {
+				return err
+			}
+			entry, err := DecodeEntry(key, read.Value())
+			if err != nil {
+				return err
+			}
+			_, _, lost, err := reg.PutAt(t.Context(), key, entry, read.Revision(), nil)
+			if err == nil && lost {
+				return errors.New("the unchanged registration lost its write at the revision it read")
+			}
+			return err
+		}},
+		{"unchanged rewrite", false, func() error {
+			_, outcome, err := reg.RewriteUnchanged(t.Context(), key, nil)
+			if err == nil && outcome != RewriteLanded {
+				return fmt.Errorf("the unchanged rewrite ended with outcome %d, want RewriteLanded", outcome)
+			}
+			return err
 		}},
 	} {
 		covered[row.name] = true
@@ -242,12 +272,12 @@ func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
 					return true
 				}
 				if writer == "rewrite" {
-					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change)
+					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change, nil)
 				} else {
-					_, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
+					_, _, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
 						change(&entry)
 						return entry
-					})
+					}, nil)
 				}
 				if err != nil {
 					t.Fatal(err)

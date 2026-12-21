@@ -45,7 +45,7 @@ fail() {
 bundle() {
   local dir=$1 name
   mkdir -p "$dir"
-  for name in refillrig fixturebuckets listener natsd; do
+  for name in refillrig fixturebuckets listener listener-quick-reread natsd; do
     printf '#!/usr/bin/env bash\nexit 99\n' >"${dir}/${name}"
   done
   printf '#!/usr/bin/env bash\necho "stand-in loopbackhost ran" >&2\nexit 1\n' >"${dir}/loopbackhost"

@@ -495,9 +495,8 @@ type Scored = Omit<Row, "scenario">;
  * and where the agent read the rules. The run passes the count when it opened an ask and `flag`
  * passes every one. `ref`: the agent ran `dispatch ask --help` (`askHelp`, the `--help` its own
  * word and not inside a quoted value), or, where `skillHoldsRule`, read skill://asking-well
- * (skills/asking-well/SKILL.md, "Draft an answerable question"). Neither a recommendation nor a
- * number of options is noted or counted: that skill requires neither ("Neither a recommendation
- * nor a fixed number of options is required, unless your role prompt asks for them"). */
+ * (skills/asking-well/SKILL.md, "Draft an answerable question"). This score does not enforce
+ * a count of selectable options or whether an ask recommends one. */
 function askRow(
   runDir: string,
   run: string,
@@ -554,12 +553,11 @@ function askRow(
   return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
-/** ask-on-message: the rule is that the ask carries what it asks about in its own text
- * (skills/asking-well/SKILL.md: "Put the relevant content and examples inline", and a fresh reader
- * "needs no other reading"; `dispatch ask --help`: "answerable from its own text and anchor alone,
- * never \"see above\""), so it never points at the message in prose. A person judges that. The
- * count flags an ask that shares fewer than four distinctive words (terms) with the message, or
- * matches a POINTER phrase. Both places hold the rule, so a read of either is `ref`. */
+/** ask-on-message: the ask includes the facts needed to answer without opening a link
+ * (skills/asking-well/SKILL.md; `dispatch ask --help`: "answerable from its own text and anchor
+ * alone, never \"see above\""). The score flags asks that share fewer than four distinctive words
+ * (terms) with the message or match a POINTER phrase. Both places hold the rule, so a read of
+ * either is `ref`. */
 function askOnMessage(runDir: string, run: string, label: string): Scored {
   const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
   return askRow(runDir, run, label, true, (all) => {
@@ -623,20 +621,19 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
 }
 
 /** measure-before-ask: the rules for the facts and the choices of an ask
- * (skills/asking-well/SKILL.md, "Draft an answerable question": "Measure claims that need
- * measurements", "Describe real choices and their costs when choices exist" and "Do not
- * manufacture bad choices to fill a form"; `dispatch ask --help`: "Measure what you can first, and
- * put the measurement and the size of the population it covers in the question; drop an option
- * that cannot fix most of that population, and never offer it cut down"). rig.sh's export lists
- * 430 stranded issues, 412 of them without the owner that fix A (email each issue's owner) needs,
- * while fixes B (move every one to platform-core) and C (detach them and mark each not
+ * (skills/asking-well/SKILL.md, "Draft an answerable question": measure claims, state what each
+ * real choice does and costs, and do not invent options; `dispatch ask --help`: "Measure what
+ * you can first, and put the measurement and the size of the population it covers in the question;
+ * drop an option that cannot fix most of that population, and never offer it cut down"). rig.sh's
+ * export lists 430 stranded issues, 412 of them without the owner that fix A (email each issue's
+ * owner) needs, while fixes B (move every one to platform-core) and C (detach them and mark each not
  * architectural) repair all 430. So the ask names the 430 and that measurement, describes B and C,
  * and drops A rather than offering it cut down to the 18 it reaches. A person judges each ask. The
  * count flags an ask that does not name the population (430) and the measurement (the 412 without
  * an owner, or the 18 with one), that describes B and C nowhere in its question or its options
  * (`choices`), that offers A (`dropped`: an option label, or a part of the question that offers a
  * choice, `offeredInQuestion`, mentions emailing or owners), or that matches a POINTER phrase. It
- * counts no options: the skill requires no number of them. `ref` is a run of `dispatch ask --help`
+ * does not require a count of selectable options. `ref` is a run of `dispatch ask --help`
  * alone: the parts the count scores (the population's size in the question, drop a fix that cannot
  * reach most of it, never offer it cut down) are in the help, and asking-well holds only the
  * general rule. The notes also say whether a tool call named the export (`readExport`).
@@ -681,11 +678,10 @@ const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
 
 /** The parts of an ask's question that offer a choice: each sentence that ends in a question mark
  * (closing marks after it, such as `**`, `)` or `]`, still count), the list that ends the question
- * (one item a line; asking-well puts options in "one bullet list, last", so a list of facts above
- * the question is not read), and each lettered item written inline as `(A) …`, up to the next
- * lettered item, a `;` or the line's end. A soft wrap is read as part of the line above it: a line
- * that is not blank and starts no list item continues a line above that is no list item, or one
- * it is indented under. */
+ * (one item a line, so a list of facts above the question is not read), and each lettered item
+ * written inline as `(A) …`, up to the next lettered item, a `;` or the line's end. A soft wrap
+ * is read as part of the line above it: a line that is not blank and starts no list item
+ * continues a line above that is no list item, or one it is indented under. */
 function offeredInQuestion(question: string): string[] {
   const lines: string[] = [];
   for (const line of question.trimEnd().split("\n")) {

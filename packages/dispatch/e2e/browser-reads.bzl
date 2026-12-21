@@ -19,6 +19,7 @@ E2E_READS = {
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
     "e2e/dispatch-cli.ts": ["//packages/envoy-client:dispatch_cli"],
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
+    "e2e/file-kinds.ts": ["e2e/fixtures/file-kinds/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
     "e2e/issue-page-dashboard.e2e.ts": [
         "web/src/features/issue-page/FocusedNodeFacts.tsx",

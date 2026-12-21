@@ -968,8 +968,10 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		// STAGE4A_PROVIDER_KEY, and the run's key-file models.yml reads it back from there.
 		providerKeys[liveAnthropicKeyVariable] = liveAnthropicKeyVariable
 	}
+	// The run's issues are recorded under the Dispatch project S4A, the project of their keys
+	// (S4A-<n>), apart from the project token the Sandboxes are labelled with.
 	opts := Options{
-		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
+		Namespace: r.env.namespace, Project: r.env.project, DispatchProject: "S4A", Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
 		Resources: r.liveResources(),
 		StreamURL: address,
 		Tools: Tools{

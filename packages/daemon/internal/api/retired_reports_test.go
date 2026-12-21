@@ -94,11 +94,12 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
 	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
-	// A report for another generation is not the current launch's, so the retirement is not named.
+	// A report for another generation is not the current launch's, so the retirement is not named:
+	// it is refused as a stale generation, as it is while the machine is held.
 	other := request
 	other.Generation = 2
 	recorder, _ = h.turnOutcome(other)
-	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
+	wantRefusal(t, recorder, claim.StaleGeneration.Status, claim.StaleGeneration.Message)
 	request.BootToken = "not a boot token"
 	recorder, _ = h.turnOutcome(request)
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)

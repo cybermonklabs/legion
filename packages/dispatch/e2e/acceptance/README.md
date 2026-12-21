@@ -77,6 +77,26 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/block-graph.sh
 ```
 
+`e2e/acceptance/file-views.sh` uploads each file of `e2e/fixtures/file-kinds/` to a new issue of a
+running server, as an agent, under the type `e2e/fixtures/file-kinds/types.tsv` declares for it,
+reads each one back through its version address byte for byte, and prints `PAGE <name> <address>`
+for each file's page, so a person opens on that server each view of an uploaded file
+(INFRA-3895). Each check line names the check of INFRA-3895's `verification.md` that `types.tsv`
+names for the file. Its inputs are `DISPATCH_URL`, the bearer (`DISPATCH_TOKEN` or
+`DISPATCH_TOKEN_FILE`), `PROJECT`, and two optional ones:
+
+- `KEEP=1` leaves the issue, `File views acceptance <UTC minute>`, open for a person to read its
+  pages; unset, the script closes it on exit, also when a check fails.
+- `RECORDER`, the address written in place of `__RECORDER__` in a fixture that holds it; such a
+  fixture with `RECORDER` unset is a `FAIL`.
+
+Against `bun run dispatch:local`:
+
+```bash
+DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE KEEP=1 \
+  bash packages/dispatch/e2e/acceptance/file-views.sh
+```
+
 `e2e/acceptance/verification.sh` drives the verification rules the same way, through the HTTP API
 and the same real CLI. It covers a `plan_task` and a `check` that serve a spec's `requirement`, and
 the `serves` and `needs` edges `GET /api/v1/references` lists for them; every attribute a `check`

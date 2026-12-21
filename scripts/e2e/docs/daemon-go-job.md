@@ -1,29 +1,39 @@
 # daemon-go-job.sh
 
-Run named Go tests in a build Job on a checkout of a commit.
+Run named Go tests in a Kubernetes build Job when the test needs private inputs, an unpushed commit, a local patch, or the worker image.
+For routine checks of a pushed public commit, [dispatch named Go tests on a GitHub-hosted runner](github-hosted-runner.md#named-go-tests).
+Do not send private bytes to that workflow.
+
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
+As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
 The server allows at most 1,055 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
+The server starts with every setting of CI's Postgres services (`.github/scripts/postgres-service-settings.sh --command`), `pg_textsearch.compress_segments=off` among them.
+It preloads `pg_stat_statements` and `pg_textsearch`, as CI's `bazel/postgres:server_pg_stat` does, so the tests that CI runs on that server, such as the Dispatch priorities read's bounds, run on the Job's one server.
 The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
 The worker image has no `make`, so the Job does not build it.
-The bucket keeps one build under `out/builds/<project>/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
+The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
+The build depends on those inputs alone, so the path names no project, and the client of every project reads the same build.
 That directory holds the binary as `strace` and the `install-identity.json` that `install.sh` wrote beside it, which records the inputs hash and the binary's SHA-256.
 The client reads that file, refuses the run when no build of the current inputs is there, copies the binary into the run's input and records its object, generation, SHA-256 and inputs hash as `prepush_strace` in `config.json`.
+A versioned bucket keeps the version that a replace or a delete leaves, and gcloud lists it; the client counts only the live object.
+When gcloud cannot list or read that file, or cannot copy the binary, the client refuses with gcloud's error and says the read or copy failed, not that the build is missing, and prints no rebuild command.
 The client's checkout must hold the same `.github/actions/install-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
 The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
 `--dry-run` copies no recorder, and its `config.json` has `"prepush_strace": null`.
-When the client refuses, it prints the command that builds a recorder and uploads it.
+When the bucket holds no build of the current inputs, the client's refusal prints the command that builds a recorder and uploads it.
+When that file records other inputs, the refusal prints the same command and says the objects there must be removed first: the upload never replaces an object.
 Run it on a machine that has `make` and a glibc no newer than the worker image's, such as Ubuntu 24.04:
 
 ```sh
 dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh "$dir" &&
   gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" \
-    "gs://<bucket>/out/builds/<project>/prepush-strace/<inputs>/"
+    "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
 ```
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
@@ -89,4 +99,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or a refusal before it uploads the run's inputs (the prepush strace recorder refusals above among them), 3 when the Job cannot provide evidence, and 4 for a skip verdict.

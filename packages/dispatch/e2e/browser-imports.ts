@@ -253,7 +253,7 @@ export function dependencies(source: string, path: string): string[] {
 
 // harness-listeners builds Bun argv with script("..."); the other script calls are shell programs
 // and are not JavaScript module roots. Read the table rather than maintaining a second listener list.
-export function listenerRoots(source: string, path: string): string[] {
+function listenerRoots(source: string, path: string): string[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const roots: string[] = [];
   function visit(node: TypeScript.Node): void {
@@ -291,7 +291,7 @@ export function listenerRoots(source: string, path: string): string[] {
 }
 
 // The config's webServer command runs from packages/dispatch, not from e2e/.
-export function stubRoot(source: string, path: string): string {
+function stubRoot(source: string, path: string): string {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const roots: string[] = [];
   function visit(node: TypeScript.Node): void {
@@ -474,7 +474,7 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
 
 /** The action's work, from the execution root: copies the group's inputs into the output directory
  *  at their paths from the root, and returns those paths. */
-export function writeGroupInputs(request: ClosureRequest, root: string): string[] {
+function writeGroupInputs(request: ClosureRequest, root: string): string[] {
   // The walk reads the files the action declares and no other, sandboxed or not: an import of any
   // other file is unresolved and fails the action, so the output never rests on an undeclared file.
   // The tsconfig files the resolver takes its options from are read the same way (programOptions).

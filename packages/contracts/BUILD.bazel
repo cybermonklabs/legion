@@ -226,7 +226,6 @@ filegroup(
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
         "fixtures/daemon-notice/controller-wake.json",
-        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -287,14 +286,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The inventory the consumer packages' own scans read through envoy-client:test_support, the
-# daemon's dispatch_test reads beside its scan of //packages/daemon:tree, and the envoy api tests
-# read beside their scan of //packages/envoy.
+# The inventory the consumer packages' own scans read through envoy-client:test_support, and the
+# envoy api tests read beside their scan of //packages/envoy.
 # keep
 exports_files(
     ["testdata/approval-readers.json"],
     visibility = [
-        "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
@@ -506,7 +503,6 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

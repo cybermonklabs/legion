@@ -1,3 +1,4 @@
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   type AgentInterruptNoAnswerCause,
   AgentInterruptNoAnswerResponseSchema,
@@ -8,8 +9,7 @@ import {
   type IdempotencyLandedCode,
   type InboxThreadKind,
   type MessageThreadPage,
-} from "@legion/contracts";
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+} from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,

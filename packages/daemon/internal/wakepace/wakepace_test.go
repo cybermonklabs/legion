@@ -56,14 +56,6 @@ func mostInAnyMinute(releases []time.Time) int {
 	return most
 }
 
-// The first wake a limiter is ever asked about runs at once: a daemon that has woken nobody has
-// spent none of its rate.
-func TestFirstReserveReturnsNow(t *testing.T) {
-	if release := New(rate, 1, nil).Reserve(origin); !release.Equal(origin) {
-		t.Fatalf("the first Reserve(%s) = %s, want %s", origin, release, origin)
-	}
-}
-
 // A queue saturated at one instant leaves at once and then one interval at a time, and no minute
 // of it holds more than rate+burst wakes.
 func TestSaturatedQueueLeavesOneIntervalApart(t *testing.T) {

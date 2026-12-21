@@ -9,7 +9,7 @@ export interface NoneOf<T> {
    *  given anything - and the clause below it is then true of an empty set. */
   readonly amongAtLeast: number;
   /** What must be true of none of them. */
-  readonly are: (item: T, index: number) => boolean;
+  readonly are: (item: T) => boolean;
   /** The items, as a plural noun phrase: "diagrams within a viewport height of the reader". */
   readonly measured: string;
   /** What an item that matches is, as a plural noun phrase: "diagrams the margin reached and
@@ -49,6 +49,6 @@ export function expectNoneOf<T>(items: readonly T[], clause: NoneOf<T>): void {
     `only ${items.length} ${measured} were measured, under the ${amongAtLeast} this clause ` +
       `needs: "no ${matched}" is met by an empty set rather than by the page doing its job`
   ).toBeGreaterThanOrEqual(amongAtLeast);
-  const matches = items.filter((item, index) => are(item, index));
+  const matches = items.filter((item) => are(item));
   expect(matches, `${matches.length} of ${items.length} ${measured}: ${matched}`).toEqual([]);
 }
