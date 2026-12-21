@@ -76,6 +76,13 @@ func (f *fixture) load() Manifest {
 	return m
 }
 
+func (f *fixture) valid(count int) {
+	f.t.Helper()
+	if n := f.load().Len(); n != count {
+		f.t.Fatalf("model count = %d, want %d", n, count)
+	}
+}
+
 func (f *fixture) refused(field, reason string, model ...string) {
 	f.t.Helper()
 	f.save()
@@ -100,8 +107,32 @@ func TestMissingDirectoryNamesDir(t *testing.T) {
 	f.refused("dir", "does not exist")
 }
 
+func (f *fixture) add(m fields)             { f.data["models"] = append(f.data["models"].([]fields), m) }
 func depth(m fields, name string) fields    { return m["depths"].(fields)[name].(fields) }
 func (f *fixture) depth(name string) fields { return depth(f.model, name) }
+
+func addProperty(m fields, p fields) { m["properties"] = append(m["properties"].([]fields), p) }
+func addComparison(m fields, name, test string) {
+	addProperty(m, fields{"name": name, "kind": "hold", "go_test": test})
+}
+
+func (f *fixture) addLean() fields {
+	f.write(fixtureDir+"/Proofs.lean", "theorem verified : True := by trivial\n")
+	lean := fields{"id": "lean", "kind": "lean", "dir": fixtureDir, "code": []any{}, "protocol": "This model proves a trivial theorem.", "owner": "DEMO-1",
+		"lean":       fields{"exe": "proof", "proofs": "Proofs.lean", "axioms_script": fixtureMain, "exe_env": "PROOF"},
+		"properties": []fields{{"name": "verified", "kind": "hold", "theorem": "Proofs.verified"}}, "faults": []fields{}, "inputs": []fields{},
+		"depths": fields{"ci": fields{"limit": "1m"}, "deep": fields{}}}
+	f.add(lean)
+	return lean
+}
+
+func (f *fixture) addGo(m fields, name string) fields {
+	f.write(fixtureDir+"/go.mod", "module example.com/fixture\n")
+	test := fields{"name": name, "module": fixtureDir, "package": ".", "run": "^TestReplay$"}
+	tests, _ := m["go_tests"].([]fields)
+	m["go_tests"] = append(tests, test)
+	return test
+}
 
 func TestSimulateTimeoutMustBeAPositiveDuration(t *testing.T) {
 	f := newFixture(t)

@@ -453,6 +453,7 @@
 # expect: //tools/models/internal/report:report_test
 # expect: //tools/models/internal/runner:runner_test
 # expect: //tools/models/internal/selection:selection_test
+# expect: //tools/models/internal/verdict:verdict_test
 # expect: //tools/quality/cmd/quality:quality_test
 # expect: //tools/quality/internal/census:census_test
 # expect: //tools/quality/internal/diag:diag_test
@@ -1466,6 +1467,7 @@
 //tools/models/internal/selection:selection
 //tools/models/internal/selection:selection_test
 //tools/models/internal/verdict:verdict
+//tools/models/internal/verdict:verdict_test
 //tools/quality/cmd/quality:quality
 //tools/quality/cmd/quality:quality_lib
 //tools/quality/cmd/quality:quality_test

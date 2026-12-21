@@ -42,6 +42,7 @@ go_test(
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
+        "build_test.go",
         "cpus_test.go",
         "fault_module_test.go",
         "fault_test.go",

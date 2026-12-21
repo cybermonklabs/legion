@@ -155,3 +155,59 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 		t.Errorf("mutex end events = %v, want %v", ends, want)
 	}
 }
+
+func TestFaultModuleCallThatDidNotCompleteHasNoResult(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		out    checker.Output
+		detail string
+	}{
+		{"timed out", checker.Output{Text: "caught_no_guard was observed in 1 trace(s) out of 40 explored\n", Code: -1, Problem: "timed out"}, "timed out"},
+		{"no completion line", checker.Output{Text: "error: [QNT404] Name 'caught_no_guard' not found\n", Code: 1}, "no checker result for witnesses (exit 1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := faultModuleFixture(t)
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if isFaultModuleCall(c) {
+					return tc.out
+				}
+				return checker.Output{Text: simOK}
+			}
+			s.runSearchForTest(t, *m, []string{"simulate"})
+			rows := faultRows(s.results.Rows)
+			if len(rows) != 2 || s.results.ExitCode() != 1 {
+				t.Fatalf("fault rows = %+v, exit %d", rows, s.results.ExitCode())
+			}
+			for i, row := range rows {
+				if row.Fault != m.Faults[i].Name || row.Stage != "simulate" || row.Verdict.Status != verdict.NoResult || row.Verdict.Detail != tc.detail ||
+					!strings.Contains(row.Line(), "completed=no") {
+					t.Errorf("row = %+v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestFaultModuleGatesAFaultWhosePropertyDidNotPassUnpatched(t *testing.T) {
+	s, m := faultModuleFixture(t)
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		switch {
+		case isFaultModuleCall(c):
+			return checker.Output{Text: "[ok] No violation found (3ms).\ncaught_no_guard was observed in 3 trace(s) out of 10000 explored\ncaught_double_enter was observed in 4 trace(s) out of 10000 explored\n", Elapsed: new(time.Second)}
+		case slices.Contains(c.Args, "--invariants"):
+			return checker.Output{Text: "[violation] Found an issue (2ms).\n  ❌ mutex\n", Code: 1}
+		}
+		return checker.Output{Text: simOK}
+	}
+	s.runSearchForTest(t, *m, []string{"simulate"})
+	rows := faultRows(s.results.Rows)
+	if len(rows) != 2 {
+		t.Fatalf("fault rows = %+v", rows)
+	}
+	if gated := rows[0]; gated.Fault != "no-guard" || gated.Verdict.Status != verdict.NoResult || gated.Verdict.Detail != unpatched || gated.Elapsed != nil || gated.Seed != "" {
+		t.Errorf("fault of the failed property = %+v", gated)
+	}
+	if judged := rows[1]; judged.Fault != "double-enter" || judged.Verdict.Status != verdict.Pass || judged.Verdict.Detail != "caught: observed caught_double_enter" {
+		t.Errorf("fault of the passing property = %+v", judged)
+	}
+}

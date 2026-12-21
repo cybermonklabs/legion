@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -23,6 +24,25 @@ func quintFixture(t *testing.T) (*session, selection.Model) {
 	m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
 	s.env["QUINT"], s.env["QUINT_VERSION"], s.env["QUINT_EVALUATOR_VERSION"] = "/quint", "0.35.0", "0.8.0"
 	return s, selection.Model{Model: m}
+}
+
+func TestSelectedSimulationAbsentAtDepthIsNoResult(t *testing.T) {
+	s, m := quintFixture(t)
+	m.Stages = []string{"typecheck", "simulate"}
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if c.Args[1] != "typecheck" {
+			t.Fatal(c.Args)
+		}
+		if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return checker.Output{Elapsed: new(250 * time.Millisecond)}
+	}
+	s.model(t.Context(), m, nil)
+	rows := s.results.Rows
+	if s.results.ExitCode() != 1 || len(rows) != 2 || !strings.HasPrefix(rows[0].Line(), "PASS fixture typecheck: ") || !strings.HasPrefix(rows[1].Line(), "NORESULT fixture mutex simulate: selected check did not produce a result") {
+		t.Fatal(rows)
+	}
 }
 
 func TestNotRunSearchHasNoTimeAndExitsThree(t *testing.T) {

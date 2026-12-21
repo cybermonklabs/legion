@@ -21,8 +21,10 @@ go_library(
 go_test(
     name = "manifest_test",
     srcs = [
+        "family_test.go",
         "fault_module_test.go",
         "manifest_test.go",
+        "reads_test.go",
     ],
     data = [
         # The workspace and module files: TestRepositoryManifest validates the repository's
