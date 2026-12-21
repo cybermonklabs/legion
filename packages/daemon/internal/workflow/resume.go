@@ -170,7 +170,7 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 const legacyChildrenHold = record.HoldReason("children")
 
 // legacyHeldMerge says whether task is a row an earlier release held for its children at its
-// merge, which store migration 20261219223719_children_holds leaves for the boot to convert
+// merge, which store migration 20261221061117_children_holds leaves for the boot to convert
 // (convertLegacyMerges): held, for that reason, at its merge.
 func legacyHeldMerge(task record.PlanTask) bool {
 	return task.State == record.TaskHeld && task.HoldReason == legacyChildrenHold && task.Place.Kind == record.PlaceMerge
@@ -181,7 +181,7 @@ func legacyHeldMerge(task record.PlanTask) bool {
 var errLegacyMergeNotConverted = errors.New("the workflow core converted nothing of the task")
 
 // convertLegacyMerges converts each task an earlier release held for its children at its merge, a
-// row store migration 20261219223719_children_holds leaves for the boot: held, for that reason, at
+// row store migration 20261221061117_children_holds leaves for the boot: held, for that reason, at
 // its merge. A row of an issue in the workflow, at the issue's current generation, is converted in a
 // savepoint of its own (convertLegacyMerge). One the core declines, or whose conversion fails, is
 // rolled back whole and logged at ERROR once the boot commits; it stays held, which the loader reads

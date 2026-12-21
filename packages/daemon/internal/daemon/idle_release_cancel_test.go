@@ -463,8 +463,8 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 //
 // The sequence is the one the lane runs. The release's workspace check and role stop have run, so
 // the implementer is suspended as `released`; the root is parked under the teardown's pod lock, so
-// the linger's own rows — the role suspends and the issue_suspend that deletes the Sandbox —
-// are queued above the release's; the teardown then reads the issue as no longer the workflow's
+// the close's own rows — the role suspends, the tree's close of each claim and the issue_suspend
+// that deletes the Sandbox — are queued above the release's; the teardown then reads the issue as no longer the workflow's
 // and cancels. A resume queued for the claim the release suspended would land above the close's
 // rows and supersede them: store.IssueSuspension would read a start newer than its own row,
 // finish the close without acting, and leave the roles of a parked issue running in a Sandbox
@@ -482,7 +482,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
 
 	// Under the teardown's pod lock, before the store is asked: a person parks the root, which
-	// lingers its tree and queues the close's own rows. The close's SuspendIssue runs through
+	// closes its tree (R41) and queues the close's own rows. The close's SuspendIssue runs through
 	// the same hook, and parks nothing a second time.
 	var parked sync.Once
 	rig.rt.beforeAuthorize = func() {
@@ -518,8 +518,8 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	if left != 0 {
 		t.Fatalf("%d stop rows of the pod remain, want the release's and the close's every one finished", left)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the implementer = %s by %s, want it suspended by the close that took its pod",
+	if got := rig.machine.Claim(); got.State != supervise.StateRetired {
+		t.Fatalf("the implementer = %s by %s, want it retired by the tree's close at the park",
 			got.State, got.SuspendedBy)
 	}
 }

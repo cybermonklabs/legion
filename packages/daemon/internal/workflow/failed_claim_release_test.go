@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// failedClaimReleaseStamp is the stamp of 20261219212515_failed_claim_holds, the migration that
+// failedClaimReleaseStamp is the stamp of 20261221061116_failed_claim_holds, the migration that
 // releases at the deploy every task an earlier release held for its worker's failed claim or for
 // its owner's escalation of that hold. A release that ships no such migration has none at or above
 // it.
-const failedClaimReleaseStamp = 20261219212515
+const failedClaimReleaseStamp = 20261221061116
 
 // A task an earlier release held for its worker's failed claim, or held escalated, moves again after
 // the deploy: LEGION-208 of the project's default steps, its task at step 2, the implementer's, with
@@ -111,7 +111,7 @@ func TestATaskAFailedClaimHeldMovesAgainAfterTheDeploy(t *testing.T) {
 	})
 	// Of a plan of two tasks, task a is held at no act with its hold's origin unknown and task b is
 	// held at its retro for its children. The deploy releases a, which then waits at no act for its
-	// first act, and 20261219223719_children_holds, after it, releases b to run at its retro, so the
+	// first act, and 20261221061117_children_holds, after it, releases b to run at its retro, so the
 	// issue stands in retro with no hold.
 	t.Run("an unknown-origin hold beside a parent held for children", func(t *testing.T) {
 		t.Parallel()

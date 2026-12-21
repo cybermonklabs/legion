@@ -173,12 +173,13 @@ func pathHead(key string) string { return "head-" + strings.ToLower(key) }
 
 // member records m, the i-th member of the tree, with its pull request open and mergeable at its
 // head, and the phases row of the role its phase names: a reviewer's holding its approval of that
-// head, so that its completion ends the round.
+// head, so that its completion ends the round. The root carries the Legion label, which a member's
+// start reads on its tree's root (workflow.StoppedAncestor).
 func (r *newsPathRig) member(m pathMember, i int) {
 	r.t.Helper()
 	issue := record.Issue{Key: m.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: r.root, Title: m.key, Phase: m.at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		Rank: fmt.Sprintf("A%d", i), LastDispatchSeq: 1}
+		Rank: fmt.Sprintf("A%d", i), LastDispatchSeq: 1, HandedOver: m.key == r.root}
 	if m.parent != "" {
 		issue.Parent = &m.parent
 	}

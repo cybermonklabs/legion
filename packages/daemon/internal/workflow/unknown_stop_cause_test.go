@@ -162,11 +162,14 @@ func TestAnUnknownStopCauseIsToldOncePerEpisodeAndNeverRestartsOnItsOwn(t *testi
 		mustTake(t, "the person's todo", applyFacts(t, r.pool, r.engine)("todo", personsTodo(r.root.Key)))
 		r.assertRestarted(t, "after the person's todo")
 	})
-	t.Run("a legacy merge row held for its children", func(t *testing.T) {
+	// The boot converts a legacy merge row of an issue in the workflow (convertLegacyMerges) before
+	// it tells the unknown stops, so the row told here is one it leaves held: its issue's park.
+	t.Run("a legacy merge row held for its children that the boot leaves held", func(t *testing.T) {
 		t.Parallel()
 		r := stoppedByItsOwner(t)
 		execSQL(t, r.pool, `update plan_tasks set state = 'held', hold_reason = 'children', running_kind = 'merge', position = 0, stopped_reason = ''
 			where issue = $1 and task = 'a'`, r.root.Key)
+		execSQL(t, r.pool, `update issues set status = 'backlog' where key = $1`, r.root.Key)
 		r.boot(t)
 		r.boot(t)
 		r.assertTold(t, "after two boots", 1)

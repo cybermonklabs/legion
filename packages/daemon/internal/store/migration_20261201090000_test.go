@@ -73,7 +73,7 @@ func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key str
 }
 
 // holdForChildren writes task a of key's generation held for its children, as the release before
-// 20261219223719_children_holds wrote such a hold, which no writer makes now.
+// 20261221061117_children_holds wrote such a hold, which no writer makes now.
 func holdForChildren(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
 	_, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = 'children'
 		where issue = $1 and generation = $2 and task = 'a'`, key, int64(generation))

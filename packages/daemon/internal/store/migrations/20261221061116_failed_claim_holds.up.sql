@@ -1,4 +1,4 @@
--- 20261219212515_failed_claim_holds.up.sql — every task an earlier release held for its worker's
+-- 20261221061116_failed_claim_holds.up.sql — every task an earlier release held for its worker's
 -- failed claim, or held escalated, released where it stands, with its issue, at the deploy.
 --
 -- The release before held the task of a phase worker whose claim failed (plan_tasks.state 'held',
@@ -43,7 +43,7 @@
 -- every hold the release before wrote meanwhile.
 --
 -- begin;
--- delete from schema_version where version = 20261219212515;
+-- delete from schema_version where version = 20261221061116;
 -- commit;
 create temporary table failed_claim_released (issue text primary key) on commit drop;
 
