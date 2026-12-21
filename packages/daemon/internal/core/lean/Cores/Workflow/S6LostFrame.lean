@@ -490,6 +490,18 @@ theorem Lw.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' lw_step
 
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Lw.waitVerifying {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' lw_step
+
+theorem Lw.holdInputs {st : Stepping} {ids : List String} (h : Lw W st) : Lw W (Workflow.holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Lw.waitVerifying h)
+
 theorem Lw.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Lw W st) :
     Lw W (returnAttested st ti c).2 := by
   show LwP W _
@@ -539,6 +551,8 @@ theorem Lw.joinCarried {st : Stepping} (h : Lw W st) : Lw W (joinCarried st) := 
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' lw_step
 
+/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
+no point of a lost worker. -/
 theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -546,11 +560,21 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
   · refine lw_run (lw_forIn h fun t _ y hy => lwStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Lw.returnInput hy
+    · split
+      · exact Lw.waitVerifying hy
+      · rw [← returnInput_moved]
+        exact Lw.returnInput hy
     · split
       · exact Lw.rejoinAttester hy
       · exact hy
+
+/-- The release of the waits for a verifying, where no task verifies, writes the tasks alone
+(`StepVerifying.releaseVerifying_eq`). -/
+theorem Lw.releaseVerifying {st : Stepping} (h : Lw W st) : Lw W (releaseVerifying st) := by
+  rw [releaseVerifying_eq]
+  split
+  · exact h
+  · exact h
 
 theorem Lw.moveBack {st : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice} {w : StepRecord}
     (h : Lw W st) : Lw W (moveBack st ti target reason n w) := by
@@ -686,7 +710,7 @@ theorem awaitAgent_lwKept (s : State) (t : Core.Time) (start : Owe) : LwKept s (
 
 theorem settle_lwKept (s : State) (t : Core.Time) : LwKept s (settle s t) :=
   lwKept_of (Lw.returnLacking (Lw.joinCarried (Lw.releaseHeldRetro (Lw.endOverRuns
-    (Lw.settleAttestations (lw_init s t))))))
+    (Lw.settleAttestations (Lw.releaseVerifying (lw_init s t)))))))
 
 theorem settleStart_lwKept (s : State) (t : Core.Time) (p : StartPlace) : LwKept s (settleStart s t p) :=
   lwKept_of (Lw.endOverRuns (lw_init s t))
