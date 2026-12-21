@@ -25,7 +25,8 @@ release of tasks held for their children, the carried joins, the settle's last p
 engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the
 release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
 From an input that keeps the invariant the run end and the release keep every task (`release_none`), and the carried
-joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task, and
+joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task (it
+keeps a task of its rejoin case that stalls at its merge's gate, and tells the stall), keeps the generation, and
 writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act of the engine inside the close keeps
 each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
@@ -466,9 +467,10 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks: the last pass writes the rows of the tasks it returns, the engine's acts and the release of
-the agents those of tasks that run and do not attest (`MidKeeps`, over the acts before the `AgentAvailable`, the
-release, and the acts after it). -/
+each of its attesting tasks: the last pass writes the rows of the tasks it returns, and leaves a task of its rejoin
+case that stalls at its merge's gate as it was (INFRA-6532); the engine's acts and the release of the agents write
+those of tasks that run and do not attest (`MidKeeps`, over the acts before the `AgentAvailable`, the release, and the
+acts after it); every step keeps the generation. -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -480,12 +482,14 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hrows6 : ∀ j < (settleInput s «at»).s.tasks.length,
       returnsLacking (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = false →
       (rejoinsUnread (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = true →
+        (((settleInput s «at»).s.tasks.getD j default).state == TaskRunning &&
+          gateSnapshotSame (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default)) = false →
         (stepAt ((settleInput s «at»).s.tasks.getD j default)
           (firstAttesting ((settleInput s «at»).s.tasks.getD j default))).2 = false) → ∀ p r,
         rowOf (returnLacking (settleInput s «at»)).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r =
           rowOf (settleInput s «at»).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r :=
     fun j hj hr hu p r => (hall6 j hj).2.2.2 hr hu p r
-  obtain ⟨hev6, hat6, hli6, -, -, -, -, hrun6⟩ := returnLacking_keeps (settleInput s «at»)
+  obtain ⟨hev6, hat6, hli6, -, -, -, hgen6, hrun6⟩ := returnLacking_keeps (settleInput s «at»)
   have hoo6 : (returnLacking (settleInput s «at»)).s.outOfWorkflow = (settleInput s «at»).s.outOfWorkflow :=
     (Fields.returnLacking (Fields.refl _)).2.2.2.2.2.2.2.2.1
   -- the engine's acts before the `AgentAvailable`, and the contract on the acts after it
@@ -496,36 +500,45 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   rw [step_agentAvailable] at hpost
   have hPost := mid_keeps (fun _ _ h => AvailAct.closeAct h) _ post _ [] hpost
   rw [closeFact_eq] at hS ⊢
-  generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6
+  generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hrows6 hev6 hat6 hli6 hgen6 hrun6 hoo6
   have hA6 : settleOutput s «at» = (returnLacking A5).s := by rw [← hA5]; rfl
   rw [hA6] at hS hMid hPost ⊢
-  generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost ⊢
+  generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hgen6 hrun6 hoo6 hS hMid hPost ⊢
   generalize runActs step A6 mid = X at hS hMid hPost ⊢
   obtain ⟨-, -, -, hbeS, hreS, hocS, -, -, -, -⟩ := agentAvailable_fields X «at» A6.generation
   have hNH := hS.2.1
   have hb : X.beneath = [] := hbeS.symm.trans (hPost.beneath.symm.trans hNH.2.1)
   have hr : X.resting = [] := hreS.symm.trans (hPost.resting.symm.trans hNH.2.2.1)
   have hc : X.openChildren = [] := hocS.symm.trans (hPost.openChildren.symm.trans hNH.2.2.2.1)
-  -- what the last pass leaves of each task
+  -- what the last pass leaves of each task: returned, rejoined, told stalled at its merge's gate (left as it was), or
+  -- left
   have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
         (rejoinsUnread A5.s (A5.s.tasks.getD j default) = true →
+          ((A5.s.tasks.getD j default).state == TaskRunning &&
+            gateSnapshotSame A5.s (A5.s.tasks.getD j default)) = false →
           (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2 = false)) := by
     intro j
     by_cases hj : j < A5.s.tasks.length
     · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
       cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
       · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
-        · rw [hK hrl hru]
+        · rw [hK hrl (fun h => absurd (h.symm.trans hru) (by decide))]
           exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun h => absurd h (by decide)⟩⟩
-        · obtain ⟨h1, h2⟩ := hJ hru
-          cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2
-          · rw [h2 hok]
-            exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun _ => rfl⟩⟩
-          · rw [h1 hok]
-            have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
-            exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩,
-              fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
+        · cases hst : ((A5.s.tasks.getD j default).state == TaskRunning &&
+              gateSnapshotSame A5.s (A5.s.tasks.getD j default))
+          · -- rejoined
+            have hJ' := hJ hru hst
+            cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2
+            · rw [hJ'.2 hok]
+              exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun _ _ => rfl⟩⟩
+            · rw [hJ'.1 hok]
+              have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
+              exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩,
+                fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
+          · -- stalled at its merge's gate: the pass tells the stall and leaves the task as it was (INFRA-6532)
+            rw [hK hrl (fun _ => hst)]
+            exact ⟨Or.inl rfl, fun _ => ⟨rfl, fun _ h => absurd h (by decide)⟩⟩
       · have hm := lastPassMoved_of_returned (hR hrl)
         exact ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, hm.2⟩,
           fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
@@ -551,7 +564,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   refine ⟨⟨hM6.length.trans hlen6, fun j => (closeMoved_of_lastPass (hlp j).1).trans (hXS j),
     fun j ha => ?_, hM6.evidence.trans hev6, hM6.attests.trans hat6,
     hM6.lingers.trans hli6, hM6.outOfWorkflow.trans hoo6,
-    fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha p r => ?_⟩
+    fun id p h => hM6.runs id p (hrun6 id p h), hM6.generation.trans hgen6⟩, fun j ha p r => ?_⟩
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha
     exact (hlp j).2 ha
