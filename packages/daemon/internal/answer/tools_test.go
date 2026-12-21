@@ -2,9 +2,11 @@ package answer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -264,11 +266,16 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			const bound = 10 * time.Second
 			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 			reaped := make(chan struct{})
+			var exitPID, exitStatus int
 			var reap sync.Once
 			start := r.engine.start
 			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
 				done, err := start(cmd)
-				return func() { done(); reap.Do(func() { close(reaped) }) }, err
+				return func() {
+					done()
+					exitPID, exitStatus = cmd.ProcessState.Pid(), cmd.ProcessState.ExitCode()
+					reap.Do(func() { close(reaped) })
+				}, err
 			}
 			address, asked := mcpAsked(t)
 			server := map[string]any{
@@ -282,7 +289,10 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			writeFile(t, filepath.Join(r.engine.agentDir(), "mcp.json"), string(servers))
 			before := len(r.stand.requests())
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
-			reply := r.answer(r.request())
+			var answerLog bytes.Buffer
+			req := r.request()
+			req.Log = slog.New(slog.NewJSONHandler(&answerLog, nil))
+			reply := r.answer(req)
 			if requests := r.stand.requests()[before:]; len(requests) != 0 {
 				t.Fatalf("the stand-in got %d model requests while the MCP server had not connected, the first offering %v; want none", len(requests), toolNames(t, requests[0].body))
 			}
@@ -298,6 +308,32 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			case <-reaped:
 			default:
 				t.Error("the answer's Oh My Pi was not waited for and reaped once the answer ended")
+			}
+			var exits int
+			for row := range strings.SplitSeq(strings.TrimSpace(answerLog.String()), "\n") {
+				var event struct {
+					Message   string    `json:"msg"`
+					Question  string    `json:"question"`
+					Session   string    `json:"session"`
+					ChildKind string    `json:"child_kind"`
+					PID       int       `json:"pid"`
+					Started   time.Time `json:"process_started_at"`
+					Status    *int      `json:"exit_status"`
+				}
+				if err := json.Unmarshal([]byte(row), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Message != "answers: RPC child exited" {
+					continue
+				}
+				exits++
+				if event.Question != req.Question.ID || event.Session != req.Agent.Session || event.ChildKind != "omp" ||
+					event.PID != exitPID || event.PID <= 0 || event.Started.IsZero() || event.Status == nil || *event.Status != exitStatus {
+					t.Errorf("child exit record %+v does not identify the reaped Oh My Pi (pid %d, status %d)", event, exitPID, exitStatus)
+				}
+			}
+			if exits != 1 {
+				t.Errorf("got %d exit records for one Oh My Pi process", exits)
 			}
 		})
 	}
