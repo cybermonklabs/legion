@@ -1050,7 +1050,7 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 					time.Sleep(pause)
 				}
 			})
-			err = Replace(ctx, conn, podSessionFile, int64(len(session)), []byte(session), leftReplacedAt)
+			err = Replace(ctx, conn, podSessionFile, int64(len(podSession)), []byte(session), leftReplacedAt)
 			trace.hook(nil)
 			_, connects = trace.take()
 			if err != nil || connects != 0 || conn.IsClosed() || conn.c.PgConn().PID() != pid {
