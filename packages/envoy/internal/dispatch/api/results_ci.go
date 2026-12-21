@@ -519,6 +519,9 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 	if err != nil {
 		return nil, err
 	}
+	for _, a := range attributed { // MUTANT: lists GitHub at every head of the issue, a check's heads or not
+		_ = s.readCIRuns(ctx, delivery.NewestHead{Repo: a.Repo, Number: a.Number, HeadSHA: a.HeadSHA}, names)
+	}
 	var wholeReads []delivery.CIWholeRead
 	for index, head := range heads {
 		read := reads[index]
