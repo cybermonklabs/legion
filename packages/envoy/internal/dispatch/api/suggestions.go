@@ -718,7 +718,7 @@ func (s *server) relatedMeaningStage(
 	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *relatedPick, excluded []string,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
-		if ctx.Err() != nil || searchStatementEnded(err) || errors.Is(err, errRelatedWalkGateShut) {
+		if ctx.Err() != nil || searchStatementEnded(err) {
 			reason = relatedReasonMeaningTimeout
 		}
 		if err != nil {
@@ -867,7 +867,7 @@ func (s *server) relatedMeaningSearch(
 // three: the walks first, then the keyword CTEs and the page over the walks' rows (relatedWalks),
 // each under what is left of the transaction's bound, deadline (queryLeft). The two read one
 // snapshot, so the page reads every row as the walks did, and a row written between them is in
-// neither.
+// neither. A walk past its gate (searchMeaningWalkCalls) ends the walks as the bound does.
 func relatedMeaningRead(
 	ctx context.Context, tx pgx.Tx, deadline time.Time, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, meaning ...any,
@@ -877,15 +877,11 @@ func relatedMeaningRead(
 		return displaymodel.SearchResponse{}, err
 	}
 	var walked []byte
-	var open bool
 	if err := queryLeft(ctx, tx, deadline, func(rows pgx.Rows) error {
-		_, err := pgx.ForEachRow(rows, []any{&walked, &open}, func() error { return nil })
+		_, err := pgx.ForEachRow(rows, []any{&walked}, func() error { return nil })
 		return err
 	}, statement.walks.text, statement.walks.arguments(plain)...); err != nil {
 		return displaymodel.SearchResponse{}, err
-	}
-	if !open {
-		return displaymodel.SearchResponse{}, errRelatedWalkGateShut
 	}
 	query, arguments := statement.plain, plain
 	if len(excluded) > 0 {
@@ -901,12 +897,6 @@ func relatedMeaningRead(
 	}, query, append(arguments, walked)...)
 	return response, err
 }
-
-// errRelatedWalkGateShut is what relatedMeaningRead answers where a walk's start came too late for
-// its first call to end within the meaning transaction's end (relatedMeaningWalk), so the walk
-// made no call and the arms' rows lack its kind: the meaning search did not answer, as one its
-// deadline ended has not.
-var errRelatedWalkGateShut = errors.New("a walk of the related check's meaning search started too late to end within its transaction")
 
 // relatedStatementsNow is the form of the check's statements this server runs now
 // (relatedPostsIndexed). Where that form reads search_items and no search items worker runs in the

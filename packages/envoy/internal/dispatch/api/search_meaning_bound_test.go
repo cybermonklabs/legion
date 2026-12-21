@@ -537,6 +537,67 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	}
 }
 
+// A meaning walk whose transaction has passed its first call's gate, or the gate of the call that
+// would resume it once its first call has handed up a row (searchMeaningWalkCalls), ends the
+// meaning statement as its bound does, and the search answers its keyword hits, marked. The
+// meaning statement waits on a hold of embeddings (holdMeaningStatements), which no statement of
+// its transaction reads before it, until the transaction is past the issue walk's gate and short
+// of the statement's own bound; past the resume gate it is short of the first call's.
+func TestASearchWhoseMeaningWalkPassedAGateReturnsMarkedKeywordHits(t *testing.T) {
+	// Not parallel: it swaps the process-wide logger (captureLog, logtest.SetDefault).
+	const title, query = "Celestial navigation device maintenance", "navigation"
+	calls := searchMeaningWalkCalls["meaning_issue"]
+	first, resumed := searchWalkWithin(calls.first), searchWalkWithin(calls.resumed)
+	if first >= searchStatementBound || resumed >= first {
+		t.Fatalf("the issue walk's gates (resume %s, first call %s) are not in order before the meaning statement's bound (%s)", resumed, first, searchStatementBound)
+	}
+	for _, gate := range []struct {
+		name string
+		at   time.Duration
+	}{{"first call", first}, {"resume", resumed}} {
+		t.Run(gate.name, func(t *testing.T) {
+			embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
+			handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+			issue := createInteractionIssue(t, handler, "WGATE", title, "Routine upkeep notes.")
+			processAllPending(t, database, embedder)
+			logged := captureLog(t)
+			release := holdMeaningStatements(t, database)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
+				answered <- recorder
+			}()
+			testwait.UntilPolling(t, 10*time.Millisecond, "the meaning statement to wait on embeddings past the issue walk's "+gate.name+" gate", func() (bool, bool) {
+				var past bool
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(bool_or(clock_timestamp() >= a.xact_start + $1::bigint * interval '1 millisecond'), false)
+					  from pg_stat_activity a join pg_locks l on l.pid = a.pid
+					 where a.datname = current_database() and l.database = (select oid from pg_database where datname = current_database())
+					   and l.relation = 'embeddings'::regclass and not l.granted and a.query like '%meaning_issue_walk_gate as materialized%'`, gate.at.Milliseconds()).Scan(&past); err != nil {
+					t.Fatalf("read the waiting meaning statement's transaction start: %v", err)
+				}
+				return past, past
+			})
+			release()
+			answer := testwait.Receive(t, "the search to answer", answered)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("search past its walk's %s gate: status=%d body=%s, want 200", gate.name, answer.Code, answer.Body)
+			}
+			var result displaymodel.SearchResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Degraded != contracts.SearchDegradedMeaningTimeout || len(result.Results) != 1 || result.Results[0].ID != issue.Key {
+				t.Fatalf("search past its walk's %s gate: degraded=%q results=%+v, want %s and %s", gate.name, result.Degraded, result.Results,
+					contracts.SearchDegradedMeaningTimeout, issue.Key)
+			}
+			if ended := fmt.Sprintf("reached its gate %d ms", gate.at.Milliseconds()); !strings.Contains(logged.String(), ended) {
+				t.Fatalf("search did not log %q ending the meaning statement: %s", ended, logged.String())
+			}
+		})
+	}
+}
+
 // The search route reports a keyword statement the server ended as it reports a meaning one: 503
 // SEARCH_TIMEOUT, naming the bound in force, and no result. It holds on both paths that run the
 // keyword statement: the bar's keystroke request (keywords_only), and a search answered by
