@@ -1864,9 +1864,9 @@ func requestLeftOpen(request record.Defect) string {
 }
 
 // closesByChecks says whether issue, a child, closes by its checks and not by its owning
-// architect's done: the work of its current generation merged (mergedThisGeneration), so its
-// checks or a person close it (D16, door 7). A root is answered false: its own architect closes it
-// through close_root, which asks the same rule.
+// architect's done: its current generation merged, it is verifying, or it is working a next
+// change. A root is answered false: its own architect closes it through close_root, which asks
+// the same rule.
 func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
@@ -1874,53 +1874,37 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.mergedThisGeneration(ctx, tx, issue)
 }
 
-// mergedThisGeneration says whether the work of issue's current generation merged, so it closes by
-// the checks of its goal or by a person. It reads the generation, not the merge snapshot alone: an
-// issue run again keeps the snapshot of an earlier generation's merge (Issue.Merge), which no clear
-// touches, and its own work has not merged. The current generation's work merged where the issue
-// waits in verifying, where a next change of it runs (record.OnNextChange), or where its own pull
-// request row merged in its run: each clear of a generation deletes every row that is not open
-// (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. No fact records a merge that GitHub's own time places
-// before the run, neither the read of a link (earlierRunCause,
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
-// delivers late (earlierRunChange), and a change of no known time counts in the run; the issue's
-// own merge that GitHub made while its run had no start is recorded, and the start its first phase,
-// or its retro step where the record holds no row of the run, writes is one at which that merge
-// counts (runStart). The row's merge counts by the rule of the issue's own merge at a leave
-// (madeInRun, own): where GitHub made it in the second of the run's start or later (changedInRun;
-// record.RunRetro, a carried start included), where no merged_at is known, or whenever it did in
-// a run the record holds no start of (dispatch://INFRA-5910 D6). Where it does not, the row counts
-// where the leave would take it: the merged row the issue's snapshot names, while the record holds
-// it (heldSnapshotMerge, the one rule of the leave and of this door; decision
-// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which a merged row a release
-// before this one wrote reaches where its known merged_at is before the run's start; main's rule
-// decides there (D10), so an architect's done on such a child is set back as on main. A row whose
-// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
-// (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
-// (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
-// CloseRootRefusal both call).
+// mergedThisGeneration guards an agent's done: verifying and an open next change keep the
+// close with the checks even when a change has no merge of its own. A root's close_root and
+// the status doors for an agent use the same guard.
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
 	}
-	rows, err := e.store.PullRequestsOf(ctx, tx, []string{issue.Key})
-	if err != nil {
+	return e.ownPullRequestMergedInRun(ctx, tx, issue)
+}
+
+// ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
+// again keeps the snapshot of an earlier generation's merge (Issue.Merge). Each clear of a
+// generation deletes every row that is not open (clearPullRequests). The row's merge counts
+// by the rule of the issue's own merge at a leave (madeInRun): where GitHub made it in the
+// second of the run's start or later, where no merged_at is known, or where the record holds
+// no start of that run. Otherwise it counts only if the record still holds the merged row
+// named by its snapshot (heldSnapshotMerge). A row whose merge was into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue.
+func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil || !record.IssueMerged(row) {
 		return false, err
-	}
-	row, ok := rows[issue.Key]
-	if !ok || !record.IssueMerged(&row) {
-		return false, nil
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(&row, true, issue, run) {
+	if madeInRun(row, true, issue, run) {
 		return true, nil
 	}
-	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil
+	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
 }
 
 // The set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at

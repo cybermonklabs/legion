@@ -603,6 +603,7 @@ go_test(
         "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
         "//packages/daemon/internal/admit:hold_test.go",  # keep
         "//packages/daemon/internal/api:state.go",  # keep
+        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
         "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/phase:phase.go",  # keep

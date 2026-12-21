@@ -294,17 +294,9 @@ func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 }
 
-// closeDoorSites is each write of this package's own source (its test files left out) and of
-// admission's admit.go that can stand an issue in done, by its class. An issue
-// in verifying stands in done once its own state is done (derivedStanding, ownStateOf), so the
-// writes are each move of a task (moveTask, with the phase and the state it names), each write of
-// an issue's own state, each leave and end of tasks, and the close's own calls and its trigger.
-// Classes: (a) the automatic close, reached through judgeCloseNoting alone; (b) a leave, reached
-// from a person's status in Dispatch, from the owning architect's on a child whose close does not
-// wait, or from close_root, refused for a merged root (closeWaitDoor sets back every other writer's
-// status out of the workflow on an issue whose close waits:
-// TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild); (n) no write of done for an issue in verifying,
-// with why. The merge writes no done (Close.Faults.MergeCloses): it enters verifying.
+// The census covers workflow, admission's issue writer, and the workflow core's adapter.
+// Classes: (a) the automatic close through judgeCloseNoting, (b) a leave through an authorized
+// status or close_root, and (n) a site that does not close an issue in verifying.
 var closeDoorSites = map[string]string{
 	"judgeClose: judgeCloseNoting":                            "a: common close judge",
 	"waitNamesDefects: judgeCloseNoting":                      "a: judge reached after a defect withdrawal",
@@ -316,10 +308,21 @@ var closeDoorSites = map[string]string{
 	"closeLingeringMember: moveTask(row.To, record.TaskDone)": "a: apply that row to the member",
 	"TableOf: TriggerChecksPassed":                            "a: the only row out of verifying",
 	"arrive: moveTask(to, state)":                             "a: apply a checked close or finish a step of a line with no merge",
-	"arrive: OwnState = record.IssueVerifying":                "n: the last non-merging task finished after another task merged",
-	"arrive: TriggerChecksPassed":                             "a: a successful close judge can move to done; a last task after a merge cannot",
-	`transitionReporting: leave("done")`:                      "n: arrive has checked that this generation has no merge",
+	"putScopeAt: OwnState = record.IssueStateNone":            "n: leave an open next change to its judge",
+	"putScopeAt: OwnState = record.IssueVerifying":            "n: the last non-merging task finished after another task merged",
+	`transitionReporting: leave("done")`:                      "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":            "n: taken merge enters verifying in a lingering tree",
+
+	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
+	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
+	"PutTaskStanding: putScope":                                 "route the core's task completion through the same writer as arrive",
+	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
+	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
+	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
+	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
+	"workflowcore.writeMove: MoveTask(recordState(m.state))":    "persist a deferred core move before deriving the issue standing",
+	"workflowcore.writeMove: PutTaskStanding":                   "derive the issue standing after the deferred move",
+
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
 	// close does not wait (owningArchitectsMove); and close_root.
@@ -356,14 +359,20 @@ var closeDoorSites = map[string]string{
 // of its own, and the reading names both as unclassified.
 func TestTheWritesOfDoneAreTheClassifiedOnes(t *testing.T) {
 	t.Parallel()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	sources := map[string]string{filepath.Join("..", "admit", "admit.go"): ""}
-	for _, file := range files {
-		if !strings.HasSuffix(file, "_test.go") {
-			sources[file] = ""
+	for _, dir := range []string{".", filepath.Join("..", "corerun", "workflowcore")} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(sources)
+		for _, file := range files {
+			if !strings.HasSuffix(file, "_test.go") {
+				sources[file] = ""
+			}
+		}
+		if len(sources) == before {
+			t.Fatalf("no production Go files found in %s", dir)
 		}
 	}
 	sites := doneSites(t, sources)
@@ -403,6 +412,18 @@ func (e *Engine) dispatchIssue() error {
 		want := []string{"dispatchIssue: leave(fact.Status)"}
 		if !slices.Equal(unclassified, want) {
 			t.Fatalf("unclassified writes of the planted duplicate = %q, want %q", unclassified, want)
+		}
+	})
+	t.Run("control: a second task state write in the core adapter is named", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{filepath.Join("..", "corerun", "workflowcore", "save.go"): `package workflowcore
+func (c Core) saveTasks() error {
+	return c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskDone)
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"workflowcore.saveTasks: MoveTask(record.TaskDone)"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted core writer = %q, want %q", unclassified, want)
 		}
 	})
 }
@@ -451,6 +472,7 @@ func doneSites(t *testing.T, sources map[string]string) []string {
 		if dir := filepath.Dir(name); dir != "." {
 			prefix = filepath.Base(dir) + "."
 		}
+		coreWriter := prefix == "workflowcore." || filepath.Base(name) == "core_doors.go"
 		for _, decl := range parsed.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -458,7 +480,7 @@ func doneSites(t *testing.T, sources map[string]string) []string {
 			}
 			at := prefix + fn.Name.Name
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if site := doneSite(node); site != "" {
+				if site := doneSite(node, coreWriter); site != "" {
 					sites = append(sites, at+": "+site)
 				}
 				return true
@@ -470,7 +492,7 @@ func doneSites(t *testing.T, sources map[string]string) []string {
 }
 
 // doneSite is the write node is, where it is one that can stand an issue in done, and "" otherwise.
-func doneSite(node ast.Node) string {
+func doneSite(node ast.Node, coreWriter bool) string {
 	arg := func(call *ast.CallExpr, at int) string {
 		if at < len(call.Args) {
 			return types.ExprString(call.Args[at])
@@ -486,6 +508,14 @@ func doneSite(node ast.Node) string {
 		switch sel.Sel.Name {
 		case "moveTask":
 			return fmt.Sprintf("moveTask(%s, %s)", arg(n, 3), arg(n, 5))
+		case "MoveTask":
+			return fmt.Sprintf("MoveTask(%s)", arg(n, 4))
+		case "PutTaskStanding", "PutStanding":
+			return sel.Sel.Name
+		case "putScope", "putScopeAt", "putStanding", "WriteIssue":
+			if coreWriter {
+				return sel.Sel.Name
+			}
 		case "endTasks":
 			return fmt.Sprintf("endTasks(%s, %s)", arg(n, 3), arg(n, 4))
 		case "leave":
@@ -606,9 +636,52 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 		assertTask(t, tasks, "b", record.TaskRunning, testPlace)
 		return nil
 	})
-	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
+	mustTake(t, "b's final test report", rig.fact(intake.HandoffComplete{
+		Issue: waitRoot, Generation: waitGeneration, Task: "b", Role: claim.RoleTester, Claim: tester, Entry: 1,
+		Verdict: "pass", Commit: headTwo, Summary: "Tests passed.", HandoffRecord: "b-tested", HandoffVersion: 1,
+	}))
 	holdsItsWait(t, rig, waitRoot)
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+}
+
+func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	testPlace := stepPlace(2)
+	seedTasks(t, rig.pool, waitRoot, changeGeneration,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+			needs: []string{"b"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			state: record.TaskRunning, place: testPlace})
+	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: testPlace.Position})
+	seedRunAt(t, rig.pool, waitRoot, changeGeneration, testPlace.StepPlace("b"),
+		tester, record.RunEntry{Entry: 1, Task: "Test b."}, rig.now, true)
+
+	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
+	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
+		t.Errorf("after the last task, the issue stands in %s with change %d open, want testing with change %d open while its check fails",
+			got.Phase, got.NextChange, changeGeneration)
+	}
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
+		t.Fatalf("the read with no result left the issue in %s with change %d open, want testing with change %d open",
+			got.Phase, got.NextChange, changeGeneration)
+	}
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	if got := rig.issue(waitRoot); got.NextChange != 0 {
+		t.Fatalf("the passing read left change %d open in %s, want the change ended", got.NextChange, got.Phase)
+	}
+	holdsItsWait(t, rig, waitRoot)
+	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended without a pull request", ended, changeGeneration)
+	}
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
