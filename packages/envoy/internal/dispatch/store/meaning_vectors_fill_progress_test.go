@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -319,7 +320,7 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 		testwait.Until(t, "the migration to wait for meaning_vectors_fill's lock", func() (bool, bool) {
 			if len(applied) == 1 {
 				err := <-applied
-				if isSQLState(err, "55P03") && attempt < attempts {
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) && attempt < attempts {
 					timedOut = true
 					return true, true
 				}
@@ -345,7 +346,7 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 			t.Fatal(err)
 		}
 		err = testwait.Receive(t, "the migration's statements to return once the holder committed", applied)
-		if isSQLState(err, "55P03") && attempt < attempts {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) && attempt < attempts {
 			_ = migration.Rollback(ctx)
 			t.Logf("attempt %d: the migration's lock_timeout ended its wait before the holder committed; trying again", attempt)
 			continue
