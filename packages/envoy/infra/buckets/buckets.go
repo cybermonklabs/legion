@@ -115,12 +115,18 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // operatorEnvironment is the environment the command connects with: the process's own, but for
-// ENVOY_ALLOW_REMOTE_NATS, which it always answers "1". The command is the operator's, run from a
-// workstation against the deployment's hub on another machine, which bus.Connect refuses unless
-// that variable says the run means it (bus.AllowRemoteEnvVar); --nats names the hub explicitly.
+// ENVOY_ALLOW_REMOTE_NATS, which it always answers "1", and ENVOY_STREAMS_OPERATOR_MADE, which it
+// always answers unset. The command is the operator's, run from a workstation against the
+// deployment's hub on another machine, which bus.Connect refuses unless that variable says the run
+// means it (bus.AllowRemoteEnvVar); --nats names the hub explicitly. It is also the copied buckets'
+// maker, so a shell that holds the setting of the programs that make no store
+// (bus.StreamsOperatorMadeEnvVar) must not stop its create.
 func operatorEnvironment(name string) (string, bool) {
-	if name == bus.AllowRemoteEnvVar {
+	switch name {
+	case bus.AllowRemoteEnvVar:
 		return "1", true
+	case bus.StreamsOperatorMadeEnvVar:
+		return "", false
 	}
 	return os.LookupEnv(name)
 }
