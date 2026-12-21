@@ -475,7 +475,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
 				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
-				c.Servers[i].stop()
+				c.Servers[i].stop(t)
 				c.Servers[i].launch(t)
 				restarts++
 				listening = time.Now()
