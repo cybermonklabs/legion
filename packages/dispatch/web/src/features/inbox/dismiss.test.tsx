@@ -11,9 +11,16 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
-// biome-ignore lint/style/noRestrictedImports: the second half of a native double click can reach a newly mounted control without a new user-event sequence.
-import { fireEvent } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  // biome-ignore lint/style/noRestrictedImports: the second half of a native double click can reach a newly mounted control without a new user-event sequence.
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -1052,14 +1059,21 @@ test.each([
         };
       };
 
-      expect(row("reply:c1").querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
-      expect(await openDismiss(user, "reply:c1")).toHaveAttribute("aria-label", "Dismiss: Deleted by alice");
+      expect(
+        row("reply:c1").querySelector('[aria-label="Select Deleted by alice"]')
+      ).not.toBeNull();
+      expect(await openDismiss(user, "reply:c1")).toHaveAttribute(
+        "aria-label",
+        "Dismiss: Deleted by alice"
+      );
       if (width === undefined) {
         await user.click(screen.getByRole("button", { name: "Back to the Inbox list" }));
       }
       const deleted = await subject("reply:c1");
       await waitFor(() =>
-        expect(deleted.box.querySelector("[data-post-deleted]")?.textContent).toContain("Deleted by alice")
+        expect(deleted.box.querySelector("[data-post-deleted]")?.textContent).toContain(
+          "Deleted by alice"
+        )
       );
       expect(deleted.box.textContent).not.toContain("edited");
       await deleted.close();

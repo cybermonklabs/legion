@@ -28,10 +28,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "kind",
-          "id"
-        ],
+        "required": ["kind", "id"],
         "type": "object"
       },
       "ActorAct": {
@@ -86,10 +83,7 @@
             "type": "string"
           },
           "block_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "mark_id": {
             "type": "string"
@@ -104,14 +98,7 @@
             "type": "integer"
           }
         },
-        "required": [
-          "artifact_id",
-          "block_id",
-          "mark_id",
-          "version",
-          "quote",
-          "orphaned"
-        ],
+        "required": ["artifact_id", "block_id", "mark_id", "version", "quote", "orphaned"],
         "type": "object"
       },
       "ApprovalGateLine": {
@@ -127,19 +114,13 @@
             ]
           },
           "artifact_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "step": {
             "type": "string"
           }
         },
-        "required": [
-          "artifact_id",
-          "approval"
-        ],
+        "required": ["artifact_id", "approval"],
         "type": "object"
       },
       "ArtifactApproval": {
@@ -154,10 +135,7 @@
             "$ref": "#/components/schemas/Actor"
           },
           "carries_version": {
-            "type": [
-              "null",
-              "integer"
-            ]
+            "type": ["null", "integer"]
           },
           "content_sha256": {
             "type": "string"
@@ -196,11 +174,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "state",
-          "latest_version",
-          "carries_version"
-        ],
+        "required": ["state", "latest_version", "carries_version"],
         "type": "object"
       },
       "AskAnchorArtifact": {
@@ -218,12 +192,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "project",
-          "slug",
-          "name",
-          "primary"
-        ],
+        "required": ["project", "slug", "name", "primary"],
         "type": "object"
       },
       "AskAnswerWithTrees": {
@@ -242,10 +211,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "selected_trees": {
             "items": {
@@ -256,18 +222,13 @@
                   "type": "string"
                 }
               },
-              "required": [
-                "type"
-              ],
+              "required": ["type"],
               "type": "object"
             },
             "type": "array"
           },
           "text": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "text_tree": {
             "additionalProperties": true,
@@ -277,21 +238,14 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           },
           "user": {
             "type": "string"
           }
         },
-        "required": [
-          "user",
-          "selected",
-          "text",
-          "at"
-        ],
+        "required": ["user", "selected", "text", "at"],
         "type": "object"
       },
       "AskApproval": {
@@ -306,10 +260,7 @@
             "items": {
               "$ref": "#/components/schemas/AskApprovalDocument"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "name": {
             "type": "string"
@@ -321,13 +272,7 @@
             "type": "integer"
           }
         },
-        "required": [
-          "artifact_id",
-          "name",
-          "version",
-          "requested_version",
-          "documents"
-        ],
+        "required": ["artifact_id", "name", "version", "requested_version", "documents"],
         "type": "object"
       },
       "AskApprovalApproved": {
@@ -339,21 +284,13 @@
             "$ref": "#/components/schemas/Actor"
           },
           "carries_version": {
-            "type": [
-              "null",
-              "integer"
-            ]
+            "type": ["null", "integer"]
           },
           "version": {
             "type": "integer"
           }
         },
-        "required": [
-          "version",
-          "carries_version",
-          "at",
-          "by"
-        ],
+        "required": ["version", "carries_version", "at", "by"],
         "type": "object"
       },
       "AskApprovalDocument": {
@@ -371,12 +308,7 @@
             "type": "integer"
           }
         },
-        "required": [
-          "artifact_id",
-          "name",
-          "version",
-          "requested_version"
-        ],
+        "required": ["artifact_id", "name", "version", "requested_version"],
         "type": "object"
       },
       "AskBlockArtifact": {
@@ -391,11 +323,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "id",
-          "slug",
-          "primary"
-        ],
+        "required": ["id", "slug", "primary"],
         "type": "object"
       },
       "AskEditPreviousWithTrees": {
@@ -407,10 +335,7 @@
             "items": {
               "$ref": "#/components/schemas/AskOptionWithTrees"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "question": {
             "type": "string"
@@ -423,21 +348,14 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           },
           "urgency": {
             "type": "string"
           }
         },
-        "required": [
-          "question",
-          "options",
-          "multiple",
-          "urgency"
-        ],
+        "required": ["question", "options", "multiple", "urgency"],
         "type": "object"
       },
       "AskEditWithTrees": {
@@ -452,11 +370,7 @@
             "$ref": "#/components/schemas/AskEditPreviousWithTrees"
           }
         },
-        "required": [
-          "previous",
-          "edited_by",
-          "at"
-        ],
+        "required": ["previous", "edited_by", "at"],
         "type": "object"
       },
       "AskFollower": {
@@ -469,10 +383,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "session_id",
-          "since"
-        ],
+        "required": ["session_id", "since"],
         "type": "object"
       },
       "AskLastReply": {
@@ -484,10 +395,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "author",
-          "created_at"
-        ],
+        "required": ["author", "created_at"],
         "type": "object"
       },
       "AskOption": {
@@ -502,9 +410,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "label"
-        ],
+        "required": ["label"],
         "type": "object"
       },
       "AskOptionWithTrees": {
@@ -520,9 +426,7 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           },
           "id": {
@@ -539,15 +443,11 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           }
         },
-        "required": [
-          "label"
-        ],
+        "required": ["label"],
         "type": "object"
       },
       "AskResolutionWithTrees": {
@@ -576,18 +476,11 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           }
         },
-        "required": [
-          "kind",
-          "reason",
-          "actor",
-          "at"
-        ],
+        "required": ["kind", "reason", "actor", "at"],
         "type": "object"
       },
       "AskThread": {
@@ -596,67 +489,40 @@
             "items": {
               "$ref": "#/components/schemas/AskAnswerWithTrees"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "claimant": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "edits": {
             "items": {
               "$ref": "#/components/schemas/AskEditWithTrees"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "followers": {
             "items": {
               "$ref": "#/components/schemas/AskFollower"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/CommentWithTrees"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "route": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "route_holder": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "route_status": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "route_status_reason": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           }
         },
         "required": [
@@ -681,10 +547,7 @@
             "items": {
               "$ref": "#/components/schemas/BlockPathEntry"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "table": {
             "$ref": "#/components/schemas/TablePosition"
@@ -693,11 +556,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "id",
-          "type",
-          "path"
-        ],
+        "required": ["id", "type", "path"],
         "type": "object"
       },
       "BlockPathEntry": {
@@ -712,11 +571,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "type",
-          "id",
-          "index"
-        ],
+        "required": ["type", "id", "index"],
         "type": "object"
       },
       "CommentDelivery": {
@@ -738,34 +593,19 @@
             "type": "boolean"
           },
           "envelope_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "error": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "reply_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "resolve_error": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "session_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "state": {
             "type": "string"
@@ -799,20 +639,13 @@
             "type": "string"
           },
           "session_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "target": {
             "type": "string"
           }
         },
-        "required": [
-          "target",
-          "delivery",
-          "session_id"
-        ],
+        "required": ["target", "delivery", "session_id"],
         "type": "object"
       },
       "CommentWithTrees": {
@@ -834,22 +667,13 @@
             "type": "string"
           },
           "answers": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "artifact_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "ask_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "author": {
             "$ref": "#/components/schemas/Actor"
@@ -865,9 +689,7 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           },
           "created_at": {
@@ -876,10 +698,7 @@
           },
           "deleted_at": {
             "format": "date-time",
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "deleted_by": {
             "anyOf": [
@@ -895,40 +714,25 @@
             "items": {
               "$ref": "#/components/schemas/CommentDelivery"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "edited_at": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "id": {
             "type": "string"
           },
           "issue_key": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "mentions": {
             "items": {
               "$ref": "#/components/schemas/CommentMention"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "question_document": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"]
           },
           "reply_block": {
             "anyOf": [
@@ -941,19 +745,13 @@
             ]
           },
           "reply_to": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "resolved": {
             "type": "boolean"
           },
           "resolved_at": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "resolved_by": {
             "anyOf": [
@@ -976,10 +774,7 @@
             ]
           },
           "turn": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "write_recipients": {
             "$ref": "#/components/schemas/WriteRecipients"
@@ -1022,20 +817,13 @@
             "type": "string"
           }
         },
-        "required": [
-          "project",
-          "slug",
-          "name"
-        ],
+        "required": ["project", "slug", "name"],
         "type": "object"
       },
       "InboxIssue": {
         "properties": {
           "assignee": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "key": {
             "type": "string"
@@ -1044,11 +832,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "key",
-          "title",
-          "assignee"
-        ],
+        "required": ["key", "title", "assignee"],
         "type": "object"
       },
       "InboxRow": {
@@ -1095,29 +879,17 @@
             "type": "array"
           },
           "artifact_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "asked_of": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "asked_of_at": {
             "format": "date-time",
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "asked_of_by": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "author": {
             "$ref": "#/components/schemas/Actor"
@@ -1126,10 +898,7 @@
             "$ref": "#/components/schemas/AskBlockArtifact"
           },
           "block_id": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "created_at": {
             "format": "date-time",
@@ -1139,10 +908,7 @@
             "$ref": "#/components/schemas/InboxDocument"
           },
           "edited_at": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "id": {
             "type": "string"
@@ -1151,10 +917,7 @@
             "$ref": "#/components/schemas/InboxIssue"
           },
           "issue_key": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "kind": {
             "type": "string"
@@ -1179,31 +942,19 @@
             "items": {
               "$ref": "#/components/schemas/AskOptionWithTrees"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "priority": {
-            "type": [
-              "null",
-              "integer"
-            ]
+            "type": ["null", "integer"]
           },
           "priority_from": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "question": {
             "type": "string"
           },
           "question_document": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"]
           },
           "question_tree": {
             "additionalProperties": true,
@@ -1213,9 +964,7 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           },
           "referenced_by_count": {
@@ -1225,10 +974,7 @@
             "$ref": "#/components/schemas/AskResolutionWithTrees"
           },
           "resolved_priority": {
-            "type": [
-              "null",
-              "integer"
-            ]
+            "type": ["null", "integer"]
           },
           "revision": {
             "type": "integer"
@@ -1237,10 +983,7 @@
             "$ref": "#/components/schemas/TextRewrite"
           },
           "snoozed_until": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "state": {
             "type": "string"
@@ -1309,10 +1052,7 @@
             "type": "integer"
           },
           "question_document": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": ["string", "null"]
           },
           "quote": {
             "type": "string"
@@ -1334,36 +1074,23 @@
                 "type": "string"
               }
             },
-            "required": [
-              "type"
-            ],
+            "required": ["type"],
             "type": "object"
           }
         },
-        "required": [
-          "node",
-          "block_id",
-          "text",
-          "removed"
-        ],
+        "required": ["node", "block_id", "text", "removed"],
         "type": "object"
       },
       "Suggestion": {
         "properties": {
           "accepted": {
-            "type": [
-              "null",
-              "boolean"
-            ]
+            "type": ["null", "boolean"]
           },
           "replace_with": {
             "type": "string"
           }
         },
-        "required": [
-          "replace_with",
-          "accepted"
-        ],
+        "required": ["replace_with", "accepted"],
         "type": "object"
       },
       "TablePosition": {
@@ -1372,40 +1099,22 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "column": {
-            "type": [
-              "null",
-              "integer"
-            ]
+            "type": ["null", "integer"]
           },
           "header": {
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": ["null", "string"]
           },
           "id": {
             "type": "string"
           },
           "row": {
-            "type": [
-              "null",
-              "integer"
-            ]
+            "type": ["null", "integer"]
           }
         },
-        "required": [
-          "id",
-          "row",
-          "column",
-          "header",
-          "cells"
-        ],
+        "required": ["id", "row", "column", "header", "cells"],
         "type": "object"
       },
       "TextRewrite": {
@@ -1427,12 +1136,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "state",
-          "by",
-          "at",
-          "original"
-        ],
+        "required": ["state", "by", "at", "original"],
         "type": "object"
       },
       "TextWording": {
@@ -1453,9 +1157,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "body"
-        ],
+        "required": ["body"],
         "type": "object"
       },
       "WriteRecipient": {
@@ -1479,11 +1181,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "kind",
-          "id",
-          "state"
-        ],
+        "required": ["kind", "id", "state"],
         "type": "object"
       },
       "WriteRecipientAttempt": {
@@ -1510,14 +1208,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "item_id",
-          "target",
-          "state",
-          "kept",
-          "attempt",
-          "delivery"
-        ],
+        "required": ["item_id", "target", "state", "kept", "attempt", "delivery"],
         "type": "object"
       },
       "WriteRecipients": {
@@ -1528,29 +1219,19 @@
               "format": "int64",
               "type": "integer"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "items": {
             "items": {
               "$ref": "#/components/schemas/WriteRecipient"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": ["array", "null"]
           },
           "known": {
             "type": "boolean"
           }
         },
-        "required": [
-          "known",
-          "items",
-          "event_ids"
-        ],
+        "required": ["known", "items", "event_ids"],
         "type": "object"
       }
     }

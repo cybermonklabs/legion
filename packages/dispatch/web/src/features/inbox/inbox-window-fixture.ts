@@ -10,7 +10,11 @@ export const DISMISSED_STRIDE_PX = 56;
 export const DISMISSED_CARD_STRIDE_PX = CARD_ROW_PX + CARD_GAP_PX;
 export const DISMISSED_BOX_PX = 600;
 
-export function layDismissedRows(boxTestId: string, pageScroll: boolean, cards = false): () => void {
+export function layDismissedRows(
+  boxTestId: string,
+  pageScroll: boolean,
+  cards = false
+): () => void {
   const stride = cards ? DISMISSED_CARD_STRIDE_PX : DISMISSED_STRIDE_PX;
   const gap = cards ? CARD_GAP_PX : 0;
   const height = stride - gap;

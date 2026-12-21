@@ -462,24 +462,19 @@ function RowWriteNote({
 /** An open ask and the state of any write the reader started in its opened item. */
 function AskShortRow({
   ask,
-  group: groupKey,
   marked,
   onMark,
   onRelease,
-  onSelect,
   ordinal,
-  phone,
-  row,
-  section,
-  selected,
-  showPriority,
   viewer,
+  ...placement
 }: InboxRowProps &
   ShortRowProps & {
     ask: InboxRow;
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
+  const { selected } = placement;
   const { name, reads } = useControlName(ask, ordinal);
   const snoozes = useInboxWrites(AskSnoozeContext);
   const snooze = useAskSnooze(ask.id);
@@ -521,22 +516,16 @@ function AskShortRow({
       : undefined;
   return (
     <CompactInboxRow
+      {...placement}
       check={
         <>
           {reads}
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
         </>
       }
-      group={groupKey}
       onRelease={onRelease}
-      onSelect={onSelect}
       owner={owner}
       ownerHref={ownerHref}
-      phone={phone}
-      row={row}
-      section={section}
-      selected={selected}
-      showPriority={showPriority}
       title={owner?.issue?.title}
     >
       {/* The column's head draws the Snooze and the Assign to me of the question the column
@@ -606,18 +595,14 @@ function AskShortRow({
 
 /** A thread in the compact list. Its reply notes stay with it when another item is open. */
 function ThreadShortRow({
-  group: groupKey,
   marked,
   onMark,
   onRelease,
-  onSelect,
-  phone,
-  row,
-  section,
-  selected,
-  showPriority,
+  ordinal: _ordinal,
   thread,
+  ...placement
 }: InboxRowProps & ShortRowProps & { thread: MyReplyRow }): ReactNode {
+  const { row, selected } = placement;
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
@@ -641,20 +626,14 @@ function ThreadShortRow({
           });
   return (
     <CompactInboxRow
+      {...placement}
       actions={thread.dismissed_at ? <DismissControl shown thread={thread} /> : null}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }
-      group={groupKey}
       onRelease={onRelease}
-      onSelect={onSelect}
       owner={owner}
       ownerHref={ownerHref}
-      phone={phone}
-      row={row}
-      section={section}
-      selected={selected}
-      showPriority={showPriority}
       title={
         <ThreadTitle className="block min-w-0 truncate" compact href={thread.ref} thread={thread} />
       }
@@ -4399,7 +4378,9 @@ function InboxBody({
             <BulkSnoozingContext value={bulkSnoozing}>
               {selectionStatus}
               <p
-                className={typeof keyboardCopy.status === "object" ? "break-all text-xs" : "sr-only"}
+                className={
+                  typeof keyboardCopy.status === "object" ? "break-all text-xs" : "sr-only"
+                }
                 role="status"
               >
                 {keyboardCopy.status === "copied" ? "Copied" : null}

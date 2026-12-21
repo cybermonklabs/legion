@@ -138,12 +138,7 @@ export function ThreadTitle({
         // link inside it and is none. The link keeps the row's own classes, the weight that
         // says the thread is unread among them, as it did when it drew the words itself.
         <ReferenceHostIs host="control">
-          <a
-            className={text}
-            data-inbox-owner=""
-            href={href}
-            title={deletedWords}
-          >
+          <a className={text} data-inbox-owner="" href={href} title={deletedWords}>
             {line}
           </a>
         </ReferenceHostIs>

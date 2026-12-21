@@ -148,7 +148,9 @@ export function CompactInboxRow({
                 data-inbox-shortens="two"
               >
                 <span className="block min-w-0 grow basis-10 truncate" data-inbox-row-text="">
-                  {!phone && row.kind === "thread" ? <RowWriter actor={actor} prefix row={row} /> : null}
+                  {!phone && row.kind === "thread" ? (
+                    <RowWriter actor={actor} prefix row={row} />
+                  ) : null}
                   <RowText row={row} />
                 </span>
               </span>

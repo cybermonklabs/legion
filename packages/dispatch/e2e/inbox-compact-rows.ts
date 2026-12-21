@@ -450,14 +450,23 @@ export function rowFaults(
   const text = part("text");
   const title = part("title");
   const approval = part("approval");
-  checkPart(row.blockHeight === ROW_HEIGHT, `the two-line block measures ${row.blockHeight} px, not 56`);
+  checkPart(
+    row.blockHeight === ROW_HEIGHT,
+    `the two-line block measures ${row.blockHeight} px, not 56`
+  );
   checkPart(key?.text === want.key, `the key or document name must read ${want.key ?? "nothing"}`);
   checkPart(
     (status?.label ?? undefined) === want.status && (status === undefined || status.text === ""),
     `the icon must name ${want.status ?? "no status"} without drawing a status word`
   );
-  checkPart(part("priority")?.text === want.priority, `the priority must read ${want.priority ?? "nothing"}`);
-  checkPart(part("urgency")?.text === want.urgency, `the urgency must read ${want.urgency ?? "nothing"}`);
+  checkPart(
+    part("priority")?.text === want.priority,
+    `the priority must read ${want.priority ?? "nothing"}`
+  );
+  checkPart(
+    part("urgency")?.text === want.urgency,
+    `the urgency must read ${want.urgency ?? "nothing"}`
+  );
   checkPart(
     approval?.text === want.approval,
     `the approval mark must read ${want.approval ?? "nothing for a row with no gate"}`
@@ -492,7 +501,10 @@ export function rowFaults(
   };
   order(2, ["approval", "text", "age"]);
   if (want.kind === "document") {
-    checkPart(key !== undefined && key.right - key.left >= 63.5, "the document name has less than 64 px");
+    checkPart(
+      key !== undefined && key.right - key.left >= 63.5,
+      "the document name has less than 64 px"
+    );
   }
   const omitted = (line: string) =>
     row.shortens.some((item) => item.line === line && item.room < 40);
@@ -508,16 +520,25 @@ export function rowFaults(
   }
   if (phone) {
     order(1, ["check", "author", "status", "key", "priority", "urgency"]);
-    checkPart(check !== undefined && (check.label?.startsWith("Select ") ?? false), "no Select checkbox");
+    checkPart(
+      check !== undefined && (check.label?.startsWith("Select ") ?? false),
+      "no Select checkbox"
+    );
     checkPart(
       part("author")?.text === (want.author ?? THREAD_SESSION.title),
       "the row does not show who wrote it"
     );
     checkPart(row.buttons.length === 0, `the phone row holds a button: ${row.buttons.join(", ")}`);
-    checkPart(row.chips.length === 0, `the phone row holds a chip, pill or badge: ${row.chips.join(", ")}`);
+    checkPart(
+      row.chips.length === 0,
+      `the phone row holds a chip, pill or badge: ${row.chips.join(", ")}`
+    );
   } else {
     order(1, ["unread", "status", "key", "title", "priority", "urgency"]);
-    checkPart(avatar !== undefined && Boolean(avatar.label), "the writer's avatar has no kind badge");
+    checkPart(
+      avatar !== undefined && Boolean(avatar.label),
+      "the writer's avatar has no kind badge"
+    );
     if (touch)
       checkPart(
         check?.painted === true && avatar !== undefined && check.right <= avatar.left + 0.5,
@@ -528,7 +549,10 @@ export function rowFaults(
     }
     if (want.title !== undefined && !omitted("one")) {
       const expected = want.kind === "reply" ? want.title.slice(0, 18) : want.title.slice(0, 24);
-      checkPart(title?.text.includes(expected) === true, "line one does not show the title or subject");
+      checkPart(
+        title?.text.includes(expected) === true,
+        "line one does not show the title or subject"
+      );
     }
     const moved = row.buttons.filter((name) =>
       /^(Dismiss|Copy reference|Move to Inbox)/.test(name)

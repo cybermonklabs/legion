@@ -103,7 +103,9 @@ export function RowKey({
   const doc = owner?.document;
   if (!issue && !doc) return null;
   const name = issue?.key ?? doc?.name ?? "";
-  const words = issue ? name : (
+  const words = issue ? (
+    name
+  ) : (
     <TruncatedText className="block min-w-0" title={name}>
       {name}
     </TruncatedText>

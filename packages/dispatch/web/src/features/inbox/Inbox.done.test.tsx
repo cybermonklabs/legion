@@ -213,14 +213,23 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     for (const id of ["ask-reply", "ask-1", "ask-token", "ask-plain"]) {
       const compact = row(id).querySelector("[data-inbox-compact-row]");
       expect(compact, `${id} has a compact row`).not.toBeNull();
-      expect(compact?.querySelector('[data-inbox-row-line="one"]'), `${id} line one`).not.toBeNull();
-      expect(compact?.querySelector('[data-inbox-row-line="two"]'), `${id} line two`).not.toBeNull();
-      expect(compact?.querySelector("[data-copy-ref]"), `${id} has no inline Copy reference`).toBeNull();
+      expect(
+        compact?.querySelector('[data-inbox-row-line="one"]'),
+        `${id} line one`
+      ).not.toBeNull();
+      expect(
+        compact?.querySelector('[data-inbox-row-line="two"]'),
+        `${id} line two`
+      ).not.toBeNull();
+      expect(
+        compact?.querySelector("[data-copy-ref]"),
+        `${id} has no inline Copy reference`
+      ).toBeNull();
     }
     await waitFor(() =>
-      expect(row("ask-1").querySelector('[data-inbox-row-line="two"] [data-inbox-row-text]')?.textContent).toContain(
-        "Which release path?"
-      )
+      expect(
+        row("ask-1").querySelector('[data-inbox-row-line="two"] [data-inbox-row-text]')?.textContent
+      ).toContain("Which release path?")
     );
     // The owner link opens the issue itself, as the Answered by you page's did: the ask's own
     // page is the column's Open page.
@@ -724,7 +733,9 @@ test.each(
     const target = await waitFor(() => {
       const found =
         field === "subject"
-          ? row("ask-1").querySelector<HTMLElement>('[data-inbox-row-line="two"] [data-inbox-row-text]')
+          ? row("ask-1").querySelector<HTMLElement>(
+              '[data-inbox-row-line="two"] [data-inbox-row-text]'
+            )
           : pane.querySelector<HTMLElement>('[data-done-record="ask-1"]');
       if (found === null) throw new Error(`no ${field}`);
       expect(found.textContent).toContain("ships Friday.");
