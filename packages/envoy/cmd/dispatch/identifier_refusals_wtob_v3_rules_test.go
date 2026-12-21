@@ -981,6 +981,55 @@ func wtobV3TestWB18(t *testing.T) {
 		wtobV3ExpectNamed(t, "W's document at another slug", "has no document of the same issue and slug in W's rows after the window",
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.wSlug = "other-md" }), wtobWB18Answer))
 	})
+	t.Run("artifact_version_counts/edit", func(t *testing.T) {
+		// The edit of refusal-build's r01-post-api-v2-artifacts-id-edits-actor-id as the pairing
+		// census's r01-post-3 shard recorded it (run 20261221T110304Z-eff2cf14f2d7-76c1): each build
+		// adds version 2 to the document it seeded, and that route's capture reads no artifacts
+		// row, so each side's own request names its document.
+		const bDoc, wDoc = "1352adb3-a89b-4df6-a8a8-b48bcaf64e93", "548ef052-dfcd-4612-8993-462cf519581c"
+		sent := func(pattern, doc string) *identifierSentRequest {
+			return &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: strings.Replace(pattern, "{id}", doc, 1)}
+		}
+		const edits = "/api/v2/artifacts/{id}/edits"
+		version := func(doc string) r4TableRow {
+			return wtobFxRow("id=v2-"+doc, "added", nil, map[string]any{"id": "v2-" + doc, "artifact_id": doc, "number": wtobFxNum(2)})
+		}
+		after := func(doc string) map[string]identifierSnapshotTable {
+			return map[string]identifierSnapshotTable{"artifact_versions": wtobV3Snapshot(
+				map[string]string{"id": `"v1"`, "artifact_id": `"` + doc + `"`}, map[string]string{"id": `"v2"`, "artifact_id": `"` + doc + `"`})}
+		}
+		count := wtobFxRow("artifact_id="+bDoc, "changed", map[string]any{"artifact_id": bDoc, "version_count": wtobFxNum(1)},
+			map[string]any{"artifact_id": bDoc, "version_count": wtobFxNum(2)})
+		build := func(wSent, bSent *identifierSentRequest) identifierWToBCase {
+			return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/refusal-build/r01-post-api-v2-artifacts-id-edits-actor-id/ordinary", Answer: "answer",
+				W: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"artifact_versions": {version(wDoc)}}, nil, nil), wSent),
+				B: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{
+					"artifact_versions": {version(bDoc)}, "artifact_version_counts": {count}}, nil, nil), bSent),
+				LeftAfter: after(wDoc), RightAfter: after(bDoc)}
+		}
+		rule := func(c identifierWToBCase) (identifierWToBRules, error) {
+			var rules identifierWToBRules
+			err := wtobWB18Answer(&c, &rules)
+			return rules, err
+		}
+		rules, err := rule(build(sent(edits, wDoc), sent(edits, bDoc)))
+		if err != nil || !slices.ContainsFunc(rules.TakeOuts, func(o identifierWToBTakeOut) bool { return o.Table == "artifact_version_counts" }) {
+			t.Fatalf("each side's edit of the document its own request names must take B's count out: err=%v take-outs=%+v", err, rules.TakeOuts)
+		}
+		for name, tc := range map[string]struct {
+			c    identifierWToBCase
+			want string
+		}{
+			"W's request naming another document": {build(sent(edits, "w-other"), sent(edits, bDoc)), "W's window added 0 versions to the document, where B's added 1"},
+			"W keeping no request":                {build(nil, sent(edits, bDoc)), "has no document of the same issue and slug in W's rows after the window"},
+			"W's request on another route":        {build(sent("/api/v1/artifacts/{id}/edits", wDoc), sent(edits, bDoc)), "has no document of the same issue and slug in W's rows after the window"},
+			"a route that names no document":      {build(sent("/api/v2/comments/{id}/state", wDoc), sent("/api/v2/comments/{id}/state", bDoc)), "has no document of the same issue and slug in W's rows after the window"},
+		} {
+			if _, err := rule(tc.c); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s must fail naming %q, got %v", name, tc.want, err)
+			}
+		}
+	})
 	t.Run("artifact_version_counts/refused-write", func(t *testing.T) {
 		// The accept of r01-put-api-v2-comments-id-state-actor-id-state-accepted's suggestion as run
 		// 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it in every form: W refuses 403
