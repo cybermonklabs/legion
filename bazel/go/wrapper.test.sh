@@ -3,6 +3,12 @@
 # the seconds left after its runner's work. An expired deadline gives 1 s, never 0.
 # At the deadline a checked inner can ignore TERM and write a goroutine dump before it exits;
 # the dump must still reach the test output and inner.log, while the inner's child stops.
+#   shard           with --shard 1 3 the inner runs as shard 1 of 3 (TEST_TOTAL_SHARDS,
+#                   TEST_SHARD_INDEX and a TEST_SHARD_STATUS_FILE it can write), after the
+#                   inner's own -test.list named this shard's tests and every test it declares
+#                   into shard-tests.txt and declared-tests.txt, whose paths the check reads;
+#   shard refusals  an index past the count, a count of 1, a target Bazel shards too and a
+#                   listing that fails are refused, and the inner never runs;
 #
 # Run from anywhere: bash bazel/go/wrapper.test.sh
 set -euo pipefail
@@ -54,8 +60,28 @@ SH
 cat > "$work/check" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > '$work/check.args'
+printf '%s\n' "\${GO_TEST_SHARD_TESTS:-unset}" "\${GO_TEST_DECLARED_TESTS:-unset}" > '$work/check.env'
 SH
-chmod +x "$work/inner" "$work/late-inner" "$work/check"
+# The stand-in of a rules_go test binary's sharding: its five tests, of which -test.list names
+# those whose position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX (all where the count is 1 or
+# less), as testsInShard deals them, and with LIST_FAILS fails; a run prints the shard it read and
+# whether the status file can be written, then its arguments.
+cat > "$work/sharded-inner" <<'SH'
+#!/usr/bin/env bash
+tests=(TestA TestB TestC TestD TestE)
+total=${TEST_TOTAL_SHARDS:-0}
+if [ "${1:-}" = -test.list ]; then
+  [ -z "${LIST_FAILS:-}" ] || exit 1
+  for i in "${!tests[@]}"; do
+    if [ "$total" -le 1 ] || [ $((i % total)) -eq "$TEST_SHARD_INDEX" ]; then echo "${tests[$i]}"; fi
+  done
+  exit 0
+fi
+touch "$TEST_SHARD_STATUS_FILE" && writable=yes || writable=no
+echo "shard: ${TEST_SHARD_INDEX:-unset} of ${TEST_TOTAL_SHARDS:-unset}, status file writable: $writable"
+printf 'arg: %s\n' "$@"
+SH
+chmod +x "$work/inner" "$work/late-inner" "$work/check" "$work/sharded-inner"
 
 # run <name> <command>...: runs the command with the undeclared outputs at $work/<name>.outputs,
 # its stdout in $work/<name>.out, its stderr in $work/<name>.err and its status in
@@ -63,11 +89,12 @@ chmod +x "$work/inner" "$work/late-inner" "$work/check"
 run() {
   local name=$1 status=0
   shift
-  rm -f "$work/check.args"
+  rm -f "$work/check.args" "$work/check.env"
   mkdir -p "$work/$name.outputs"
-  TEST_UNDECLARED_OUTPUTS_DIR=$work/$name.outputs "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
+  TEST_TMPDIR=$work/$name.tmp TEST_UNDECLARED_OUTPUTS_DIR=$work/$name.outputs "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
   echo "$status" > "$work/$name.status"
 }
+lines() { paste -sd ' ' - < "$1"; }
 # timeout_of <name>: the TEST_TIMEOUT the stand-in inner of run <name> read.
 timeout_of() { sed -n 's/^timeout: //p' "$work/$1.out"; }
 # gone <pid>: true once the process has exited (a zombie not yet reaped counts), within 5 s.
@@ -107,4 +134,34 @@ check "with no deadline, the inner reads the TEST_TIMEOUT it was given" "$(is "$
 run past env LEGION_DEADLINE_END=$(($(date +%s) - 5)) TEST_TIMEOUT=30 "$wrapper" "$work/inner"
 check "with the deadline already past, the inner reads 1 s, never 0" "$(is "$(timeout_of past)" 1)"
 
-summary "wrapper.sh keeps output after TERM and gives the inner test the seconds left of its deadline"
+echo "shard"
+mkdir -p "$work/shard.tmp"
+run shard env TEST_TOTAL_SHARDS=0 TEST_SHARD_INDEX=0 "$wrapper" --shard 1 3 --check "$work/check" "$work/sharded-inner" -test.v
+check "it passes" "$(is "$(cat "$work/shard.status")" 0)"
+check "the inner runs as shard 1 of 3, and can write the status file rules_go touches" \
+  "$(contains "$(cat "$work/shard.out")" '^shard: 1 of 3, status file writable: yes$')"
+check "the inner runs with its arguments" "$(is "$(grep '^arg: ' "$work/shard.out" | paste -sd ' ' -)" 'arg: -test.v')"
+check "shard-tests.txt holds the tests the inner's -test.list names for shard 1 of 3" \
+  "$(is "$(lines "$work/shard.outputs/shard-tests.txt")" 'TestB TestE')"
+check "declared-tests.txt holds every test it declares" \
+  "$(is "$(lines "$work/shard.outputs/declared-tests.txt")" 'TestA TestB TestC TestD TestE')"
+check "the check reads both lists' paths" \
+  "$(is "$(lines "$work/check.env")" "$work/shard.outputs/shard-tests.txt $work/shard.outputs/declared-tests.txt")"
+check "it says how many of the tests the shard runs" "$(contains "$(cat "$work/shard.err")" 'shard 1 of 3: 2 of the 5 tests')"
+
+echo "shard refusals"
+run past_count "$wrapper" --shard 3 3 "$work/sharded-inner"
+check "an index past the count is refused" "$(is "$(cat "$work/past_count.status")" 2)"
+check "  and the inner never ran" "$(is "$(cat "$work/past_count.out")" "")"
+run one_shard "$wrapper" --shard 0 1 "$work/sharded-inner"
+check "a count of 1 is refused" "$(is "$(cat "$work/one_shard.status")" 2)"
+run bazel_shards env TEST_TOTAL_SHARDS=2 TEST_SHARD_INDEX=0 "$wrapper" --shard 0 2 "$work/sharded-inner"
+check "a target Bazel shards too is refused" "$(is "$(cat "$work/bazel_shards.status")" 2)"
+check "  naming both" "$(contains "$(cat "$work/bazel_shards.err")" 'give it shards or shard_count, not both')"
+check "  and the inner never ran" "$(is "$(cat "$work/bazel_shards.out")" "")"
+mkdir -p "$work/list_fails.tmp"
+LIST_FAILS=1 run list_fails "$wrapper" --shard 0 2 "$work/sharded-inner"
+check "a listing that fails fails the test" "$(is "$(cat "$work/list_fails.status")" 1)"
+check "  and the inner never ran" "$(is "$(cat "$work/list_fails.out")" "")"
+
+summary "wrapper.sh keeps output after TERM, gives the inner the seconds left of its deadline, and runs one shard of its tests"

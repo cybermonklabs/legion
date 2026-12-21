@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -103,7 +105,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	}
 	want := map[string]string{
 		"issue": rig.issue, "repo": ciJobRepository, "head": refusedHead, "check": "k1",
-		"constraint": "check_states_head_sha_check", "code": "23514",
+		"constraint": "check_states_head_sha_check", "code": pgerrcode.CheckViolation,
 	}
 	const refusalLine = "dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped"
 	if !loggedAtError(records, refusalLine, want) {
@@ -154,10 +156,10 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 		code    string
 		dropped bool
 	}{
-		{"23514", true},
-		{"22P02", true},
-		{"23505", false},
-		{"23P01", false},
+		{pgerrcode.CheckViolation, true},
+		{pgerrcode.InvalidTextRepresentation, true},
+		{pgerrcode.UniqueViolation, false},
+		{pgerrcode.ExclusionViolation, false},
 	} {
 		t.Run(row.code, func(t *testing.T) {
 			t.Parallel()
@@ -215,7 +217,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 		create function refuse_check_states() returns trigger language plpgsql as $$
 		begin
 			perform nextval('refused_check_state_writes');
-			raise exception 'refused by the test' using errcode = '23514';
+			raise exception 'refused by the test' using errcode = '`+pgerrcode.CheckViolation+`';
 		end $$`)
 	rig.exec(t, `create trigger refuse_check_states before insert or update on check_states
 		for each row execute function refuse_check_states()`)
@@ -282,7 +284,7 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	rig.exec(t, `
 		create function refuse_check_states() returns trigger language plpgsql as $$
 		begin
-			raise exception 'refused by the test' using errcode = '23514';
+			raise exception 'refused by the test' using errcode = '`+pgerrcode.CheckViolation+`';
 		end $$`)
 	rig.exec(t, `create trigger refuse_check_states before insert or update on check_states
 		for each row execute function refuse_check_states()`)

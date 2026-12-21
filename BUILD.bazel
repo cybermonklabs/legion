@@ -891,6 +891,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -930,6 +931,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -1226,6 +1228,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -1426,8 +1429,8 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
-# runs the pinned jj reads.
+# list the harnesses of .github/scripts and the formal-model steps' installers read, and
+# fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1436,6 +1439,7 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

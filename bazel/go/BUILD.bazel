@@ -35,14 +35,15 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
-# that writes one.
+# The runner of the public test of a tagged, checked or sharded Go wrapper (defs.bzl), in every
+# package that writes one.
 exports_files(
     ["wrapper.sh"],
     visibility = ["//visibility:public"],
 )
 
-# The wrapper preserves a checked inner's output after TERM and gives it the seconds left.
+# The wrapper preserves a checked inner's output after TERM, gives it the seconds left of its
+# deadline, and runs one shard of its tests or refuses invalid shard settings.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",
@@ -50,6 +51,22 @@ harness_test(
         "wrapper.sh",
         "//bazel/sh:deadline.sh",
     ],
+)
+
+# The program of each go_test with shards' `<name>_shards_test` (defs.bzl): each test the inner
+# lists runs in exactly one shard.
+exports_files(
+    ["shard-partition-check.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# shard-partition-check.sh over a stand-in binary: a deal that holds passes, and so does one whose
+# benchmarks every shard lists; a dropped test (the control), an example or a fuzz target every
+# shard lists, a binary that ignores its shard, an undeclared name and an empty listing each fail.
+harness_test(
+    name = "shard_partition_check_test",
+    src = "shard-partition-check.test.sh",
+    data = ["shard-partition-check.sh"],
 )
 
 # required-cases-check.sh, the check of a required_cases_check target (required_cases.bzl), over
