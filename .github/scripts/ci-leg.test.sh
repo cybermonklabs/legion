@@ -1228,7 +1228,16 @@ check "runs Bazel once: a failed ordinary run is never started again" \
 # 2.5 s after that, and never signals its process group; in a job container it signals only the
 # host's docker exec client, so the step's own deadline is what stops it there.
 ci_yaml="$script_dir/../workflows/ci.yaml"
-step_text=$(yq -r '.jobs["test-arm64"].steps[] | select(.name == "Run this leg'"'"'s ordinary bazel test") | .run' "$ci_yaml")
+step_text=$(python3 - "$ci_yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as workflow:
+    steps = yaml.safe_load(workflow)["jobs"]["test-arm64"]["steps"]
+command, = (step["run"] for step in steps if step.get("name") == "Run this leg's ordinary bazel test")
+print(command, end="")
+PY
+)
 step_text=${step_text//'${{ matrix.leg }}'/1}
 
 # marked: the PIDs of every process whose environment holds this case's CI_LEG_TEST_MARK, one a

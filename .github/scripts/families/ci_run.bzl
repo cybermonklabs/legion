@@ -20,7 +20,7 @@ def ci_run_targets():
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
     # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
     # the step's timeout-minutes.
-    harness_test(
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
@@ -34,6 +34,7 @@ def ci_run_targets():
             "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
         ],
+        tools = ["pyyaml"],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
