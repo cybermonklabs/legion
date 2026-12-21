@@ -141,13 +141,6 @@ and object keys are sorted.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
-
-One member the baseline server predates is taken out of the head's answer before the comparison (`withoutPredatedMembers`): a check's `repo`, the repository of the check's own issue (INFRA-7388), which the head answers on each check of `checks` and of the v2 route's `items`.
-It is taken out of the check at one index only where the baseline's check at that index holds no `repo` and the head's names the own repository, the repository the case's project resolves to.
-A `repo` that names another repository, a `repo` on anything but a check, such as a basis, and every other member the head answers and the baseline lacks still differ.
-A `--json` read's printed text is the answer's JSON document: where it is exactly what `JSON.stringify(document, null, 2)` prints, the same member is taken out of it (`textWithoutPredatedMembers`), and any other text is compared as it is.
-Cell 8 plants each of these differences and requires that the comparison names it.
-
 A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f, 5h and 6 name theirs in the cell's problems alone.
 
 Beside the oracle, each healthy default read is held to the manifest itself (`defaultAnswerProblems`):
@@ -226,7 +219,7 @@ The driver's `cells` list is the order they run in.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 
-  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule), `c2-full`'s answer with one check's `repo` naming a linked repository (that check's `repo`, beside `c1-full`'s answer), `c2-full`'s answer with the own repository named on a basis that names none (that basis's `repo`, beside `c1-full`'s answer), and `c2-json`'s printed text with one check's `repo` line naming a linked repository (that line, beside `c1-json`'s text)
+  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
 Cell 6's GitHub counts are recorded and not gated.
