@@ -1488,13 +1488,13 @@ case $verb in
   cp)
     # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it, one into the
     # drive's pod under FAKE_DIR/drive, where that pod's execs run, and one into the restore's pod
-    # under FAKE_DIR/restore.
+    # under FAKE_DIR/restore. A link is copied as a link, as kubectl cp's tar copies one.
     case $5 in
       drive-*:*) dst=$FAKE_DIR/drive${5#*:} ;;
       restore-*:*) dst=$FAKE_DIR/restore${5#*:} ;;
       *) dst=$FAKE_DIR/runner${5#*:} ;;
     esac
-    mkdir -p "${dst%/*}" && cp "$4" "$dst"
+    mkdir -p "${dst%/*}" && cp -P "$4" "$dst"
     ;;
   rollout)
     if [ -n "${FAKE_REPLAY_NULL_DEFAULT:-}" ] && [[ " $* " == *" rollout status deployment/dispatch "* ]] && [ ! -f "$FAKE_DIR/default-assignee-repaired" ]; then
@@ -8108,9 +8108,17 @@ jobs_created() {
 
 part_replay_mix() {
 replay_mix_setup "$tmp/root-replay-mix"
-run_cluster replay-mix --namespace "$ns" smoke --mix "$replay_mix_file" "${embed_args[@]}" \
+# The mix as run-job's ConfigMap mounts it: a link into the mount's ..data directory, which the
+# runner does not hold, so replay-mix must copy the file the link names.
+mkdir -p "$tmp/mix-mount/..data"
+cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
+ln -sfn "..data/${replay_mix_file##*/}" "$tmp/mix-mount/${replay_mix_file##*/}"
+run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
+runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
+[ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file" ||
+  fail "replay-mix put the mix into the runner as $(ls -l "$runner_mix" 2>&1), not as the file its ConfigMap link names"
 # The copy's Dispatch carries DISPATCH_FINAL_METRICS_LOG=1 (from up's dispatch.yaml), and replay-mix
 # applies the headless Service dispatch-pods.
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"

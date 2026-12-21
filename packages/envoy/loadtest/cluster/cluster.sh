@@ -4250,12 +4250,21 @@ reset_copy() {
 # the replay's bundle streamed in), guarded by the lock (copy_exec).
 runner_exec() { copy_exec "$RUNNER_POD" runner "the runner pod" "$@"; }
 
+# cp_source FILE: the file a kubectl cp of FILE should copy. kubectl cp copies a symlink as a
+# symlink, and run-job's ConfigMap mounts each file (a --mix, a --reuse-copy) as a link into the
+# mount's ..data directory, which the pod copied to does not hold, so a link is copied as its target.
+cp_source() {
+  if [ -L "$1" ]; then readlink -f -- "$1"; else printf '%s\n' "$1"; fi
+}
+
 # runner_put FILE DEST: FILE copied into the runner as DEST. A kubectl cp is no exec, so this is
 # the one copy into the runner and it reads the lock itself: a command never overwrites the files
 # of the run the runner pod belongs to now.
 runner_put() {
+  local src
   copy_is_ours "the runner pod" || die "refusing to copy $1 into the runner: the lock does not give this run that pod (above)"
-  kube cp "$1" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
+  src=$(cp_source "$1") || die "could not resolve the link $1 to copy into the runner"
+  kube cp "$src" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
 }
 
 # runner_has FILE DEST TEST: the runner's DEST passes `test TEST DEST` and has FILE's sha256. /work
@@ -5243,11 +5252,16 @@ drive_exec() { copy_exec "$DRIVE_POD" drive "the drive's pod $DRIVE_POD" "$@"; }
 # drive_put FILE DEST: FILE copied into the drive's pod as DEST. A kubectl cp is no exec, so it
 # reads the lock itself, as runner_put does, and copies nothing once the lock names another run.
 drive_put() {
+  local src
   copy_is_ours "the drive's pod $DRIVE_POD" || {
     note "refusing to copy $1 into the drive's pod $DRIVE_POD: the lock does not give this run the copy (above)"
     return 1
   }
-  kube cp "$1" "$DRIVE_POD:$2" -c drive >/dev/null || {
+  src=$(cp_source "$1") || {
+    note "could not resolve the link $1 to copy into the drive's pod $DRIVE_POD"
+    return 1
+  }
+  kube cp "$src" "$DRIVE_POD:$2" -c drive >/dev/null || {
     note "kubectl cp of $1 into the drive's pod $DRIVE_POD failed"
     return 1
   }
