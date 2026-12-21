@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var wtobTestStart = time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
@@ -29,6 +31,10 @@ const (
 	wtobTestUnknown        = `{"known":false,"items":[],"event_ids":[]}`
 	wtobTestScopeChallenge = `Bearer error="insufficient_scope", scope="person"`
 )
+
+// wtobTestSubjectBound is the bus's bound on a subject, 4 KiB less 64 bytes (maxSubjectBytes,
+// internal/bus/nats.go:3697 at B), stated apart from the harness's own copy.
+const wtobTestSubjectBound = 4<<10 - 64
 
 // wtobTestAnswer is one side's answer (0 W, 1 B): Date at the side's server time, and for a body
 // its Content-Type and Content-Length, then headers, where a nil value removes a header.
@@ -784,6 +790,8 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				{"follower-put-of-a-session-holding-a-lone-cr", unrecorded("ask.follower_added", "ses\rf", true, person), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
 				{"thread-follower-of-a-session-holding-an-lf", unrecorded("thread.follower_removed", "ses\nf", true, person), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
 				{"subscription-removal-of-a-session-holding-an-lf", unrecorded("subscription.removed", "ses\nf", true, person), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"follower-put-of-a-session-whose-subject-is-a-byte-past-the-bound", unrecorded("ask.follower_added", strings.Repeat("s", wtobTestSubjectBound-len(contracts.AgentTopicPrefix)+1), true, person), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"an-unrecorded-subject-at-the-bound", unrecorded("ask.follower_added", strings.Repeat("s", wtobTestSubjectBound-len(contracts.AgentTopicPrefix)), true, person), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 				{"an-unrecorded-subject-nats-accepts", unrecorded("ask.follower_added", "ses-f", true, person), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 				{"an-unrecorded-subject-without-notify", unrecorded("ask.follower_added", "ses\nf", false, person), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 				{"an-unrecorded-subject-of-the-actor-s-own-session", unrecorded("ask.follower_added", "ses\nf", true, agent("ses\nf")), wtobShapeObject, wtobWB1Answer, wtobTestFails},
@@ -2885,4 +2893,105 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer holds list v3's WB-1 amendment, pending its
+// approval, to census 21's r4/outputs/destination answers: B's answer to POST
+// /api/v1/asks/{id}/answer names as its routed session a follower of the ask whose agent subject
+// the publisher refused, which the ask.answered event's published_destinations leave out. A
+// follower the snapshot before the window held passes, for a session holding a lone CR, an LF or an
+// empty token and for one whose subject is past maxSubjectBytes. Each near miss fails by name at
+// $.write_recipients: a refused item that no pre-window follower row of that ask names, a follower
+// row the window added, the actor's own session, one row given as two items, and a refused follower
+// of another event that takes follower routes.
+func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
+	t.Parallel()
+	const event = 7
+	route := wtobTestUnkeyed(http.MethodPost, "/api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer")
+	w := wtobTestAnswer(0, 200, `{"id":"a-1"}`+"\n", nil)
+	w.RequestEffects = wtobTestDelta(0, nil, nil)
+	person := map[string]any{"kind": "user", "id": "ada@example.test"}
+	follower := func(ask, session string) map[string]any {
+		return map[string]any{"ask_id": ask, "session_id": session, "since": "2026-12-17T07:59:00+00:00"}
+	}
+	type answered struct {
+		kind    string
+		payload map[string]any
+		actor   map[string]any
+		items   []string
+		before  []map[string]any
+		added   []map[string]any
+	}
+	build := func(a answered) identifierWToBCase {
+		kind, payload, actor := a.kind, a.payload, a.actor
+		if kind == "" {
+			kind = "ask.answered"
+		}
+		if payload == nil {
+			payload = map[string]any{"id": "a-1"}
+		}
+		if actor == nil {
+			actor = person
+		}
+		row := wtobTestEvent(event, kind, payload, wtobTestSubjectKey, wtobTestSubjectProject)
+		after := row.Columns["after"].(map[string]any)
+		after["notify"], after["actor"] = true, actor
+		items := make([]string, len(a.items))
+		for i, session := range a.items {
+			id, _ := json.Marshal(session)
+			items[i] = `{"kind":"session","id":` + string(id) + `,"state":"routed"}`
+		}
+		recipients := fmt.Sprintf(`{"known":true,"items":[%s],"event_ids":[%d]}`, strings.Join(items, ","), event)
+		b := wtobTestAnswer(1, 200, `{"id":"a-1","write_recipients":`+recipients+`}`+"\n", nil)
+		tables := map[string][]r4TableRow{"events": {row}, "ask_followers": {}}
+		for _, added := range a.added {
+			tables["ask_followers"] = append(tables["ask_followers"], r4TableRow{
+				Key: fmt.Sprintf("ask_id=%v,session_id=%v", added["ask_id"], added["session_id"]), Columns: map[string]any{"operation": "added", "after": added},
+			})
+		}
+		b.RequestEffects = wtobTestDelta(1, tables, map[string][]map[string]any{
+			"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)},
+		})
+		c := wtobTestCase(route, w, b, identifierWToBFixture{InboxPerson: map[int64][]string{event: {}}})
+		return wtobTestAfter(t, c, map[string][]map[string]any{"ask_followers": slices.Concat(a.before, a.added)})
+	}
+	refusedFollower := func(session string) answered {
+		return answered{items: []string{session}, before: []map[string]any{follower("a-1", session)}}
+	}
+	pastBound := strings.Repeat("s", 5000)
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"a-follower-holding-a-lone-cr", build(refusedFollower("DESTREFAA\rDESTREFBB")), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"a-follower-holding-an-lf", build(refusedFollower("DESTCTRL..LFAA\nDESTCTRL..LFBB")), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"a-follower-holding-an-empty-token", build(refusedFollower("DESTCTRL..ORDAA-clean-DESTCTRL..ORDBB")), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"a-follower-whose-subject-is-past-the-bound", build(refusedFollower(pastBound)), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"a-follower-beside-another-ask-s-follower", build(answered{items: []string{"ses\rf"}, before: []map[string]any{follower("a-2", "ses\rg"), follower("a-1", "ses\rf")}}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+	})
+	const unbound = "compat rule WB-1 body unwrap failed: WB-1 positive contract at $.write_recipients: items len=1 want=0"
+	for _, tc := range []struct {
+		name string
+		a    answered
+		want string
+	}{
+		{"a-refused-item-no-pre-window-follower-row-names", answered{items: []string{"ses\rf"}, before: []map[string]any{follower("a-2", "ses\rf")}}, unbound},
+		{"a-follower-row-the-window-added", answered{items: []string{"ses\rf"}, added: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+		{"the-actor-s-own-session", answered{actor: map[string]any{"kind": "session", "id": "ses\rf"}, items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+		{"one-row-given-as-two-items", answered{items: []string{"ses\rf", "ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, "compat rule WB-1 body unwrap failed: WB-1 positive contract at $.write_recipients: items len=2 want=1"},
+		{"a-refused-follower-of-a-hand-back", answered{kind: "ask.handed_back", items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+		{"a-refused-follower-of-an-edit", answered{kind: "ask.edited", items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+		{"a-refused-follower-of-a-resolution", answered{kind: "ask.resolved", items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+		{"a-refused-follower-of-a-reply", answered{kind: "comment.created", payload: map[string]any{"id": "c-1", "ask_id": "a-1"}, items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := build(tc.a)
+			wtobTestClassify(t, &c, wtobShapeObject)
+			var rules identifierWToBRules
+			if err := wtobWB1Answer(&c, &rules); err != nil {
+				t.Fatalf("builder: %v", err)
+			}
+			res := wtobTestCompare(c.W, c.B, rules, compareWToB)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, tc.want) }) {
+				t.Fatalf("the near miss must fail with %q: %v", tc.want, res.Differences)
+			}
+		})
+	}
 }
