@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -7858,12 +7859,6 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	})
 }
 
-// contextEndedLine is the line Dispatch writes under DISPATCH_TEST_HOOKS when a request's context
-// ends while its route's handler still runs (api's reportsContextEnd). It names each listener send
-// the handler had in flight as sends.<idempotency key>=live, =ended for one whose context was
-// cancelled, or its context's error for one whose context ended another way.
-const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
-
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
 // holds the send it made, which is after its commit, and waits for the client to return. The send
 // is answered only once Dispatch has had the request's cancellation, so the answer reaches only a
@@ -7899,8 +7894,8 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
-	servedBefore := len(p.logLines(served...))
+	served := logLine(accesslog.Message, "method", http.MethodPost, "path", path)
+	servedBefore := len(p.logLines(served))
 	answered := make(chan bool, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
@@ -7913,7 +7908,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	remote := testwait.Receive(t, "the connection of POST "+path, local)
 	held := sends.next(t, "the send of POST "+path)
 	cancel()
-	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
+	ended := contextEndedFor(path, remote)
 	// Go's HTTP/1.1 server, which Dispatch is to this http:// client, ends a request's context before
 	// it writes the end of the response (conn.serve: cancelCtx, then finishRequest), so the client's
 	// EOF follows the context's end. That holds while finishRequest writes that end: the
@@ -7926,25 +7921,25 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 			t.Fatalf("POST %s was answered while the listener held its send under %s", path, held.subject)
 		}
 	case underRequest:
-		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (string, bool) {
-			lines := p.logLines(ended...)
+		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (logtest.Line, bool) {
+			lines := p.logLines(ended)
 			if len(lines) == 0 {
-				return "", false
+				return logtest.Line{}, false
 			}
 			return lines[len(lines)-1], true
 		})
-		switch named := groupCancelLogFields(line)["sends."+held.subject]; named {
+		switch named := contextEndedSend(line, held.subject); named {
 		case "live":
 		case "ended":
-			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line)
+			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line.Raw)
 		case "":
-			t.Fatalf("Dispatch's line that the context of POST %s from %s ended names no send under %s, which the listener holds: its recorder missed the send: %s", path, remote, held.subject, line)
+			t.Fatalf("Dispatch's line that the context of POST %s from %s ended names no send under %s, which the listener holds: its recorder missed the send: %s", path, remote, held.subject, line.Raw)
 		default:
-			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line)
+			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line.Raw)
 		}
 	default:
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
-			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			logged := p.logged(ended) || len(p.logLines(served)) > servedBefore
 			return logged, logged
 		})
 	}
