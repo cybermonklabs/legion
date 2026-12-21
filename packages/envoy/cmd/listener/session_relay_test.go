@@ -1373,9 +1373,8 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 		item    contracts.Envelope
 		seq     uint64
 	}
-	storeSend := func() send {
+	storeSend := func(message string) send {
 		t.Helper()
-		message := id.New()
 		item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: "Take this as my next turn."})
 		ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 		if err != nil || ack.Duplicate || ack.Sequence == 0 {
@@ -1387,7 +1386,9 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 		}
 		return send{message: message, item: item, seq: ack.Sequence}
 	}
-	target, answered, expired := storeSend(), storeSend(), storeSend()
+	target := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
+	answered := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4b")
+	expired := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c")
 	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 4)
 	requireFrames(t, frames, blocker, target.item, answered.item, expired.item)
@@ -1400,9 +1401,12 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 		return frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	}
 	standIn.reply(frames[2], relayReplyReceived)
-	testwait.Until(t, "the queued Send's ordinary receipt to reach the relay", func() (bool, bool) {
+	standIn.reply(frames[2], relayFirstHandlingPrefix+otherKey)
+	// The summary runs on the same callback as both replies and does not answer the blocker.
+	standIn.reply(frames[0], "refusal:taken:0:0:1:busy")
+	testwait.Until(t, "the relay to process both replies to the answered Send", func() (bool, bool) {
 		var heard bool
-		withHeldRelayFrame(t, rig, frames[2], func(frame *relayFrame) { heard = frame.answered })
+		withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) { heard = frame.summaryHeard })
 		return heard, heard
 	})
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
@@ -1459,8 +1463,14 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	if replacement.msg.Reply == frames[1].msg.Reply {
 		t.Fatal("the rewound relay reused the retired frame's reply subject")
 	}
+	standIn.reply(replacement, relayFirstHandlingPrefix+otherKey)
+	standIn.reply(replacement, relayReplyDone)
+	awaitAckState(t, rig.consumers, sessionID, 2, target.seq)
 	if !rig.relays.lines.wait(ctx) {
 		t.Fatal("the relay's receipt writes did not finish")
+	}
+	if wrongAt, _, err := client.DirectSendReceivedAt(ctx, sessionID, target.message, 1, claimKey, tokenOf(frames[3])); err != nil || !wrongAt.IsZero() {
+		t.Fatalf("the Send at sequence %d accepted another frame's token from the same session: %v", target.seq, err)
 	}
 	for _, item := range []send{answered, expired} {
 		subject := fmt.Sprintf("%shandled.%s.%s.1.%s.%d.%s", bus.DirectSendReceiptPrefix, sessionID, item.message, streamID, item.seq, item.item.EventID)
