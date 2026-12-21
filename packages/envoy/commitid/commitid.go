@@ -100,8 +100,8 @@ var SHA1 = func() Format {
 // Valid reports whether id is a full commit id of a format, as Pattern matches one, with no
 // regular expression: callers check ids on hot paths.
 func Valid(id string) bool {
-	_, ok := FormatOf(id)
-	return ok
+	f, ok := FormatOf(id)
+	return ok && f != SHA1
 }
 
 // Zero reports whether id is the id of no commit in its format, every digit 0: GitHub's `before` of
