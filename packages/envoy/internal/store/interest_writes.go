@@ -300,14 +300,18 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 // again, and returns the row as it now stands. It is the one write that creates a session's row,
 // or replaces one this build cannot decode, which the registry logs at WARN naming the session.
 //
-// A heartbeat re-sends the same topics every 90 seconds, so it returns the current row without
-// writing when the encoding of the merged row equals that of the row it read, apart from
-// UpdatedAt, and the row is younger than InterestRefreshAge (interestRow). An unchanged row is thus
-// rewritten once per InterestRefreshAge, its UpdatedAt lags the session's last heartbeat by less
-// than that, and Reap adds InterestRefreshAge to its grace window (InterestReapAllowance), so that
-// lag never shortens a paused session's grace. The session row (session.SessionRegistry.Put) is
-// written on every heartbeat: its bucket's MaxAge is the liveness clock, and NATS connect notices
-// ($SYS) are not available to replace it.
+// A full registration usually re-sends the topics its session's row holds, so it returns the
+// current row without writing when the encoding of the merged row equals that of the row it read,
+// apart from UpdatedAt, and the row is younger than InterestRefreshAge (interestRow), as a role
+// claim's merge does (mergeStoredRow). An unchanged row is thus rewritten at most once per
+// InterestRefreshAge by these writes, and by no heartbeat that changes nothing: such a heartbeat
+// takes the listener's unchanged path, which writes no row, so a live row's UpdatedAt lags the
+// session's last heartbeat with no bound while the session changes nothing. Reap counts a row's
+// age from the later of its UpdatedAt and the session's last heartbeat, so that lag never shortens
+// a paused session's grace where the listener knows the heartbeat, and where it knows none Reap
+// stops a row with subscriptions to keep rather than delete it. The session row
+// (session.SessionRegistry.Put) is written on every heartbeat: its bucket's MaxAge is the liveness
+// clock, and NATS connect notices ($SYS) are not available to replace it.
 //
 // The write is one compare-and-swap at the revision the plan read (putInterestAt), because
 // seconds pass between the plan and this call - the listener's registration route creates or

@@ -117,8 +117,8 @@ const filterFenceAttempts = 5
 //
 // A loop that ends on an older row's filter converges no further here: it logs that at WARN,
 // naming the session, the revision it wrote from and the one the bucket answered, and leaves the
-// filter to the session's next heartbeat, which registers again and writes both the row and the
-// filter of it. Passing again inside this loop is the whole of the retry: handing the session
+// filter to the session's next heartbeat, which the end sends to the full path (filterUnconfirmed)
+// to write both the row and the filter of it. Passing again inside this loop is the whole of the retry: handing the session
 // back to the repair path instead would buy nothing, since every pass already plans from the
 // bucket's newest record and row and a hand-back would only take the session's lock again to do
 // the same thing. What the passes cost is a longer hold of that one session's lock; what stopping
@@ -130,8 +130,8 @@ const filterFenceAttempts = 5
 // built from and the read's failure. The filter standing is that row's, and whether the bucket
 // holds a newer row than it is exactly what the fence could not read, so the line reports a
 // filter that may be an older row's rather than one that is; what repairs it is the session's
-// next heartbeat, which registers again and writes both the row and the filter of it, as it
-// repairs a loop that ended out of passes.
+// next heartbeat, sent to the full path as a loop that ended out of passes sends it
+// (filterUnconfirmed), which writes both the row and the filter of it.
 //
 // What the fence leaves open, each window carrying the cost stated above: a row stored after the
 // loop's last read stands unfenced, since nothing reads the bucket again to find it; a corrective
