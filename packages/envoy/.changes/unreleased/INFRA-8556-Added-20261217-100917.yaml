@@ -6,7 +6,7 @@ body: |-
   not hold the result. GET /api/v1/search-records names them as `lists` on each result the reader
   may see (`body_place`, `body_score`, `title_place`, `title_score`, `meaning_place`,
   `meaning_score`), so the meaning list's recall can be read from the records. Migration
-  20261221014712_search_records_result_lists adds the six columns. No search answer, order or score
+  20261221081321_search_records_result_lists adds the six columns. No search answer, order or score
   changes.
 time: 2026-12-17T10:09:17Z
 custom:
