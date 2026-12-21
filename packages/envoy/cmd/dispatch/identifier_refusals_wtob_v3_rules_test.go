@@ -45,6 +45,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-41", wtobV3TestWB41)
 	t.Run("WB-42", wtobV3TestWB42)
 	t.Run("WB-43", wtobV3TestWB43)
+	t.Run("WB-45", wtobV3TestWB45)
 }
 
 func wtobV3TestWB1(t *testing.T) {
@@ -1530,6 +1531,135 @@ func (s wtobMigrationSet) with(name string, statements wtobMigrationStatements) 
 	out := wtobMigrationSet{Commit: s.Commit, Migrations: maps.Clone(s.Migrations)}
 	out.Migrations[name] = statements
 	return out
+}
+
+// wtobV3TestWB45 holds the commit-set refusals to WB-45: each step commit form W and B refuse,
+// on either commit, passes with W's and B's rule texts, its answer and its fresh key's stored copy,
+// and the same rules fail in B-to-H and with no rule; another word change, W's words on B, B's
+// words on W, another field or value, a length off by one, a member B adds and B's stored copy in
+// W's words each fail naming WB-45, and another route takes no rule.
+func wtobV3TestWB45(t *testing.T) {
+	const (
+		key     = "r4-stepinput-fresh-step-commit"
+		pattern = "/api/v2/issues/{key}/steps/{id}/commit-set"
+		path    = "/api/v2/issues/IDRF-1/steps/5b0f4f1e-8d2a-5c3e-9a41-0c6e2f7d8b19/commit-set"
+		wWords  = "40 lowercase hexadecimal digits"
+		bWords  = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+	)
+	refusal := func(field, value, words string) string {
+		text, err := json.Marshal(map[string]string{"code": "STEP_INPUT", "error": fmt.Sprintf("%s %q is not a commit: %s", field, value, words)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text) + "\n"
+	}
+	// pair is one W and B refusal: bLength and bStored, where set, are the Content-Length B sends
+	// and the answer its key stores, in place of its body's.
+	type pair struct {
+		mode                  identifierComparisonMode
+		pattern, field, value string
+		w, b, bStored         string
+		bLength               int
+		replay                identifierWToBReplay
+	}
+	build := func(p pair) identifierWToBCase {
+		body, err := json.Marshal(map[string]any{"actor": map[string]any{"kind": "session", "id": "legion-daemon:IDRF"}, "task": "default", "step": 1,
+			"kind": "step", "role": "implementer", "type": "implementation", "generation": 1, p.field: p.value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := func(stored string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"request_keys": {wtobFxRow("idempotency_key="+key, "added", nil,
+				map[string]any{"idempotency_key": key, "status": json.Number("400"), "response": identifierEffectPayload([]byte(stored))})}}
+		}
+		header := func(length int) http.Header {
+			return http.Header{"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(length)}}
+		}
+		bLength, bStored := p.bLength, p.bStored
+		if bLength == 0 {
+			bLength = len(p.b)
+		}
+		if bStored == "" {
+			bStored = p.b
+		}
+		return identifierWToBCase{Mode: p.mode, CaseID: "r4/refusal/write-ids/fresh/step-commit", Answer: "ans",
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: p.pattern, Path: path, Body: body, IdempotencyKey: key,
+				Credential: credSharedAgent, Replay: p.replay, KeyOrigin: p.replay},
+			W: wtobFxAnswer(http.MethodPut, http.StatusBadRequest, p.w, header(len(p.w)), wtobFxDelta(wtobFxLWin, row(p.w), nil, nil), nil),
+			B: wtobFxAnswer(http.MethodPut, http.StatusBadRequest, p.b, header(bLength), wtobFxDelta(wtobFxRWin, row(bStored), nil, nil), nil)}
+	}
+	recorded := func(field, value string) pair {
+		return pair{mode: compareWToB, pattern: pattern, field: field, value: value, w: refusal(field, value, wWords), b: refusal(field, value, bWords)}
+	}
+	named := func(name, want string, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, want) }) {
+			t.Errorf("%s must fail naming %q: %v", name, want, res.Differences)
+		}
+	}
+
+	forms := []struct{ name, value string }{
+		{"lone-cr", "SIP07AA\rSIP07BB"}, {"mixed", "SIP07MXAA\rSIP07MXMID\r\nSIP07MXBB"}, {"lf", "SIP07LFAA\nSIP07LFBB"},
+		{"crlf", "SIP07CLAA\r\nSIP07CLBB"}, {"literal", `SIP07BSAA\r SIP07BSBB`}, {"ordinary", "SIP07ORDAA SIP07ORDBB"},
+	}
+	for _, field := range []string{"start_commit", "end_commit"} {
+		for _, form := range forms {
+			p := recorded(field, form.value)
+			if n := len(p.b) - len(p.w); n != 28 {
+				t.Fatalf("%s/%s: B's refusal is %d bytes longer than W's, want the words' 28", field, form.name, n)
+			}
+			res := wtobFxAnswers(compareWToB, build(p), wtobWB45Answer)
+			wtobFxExpect(t, field+"/"+form.name, true, res)
+			if bound := slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Source == "WB-45" && b.Path == "$.error" }); !bound {
+				t.Errorf("%s/%s: the pair must record WB-45's binding of $.error, got %+v", field, form.name, res.Bindings)
+			}
+		}
+	}
+	ordinary := recorded("start_commit", "SIP07ORDAA SIP07ORDBB")
+	loneCR := recorded("start_commit", "SIP07AA\rSIP07BB")
+	toHead := func(p pair) pair {
+		p.mode = compareWToH
+		return p
+	}
+	wtobFxExpect(t, "the ordinary form W-to-H", true, wtobFxAnswers(compareWToH, build(toHead(ordinary)), wtobWB45Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, build(loneCR), wtobWB45Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, build(loneCR)))
+	wtobFxExpect(t, "a repeat of W's key, which B answers with W's bytes", true, wtobFxAnswers(compareWToB, build(func() pair {
+		p := loneCR
+		p.b, p.replay = p.w, wtobReplayWCreated
+		return p
+	}()), wtobWB45Answer))
+
+	near := func(edit func(*pair)) identifierWToBCase {
+		p := loneCR
+		edit(&p)
+		return build(p)
+	}
+	for _, tc := range []struct {
+		name, want string
+		c          identifierWToBCase
+	}{
+		{"another word change on B", "WB-45 requires B's refusal of start_commit to be B's text",
+			near(func(p *pair) { p.b = refusal(p.field, p.value, "40 lowercase hex characters") })},
+		{"W's words on B", "WB-45 requires B's refusal of start_commit to be B's text", near(func(p *pair) { p.b = p.w })},
+		{"B's words on W", "WB-45 requires W's refusal of start_commit to be W's text", near(func(p *pair) { p.w = p.b })},
+		{"another field on B", "WB-45 requires B's refusal of start_commit to be B's text",
+			near(func(p *pair) { p.b = refusal("end_commit", p.value, bWords) })},
+		{"another value on B", "WB-45 requires B's refusal of start_commit to be B's text",
+			near(func(p *pair) { p.b = refusal(p.field, p.value+"X", bWords) })},
+		{"a Content-Length one byte off on B", "compat rule WB-45 header:Content-Length", near(func(p *pair) { p.bLength = len(p.b) + 1 })},
+		{"a member B adds", "WB-45 requires B's", near(func(p *pair) { p.b = strings.Replace(p.b, `{`, `{"hint":"x",`, 1) })},
+		{"B's stored copy in W's words", "stored answer: WB-45 requires B's refusal of start_commit to be B's text", near(func(p *pair) { p.bStored = p.w })},
+		{"the head naming the lone-CR value as B does, W-to-H", "WB-45 requires B's refusal of start_commit to be B's text",
+			build(toHead(loneCR))},
+	} {
+		named(tc.name, tc.want, wtobFxAnswers(tc.c.Mode, tc.c, wtobWB45Answer))
+	}
+	anotherRoute := near(func(p *pair) { p.pattern = "/api/v2/issues/{key}/steps/{id}" })
+	if res := wtobFxAnswers(compareWToB, anotherRoute, wtobWB45Answer); res.Equal ||
+		slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Source == "WB-45" }) {
+		t.Errorf("another route must take no WB-45 rule and fail: %v", res.Differences)
+	}
 }
 
 // wtobV3TestWB43Journal holds W's answer to the merge bot's journal to WB-43: W's router 404 is
