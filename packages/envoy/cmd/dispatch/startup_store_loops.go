@@ -97,6 +97,15 @@ func (startup *startupState) startStoreLoops() {
 	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
 	// Timer that stays.
 	go api.RunSearchItemsWorker(ctx, database)
+	// The search index compactor: the nine bm25 indexes of search_items are built with compaction
+	// = 'manual' (store/search_indexes.go, migration 20261221050122), so a write that spills an
+	// index's memtable compacts nothing inside the search items lock, and this compacts them, a
+	// step at a time, each in a transaction of its own (api.RunSearchIndexCompaction). It runs in
+	// every process with no lease, as the worker does: each step first tries an advisory key of its
+	// own (store.SearchIndexCompactionKey), so one process compacts at a time and the others wait
+	// for their next poll.
+	// Timer that stays.
+	go api.RunSearchIndexCompaction(ctx, database)
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while

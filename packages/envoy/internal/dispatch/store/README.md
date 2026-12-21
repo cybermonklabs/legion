@@ -470,6 +470,19 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
+**The bm25 indexes compact outside the writers.**
+Each of the nine bm25 indexes is built with `compaction = 'manual'` (`searchIndexes`), and migration 20261221050122 sets it on the indexes a database built before it.
+With pg_textsearch's default, `inline`, the backend whose write spilled an index's memtable ran one compaction pass right after the spill, inside its own transaction, and every writer of `search_items` holds the search items lock until it commits (`lockSearchItemsQuery`).
+On a production-shaped copy, a refresh rewriting the issue rows 50 at a time held that lock up to 3.54 s through such passes, and a worker write waited up to 3.8 s for its row.
+With `manual` a spill leaves its segment at level 0 and the writer compacts nothing.
+`api.RunSearchIndexCompaction` compacts instead, in every process: every 5 s it reads each index's level counts and whether it owes a pass (`store.SearchIndexLevels`, pg_textsearch's `bm25_level_counts` and `bm25_needs_compaction`), and while one owes a pass it runs one step on it (`store.CompactSearchIndex`, `bm25_compact_step`).
+Each step is a transaction of its own on the shared pool: it first tries the transaction advisory key `store.SearchIndexCompactionKey` ("SRCHCMPT") and steps nothing where another session holds it, so one process compacts at a time, and it never takes the search items lock.
+A pass holds `ROW EXCLUSIVE` on its index and the index's private maintenance lock while it builds, and the index's exclusive locks only for the moment it publishes, so no search or write waits on it but for that moment; its lock waits end at 5 s.
+Each step logs `dispatch: compacted a search index` with the index, its time and the level 0 count after it, and each pass `dispatch: search index compaction pass` with the largest level 0 before and after it, at DEBUG for a poll that found nothing owed.
+pg_textsearch's `background` mode would also move the pass out of the writer, but it needs `pg_durable` preloaded and installed in the database, which Cloud SQL does not offer.
+A level 0 that nothing compacts costs each search one more segment to read for each spill and never refuses a write: pg_textsearch 1.5.1 bounds level 0 at 65,535 segments.
+After a rollback to a release without the compactor, run the migration's `.down.sql`, which puts the indexes back on `inline`; its header says why and how.
+
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.

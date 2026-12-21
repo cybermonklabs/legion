@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch compacts the nine bm25 indexes of `search_items` outside the search items lock. They
+  were built with pg_textsearch's default, `compaction = 'inline'`, under which the write that
+  spilled an index's memtable ran a compaction pass inside its own transaction, while it held the
+  lock every writer of `search_items` takes: on a production-shaped copy a refresh-like pass held it
+  up to 3.54 s and a worker write waited up to 3.8 s for its row. The indexes are now built with
+  `compaction = 'manual'`, and migration 20261221050122 sets it on existing ones (SHARE UPDATE
+  EXCLUSIVE on each index, which blocks no read or write). Every process runs a compactor
+  (`api.RunSearchIndexCompaction`) that polls every 5 s and runs `bm25_compact_step` on each index
+  that owes a pass, each step in its own transaction under the advisory key
+  `store.SearchIndexCompactionKey`, so one process compacts at a time; it takes no lease and adds no
+  connection. Each step logs the index, its time and the level 0 count. After a rollback to an
+  earlier release, run the migration's `.down.sql`, which puts the indexes back on `inline`.
+time: 2026-12-21T04:58:49Z
+custom:
+  Issue: INFRA-8556
