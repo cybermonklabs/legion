@@ -1030,6 +1030,37 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
+// The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers
+// nothing for 10 s times out, and the bucket is read again 5 s later -- unless a test build sets
+// them: the listener passes WithSessionScanIdleTimeout and WithSessionRereadDelay its build
+// variables, which are zero in a release build (cmd/listener, sessionScanIdleBuild), and only the
+// refill rig's test build sets them, to 2 s and 500 ms.
+func TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		options    []SessionRegistryOption
+		idle, read time.Duration
+	}{
+		{"no wait options", nil, 10 * time.Second, 5 * time.Second},
+		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
+		{"the refill rig's test build", []SessionRegistryOption{WithSessionScanIdleTimeout(2 * time.Second), WithSessionRereadDelay(500 * time.Millisecond)}, 2 * time.Second, 500 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			client := setupNATS(t)
+			reg, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, c.options...)...)
+			if err != nil {
+				t.Fatalf("open the session registry: %v", err)
+			}
+			t.Cleanup(reg.StopWatch)
+			if idle, read := reg.watcher.ReadWaits(); idle != c.idle || read != c.read {
+				t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, c.idle, c.read)
+			}
+		})
+	}
+}
+
 // TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
 // JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
 // test's buckets.
