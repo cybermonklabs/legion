@@ -12,6 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// recordActivityFixtureProcess makes a synthetic live claim able to send its own activity.
+func recordActivityFixtureProcess(t *testing.T, pool *pgxpool.Pool, token claim.Token) {
+	t.Helper()
+	result, err := pool.Exec(t.Context(), `update claims set locator =
+		jsonb_build_object('runtime', 'tmux', 'claim', $1::text, 'incarnation', '100:1',
+			'tmux', jsonb_build_object('window', '@1', 'pane', '%1'))
+		where token = $1`, string(token))
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("record process for activity fixture %s: updated %d claims, %v", token, result.RowsAffected(), err)
+	}
+}
+
 // reportsBackgroundEvery writes the reports of key's worker's own session through the store's own
 // call, as the activity route writes them (store.Store.PutClaimActivity): one every ten minutes
 // from first to the last such moment a minute or more before the tick, each saying background
@@ -34,6 +46,7 @@ func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first,
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordActivityFixtureProcess(t, pool, token)
 	var generation int64
 	if err := pool.QueryRow(ctx, `select generation from claims where token = $1`, string(token)).Scan(&generation); err != nil {
 		t.Fatalf("read the launch of %s: %v", token, err)

@@ -84,6 +84,7 @@ internal/store Store.ClaimStep 1 token
 internal/store Store.ClaimUnretired 1 token
 internal/store Store.ConfirmPodRelease 1 issue
 internal/store Store.EndLivePausePodHold 1 issue
+internal/store Store.EndingClaimActivity 1 token
 internal/store Store.EveryClaimOfProjectTx 1 project
 internal/store Store.GrantClaim 1 issue
 internal/store Store.HasLegacySandboxClaims 1 boot-database

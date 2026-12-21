@@ -197,6 +197,62 @@ func TestAnEndedProcessClearsActivityAndCannotReportAgain(t *testing.T) {
 	}
 }
 
+func TestAnUpgradeSetsAsideOnlyActivityOfProcessesAlreadyEnded(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	const snapshotVersion = 20261221060845
+	const cutoffVersion = 20261221070147
+	migrateThrough(t, st, snapshotVersion-1)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, locator,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak, activity_at, activity_background,
+		 activity_background_since, activity_kinds, activity_next_reminder_at, process_ended_at,
+		 process_ended_generation, process_ended_incarnation)
+		values
+		('legion-legion-legion-209-implementer', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, '', '', 'idle',
+		 '{"runtime":"tmux","claim":"legion-legion-legion-209-implementer","incarnation":"process-1","tmux":{"window":"@1","pane":"%1"}}',
+		 0, 0, 0, 0, $2, true, $1, 'async-job', $4, $3, 1, 'process-1'),
+		('legion-legion-legion-209-tester', 'legion', 'LEGION-209', 'LEGION-209', 'tester', 1, '', '', 'idle',
+		 '{"runtime":"tmux","claim":"legion-legion-legion-209-tester","incarnation":"process-2","tmux":{"window":"@1","pane":"%2"}}',
+		 0, 0, 0, 0, $2, true, $1, 'async-job', $4, null, 0, ''),
+		('legion-legion-legion-209-reviewer', 'legion', 'LEGION-209', 'LEGION-209', 'reviewer', 1, '', '', 'suspended',
+		 null, 0, 0, 0, 0, $2, true, $1, 'async-job', $4, null, 0, '')`, at(10), at(15), at(20), at(30)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		token := claim.Token("legion-legion-legion-209-" + string(role))
+		if when, busy, kinds, reminder := storedActivity(t, st, token); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+			t.Errorf("upgrade left live activity for the ended %s: %s, %v, %q, %s", role, when, busy, kinds, reminder)
+		}
+	}
+	ended, known, err := st.EndingClaimActivity(ctx, "legion-legion-legion-209-implementer", 1)
+	if err != nil || !known || !ended.Background || !ended.At.Equal(at(15)) || !ended.BackgroundSince.Equal(at(10)) ||
+		!slices.Equal(ended.Kinds, []string{"async-job"}) {
+		t.Fatalf("upgrade lost the reversible end's report: %+v, %v, %v", ended, known, err)
+	}
+	if _, known, err := st.EndingClaimActivity(ctx, "legion-legion-legion-209-reviewer", 1); known || err != nil {
+		t.Fatalf("upgrade kept activity for the former reviewer process: %v, %v", known, err)
+	}
+	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-tester"); !when.Equal(at(15)) || !busy || kinds != "async-job" || !reminder.Equal(at(30)) {
+		t.Fatalf("upgrade changed the live tester's report: %s, %v, %q, %s", when, busy, kinds, reminder)
+	}
+	execAll(t, st, wayBackOf(t, cutoffVersion, "the upgrade that clears ended reports"))
+	execAll(t, st, wayBackOf(t, snapshotVersion, "the upgrade that adds the ending report snapshot"))
+	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-implementer"); !when.Equal(at(15)) || !busy || kinds != "async-job" || !reminder.Equal(at(30)) {
+		t.Fatalf("way back lost the recorded process's report: %s, %v, %q, %s", when, busy, kinds, reminder)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("reapply the snapshot and clear migrations: applied %d, %v", applied, err)
+	}
+	if when, busy, kinds, reminder := storedActivity(t, st, "legion-legion-legion-209-implementer"); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+		t.Fatalf("reapplying the upgrade left activity for the ended process: %s, %v, %q, %s", when, busy, kinds, reminder)
+	}
+}
+
 // The migration that adds activity_background_since gives each row whose stored report says work
 // runs that report's own moment, the earliest moment of its stretch the store still holds, and
 // leaves a row whose report says nothing runs, and one that has reported nothing, with none. Its

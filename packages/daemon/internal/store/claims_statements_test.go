@@ -436,6 +436,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.ClaimActivity(ctx, planToken, 0)
 			return err
 		}),
+		one("internal/store Store.EndingClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.EndingClaimActivity(ctx, planToken, 0)
+			return err
+		}),
 		one("internal/store Store.ClaimByBootTokenHash 1", scans(pgplan.Scan{Index: "claims_boot_token_hash", Key: []string{"boot_token_hash"}, Rows: 1}),
 			func(ctx context.Context, f *planFixture) error {
 				_, _, err := f.st.ClaimByBootTokenHash(ctx, supervise.HashBootToken("boot-of-no-claim"))

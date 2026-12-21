@@ -2,6 +2,7 @@
 -- until the process is let go, for the teardown notice or for a verdict that finds it alive.
 --
 -- Way back with the daemon stopped:
+--
 -- begin;
 -- alter table claims drop column if exists ending_activity;
 -- delete from schema_version where version = 20261221060845;

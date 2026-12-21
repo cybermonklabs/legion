@@ -1842,6 +1842,9 @@ A search that finds no line for a time before the first line does not show that 
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
+- `supervise: another daemon start or adoption has priority; the prompt waits` means the daemon left the delivery pending rather than start conflicting work in that copy.
+  `waitingFor` names the other claim.
+
 - `supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption of a working copy of the same clone.
   `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.
   jj holds one lock of a clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per clone at a time.

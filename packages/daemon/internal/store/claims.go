@@ -346,12 +346,12 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // EndingClaimActivity supplies the facts a teardown notice needs even if the verdict that
 // found the process gone was written before its replacement could run.
 func (s *Store) EndingClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
-	return s.readClaimActivity(ctx, token, generation, `select activity_at, activity_background, activity_background_since, activity_kinds from claims
-		where token = $1 and generation = $2 and locator is not null and state <> all($3::text[]) and activity_at is not null
-		union all select (ending_activity->>'at')::timestamptz, (ending_activity->>'background')::boolean,
-			(ending_activity->>'since')::timestamptz, ending_activity->>'kinds'
-		from claims where token = $1 and generation = $2 and locator is not null and state <> all($3::text[])
-			and activity_at is null and ending_activity is not null`)
+	return s.readClaimActivity(ctx, token, generation, `select
+		coalesce(activity_at, (ending_activity->>'at')::timestamptz),
+		case when activity_at is not null then activity_background else coalesce((ending_activity->>'background')::boolean, false) end,
+		case when activity_at is not null then activity_background_since else (ending_activity->>'since')::timestamptz end,
+		case when activity_at is not null then activity_kinds else coalesce(ending_activity->>'kinds', '') end
+		from claims where token = $1 and generation = $2 and locator is not null and state <> all($3::text[])`)
 }
 
 func (s *Store) readClaimActivity(ctx context.Context, token claim.Token, generation uint64, query string) (supervise.ActivityReport, bool, error) {

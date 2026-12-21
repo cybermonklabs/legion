@@ -684,7 +684,7 @@ func (m *Machine) endState() ClaimState {
 // nothing running.
 func (m *Machine) launchActivity(ctx context.Context) (ActivityReport, bool) {
 	read := m.deps.ClaimActivity
-	if m.deps.EndingClaimActivity != nil && !m.claim.ProcessEndedAt().IsZero() {
+	if m.deps.EndingClaimActivity != nil && (m.claim.DeathCharged || !m.claim.ProcessEndedAt().IsZero()) {
 		read = m.deps.EndingClaimActivity
 	}
 	if read == nil {
