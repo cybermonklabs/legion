@@ -468,6 +468,55 @@ theorem taskOf_found {tasks : List Task} {id : String} (h : (taskOf tasks id).2 
     exact ⟨(C5Frames.taskIndex_found hk).2.1, (C5Frames.taskIndex_found hk).2.2⟩
   · simp [hk] at h
 
+/-- A dependency reached by a nonempty read path is lower in the plan's needs order. -/
+private theorem visitReads_rank (tasks : List Task) (rank : String → Nat) (target : String)
+    (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
+    ∀ fuel source seen, (visitReads tasks target fuel source seen).1 = true →
+      source = target ∨ rank target < rank source
+  | 0, _, _, h => by simp [visitReads] at h
+  | fuel + 1, source, seen, h => by
+    by_cases same : source = target
+    · exact Or.inl same
+    · right
+      unfold visitReads at h
+      simp only [beq_iff_eq, same, ↓reduceIte] at h
+      by_cases hseen : seen.contains source = true
+      · have mem : source ∈ seen := by simpa using hseen
+        simp [mem] at h
+      · simp only [hseen, ↓reduceIte] at h
+        rcases loaded : taskOf tasks source with ⟨u, ok⟩
+        simp only [loaded] at h
+        cases ok
+        · simp at h
+        · have hu := taskOf_found (tasks := tasks) (id := source) (by rw [loaded])
+          rw [loaded] at hu
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+          have hfold : ∀ (l : List String), (∀ n ∈ l, n ∈ u.needs) → ∀ acc : Bool × List String,
+              (acc.1 = true → rank target < rank source) →
+              (l.foldl (fun (f, seen) n => if f then (true, seen) else visitReads tasks target fuel n seen) acc).1 = true →
+              rank target < rank source := by
+            intro l
+            induction l with
+            | nil => intro _ _ ha hf; exact ha hf
+            | cons n l ih =>
+              intro hl acc ha hf
+              have hn := hrank u hu.1 n (hl n (List.mem_cons_self ..))
+              rw [hu.2] at hn
+              apply ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _ _ hf
+              obtain ⟨b, seen'⟩ := acc
+              cases b
+              · intro hv
+                rcases visitReads_rank tasks rank target hrank fuel n seen' hv with he | hl'
+                · rwa [he] at hn
+                · exact Nat.lt_trans hl' hn
+              · intro _; exact ha rfl
+          exact hfold u.needs (fun _ hm => hm) _ (fun hf => Bool.false_ne_true hf) h
+
+theorem reads_rank {tasks : List Task} {rank : String → Nat}
+    (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {source target : String}
+    (hne : source ≠ target) (h : reads tasks source target = true) : rank target < rank source :=
+  (visitReads_rank tasks rank target hrank _ source [] h).resolve_left hne
+
 theorem visitInputs_rank (tasks : List Task) (rank : String → Nat) (R : Nat)
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
     ∀ (fuel : Nat) (id : String) (acc : List String × List String), RankOK tasks rank R id →
@@ -702,6 +751,21 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
   · exact step t ht hF ha fun u hu huF hau hum _ => nomerge _ u hu rfl hum huF hau
 
 /-! ## The guarantee from the result -/
+
+/-- A next move can use a blocker of lower rank when that blocker's move supplies its own. -/
+theorem progressing_of_ranked_blockers {reaches : Notice → Prop} {s : State} (rank : Task → Nat)
+    (escape : ∀ t, OpenTask s t → NextMove reaches s t ∨
+      ∃ u, OpenTask s u ∧ rank u < rank t ∧ (NextMove reaches s u → NextMove reaches s t)) :
+    Progressing reaches s := by
+  intro _ t ht
+  suffices progress : ∀ n t, rank t = n → OpenTask s t → NextMove reaches s t from progress _ t rfl ht
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro current hn open_
+    rcases escape current open_ with move | ⟨u, openU, below, lift⟩
+    · exact move
+    · exact lift (ih (rank u) (hn ▸ below) u rfl openU)
 
 /-- **The reading of the close's result.** A state that keeps the invariant, holds none of the stalls #10082's copy
 leaves (`Excluded`), whose attesting tasks are settled (`AttestSettled`) and whose held starts' agents are held

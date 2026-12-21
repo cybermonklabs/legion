@@ -177,13 +177,18 @@ theorem containsAttestationHeads_spec {s : State} {t : Task} (h : containsAttest
       Bool.and_eq_false_iff, bne_eq_false_iff_eq] at this
     exact this
 
-/-- The gate of the settle and of the merge reads `ReadFound`: a task whose attestation is complete has a read of its
-own current head standing, which found every input its attesters need. -/
-theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s T) : ReadFound s T := by
-  obtain ⟨-, hjc, -, -, hcah, hphc⟩ := h
+private theorem readFound_of_checks {s : State} {T : Task} (hjc : joinedCurrent s.tasks T = true)
+    (hcah : containsAttestationHeads s T = true) (hphc : passedHeadCurrent s T = true) : ReadFound s T := by
   obtain ⟨h1, h2⟩ := passedHeadCurrent_spec hphc
   obtain ⟨h3, h4⟩ := joinedCurrent_spec hjc
   exact ⟨h1, h2, h3, h4, containsAttestationHeads_spec hcah⟩
+
+/-- A task whose attestation is complete has a current read that found the inputs its attesters need. -/
+theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s T) : ReadFound s T :=
+  readFound_of_checks h.2.1 h.2.2.2.2.1 h.2.2.2.2.2
+
+private theorem readFound_of_gateComplete {s : State} {T : Task} (h : GateAttestationComplete s T) : ReadFound s T :=
+  readFound_of_checks h.2.2.1 h.2.2.2.2 h.1
 
 /-! ## What `ReadFound` reads -/
 
@@ -294,7 +299,7 @@ merged pull request lets a task through the gate. -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
     onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
       ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
-  ((gate_iff st ti).1 h).2.imp id readFound_of_complete
+  ((gate_iff st ti).1 h).2.imp id readFound_of_gateComplete
 
 /-- #9982's third case as the finish's input: the read of `head-c` found `a`. -/
 def holdingCase : Stepping :=

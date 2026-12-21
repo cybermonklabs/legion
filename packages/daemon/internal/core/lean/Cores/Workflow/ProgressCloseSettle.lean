@@ -634,12 +634,12 @@ theorem FixRel.joinInputs_eq {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRe
   rw [taskOf_mem hN hu] at this
   exact ⟨u, hu, rfl, this, input_not_merges hI hv hu hid⟩
 
-/-- Where every task of `S` but `t`, the task that merges, is done, every task of `Z` but `t` is done: the close moves
-no task to done, and keeps a passed task that does not merge. -/
-theorem allDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {t : Task} (ht : t ∈ S.tasks)
-    (hm : merges t = true) (hAll : ∀ u ∈ S.tasks, u.id ≠ t.id → inputDone u = true) :
-    ∀ u ∈ Z.s.tasks, u.id ≠ t.id → inputDone u = true := by
-  intro u hu hne
+/-- Under the single-merge contract, the close cannot change a read task into a finished merger. -/
+theorem readsDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {t : Task} (ht : t ∈ S.tasks)
+    (hm : merges t = true)
+    (hAll : ∀ u ∈ S.tasks, u.id ≠ t.id → reads S.tasks t.id u.id = true → inputDone u = true) :
+    ∀ u ∈ Z.s.tasks, u.id ≠ t.id → reads Z.s.tasks t.id u.id = true → inputDone u = true := by
+  intro u hu hne hreads
   obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu
   have hZj : Z.s.tasks.getD j default = u := by simp [List.getD_eq_getElem?_getD, hj, hju]
   have hjS : j < S.tasks.length := by rw [hF.length]; exact hj
@@ -647,7 +647,9 @@ theorem allDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {
   rw [hZj] at hmvj
   have hSu : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem hjS
   have hne' : (S.tasks.getD j default).id ≠ t.id := by rw [hmvj.view.1]; exact hne
-  have hdone := hAll _ hSu hne'
+  have hreads' : reads S.tasks t.id (S.tasks.getD j default).id = true := by
+    rwa [hmvj.view.1, reads_agree hF.views]
+  have hdone := hAll _ hSu hne' hreads'
   rcases closeMoved_passed hmvj (stepsPassed_of_finished hdone) with h | h
   · rw [← h]; exact hdone
   · exact absurd (hI.1.2.2.2.2.1.1 t ht _ hSu hm h).symm hne'
@@ -717,7 +719,8 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
           fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
-      refine Classical.byContradiction fun hall => hshut ⟨allDone_back hI hF hv.1 hg.1 fun u hu hne => ?_, Or.inl hon⟩
+      refine Classical.byContradiction fun hall =>
+        hshut ⟨readsDone_back hI hF hv.1 hg.1 (fun u hu hne _ => ?_), Or.inl hon⟩
       cases hd : inputDone u
       · exact absurd ⟨u, hu, hne, hd⟩ hall
       · rfl
@@ -1151,7 +1154,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       cases hf : Finished u
       · exact (noEdge u (WaitsFor.gate hm hwt hu hne hf) (Or.inr (Or.inl (Or.inr ⟨hm, hne⟩)))).elim
       · exact hf
-    have hAllZ := allDone_back hI hF ht hm hAll
+    have hAllZ := readsDone_back hI hF ht hm (fun u hu hne _ => hAll u hu hne)
     cases hOn : onMain t
     · have hrs := hRSt hOn (Or.inr ⟨hrun, hwt, hm⟩)
       have hJCt : joinedCurrent S.tasks t = true := by

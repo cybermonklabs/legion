@@ -5544,7 +5544,7 @@ def recordedAt (st : Stepping) (ti : Nat) : Stepping :=
 /-- doc.go lines 562-569, the merge's gate is shut on the pass of the task at `ti`: on an attesting plan, where its line
 merges and its place is its last step (`SettleAttest.GateRead`), the gate is read on the stepping with the pass
 recorded, and it does not open (`SettleAttest.GateOpensAt`: before it is read, each task whose attestation is complete
-is made done; it opens where each other task is done and the task's attestation is complete). -/
+is made done; the gate waits on tasks the mover reads and checks their attestation evidence). -/
 def GateShut (st : Stepping) (ti : Nat) : Prop :=
   st.s.attests = true ∧ SettleAttest.GateRead (st.s.tasks.getD ti default) ∧
     ¬ SettleAttest.GateOpensAt (recordedAt st ti) ti

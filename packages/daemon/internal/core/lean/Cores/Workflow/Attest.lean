@@ -22,6 +22,21 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
+def WaitReturned : String := "returned"
+
+def waitsAttestation (t : Task) : Bool :=
+  t.wait == WaitAttestation || t.wait == WaitReturned
+
+theorem waitsAttestation_of_gate {t : Task} (h : t.wait = WaitAttestation) : waitsAttestation t = true := by
+  simp [waitsAttestation, h]
+
+theorem waitsAttestation_nonempty {t : Task} (h : waitsAttestation t = true) : t.wait ≠ "" := by
+  intro empty
+  simp [waitsAttestation, empty, WaitAttestation, WaitReturned] at h
+
+theorem waitsAttestation_eq_false_of_empty {t : Task} (h : t.wait = "") : waitsAttestation t = false := by
+  simp [waitsAttestation, h, WaitAttestation, WaitReturned]
+
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -42,6 +57,17 @@ def implements (t : Task) : Bool :=
 
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
+
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- Only a task whose last step passed and waits at its merge gate can supply a gated head. -/
+def gatedPassed (t : Task) : Bool :=
+  merges t && t.state == TaskRunning && t.wait == WaitAttestation &&
+    isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+
+def inputPassed (t : Task) : Bool := stepsPassed t || gatedPassed t
+
 
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
@@ -75,7 +101,7 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMain t
+  inputPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -131,7 +157,7 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in t.needs ++ implementationInputs tasks t do
     let (need, ok) := taskOf tasks id
-    if !ok || !stepsPassed need || need.passedHead == "" then
+    if !ok || !inputPassed need || need.passedHead == "" then
       return ([], false)
     inputs := putInput inputs { key := id, head := need.passedHead }
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
@@ -157,7 +183,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
       return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
-    if input.passedHead == "" || id != t.id && !stepsPassed input then
+    if input.passedHead == "" || id != t.id && !inputPassed input then
       return ([], false)
     inputs := putInput inputs { key := id, head := input.passedHead }
   return (inputs, true)
@@ -527,7 +553,7 @@ run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first:
 (`attest.go` `lateReviewReport`) follows this copy. -/
 def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool :=
   s.attests && !implements t && entry.role == Reviewer && entry.task == t.id && entry.place == t.«at» && entry.given &&
-    isStepPlace t t.«at» && t.wait == WaitAttestation && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
+    isStepPlace t t.«at» && waitsAttestation t && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
     row.decision.state == DecisionChangesRequested && row.decision.head == r.commit && r.commit != ""
 
 def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) : Stepping := Id.run do
@@ -622,7 +648,7 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
     if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskPassed) then
       continue
     let mut place := t.«at»
-    if t.state == TaskPassed || t.wait == WaitAttestation then
+    if t.state == TaskPassed || waitsAttestation t then
       place := lastImplementation t
     let (recipient, ok) := inputHeadRecipient st.s.runs t place
     if !ok then
@@ -677,7 +703,7 @@ def attesterCovered (s : State) (t : Task) : Bool := Id.run do
       for id in attestedInputs s t p do
         let (input, _) := taskOf s.tasks id
         let (a, ok) := evidenceOf s.evidence id t.id p
-        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
+        if !ok || input.passedHead == "" || id != t.id && !inputPassed input ||
             a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
           return false
     p := p + 1
@@ -729,6 +755,25 @@ def visitReads (tasks : List Task) («to» : String) : Nat → String → List S
 
 def reads (tasks : List Task) («from» «to» : String) : Bool :=
   (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
+
+/-- A gate checks evidence for an input only if the merging task reads that input.
+An attester's other inputs do not extend the gate's scope. -/
+def gateInputCovered (s : State) (merger attester : Task) (p : Int64) (id : String) : Bool :=
+  if !reads s.tasks merger.id id then true
+  else
+    let input := (taskOf s.tasks id).1
+    let (a, ok) := evidenceOf s.evidence id attester.id p
+    ok && input.passedHead != "" && (id == attester.id || inputPassed input) &&
+      a.sourceHead == input.passedHead && a.verdict == VerdictPass && a.readHead != ""
+
+def gateAttesterCovered (s : State) (merger attester : Task) : Bool :=
+  (List.range attester.line.length).all fun i =>
+    let p := Int64.ofNat (i + 1)
+    !isStepPlace attester p ||
+      (attestedInputs s attester p).all (gateInputCovered s merger attester p)
+
+def gateAttestationsCovered (s : State) (t : Task) : Bool :=
+  s.tasks.all (gateAttesterCovered s t)
 
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
@@ -873,42 +918,31 @@ def finishRounds : Nat → Stepping → Stepping
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
-
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
-/-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
-complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
-the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
-`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
-coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
-own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
-(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
-asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
-`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
-def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
-  let mut st := finishAttested st
-  let t := st.s.tasks.getD ti default
-  st := if onMain t then st else queueAttestationRead st st.s t
-  for u in st.s.tasks do
-    if u.id != t.id && !inputDone u then
-      return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+/-- Before deciding the gate, finish the attested tasks and ask for the mover's ancestry read
+unless its work is on main. Wait only on tasks the mover reads and require current evidence
+only for those inputs and the mover itself. -/
+def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let f := finishAttested st
+  let s := f.s
+  let t := s.tasks.getD ti default
+  let g := if onMain t then f else queueAttestationRead f s t
+  let ready := s.tasks.all fun u => u.id == t.id || inputDone u || !reads s.tasks t.id u.id
+  (ready && (onMain t || (passedHeadCurrent s t && inputsDone s.tasks t && joinedCurrent s.tasks t &&
+    gateAttestationsCovered s t && containsAttestationHeads s t)), g)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
 fresh entry (LEGION, 2026-12-16 17:05Z, on INFRA-6532's finding that an owed start outlived the occupant this
 forgets), then forgets the task's occupant. -/
-def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
+def waitAttestation (st : Stepping) (ti : Nat) (w : String := WaitAttestation) : Stepping :=
   let t := st.s.tasks.getD ti default
-  if t.wait != WaitAttestation then
+  if t.wait != w then
     let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
     let st := forgetRunningAgent st t.id
-    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := w } }
   else st
 
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.
@@ -922,7 +956,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
   let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+  if st.s.attests && isStepPlace t t.«at» && !waitsAttestation t && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit

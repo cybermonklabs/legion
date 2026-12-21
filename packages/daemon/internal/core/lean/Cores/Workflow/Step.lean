@@ -287,7 +287,7 @@ there is mooted, no longer wanted, before the move writes it (LEGION's decision 
 design row 3: no obligation outlives its task's standing). -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (held, st) := passAttested st ti
   if held then
     if !waited then
@@ -378,7 +378,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
-  st := waitAttestation st ti
+  st := waitAttestation st ti WaitReturned
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
@@ -400,7 +400,7 @@ is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 202
 own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (returned, st) := returnAttested st ti carried
   if returned then
     if !waited then
@@ -524,7 +524,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
-    if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+    if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
