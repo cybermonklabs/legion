@@ -7009,9 +7009,11 @@ update, inspect and delete `clickhouse-drill` on `ENVOY_NOTIFICATIONS`, inspect 
 retrieve its stored messages. It does not allow a direct notification publish, pull, acknowledgement
 or requests to manage another durable. NATS checks request subjects, not bodies: a stored-message
 request can read message bodies from any project on that stream, and a create request can make
-the drill consumer push copies to a subject of its choosing. Use a separate account only for
-the drill and remove its entry afterwards. List at most one `proof-frontier` entry for the
-dedicated Kubernetes workload below. ClickHouse's NATS reader is no entry: it presents the
+the drill consumer push copies to a subject of its choosing. Any subscriber to that subject can
+receive those copies, and a stream that captures the subject can store them while a client
+subscribes. Use a separate account only for the drill and remove its entry afterwards.
+List at most one `proof-frontier` entry for the dedicated Kubernetes workload below.
+ClickHouse's NATS reader is no entry: it presents the
 CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
 answered with `natsgrant.ClickHouse`. A client asks for a
@@ -7055,10 +7057,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   captures the pull's reply subject, and OSSVFind can the same with a notification its durable
   admits; Edge, which writes buckets but holds no direct get of them, can publish a notification
   and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
-  while its durable is absent, can create it as a push consumer whose deliver subject it chooses,
-  and Edge can create such consumers on a bucket's stream or the notification stream, so that while
-  some client subscribes that subject any stream capturing it stores each message the consumer's
-  filters admit (`EdgePermissions`, above, says what such a delivery reaches); every
+  while its durable is absent, can create it as a push consumer whose deliver subject it chooses.
+  ConsumerDrill can do the same on the notification stream at any time by deleting and recreating
+  its own durable. Edge can create such consumers on a bucket's stream or the notification stream.
+  While some client subscribes to the chosen subject, any stream capturing it stores each message
+  the consumer's filters admit (`EdgePermissions`, above, says what such a delivery reaches); every
   other principal can store only a server JSON document,
   and the held operator writes keys by design. Session grants hold no `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
