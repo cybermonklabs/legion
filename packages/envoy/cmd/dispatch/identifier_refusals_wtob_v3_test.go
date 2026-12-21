@@ -1001,7 +1001,157 @@ func wtobWB39Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-func wtobWB39Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+// wtobWB39Observation permits WB-39's two members an R4 observation holds: the
+// Nats-Expected-Stream header each envelope B's outbox publishes carries, at the published table's
+// headers (wtobFxExpectedStream), where B's published rows record their headers; and the gauge
+// envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"} B's metrics scrape serves
+// (cmd/dispatch/startup_healthz.go:86 at B), which must be 0, the stream found, and which W's scrape
+// lacks.
+func wtobWB39Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	if len(c.W.Tables["published"]) > 0 && slices.ContainsFunc(c.B.Tables["published"], func(row r4TableRow) bool {
+		_, recorded := row.Columns["headers"]
+		return recorded
+	}) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-39", "table:published[*].headers", wtobFxExpectedStream))
+	}
+	return wtobFxMetricTakeOut(c, out, "WB-39", "the notification stream's missing-stream gauge",
+		[]wtobFxMetricFamily{{name: "envoy_dispatch_nats_stream_missing"}}, func(samples map[string]wtobFxMetricSample) error {
+			for _, series := range slices.Sorted(maps.Keys(samples)) {
+				s := samples[series]
+				if len(s.labels) != 1 || s.labels["stream"] != wtobWB39Stream {
+					return fmt.Errorf("B's scrape holds %s, where the entry permits only the label set {stream=%q}", series, wtobWB39Stream)
+				}
+				if s.value != "0" {
+					return fmt.Errorf("B's %s is %s, where the entry permits only 0, the stream found", series, s.value)
+				}
+			}
+			return nil
+		})
+}
+
+// wtobWB39Stream is the notification stream B names in each send's Nats-Expected-Stream and in its
+// missing-stream gauge's label.
+const wtobWB39Stream = "ENVOY_NOTIFICATIONS"
+
+// wtobFxExpectedStream judges a published envelope's headers: B's carry Nats-Expected-Stream, the
+// notification stream every send of B's names, exactly [wtobWB39Stream], W's carry none, and the
+// member goes from B's. B's headers with no such member, or another value, fail, named, as W's
+// with one do.
+func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
+	l, lok := left.(map[string]any)
+	r, rok := right.(map[string]any)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	if _, wHas := l["Nats-Expected-Stream"]; wHas {
+		return nil, nil, false, fmt.Errorf("W's published envelope carries Nats-Expected-Stream, which the entry permits on B alone")
+	}
+	v, has := r["Nats-Expected-Stream"]
+	if !has {
+		return nil, nil, false, fmt.Errorf("B's published envelope carries no Nats-Expected-Stream, where every send of B's names the notification stream")
+	}
+	if text, _ := json.Marshal(v); string(text) != `["`+wtobWB39Stream+`"]` {
+		return nil, nil, false, fmt.Errorf("B's published envelope's Nats-Expected-Stream is %s, where the entry permits only [%q]", text, wtobWB39Stream)
+	}
+	o := maps.Clone(r)
+	delete(o, "Nats-Expected-Stream")
+	return left, o, false, nil
+}
+
+// wtobFxMetricsStream is the log stream whose one entry is a case's metrics scrape: each attribute
+// a series of Dispatch's own families, named by its name and labels as written, holding its value
+// as written.
+const wtobFxMetricsStream = "metrics"
+
+// wtobFxMetricFamily is a metric family an entry permits on B alone; a histogram's series are its
+// _bucket, _sum and _count.
+type wtobFxMetricFamily struct {
+	name      string
+	histogram bool
+}
+
+func (f wtobFxMetricFamily) holds(name string) bool {
+	if !f.histogram {
+		return name == f.name
+	}
+	return name == f.name+"_bucket" || name == f.name+"_sum" || name == f.name+"_count"
+}
+
+// wtobFxMetricSample is one series of a scrape: its name, its labels, nil where they do not parse,
+// and its value as written.
+type wtobFxMetricSample struct {
+	name   string
+	labels map[string]string
+	value  string
+}
+
+// wtobFxMetricSampleOf reads a series as a scrape names it, name{label="value",...}.
+func wtobFxMetricSampleOf(series string, value any) wtobFxMetricSample {
+	text, _ := value.(string)
+	name, rest, braced := strings.Cut(series, "{")
+	out := wtobFxMetricSample{name: name, labels: map[string]string{}, value: text}
+	if !braced {
+		return out
+	}
+	if !strings.HasSuffix(rest, "}") {
+		out.labels = nil
+		return out
+	}
+	rest = strings.TrimSuffix(rest, "}")
+	for rest != "" {
+		key, after, found := strings.Cut(rest, "=")
+		quoted, err := strconv.QuotedPrefix(after)
+		if !found || err != nil {
+			out.labels = nil
+			return out
+		}
+		if out.labels[key], err = strconv.Unquote(quoted); err != nil {
+			out.labels = nil
+			return out
+		}
+		rest = strings.TrimPrefix(after[len(quoted):], ",")
+	}
+	return out
+}
+
+// wtobFxMetricTakeOut takes each series of families out of B's metrics entry, where W's entry
+// holds no series of them, once judge holds B's: so a family only B serves leaves the W-to-B
+// comparison on B's side alone. W's entry holding one of them fails, named.
+func wtobFxMetricTakeOut(c *identifierWToBObservationCase, out *identifierWToBRules, entry, source string, families []wtobFxMetricFamily,
+	judge func(samples map[string]wtobFxMetricSample) error) error {
+	w, b := c.W.Logs[wtobFxMetricsStream], c.B.Logs[wtobFxMetricsStream]
+	if len(w) != 1 || len(b) != 1 {
+		return nil
+	}
+	of := func(attrs map[string]any) map[string]wtobFxMetricSample {
+		out := map[string]wtobFxMetricSample{}
+		for series, value := range attrs {
+			sample := wtobFxMetricSampleOf(series, value)
+			if slices.ContainsFunc(families, func(f wtobFxMetricFamily) bool { return f.holds(sample.name) }) {
+				out[series] = sample
+			}
+		}
+		return out
+	}
+	bSamples := of(b[0].Attrs)
+	if len(bSamples) == 0 {
+		return nil
+	}
+	if wSamples := of(w[0].Attrs); len(wSamples) > 0 {
+		return fmt.Errorf("log:%s: W's scrape holds %s, a series the entry permits on B alone", wtobFxMetricsStream, slices.Sorted(maps.Keys(wSamples))[0])
+	}
+	for _, series := range slices.Sorted(maps.Keys(bSamples)) {
+		if bSamples[series].labels == nil {
+			return fmt.Errorf("log:%s: B's series %s names labels that do not parse", wtobFxMetricsStream, series)
+		}
+	}
+	if err := judge(bSamples); err != nil {
+		return fmt.Errorf("log:%s: %w", wtobFxMetricsStream, err)
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: entry, Source: source, Side: 1,
+		Stream: wtobFxMetricsStream, Lines: []int{0}, Attrs: slices.Sorted(maps.Keys(bSamples))})
+	return nil
+}
 
 // wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
 // where B's value is [].
