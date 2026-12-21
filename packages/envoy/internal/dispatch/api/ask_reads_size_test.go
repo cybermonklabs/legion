@@ -230,11 +230,11 @@ func (b *readSize) askDetails(call askSizeCall, ids []string) {
 
 func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
 	var batch pgx.Batch
-	if err := refs.QueueBacklinkCounts(b.t.Context(), &batch, call.who, "ask", ids, refs.AskBacklinkExclusions, nil); err != nil {
+	if err := refs.QueueAskBacklinkCounts(b.t.Context(), &batch, call.who, ids, nil); err != nil {
 		b.t.Fatal(err)
 	}
 	refs.QueueAskPartRows(&batch, ids)
-	for i, name := range []string{"backlinkCountSQL", "askPartRowsStatement"} {
+	for i, name := range []string{"refs.QueueAskBacklinkCounts", "askPartRowsStatement"} {
 		q := batch.QueuedQueries[i]
 		b.stage(call, name, q.SQL, q.Arguments...)
 	}

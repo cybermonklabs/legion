@@ -98,7 +98,7 @@ func (r roundTripRoute) gateStages() []readStage {
 }
 
 var (
-	askCountsStage         = readStage{"backlinkCountSQL", "askPartRowsStatement"}
+	askCountsStage         = readStage{"refs.QueueAskBacklinkCounts", "askPartRowsStatement"}
 	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
 	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"askRewritesStatement"})
 	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "askReachQuery"}
@@ -320,10 +320,10 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	refs.QueueAskPartRows(&batch, ids)
 	add("askPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
 	for _, ids := range [][]string{ids, {missingReadID, missingReadID}} {
-		if err := refs.QueueBacklinkCounts(t.Context(), &batch, model.Actor{}, "ask", ids, refs.AskBacklinkExclusions, nil); err != nil {
+		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
 			t.Fatal(err)
 		}
-		add("backlinkCountSQL", batch.QueuedQueries[batch.Len()-1].SQL)
+		add("refs.QueueAskBacklinkCounts", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
 	probe := new(statementProbe)
 	_, _, _ = refs.Node(t.Context(), probe, model.Actor{}, "comment", missingReadID, false)
@@ -558,7 +558,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	for i, stage := range r.stages {
 		for _, statement := range stage {
 			switch statement {
-			case "backlinkCountSQL", "askPartRowsStatement", "askRewritesStatement":
+			case "refs.QueueAskBacklinkCounts", "askPartRowsStatement", "askRewritesStatement":
 				continue
 			case "askEditsAndRewriteStatement":
 				statement = "askEditsStatement"
