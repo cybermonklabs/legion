@@ -329,10 +329,10 @@ func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testin
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	clock := &sweepClock{}
+	clock := newSweepClock()
 	notice := keptNoticeNamed(t, "expired")
 	spec := consumerSpec(&lockedBuffer{})
-	spec.Now, spec.Project = clock.now, keptNoticeProject(t, notice)
+	spec.Clock, spec.Project = clock, keptNoticeProject(t, notice)
 	name := keptConsumerName(spec.Project)
 	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
