@@ -303,7 +303,7 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	}
 	// A scan the idle timer ended releases readiness too (kvwatch.Watcher.WaitReady), so the row
 	// waits for a read that completed before it reads what the bucket already held.
-	waitFollowing(t, reg2)
+	cacheReady(t, reg2)
 	entries, err := reg2.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
