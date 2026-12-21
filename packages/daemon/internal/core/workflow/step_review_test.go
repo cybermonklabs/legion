@@ -25,6 +25,41 @@ func TestStepReviewRounds(t *testing.T) {
 	}
 }
 
+// A public review report replaces an equal-entry read with the current run's read before it
+// settles the round. Test the approval directly to cover a saved read that reaches it after
+// a replacement run starts at the same entry.
+func TestAnApprovalOfASavedReadKeepsItsStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, readHead, approvedHead, wantStep string
+	}{
+		{"saved read", "reviewed", "reviewed", "first-run"},
+		{"saved read at the input head", "input", "input", "first-run"},
+		{"stale read", "other", "input", "replacement-run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := Task{ID: "a", State: TaskPassed, PassedHead: "input", Line: []LineStep{{Implements: true}}}
+			review := Task{ID: "c", Needs: []string{"a"}, At: 1, JoinAttempt: 1, State: TaskRunning,
+				Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Attests: true}}}
+			st := stepping{s: State{
+				Attests: true,
+				Tasks:   []Task{input, review},
+				Runs:    []Run{{Task: "c", Place: 1, Role: Reviewer, Entry: 1, StepID: "replacement-run", Given: true}},
+				Evidence: []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, StepID: "first-run",
+					Attempt: 1, SourceHead: "input", ReadHead: tc.readHead, Verdict: VerdictRead}},
+			}}
+			row := Row{Decision: ReviewDecision{State: DecisionApproved, Head: tc.approvedHead}}
+			if !st.approveAttestation(review, row) {
+				t.Fatal("the approval did not pass the input")
+			}
+			got := st.s.Evidence
+			if len(got) != 1 || got[0].Verdict != VerdictPass || got[0].StepID != tc.wantStep {
+				t.Fatalf("approval evidence = %+v, want one pass from %q", got, tc.wantStep)
+			}
+		})
+	}
+}
+
 // runSequence applies c's events in order and compares the whole state and effect list after each,
 // and that Step left the state it was given as it was.
 func runSequence(t *testing.T, c sequence) {

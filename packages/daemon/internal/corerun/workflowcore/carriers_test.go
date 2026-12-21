@@ -364,6 +364,40 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	}
 }
 
+func TestAnApprovalKeepsTheSavedStepAcrossAReplacementRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	entry := record.RunEntry{Entry: 1, Task: "review this change", Given: "review this change"}
+	r.seedEntry(claim.RoleReviewer, entry)
+	first := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
+	if first.StepID == "" {
+		t.Fatal("the first review run has no step record")
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutAttestation(ctx, tx, record.Attestation{
+			Issue: issueKey, Generation: 7, Task: "default", Attester: "default", Position: 4,
+			Entry: entry.Entry, Step: first.StepID, Attempt: 1, SourceHead: "h1", ReadHead: "h4", Verdict: workflow.VerdictRead,
+		})
+	})
+	r.seedEntry(claim.RoleReviewer, entry)
+	next := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
+	if next.StepID == "" || next.StepID == first.StepID || next.Entry != first.Entry || next.Place != first.Place {
+		t.Fatalf("replacement run = %+v, want another step record at the entry and place of %+v", next, first)
+	}
+
+	// The core test covers the approval decision. Here the real adapter loads its saved
+	// evidence and persists the resulting pass while the replacement run is current.
+	r.carry("approve-saved-read", func(s *workflow.State) {
+		if got := s.Evidence; len(got) != 1 || got[0].Verdict != workflow.VerdictRead || got[0].StepID != first.StepID {
+			t.Fatalf("loaded evidence = %+v, want the saved read from %q", got, first.StepID)
+		}
+		s.Evidence[0].Verdict = workflow.VerdictPass
+	})
+	if got := r.load(workflow.Event{}).Evidence; len(got) != 1 || got[0].Verdict != workflow.VerdictPass || got[0].StepID != first.StepID {
+		t.Fatalf("persisted evidence = %+v, want one pass from %q, not %q", got, first.StepID, next.StepID)
+	}
+}
+
 // The loader's contract of the core's readStands: where the task's joined inputs name, beside its
 // read's digest (read:<task>), the inputs that read compared with that digest
 // (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,

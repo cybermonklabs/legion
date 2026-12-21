@@ -424,7 +424,11 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
 			return false
 		}
-		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: entry.StepID,
+		stepID := entry.StepID
+		if read {
+			stepID = a.StepID
+		}
+		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: stepID,
 			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
 	}
 	for _, a := range approvals {
