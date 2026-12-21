@@ -57,14 +57,15 @@
 # through psql uses libpq. The connection string run_database_url below rebuilds is read back by
 # libpq inside the helper.
 #
-# Eight proofs give Dispatch the caller's raw DSN, which it reads a second time with pgx:
+# Nine proofs give Dispatch the caller's raw DSN, which it reads a second time with pgx:
 # dispatch-two-builds.sh, dispatch-search-two-builds.sh and dispatch-historical-search-two-builds.sh
 # (through lib/two-builds.sh), verification-results.sh, typed-block-parity.sh,
-# dispatch-claimant-delivery.sh, check-states-publish.sh and architecture-kinds.sh. Dispatch opens
-# its pool with pgxpool.ParseConfig (PoolConfig, packages/envoy/internal/dispatch/store/store.go).
+# dispatch-claimant-delivery.sh, check-states-publish.sh, answers-cursor.sh and
+# architecture-kinds.sh. Dispatch opens its pool with pgxpool.ParseConfig (PoolConfig,
+# packages/envoy/internal/dispatch/store/store.go).
 # These calls require pgx to read the same host as libpq, rather than a URL parser's different
 # interpretation. The pinned pgx does: its own pgconn/parse_url.go is written to match libpq's URI
-# parser and says so in its first comment. All eight also run Dispatch with
+# parser and says so in its first comment. All nine also run Dispatch with
 # DISPATCH_DEV_SIGNIN=1. Its boot reads the host again with pgx and refuses one that is not
 # loopback (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
