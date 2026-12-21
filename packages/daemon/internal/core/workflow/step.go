@@ -168,12 +168,15 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
 			if runsFreeAt(s, entry.Task, entry.Place) {
 				step, _ := stepAt(t, entry.Place)
-				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
-				if owes(s.Owed, r.Claim, entry) {
-					owe.Resent = true
-					st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
-				} else {
-					st.owe(EffectOweEntry, owe)
+				// A joined member can stand at its step while a sibling still occupies its agent.
+				if st.group == nil || !st.memberBusy(t, step, entry.Claim) {
+					owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
+					if owes(s.Owed, r.Claim, entry) {
+						owe.Resent = true
+						st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
+					} else {
+						st.owe(EffectOweEntry, owe)
+					}
 				}
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))

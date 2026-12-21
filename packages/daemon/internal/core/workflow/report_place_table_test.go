@@ -359,13 +359,13 @@ func TestReportsOfAJoinedMemberWhoseStartWaits(t *testing.T) {
 	t.Parallel()
 	const place, oldEntry, historicalEntry = 2, 1, 2
 	for _, tc := range []struct {
-		name string
-		more bool
-		held bool
+		name             string
+		more, held, busy bool
 	}{
-		{name: "last member waits", held: true},
-		{name: "middle member waits", more: true, held: true},
-		{name: "last member has no held start"},
+		{name: "last member waits", held: true, busy: true},
+		{name: "middle member waits", more: true, held: true, busy: true},
+		{name: "last member has no held start but its agent is busy", busy: true},
+		{name: "last member has no held start and its agent is free"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			line := []LineStep{
@@ -378,10 +378,14 @@ func TestReportsOfAJoinedMemberWhoseStartWaits(t *testing.T) {
 			start := rpState(line, 1, false,
 				olRun("a", place, "next", rpNext, oldEntry),
 				olRun("a", place, "next", rpNext, historicalEntry))
+			otherAgent := "other-checker"
+			if tc.busy {
+				otherAgent = "checker"
+			}
 			start.Tasks = append(start.Tasks, Task{ID: "z", At: 1, State: TaskRunning,
-				Line: []LineStep{{Phase: StepPhase, Role: "next", Claim: rpNextZ, Agent: "checker"}}})
+				Line: []LineStep{{Phase: StepPhase, Role: "next", Claim: rpNextZ, Agent: otherAgent}}})
 			start.RunningAgentsKnown = true
-			start.RunningAgents = []AgentOccupant{{Task: "z", Place: 1, Agent: "checker", ClaimAgent: rpNextZ}}
+			start.RunningAgents = []AgentOccupant{{Task: "z", Place: 1, Agent: otherAgent, ClaimAgent: rpNextZ}}
 			start.LastEffect = 1
 			if tc.held {
 				start.AgentWaiters = []AgentWaiter{{
@@ -403,7 +407,7 @@ func TestReportsOfAJoinedMemberWhoseStartWaits(t *testing.T) {
 			t.Run("stale report", func(t *testing.T) {
 				r := olReport("stale", rpNext, "next", "a", oldEntry, VerdictPass, "next on a", 0)
 				got, effects := Step(start, NewReport(200, r))
-				if tc.held {
+				if tc.held || tc.busy {
 					refusedAlone(t, got, effects, "HANDOFF_STALE_ENTRY")
 					return
 				}
