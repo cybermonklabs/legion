@@ -8,9 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
@@ -183,7 +188,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		{"reached_missing", "missing", true, false},
 		{"wrong_member", "wrong_member", true, false},
 		{"wrong_head", "wrong_head", true, false},
-		{"agent_recorded_not_group", "member_head", true, true},
+		{"agent_recorded_not_group", "missing", true, true},
 		{"member_head_not_group", "member_head", true, false},
 		{"all_proved_pass", "passed", true, true},
 		{"not_selected", "wrong_member", false, true},
@@ -199,11 +204,26 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		{"wrong_staging_commit", "wrong_commit", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r, g := newLandingRig(t)
+			useGate := row.name == "agent_recorded_not_group" || row.name == "group_only_not_due_at_head"
+			fixture := newStagingRig(t)
+			if useGate {
+				// Use one full commit ID at the staging, window and GitHub boundaries.
+				head := strings.Repeat("b", 40)
+				fixture.group.Members[1].Head = head
+				pr := &fixture.readiness.Snapshot.PullRequests[1]
+				pr.Head, pr.FactsHead, pr.ChecksHead, pr.Approvals[0].Commit = head, head, head, head
+				fixture.readiness.Evaluation.Admissions[1].Head = head
+			}
+			r, g := startLandingRig(t, fixture)
 			st := r.first(t)
 			push := st.Pushes[len(st.Pushes)-1]
+			checkedHead := st.Members[1].Head
 			requireLegionVerification(r)
 			issueKey := "ACME-2"
+			if useGate {
+				issueKey = "TEST-1"
+				usePostingGate(t, r, issueKey, checkedHead, block, label, row.name == "agent_recorded_not_group")
+			}
 			if row.name == "failure_comment" || row.name == "selection_missing" {
 				attachIssueTeller(t, r)
 				issueKey = "TEST-1"
@@ -214,18 +234,16 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 					pr.Rank.HasIssue, pr.Rank.IssueKey = true, issueKey
 				}
 			}
-			r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
-				if row.name == "selection_missing" && number != 2 {
-					return mergebot.IssueResults{Read: true}, nil
+			if !useGate {
+				r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+					if row.name == "selection_missing" && number != 2 {
+						return mergebot.IssueResults{Read: true}, nil
+					}
+					if issue != issueKey || (number != 2 && !(row.name == "atomic_failure" && number == 3)) || head != fmt.Sprintf("head-%d", number) {
+						return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
+					}
+					return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
 				}
-				if issue != issueKey || (number != 2 && !(row.name == "atomic_failure" && number == 3)) || head != fmt.Sprintf("head-%d", number) {
-					return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
-				}
-				if row.name == "agent_recorded_not_group" {
-					// The check was proved by an agent and names no CI target.
-					return mergebot.IssueResults{Read: true}, nil
-				}
-				return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
 			}
 			members := make([]citarget.GroupMember, 0, len(st.Members))
 			for _, m := range st.Members {
@@ -295,7 +313,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			r.step(t)
 			if row.wantMerge {
-				if len(g.merges()) != 4 || g.check("head-2") != "success" || !landed(t, r) {
+				if len(g.merges()) != 4 || g.check(checkedHead) != "success" || !landed(t, r) {
 					t.Fatalf("the group did not land: merges=%v checks=%v logs=%s", g.merges(), g.posts(), r.logs.String())
 				}
 				return
@@ -368,4 +386,62 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func usePostingGate(t *testing.T, r *stagingRig, issue, head, block, label string, recorded bool) {
+	t.Helper()
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	ctx := t.Context()
+	deps := attachIssueTeller(t, r)
+	project := "TEST"
+	if _, err := r.p.Exec(ctx, `update projects set default_repo=$2 where key=$1`, project, stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.UpsertPullRequestHead(ctx, r.p, nil, delivery.PullRequestHead{
+		Repo: stagingRepo, Number: 2, HeadSHA: head, HeadRef: "branch-2", BaseRef: botBranch,
+		IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, State: "open",
+		URL: fmt.Sprintf("https://github.com/%s/pull/2", stagingRepo),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.p.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	role := model.ArtifactRoleVerification
+	artifact, _, err := docs.CreateDocument(joined, deps.Docs, docs.NewArtifact{
+		IssueKey: &issue, Project: &project, RefPrefix: issue, Slug: "verification-md",
+		Name: "verification.md", Role: &role, CreatedBy: actor,
+	}, fmt.Sprintf(":::check{#%s ci_target=%q negative_control=\"Fail the target.\"}\nThe target passes.\n:::\n", block, label))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := deps.Docs.SettleIssueDocuments(ctx, issue); err != nil {
+		t.Fatal(err)
+	}
+	if recorded {
+		tag, err := r.p.Exec(ctx, `insert into check_results (issue_key, check_issue_key, check_artifact_id,
+			check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, commit_repo)
+			select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2,
+				'pass', '{"kind":"session","id":"ses-tester"}', $3
+			from document_blocks where artifact_id=$4 and block_id=$5`, issue, head, stagingRepo, artifact.ID, block)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("seed the agent's check result: %v, wrote %d rows", err, tag.RowsAffected())
+		}
+	} else {
+		h := citarget.Header{Repository: stagingRepo, Commit: head, EventName: "pull_request", CheckRunID: 9000}
+		if _, err := cireports.AppendSelection(ctx, r.p, project, h, strings.Repeat("a", 40),
+			[]citarget.SelectedTarget{{Label: label, Selected: false, Tags: []string{}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.b.Results = api.NewGateReader(deps, nil).ResultsAt
 }

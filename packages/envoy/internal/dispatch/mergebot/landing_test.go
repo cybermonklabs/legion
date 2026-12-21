@@ -405,7 +405,11 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 // the group's members of those numbers, bottom first, in a repository whose stack route is proven.
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	r := newStagingRig(t)
+	return startLandingRig(t, newStagingRig(t), layers...)
+}
+
+func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	var stacks [][]int
 	if len(layers) > 1 {
 		for i := range r.group.Members {

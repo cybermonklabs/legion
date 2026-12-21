@@ -26,7 +26,7 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	return r
 }
 
-func attachIssueTeller(t *testing.T, r *stagingRig) {
+func attachIssueTeller(t *testing.T, r *stagingRig) api.Deps {
 	t.Helper()
 	for _, sql := range []string{
 		`insert into projects(key,name,default_assignee) values('TEST','Test','alice')`,
@@ -40,7 +40,9 @@ func attachIssueTeller(t *testing.T, r *stagingRig) {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+	deps := api.Deps{Store: database, Docs: documents, Events: broker}
+	r.b.Teller = api.NewMergeBotTeller(deps)
+	return deps
 }
 
 func issueCommentBodies(t *testing.T, r *stagingRig) []string {
