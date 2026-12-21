@@ -1,0 +1,67 @@
+# A deb row as a row's repository gives it to apt_set (bazel/image/dpkg.bzl): `:data` and `:control`,
+# the two tars of the deb, built here from files/ and debian/ with the members, modes and owners
+# dpkg-deb writes. Its name and version are its control's alone.
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "control",
+    srcs = [
+        "debian/conffiles",
+        "debian/control",
+        "debian/md5sums",
+        "debian/postinst",
+    ],
+    outs = ["control.tar.gz"],
+    cmd = """
+spec=$$(mktemp -d)/control.mtree
+cat > $$spec <<EOF
+#mtree
+. type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./conffiles type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location debian/conffiles)
+./control type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location debian/control)
+./md5sums type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location debian/md5sums)
+./postinst type=file uid=0 gid=0 uname=root gname=root mode=0755 time=0 contents=$(location debian/postinst)
+EOF
+$(BSDTAR_BIN) -cf $@ --format=gnutar --gzip --options 'gzip:!timestamp' @$$spec
+""",
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    visibility = ["//bazel/image:__pkg__"],
+)
+
+genrule(
+    name = "data",
+    srcs = [
+        "files/changelog",
+        "files/copyright",
+        "files/fixture-row",
+        "files/fixture-row.conf",
+    ],
+    outs = ["data.tar.gz"],
+    cmd = """
+spec=$$(mktemp -d)/data.mtree
+cat > $$spec <<EOF
+#mtree
+. type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./bin type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./bin/fixture-row type=file uid=0 gid=0 uname=root gname=root mode=4755 time=0 contents=$(location files/fixture-row)
+./etc type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./etc/fixture-row.conf type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location files/fixture-row.conf)
+./usr type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./usr/share type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./usr/share/doc type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./usr/share/doc/fixture-row type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./usr/share/doc/fixture-row/changelog.Debian.gz type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location files/changelog)
+./usr/share/doc/fixture-row/copyright type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location files/copyright)
+./usr/share/man type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./usr/share/man/man1 type=dir uid=0 gid=0 uname=root gname=root mode=0755 time=0
+./usr/share/man/man1/fixture-row.1.gz type=file uid=0 gid=0 uname=root gname=root mode=0644 time=0 contents=$(location files/changelog)
+EOF
+$(BSDTAR_BIN) -cf $@ --format=gnutar --gzip --options 'gzip:!timestamp' @$$spec
+""",
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    visibility = ["//bazel/image:__pkg__"],
+)

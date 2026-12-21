@@ -1,0 +1,22 @@
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# The relock workflow's job script over scratch checkouts, with the real verifier's security
+# suite refusal, a declared jq for the entry records, and stand-ins for Bazel and a relock.
+tool_harness_test(
+    name = "relock_test",
+    src = "relock.test.sh",
+    data = [
+        "relock.sh",
+        "//.github/scripts:test-lib.sh",
+        "//tools/bazelci/cmd/relock-verify",
+    ],
+    env = {"RELOCK_VERIFY_BIN": "$(rootpath //tools/bazelci/cmd/relock-verify)"},
+    tools = ["jq"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
