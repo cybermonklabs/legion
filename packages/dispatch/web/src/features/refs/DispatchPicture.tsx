@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
@@ -106,24 +107,35 @@ function BlockPicture({
  * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
  *
- * In the selected Inbox result's scope the image carries its body's identifier
- * (`inboxOpenTiming`), and so does the box the reference's words are drawn in where no picture
- * is: a box of its own inside the placeholder link, so Chromium times those words, which a body
- * holding only a picture that fails to load holds alone.
+ * In the selected Inbox result's scope (`inInboxScope`) the reference's words are marked pending
+ * (`data-markdown-pending`) until a version-less source's summary is read, as a body's words are
+ * until they format, and the image carries an identifier from its first paint, so the open waits
+ * for its load: its body's (`inboxOpenTiming`), or its own (`useInboxOpenElementTiming`) in an
+ * inline body, whose words the part around it times in its own text box, as an option's label
+ * does. In a body with an identifier, so does the box the reference's words are drawn in where no
+ * picture is: a box of its own inside the placeholder link, so Chromium times those words, which
+ * a body holding only a picture that fails to load holds alone. Outside a scope it draws none of
+ * these.
  */
 export function DispatchPicture({
   caption,
+  inInboxScope = false,
   inboxOpenTiming,
   route,
   variant,
 }: {
   caption: string;
-  /** The `elementtiming` value of the body this picture is drawn in, in an Inbox open's scope. */
+  /** Whether the body this picture is drawn in is in the selected Inbox result's scope. */
+  inInboxScope?: boolean;
+  /** The `elementtiming` value of the body this picture is drawn in, in an Inbox open's scope;
+   *  none for an inline body. */
   inboxOpenTiming?: string | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
+  const ownTiming = useInboxOpenElementTiming();
+  const tag = inInboxScope ? (inboxOpenTiming ?? ownTiming) : undefined;
   const named = referencedArtifact(route);
   const pinned = named?.version;
   const latest = useReferenceTarget(
@@ -142,10 +154,11 @@ export function DispatchPicture({
     // artifact's own name, with the caption standing until that name resolves. A picture names
     // its artifact by its address.
     const words = <RefLink address reads="name" route={route} text={caption} />;
-    if (inboxOpenTiming === undefined) return words;
+    if (!inInboxScope) return words;
     if (pinned === undefined && latest.artifactPending) {
       return <span data-markdown-pending="true">{words}</span>;
     }
+    if (inboxOpenTiming === undefined) return words;
     return (
       <InboxOpenTextBox
         className="inline-block [text-decoration:inherit]"
@@ -156,29 +169,30 @@ export function DispatchPicture({
       </InboxOpenTextBox>
     );
   }
-  // Chromium times an element's first paint only, so in an Inbox open's scope each version is a
-  // new element; elsewhere the element shown keeps its picture while the new version loads.
-  const version = inboxOpenTiming === undefined ? undefined : src;
+  // Chromium times an element's first paint only, so in an Inbox open's scope each version, and
+  // each identifier, is a new element; elsewhere the element shown keeps its picture while the
+  // new version loads.
+  const key = tag === undefined ? undefined : `${tag}\0${src}`;
   return variant === "inline" ? (
     <>
       <img
         alt=""
         className={pictureThumbnailClassName}
-        key={version}
+        key={key}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
-        {...{ elementtiming: inboxOpenTiming }}
+        {...{ elementtiming: tag }}
       />{" "}
       {caption}
     </>
   ) : (
     <BlockPicture
       caption={caption}
-      key={version}
+      key={key}
       onError={() => setFailedSrc(src)}
       src={src}
-      tag={inboxOpenTiming}
+      tag={tag}
     />
   );
 }

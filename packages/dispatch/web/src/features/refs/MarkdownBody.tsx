@@ -380,6 +380,7 @@ function PaintedBody({
       pictures: variant,
       onRendered,
       inboxOpenTiming,
+      inInboxScope: scopedTiming !== undefined,
       ...sliceOptions,
       rawHtml: "text",
       references,

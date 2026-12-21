@@ -340,7 +340,7 @@ test("a body's literal fallback goes into a tagged element of its own, which a r
   }
 });
 
-test("an inline body in an Inbox scope tags nothing: the part around it times its words", async () => {
+test("an inline body's words in an Inbox scope carry no tag: the part around it times them", async () => {
   const view = render(
     <Selected>
       <MarkdownBody markdown="Inline **words**" taskComments={WHOLE_TEXT} variant="inline" />
