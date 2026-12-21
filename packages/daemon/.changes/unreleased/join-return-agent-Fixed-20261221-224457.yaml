@@ -1,0 +1,5 @@
+kind: Fixed
+body: Joined steps that share an agent can restart after a failure returns work to their group.
+time: 2026-12-21T22:44:57Z
+custom:
+    Issue: INFRA-3570

@@ -350,8 +350,9 @@
 //   - end_step, report_step and rate_retro: Step asks for a write to the Dispatch step record of one
 //     run, named by its Task, Place, Role, Claim and Entry: end_step, the end a move gave the run
 //     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at), or
-//     the end, Result stopped, of a run a settle finds over, which names the run's Generation too
-//     (0 on every other write); report_step, the Record of a report of a run a move already ended;
+//     the end, Result stopped, of a run a settle finds over. A settle or a group re-entry names
+//     the Generation of an exact open run to end (0 otherwise); report_step, the Record of a
+//     report of a run a move already ended;
 //     rate_retro, the retro's Rating of the plan and its Reason.
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next

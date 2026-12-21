@@ -525,8 +525,8 @@ const (
 // Claim and Entry. end_step carries the Result of the move that ended the run, the place the work
 // returns to (ReturnedTo, 0 for none), the handoff Record the run's completion wrote and the Commit
 // the run ends at ("" where the runner reads the head of the run's pull request); the end of a run
-// the settle finds over carries Result stopped and the run's Generation, which is 0 on every other
-// write, each of a run of the issue's own generation; report_step carries the Record of a report of
+// the settle finds over carries Result stopped. An end that names an exact open run also carries
+// its Generation; 0 otherwise. report_step carries the Record of a report of
 // a run a move already ended; rate_retro carries the retro's Rating of the plan and its Reason.
 type StepRecord struct {
 	Task       string

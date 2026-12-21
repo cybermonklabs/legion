@@ -171,17 +171,40 @@ func tookReport(t Task, place int64) bool {
 // (startWaitingMembers, agentAvailable). The group's entry supersedes every earlier wait of the
 // task, as a step's entry does. The owner is told the step the move ended once.
 func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	members := groupOf(t)
+	st.endGroupEntryRuns(t, members[len(members)-1])
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
-	for i, p := range groupOf(t) {
+	for i, p := range members {
 		told := Notice{}
 		if i == 0 {
 			told = ended
 		}
 		st.enterMember(t, p, movedBack, carried, reason, told, false, FailedInput{})
 	}
+}
+
+// A return can start the same group again before the fact's settle sees the old runs.
+// Once the reports are cleared, those runs would make the new members wait for each other.
+func (st *stepping) endGroupEntryRuns(t Task, last int64) {
+	first := groupStart(t)
+	named := len(st.effects)
+	st.endSelectedRuns(func(r OpenRun) bool {
+		return r.Task == t.ID && r.Generation == st.s.Generation && first <= r.Place && r.Place <= last
+	}, func(r OpenRun) {
+		if !slices.ContainsFunc(st.effects[:named], func(e Effect) bool {
+			return e.Kind == EffectEndStep && (e.Step.Generation != 0 || e.Step.Result == ResultStopped) &&
+				e.Step.Generation == r.Generation && e.Step.Claim == r.Claim && namesRun(e.Step, r)
+		}) {
+			st.endRun(r, nil)
+		}
+	})
+}
+
+func namesRun(step StepRecord, r OpenRun) bool {
+	return step.Task == r.Task && step.Place == r.Place && step.Role == r.Role && step.Entry == r.Entry
 }
 
 // enterMember starts t's member at place p, or holds its start in the agent queue where its agent
@@ -753,17 +776,34 @@ func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head str
 // endRerunRuns ends each open run of task at a place of reruns, the members rerunMembers starts
 // again, as endOverRuns ends a run that is over (endRun), and drops it from OpenRuns.
 func (st *stepping) endRerunRuns(task string, reruns map[int64]string) {
-	var open []OpenRun
-	for _, r := range st.s.OpenRuns {
-		if _, rerun := reruns[r.Place]; r.Task != task || !rerun {
-			open = append(open, r)
+	st.endSelectedRuns(func(r OpenRun) bool {
+		_, rerun := reruns[r.Place]
+		return r.Task == task && rerun
+	}, func(r OpenRun) { st.endRun(r, nil) })
+}
+
+func (st *stepping) endSelectedRuns(over func(OpenRun) bool, end func(OpenRun)) {
+	runs := st.s.OpenRuns
+	first := slices.IndexFunc(runs, over)
+	if first < 0 {
+		return
+	}
+	kept := runs[:first:first]
+	end(runs[first])
+	for _, r := range runs[first+1:] {
+		if over(r) {
+			end(r)
 			continue
 		}
-		st.endRun(r, nil)
+		if len(kept) == first {
+			kept = slices.Grow(kept, len(runs)-first-1)
+		}
+		kept = append(kept, r)
 	}
-	if len(open) != len(st.s.OpenRuns) {
-		st.s.OpenRuns = open
+	if len(kept) == 0 {
+		kept = nil
 	}
+	st.s.OpenRuns = kept
 }
 
 // namesReturn says whether m's report is a failure of a member that is no reviewer, whose step to
@@ -775,8 +815,14 @@ func namesReturn(m memberReport) bool {
 // The move sends the last notice after starting the next step so the notices stay
 // in plan order and only the last one names the reason for the move.
 func (st *stepping) endGroupRuns(t Task, reports []memberReport, own memberReport, target int64) (ended Notice, worked StepRecord) {
+	reenter := st.s.Generation != 0 && isStepPlace(t, target) && groupStart(t) == groupStart(memberView(t, target))
 	for i, m := range reports {
 		notice, run := endingOf(st.s, memberView(t, m.place), m.step.Phase, m.row, m.entry)
+		if reenter {
+			if i := slices.IndexFunc(st.s.OpenRuns, func(r OpenRun) bool { return r.Generation == st.s.Generation && namesRun(run, r) }); i >= 0 {
+				run.Claim, run.Generation = st.s.OpenRuns[i].Claim, st.s.Generation
+			}
+		}
 		if i == len(reports)-1 {
 			ended = notice
 		} else {
