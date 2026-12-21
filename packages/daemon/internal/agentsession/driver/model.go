@@ -63,15 +63,11 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	var estimated int
 	estimatedSeq := int64(-1)
-	estimateFirst := func() (int, error) {
-		if estimatedSeq == s.fed {
-			return estimated, nil
+	estimateFirst := func() int {
+		if estimatedSeq != s.fed {
+			estimated, estimatedSeq = s.requestTokens(first), s.fed
 		}
-		size, err := s.requestTokens(buildFirst)
-		if err == nil {
-			estimated, estimatedSeq = size, s.fed
-		}
-		return size, err
+		return estimated
 	}
 	if _, err := buildFirst(); err != nil {
 		return s.failReply(e, fmt.Errorf("build the request: %w", err))
@@ -104,10 +100,7 @@ func (s *session) callModel(e core.CallModel) error {
 	if err != nil {
 		return s.failReply(e, fmt.Errorf("build the request: %w", err))
 	}
-	size, err := estimateFirst()
-	if err != nil {
-		return err
-	}
+	size := estimateFirst()
 	firstReq = finishRequest(firstReq)
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
@@ -240,16 +233,9 @@ func (s *session) client() modelcall.Client {
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
 // size, and carries out the compaction it asks for before the request is sent.
-func (s *session) compactIfFull(estimate func() (int, error)) error {
+func (s *session) compactIfFull(estimate func() int) error {
 	at := s.compactAt()
-	if at <= 0 || s.state.Compacting {
-		return nil
-	}
-	size, err := estimate()
-	if err != nil {
-		return err
-	}
-	if size <= at {
+	if at <= 0 || s.state.Compacting || estimate() <= at {
 		return nil
 	}
 	effects := s.apply(core.ContextFull{})

@@ -172,10 +172,13 @@ func TestEstimateTokensCountsImageInsteadOfBase64(t *testing.T) {
 	for _, c := range []struct {
 		api  agentloop.Kind
 		want int
-	}{{agentloop.AnthropicMessages, 1054}, {agentloop.OpenAIResponses, 770}} {
+	}{{agentloop.AnthropicMessages, 1054}, {agentloop.AzureAnthropic, 1054}, {agentloop.OpenAIResponses, 770}} {
 		if got := EstimateTokens(req, c.api); got != c.want {
 			t.Errorf("%s: estimated %d tokens; want %d (5 for text and arguments, the rest for a 768×1024 image)", c.api, got, c.want)
 		}
+	}
+	if got := ImageTokens(data, "low", agentloop.AzureAnthropic); got != 1049 {
+		t.Errorf("Azure estimated %d image tokens for low detail; want 1049 from the image dimensions", got)
 	}
 }
 

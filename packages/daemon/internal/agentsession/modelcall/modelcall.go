@@ -126,19 +126,17 @@ const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/model
 // more than the route's known context window.
 var ErrContextWindow = errors.New("the request is larger than this model's context window")
 
-// Call tries routes in order until one answers, sending each the request build makes for it: a
-// reply's opaque items go only to the API kind and model that wrote them, so two routes' requests
-// can differ. inputTokens is the caller's estimate of the request's input tokens (0 for unknown):
-// a route whose deployment entry names a context window smaller than it is skipped, as an attempt
-// with ErrContextWindow and the code context_overflow, with no request and no span, and the call
-// goes on to the next route. After each attempt, and before the next, it hands the attempt to
-// record, so the attempt is in the log before another model is called; an error from build or
-// record ends the call with that error, since a driver that lost its lease must call no more. A
-// context overflow a model answers and a cancelled context end the call at once: another model
-// would not fit the context either, and nobody waits for the reply. A refusal, a provider failure
-// and a request the route's model cannot take, such as tool changes it cannot render
-// (agentloop.ErrToolChangeUnsupported), fall through to the next route as provider_error, and the
-// last attempt's code is the turn's.
+// Call tries routes in order until one answers. A reply's opaque items go only to the provider,
+// API kind and model that wrote them, so build renders each route's own request. inputTokens is
+// the caller's estimate of the input tokens (0 for unknown). If a route's known window is too
+// small, it records ErrContextWindow and context_overflow without a request or span, then tries
+// the next route. A build error also records an attempt without sending a request. Each attempt
+// is recorded before the next route is called. A record error ends the call because a driver
+// that lost its lease must call no more. A provider's context overflow or a cancelled context
+// ends the call at once: another model would not fit either, or nobody waits for the reply.
+// Refusals, provider failures and requests a route cannot render (such as unsupported tool
+// changes) fall through to the next route. If no route answers, the last attempt supplies the
+// turn code.
 func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
@@ -162,9 +160,11 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		} else {
 			req, err := build(route)
 			if err != nil {
-				return out, err
+				a = Attempt{Route: route, Err: fmt.Errorf("build the request: %w", err)}
+				a.Code = code(ctx, a)
+			} else {
+				a = c.attempt(ctx, tracer, call, route, req)
 			}
-			a = c.attempt(ctx, tracer, call, route, req)
 		}
 		out.Attempts = append(out.Attempts, a)
 		if record != nil {

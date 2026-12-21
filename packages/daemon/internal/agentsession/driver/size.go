@@ -15,9 +15,9 @@ import (
 // by the API's own image rule, and no signature, encrypted payload or event a request does not
 // send. With no such reply in the window, the request is estimated whole the same way. The size
 // trigger and the routes' context windows both read this number.
-func (s *session) requestTokens(buildFirst func() (modelcall.Request, error)) (int, error) {
+func (s *session) requestTokens(req modelcall.Request) int {
 	if len(s.routes) == 0 {
-		return 0, nil
+		return 0
 	}
 	kind := s.routes[0].Model.Endpoint.Kind
 	evs := s.window.Events
@@ -36,16 +36,12 @@ func (s *session) requestTokens(buildFirst func() (modelcall.Request, error)) (i
 		}
 	}
 	if n < 0 {
-		req, err := buildFirst()
-		if err != nil {
-			return 0, err
-		}
-		return reqctx.EstimateTokens(req, kind), nil
+		return reqctx.EstimateTokens(req, kind)
 	}
 	for _, ev := range evs[from:] {
 		n += eventTokens(ev, kind)
 	}
-	return n, nil
+	return n
 }
 
 // eventTokens is what a request carries of one event: the items of an input or an answered reply,

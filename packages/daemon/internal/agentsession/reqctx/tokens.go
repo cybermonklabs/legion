@@ -1,7 +1,6 @@
 package reqctx
 
 import (
-	"bytes"
 	"encoding/base64"
 	"image"
 	_ "image/gif"
@@ -58,22 +57,19 @@ const unknownImageTokens = 1600
 // 512-pixel tile after scaling to 2048 px a side and a short side of 768 (85 alone at low detail).
 // Data can be base64 or a data URL.
 func ImageTokens(data, detail string, kind agentloop.Kind) int {
-	if kind != agentloop.AnthropicMessages && detail == "low" {
+	anthropic := kind == agentloop.AnthropicMessages || kind == agentloop.AzureAnthropic
+	if !anthropic && detail == "low" {
 		return 85
 	}
 	if i := strings.Index(data, ";base64,"); strings.HasPrefix(data, "data:") && i >= 0 {
 		data = data[i+len(";base64,"):]
 	}
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return unknownImageTokens
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return unknownImageTokens
 	}
 	w, h := float64(cfg.Width), float64(cfg.Height)
-	if kind == agentloop.AnthropicMessages {
+	if anthropic {
 		scale := math.Min(1, math.Min(1568/math.Max(w, h), math.Sqrt(1.15e6/(w*h))))
 		return int(math.Ceil(w * scale * h * scale / 750))
 	}
