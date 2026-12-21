@@ -268,6 +268,29 @@ theorem zero_only_recovery_refuted :
 theorem final_recovery_plant_refuted : ¬ FinalRecoveryPlaces zeroOnlyRecovery :=
   fun h => zero_only_recovery_refuted.1 h.1
 
+def settledReviewRow : Row := priorReview VerdictPass
+
+def settledReviewRun : Run := { run "a" 2 Reviewer 1 with pullRequest := 7 }
+
+def boundReviewHead (row : Row) (entry : Run) : String :=
+  settledApprovalHead (reviewAttestationApproved Reviewing row entry true) row entry
+
+theorem settled_review_uses_current_completion :
+    boundReviewHead settledReviewRow settledReviewRun = "h2" := by decide +kernel
+
+theorem settled_review_ignores_github_vote :
+    boundReviewHead { settledReviewRow with decision.review := 31 } settledReviewRun = "" := by decide +kernel
+
+theorem settled_review_ignores_earlier_entry :
+    boundReviewHead settledReviewRow { settledReviewRun with entry := 2 } = "" := by decide +kernel
+
+def bareApprovalBinds (row : Row) (entry : Run) : String :=
+  settledApprovalHead (row.decision.state == DecisionApproved) row entry
+
+theorem stored_vote_binding_plant_refuted :
+    bareApprovalBinds { settledReviewRow with decision.review := 31 } settledReviewRun ≠
+      boundReviewHead { settledReviewRow with decision.review := 31 } settledReviewRun := by decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted

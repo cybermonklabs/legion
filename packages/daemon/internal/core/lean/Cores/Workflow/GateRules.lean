@@ -200,13 +200,14 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMain t && !reviewAttestationStands settled.pullRequest t row then
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+  if step.phase == Reviewing && !onMain t &&
+      (!reviewAttestationStands settled.pullRequest t row || !reviewAttestationApproved step.phase row entry ran) then
     return .yield st
   if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
@@ -250,8 +251,11 @@ def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = t
 
 /-- Off main, releasing a review's attestation wait requires a standing completion approval. -/
 def ReviewLets (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    reviewAttestationStands s.pullRequest t (stepRow s t) = true
+  let (step, _) := stepAt t t.«at»
+  let (entry, ran) := entryRun s.runs t.id t.«at» step.role
+  step.phase = Reviewing → onMain t = false →
+    reviewAttestationStands s.pullRequest t (stepRow s t) = true ∧
+    reviewAttestationApproved step.phase (stepRow s t) entry ran = true
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
 passed or running with no wait and an unblocked join, whether or not its own work is on main: main's engine rejoins

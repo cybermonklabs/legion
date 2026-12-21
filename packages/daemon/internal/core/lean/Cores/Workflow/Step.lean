@@ -768,7 +768,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    if step.phase == Reviewing && !onMain t && !reviewAttestationStands settled.pullRequest t row then
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+    let approved := reviewAttestationApproved step.phase row entry ran
+    if step.phase == Reviewing && !onMain t &&
+        (!reviewAttestationStands settled.pullRequest t row || !approved) then
       continue
     -- S3: a task does not leave its merge while a stale step still has to pass again, here as at its entry
     -- (`takesMergeNow`) and at a return (`clearReruns`): LEGION 2026-12-18 16:27Z, "the take waits until every owed
@@ -777,7 +780,6 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked

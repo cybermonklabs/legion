@@ -5214,6 +5214,63 @@ func TestForwardMergeWithoutReviewNeverRerunsAFinalPlaceAgreesWithLean(t *testin
 	}
 }
 
+func TestOnMainReviewSettlementBindingAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name      string
+		review    int64
+		runEntry  int64
+		wantsBind bool
+	}{
+		{name: "current completion", runEntry: 1, wantsBind: true},
+		{name: "stored GitHub approval", review: 31, runEntry: 1},
+		{name: "earlier entry's completion", runEntry: 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const id, roleClaim = "x", "v"
+			start := workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3, Attests: true,
+				PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Head: "x2", Number: 12},
+				Tasks: []workflow.Task{{
+					ID: id, At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+					PassedHead: "x1", JoinedHead: "x1", PassedHeadOnMain: true, PullState: workflow.PullRequestOpen, PullHead: "x2",
+					Line: []workflow.LineStep{
+						{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+						{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: roleClaim},
+					},
+				}},
+				Runs: []workflow.Run{{Task: id, Place: 2, Role: workflow.Reviewer, Claim: roleClaim, Entry: c.runEntry, PullRequest: 12, Given: true}},
+				Rows: []workflow.Row{{Task: id, Place: 2, Role: workflow.Reviewer, Claim: roleClaim, Commit: "x1",
+					Verdict: workflow.VerdictPass, Record: "rec-review", Report: "review body", Version: 1, Completed: 250,
+					Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "x1", Entry: 1, Review: c.review}}},
+			}
+			events := []workflow.Event{workflow.NewSettle(300)}
+			states, effects := goAnswers(start, events)
+			var bindings []workflow.ApprovalBinding
+			for _, f := range effects[0] {
+				if f.Kind == workflow.EffectBindApproval {
+					bindings = append(bindings, f.Bind)
+				}
+			}
+			var want []workflow.ApprovalBinding
+			if c.wantsBind {
+				want = []workflow.ApprovalBinding{{Task: id, Head: "x1", Entry: 1, PullRequest: 12}}
+			}
+			task := states[0].Tasks[0]
+			if task.Wait != "" || (task.State != workflow.TaskPassed && task.State != workflow.TaskDone) || !slices.Equal(bindings, want) {
+				t.Fatalf("on-main task=%+v, bindings=%+v; want progress with bindings %+v", task, bindings, want)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

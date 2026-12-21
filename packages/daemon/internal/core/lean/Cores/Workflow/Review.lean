@@ -197,10 +197,16 @@ def completionDecided (row : Row) (d : ReviewDecision) : Bool :=
 
 /-- Only the task's own pull request can carry its approved completion across a head change. -/
 def reviewAttestationStands (pr : PullRequest) (t : Task) (row : Row) : Bool :=
-  let stands :=
-    if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then approvalStands pr true row.commit
-    else row.commit == t.pullHead
-  stands && completionDecided row row.decision && row.verdict == VerdictPass
+  if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then approvalStands pr true row.commit
+  else row.commit == t.pullHead
+
+/-- Releasing an attestation wait cannot reuse a decision from a different run. -/
+def reviewAttestationApproved (phase : Phase) (row : Row) (entry : Run) (ran : Bool) : Bool :=
+  phase == Reviewing && ran && row.decision.entry == entry.entry &&
+    row.decision.state == DecisionApproved && completionDecided row row.decision
+
+def settledApprovalHead (approved : Bool) (row : Row) (entry : Run) : String :=
+  if approved && entry.pullRequest > 0 then row.decision.head else ""
 
 def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option PullRequest) (own : Bool) : Round := Id.run do
   let completed := row.completed != 0 && row.commit != ""

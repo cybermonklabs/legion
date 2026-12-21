@@ -10,8 +10,7 @@ GitHub's merge state for a linked pull request outside the round (`mergeStateOwe
 `o/r#9`'s, the planted wait holds, and it holds no longer once `o/r#9`, still a draft, holds no decision.
 
 - `refutes`: `DraftsWaitNothing` refuses it.
-- `control`: the copy keeps `DraftsWaitNothing` over every state (`roundWaits_drafts`); `control_here` reads it on the
-  same issue, where the copy waits for nothing, and with `o/r#9` a member, where both wait.
+- `control`: the copy ignores the linked draft, and also ignores an open linked non-draft (`control_here`).
 -/
 
 namespace Workflow.Faults.WaitsOutsideRound
@@ -44,10 +43,9 @@ theorem refutes : ¬ DraftsWaitNothing roundWaitsAll := fun h => by
 /-- The control: the copy keeps `DraftsWaitNothing` over every state. -/
 theorem control : DraftsWaitNothing roundWaits := roundWaits_drafts
 
-/-- The control on the same issue: the copy's round waits for nothing where `o/r#9` is a draft; where it is a member,
-the copy and the plant both wait. -/
+/-- Only the plant waits for the linked non-draft pull request. -/
 theorem control_here :
-    roundWaits (withLinked true approvedBy) taskA = false ∧ roundWaits (withLinked false approvedBy) taskA = true ∧
+    roundWaits (withLinked true approvedBy) taskA = false ∧ roundWaits (withLinked false approvedBy) taskA = false ∧
       roundWaitsAll (withLinked false approvedBy) taskA = true := by
   decide +kernel
 
