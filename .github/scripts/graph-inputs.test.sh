@@ -190,7 +190,7 @@ placement_rules() {
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:test-inventory.sh"')"
   pinned_test //bazel:checkout_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","test-inventory.sh"')"
-  for tag in manual slow merge-group-placement merge-group-excluded; do
+  for tag in manual merge-group-excluded; do
     pinned_test "//pkg:${tag//-/_}_test" sh_test '' "$(list_attr tags "\"$tag\"")"
   done
 }

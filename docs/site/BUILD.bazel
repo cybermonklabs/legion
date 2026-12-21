@@ -39,6 +39,8 @@ bun_script_test(
 # screenshot harness read. leg-prepare:docs-chromium: before the leg's tests,
 # .github/scripts/dispatch-e2e-prepare.sh installs the Chromium of this directory's
 # @playwright/test, which the screenshots launch on the host (the leg's docs_chromium fact).
+# resources:memory: its processes held 3,395 MB at once (run 50601219288's test-x86_64 (2), its
+# leg's `ci-leg: machine` line at 08:29:27Z), with a tenth more (INFRA-6469).
 step_test(
     name = "build",
     timeout = "eternal",
@@ -89,6 +91,7 @@ step_test(
         "leg-prepare:docs-chromium",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3800",
         "x86_64",
     ],
 )
