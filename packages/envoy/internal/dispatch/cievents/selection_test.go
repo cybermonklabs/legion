@@ -186,8 +186,10 @@ func TestAGapTouchesANameWhoseOnlyRunsAreDispatchs(t *testing.T) {
 // suite of another App, which GitHub opens on every head and never completes (legion-reviewer's,
 // say), leaves every name of GitHub Actions decided, while a gap of the name's own App's suite
 // still touches it, and a gap of a suite the record holds no facts of touches every name, since
-// nothing says whose it is. Mutant: the App not read (the GitHub Actions name reads unread beside
-// the queued suite; fails).
+// nothing says whose it is. The selection reads the name's App of its own map, so lint, which no
+// run of the head holds, reads absent beside the queued suite of another App and unread beside its
+// own App's. Mutants: the App not read (the GitHub Actions name reads unread beside the queued
+// suite; fails); the selection asking with no App (fails).
 func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	t.Parallel()
 	const actions, reviewer = 15368, 57790
@@ -214,6 +216,12 @@ func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	none, _ := SelectionInput(unknown, DispatchChecks{})
 	if reason, touched := none.Unread("lint", actions); !touched || !strings.Contains(reason, "7009") {
 		t.Errorf("lint reads touched %t for %q beside a gap of the unknown suite 7009; want it unread", touched, reason)
+	}
+	if answer := cichecks.Select(input, []string{"lint"})["lint"]; answer.Case != cichecks.CaseAbsent {
+		t.Errorf("the selection reads lint %q (%s) beside the queued suite of App %d; want %q", answer.Case, answer.Detail, reviewer, cichecks.CaseAbsent)
+	}
+	if answer := cichecks.Select(own, []string{"lint"})["lint"]; answer.Case != cichecks.CaseReadFailed {
+		t.Errorf("the selection reads lint %q (%s) beside its own App's running suite; want %q", answer.Case, answer.Detail, cichecks.CaseReadFailed)
 	}
 }
 
