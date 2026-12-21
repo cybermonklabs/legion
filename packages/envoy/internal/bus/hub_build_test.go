@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -204,13 +205,16 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	t.Parallel()
 	const commitA, commitB = "abc1234", "def5678"
 	fanOut, catchUp, roleService := natsversion.ServiceFanOut, natsversion.ServiceCatchUp, natsversion.ServiceRoleService
-	patched, stock := natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: commitA}, natsversion.HubBuild{Version: "2.15.4", GitCommit: commitB}
+	patched, stock := natsversion.HubBuild{Version: "2.15.4", GitCommit: commitA}, natsversion.HubBuild{Version: "2.15.4", GitCommit: commitB}
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{patched}, Refused: []string{"2.15.7"}}
+	listAlone := natsversion.HubRule{Patched: rule.Patched}
+	general := natsversion.HubRule{General: true, Patched: rule.Patched}
 	held := natsversion.HubRule{Hold: []natsversion.Service{catchUp, fanOut}, Patched: rule.Patched}
 	heldWithMinimum := natsversion.HubRule{Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
 	allThree := natsversion.HubRule{General: true, Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
 	cut := natsversion.HubBuild{Version: "2.15.4", GitCommit: "c0ffee1"}
 	cutHeld := natsversion.HubRule{Hold: held.Hold, Patched: []natsversion.HubBuild{cut}}
+	unlisted := natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}
 	rows := []struct {
 		name    string
 		rule    natsversion.HubRule
@@ -220,25 +224,31 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	}{
 		{"no minimum and no list: every hub", natsversion.HubRule{}, fanOut, stock, true},
 		{"a refused list alone: every hub", natsversion.HubRule{Refused: []string{"2.15.4"}}, fanOut, stock, true},
-		{"a listed build alone, with no general value and no hold: every hub", natsversion.HubRule{Patched: rule.Patched}, roleService, stock, true},
-		{"the general list: a build not listed, for the role service", natsversion.HubRule{General: true, Patched: rule.Patched}, roleService, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, false},
-		{"the general list: the listed build, for the role service", natsversion.HubRule{General: true, Patched: rule.Patched}, roleService, patched, true},
+		{"a listed build alone, with no general value and no hold: the role service on stock 2.15.4", listAlone, roleService, stock, true},
+		{"a listed build alone, with no general value and no hold: catch-up on stock 2.15.4", listAlone, catchUp, stock, true},
+		{"a listed build alone, with no general value and no hold: fan-out on stock 2.15.4", listAlone, fanOut, stock, true},
+		{"the general list: a build not listed, for the role service", general, roleService, unlisted, false},
+		{"the general list: a build not listed, for catch-up", general, catchUp, unlisted, false},
+		{"the general list: a build not listed, for fan-out", general, fanOut, unlisted, false},
+		{"the general list: the listed build, for the role service", general, roleService, patched, true},
 		{"2.15.4, below the minimum", rule, fanOut, stock, false},
 		{"2.15.5, the minimum", rule, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
 		{"2.15.10, with no list change", rule, fanOut, natsversion.HubBuild{Version: "2.15.10", GitCommit: commitB}, true},
 		{"2.15.7, on the refused list", rule, fanOut, natsversion.HubBuild{Version: "2.15.7", GitCommit: commitB}, false},
-		{"2.15.4-envoy.1 at commit A, listed", rule, fanOut, patched, true},
-		{"2.15.4-envoy.1 at commit B", rule, fanOut, natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: commitB}, false},
-		{"2.15.4-envoy.10 at commit A, not listed", rule, fanOut, natsversion.HubBuild{Version: "2.15.4-envoy.10", GitCommit: commitA}, false},
+		{"2.15.4 at commit A, listed", held, fanOut, patched, true},
+		{"2.15.4 at commit B, while 2.15.4 at commit A is listed", held, fanOut, stock, false},
+		{"2.15.40 at commit A, not listed, while 2.15.4 at commit A is listed", held, fanOut, natsversion.HubBuild{Version: "2.15.40", GitCommit: commitA}, false},
 		{"the hold of catch-up and fan-out: fan-out, on the listed patched build", held, fanOut, patched, true},
+		{"the hold of catch-up and fan-out: catch-up, on the listed patched build", held, catchUp, patched, true},
 		{"the hold of catch-up and fan-out: fan-out, on stock 2.15.4", held, fanOut, stock, false},
+		{"the hold of catch-up and fan-out: catch-up, on stock 2.15.4", held, catchUp, stock, false},
 		{"the hold of catch-up and fan-out: the role service, which it does not name, on stock 2.15.4", held, roleService, stock, true},
 		{"the hold with a minimum: fan-out, on the minimum", heldWithMinimum, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
 		{"the hold with a minimum: fan-out, on stock 2.15.4", heldWithMinimum, fanOut, stock, false},
 		{"catch-up's hold alone: fan-out, which it does not name, on stock 2.15.4", natsversion.HubRule{Hold: []natsversion.Service{catchUp}, Patched: rule.Patched}, fanOut, stock, true},
-		{"General, a hold and a minimum: fan-out, on 2.15.5, not listed", allThree, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
-		{"General, a hold and a minimum: fan-out, on stock 2.15.4", allThree, fanOut, stock, false},
-		{"General, a hold and a minimum: fan-out, on the listed patched build", allThree, fanOut, patched, true},
+		{"General, a hold and a minimum: catch-up, on 2.15.10, not listed", allThree, catchUp, natsversion.HubBuild{Version: "2.15.10", GitCommit: commitB}, true},
+		{"General, a hold and a minimum: catch-up, on the listed 2.15.4 at commit A", allThree, catchUp, patched, true},
+		{"General, a hold and a minimum: catch-up, on stock 2.15.4", allThree, catchUp, stock, false},
 		{"a listed cut of 2.15.4, held: fan-out, on the cut's commit", cutHeld, fanOut, cut, true},
 		{"a listed cut of 2.15.4, held: fan-out, on stock 2.15.4's commit 0045630", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4", GitCommit: "0045630"}, false},
 		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 with no commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4"}, false},
@@ -257,13 +267,13 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		{"a string compare of versions", "2.15.10, with no list change", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return slices.Contains(r.Patched, b) || r.Minimum != "" && b.Version >= r.Minimum && !slices.Contains(r.Refused, b.Version)
 		}, nil},
-		{"a check that ignores git_commit", "2.15.4-envoy.1 at commit B", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
+		{"a check that ignores git_commit", "2.15.4 at commit B, while 2.15.4 at commit A is listed", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool { return p.Version == b.Version })
 		}, nil},
 		{"a check that compares the version alone", "a listed cut of 2.15.4, held: fan-out, on stock 2.15.4's commit 0045630", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool { return p.Version == b.Version })
 		}, nil},
-		{"a check that matches a version prefix", "2.15.4-envoy.10 at commit A, not listed", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
+		{"a check that matches a version prefix", "2.15.40 at commit A, not listed, while 2.15.4 at commit A is listed", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool {
 				return p.GitCommit == b.GitCommit && strings.HasPrefix(b.Version, p.Version)
 			})
@@ -280,7 +290,7 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 			}
 			return r.Passes(b)
 		}, nil},
-		{"a list alone read as general", "a listed build alone, with no general value and no hold: every hub", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
+		{"a list alone read as general", "a listed build alone, with no general value and no hold: fan-out on stock 2.15.4", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b)
 		}, func(r natsversion.HubRule, _ natsversion.Service) bool {
 			return r.Minimum != "" || len(r.Patched) > 0
@@ -290,7 +300,7 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		}, func(r natsversion.HubRule, s natsversion.Service) bool {
 			return natsversion.HubRule{Minimum: r.Minimum, Patched: r.Patched, Hold: r.Hold}.SetFor(s)
 		}},
-		{"a combined branch that passes only listed patched builds", "General, a hold and a minimum: fan-out, on 2.15.5, not listed", func(r natsversion.HubRule, s natsversion.Service, b natsversion.HubBuild) bool {
+		{"a combined branch that passes only listed patched builds", "General, a hold and a minimum: catch-up, on 2.15.10, not listed", func(r natsversion.HubRule, s natsversion.Service, b natsversion.HubBuild) bool {
 			if r.General && slices.Contains(r.Hold, s) {
 				return slices.Contains(r.Patched, b)
 			}
@@ -352,4 +362,36 @@ func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
 		require.Nil(t, first.add([]byte(read)), name)
 		require.True(t, first.done, name)
 	}
+}
+
+// stampFlag is how a host go test stamps this test binary's nats-server with a commit, as
+// bus_test's x_defs does under Bazel: an in-process server's INFO gives as git_commit what that
+// variable holds, and a test binary has no VCS stamp that nats-server's init would read instead.
+const stampFlag = "-ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1"
+
+// A server whose INFO names no git_commit is refused while its version is listed at its commit:
+// the server is a stamped one, served directly under the same rule, and its commit is removed only
+// by testnats.StripCommitRelay, so the refusal is the missing commit's and never an unstamped
+// build's.
+func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	direct, err := Dial(t.Name()+"-direct", []string{url}, lookupOf(nil))
+	require.NoError(t, err)
+	t.Cleanup(direct.Close)
+	build, _, err := connectedHubBuild(testwait.Context(t), direct)
+	require.NoError(t, err)
+	if build.GitCommit == "" {
+		t.Fatalf("the in-process nats-server %s names no git_commit, so it is not stamped: run the test with %s, as bus_test's x_defs does", build.Version, stampFlag)
+	}
+	rule := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}, Patched: []natsversion.HubBuild{build}}
+	require.NoError(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return direct }).Serving(testwait.Context(t)),
+		"the stamped server %s at %s, listed, reached directly", build.Version, build.GitCommit)
+	stripped, err := Dial(t.Name()+"-stripped", []string{testnats.StripCommitRelay(t, url)}, lookupOf(nil))
+	require.NoError(t, err)
+	t.Cleanup(stripped.Close)
+	read, _, err := connectedHubBuild(testwait.Context(t), stripped)
+	require.NoError(t, err)
+	require.Equal(t, natsversion.HubBuild{Version: build.Version}, read, "the build read through the relay")
+	require.ErrorIs(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return stripped }).Serving(testwait.Context(t)), natsversion.ErrHubNotFixed)
 }

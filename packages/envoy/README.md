@@ -634,7 +634,7 @@ In a row catch-up, fan-out or the role service writes, a harm declared against a
 A row only the listener writes holds no service, so its declarations need no rule (`asks.Declaration.Writer`).
 A varying trial's kinds are declared harms under each of these rules, and its declaration names a file of two recorded runs at one head that show it varies (`asks.Declaration.SeenIn`), which a unit test of `asks` reads.
 A rule no release may carry fails every trial of Envoy's code.
-Once the run's own linked nats-server is at or above the rule's minimum, or, with no minimum set, the release of a minimum record, every declared harm fails, a varying one included, since a release with the fix has none to declare.
+Once the run's own linked nats-server is a patched build the rule lists, by its version and the commit read from the pseudo-version of the module that replaces nats-server in the test binary's build information, or is at or above the rule's minimum, or, with no minimum set, the release of a minimum record, every declared harm fails, a varying one included, since a build with the fix has none to declare; a binary whose replace is a directory, as forced-order.sh's hooked copy is, reads no commit and is listed nowhere.
 
 ## Contract source of truth
 

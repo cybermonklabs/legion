@@ -4,6 +4,7 @@ package lastseqfault
 
 import (
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -17,12 +18,14 @@ import (
 // passes its release, which a row only the listener writes does not need; and a minimum record's
 // only under its release's page. It fails every trial under a rule no release may carry, a trial
 // whose outcome differs from its declaration, either way, and every declared harm once the run's
-// own nats-server is at or above the rule's minimum or, with none set, a shipped fix's release.
-// Each planted row below breaks one of those, beside a control that keeps it; a judge that held a
-// listener row to the rule fails the listener rows, one that took a hold for every service fails
-// the role service's row, one that took a hold with no patched build fails that row, one that read
-// the record's release in place of the run's nats-server passes the row of a record below the
-// minimum, and one that let a varying trial vary there passes the varying row.
+// own nats-server is a patched build the rule lists, by version and commit, or is at or above the
+// rule's minimum or, with none set, a shipped fix's release. Each planted row below breaks one of
+// those, beside a control that keeps it; a judge that held a listener row to the rule fails the
+// listener rows, one that took a hold for every service fails the role service's row, one that
+// took a hold with no patched build fails that row, one that read the record's release in place of
+// the run's nats-server passes the row of a record below the minimum, one that let a varying trial
+// vary there passes the varying row, and one that read the run's version alone fails the row at
+// stock 2.15.4's commit while a cut of 2.15.4 is listed.
 func TestLastSeqFaultTheJudge(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
@@ -56,6 +59,7 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 	noPatched := natsversion.HubRule{Hold: pair}
 	patchedOnly := natsversion.HubRule{Patched: []natsversion.HubBuild{release}}
 	refused := natsversion.HubRule{Minimum: "2.15.5", Refused: []string{"2.15.5"}}
+	cutListed := natsversion.HubRule{Minimum: "2.15.5", Hold: pair, Patched: []natsversion.HubBuild{{Version: "2.15.4", GitCommit: "c0ffee1"}}}
 	fanOut, catchUp, roleService, listener := asks.WriterFanOut, asks.WriterCatchUp, asks.WriterRoleService, asks.WriterListener
 	for _, c := range []struct {
 		name  string
@@ -168,6 +172,21 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 			fails: "is at or above the shipped fix's release"},
 		{name: "with no minimum set, below every shipped fix's release by the run's nats-server, the same harm passes", run: envoy,
 			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.3"}, rule: &unset},
+		{name: "at a listed cut by the run's linked nats-server and commit, a declared harm fails", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
+			fails: "is the hub rule's listed patched build 2.15.4 at c0ffee1"},
+		{name: "at a listed cut, a varying trial showing a kind it names fails", run: envoy,
+			want: Expectation{Varies: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, FaultedCalls: []string{"lastseq.check on n1"}, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
+			fails: "is the hub rule's listed patched build 2.15.4 at c0ffee1"},
+		{name: "at a listed cut, harm that no declaration names fails", run: envoy,
+			out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
+			fails: "Envoy's code shows"},
+		{name: "at stock 2.15.4's commit, while a cut of 2.15.4 is listed, a declared harm passes", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.4", NATSCommit: "0045630"}, rule: &cutListed},
+		{name: "with no commit readable, while a cut of 2.15.4 is listed, a declared harm passes", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.4"}, rule: &cutListed},
+		{name: "at release 2.15.3, while a cut of 2.15.4 is listed, a declared harm passes", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.3"}, rule: &cutListed},
 		{name: "a trial whose hook events show the after-landing order in a before-landing case fails", run: envoy,
 			out:   Outcome{Shape: BeforeLanding, ObservedShape: AfterLanding, Order: "the second writer's first read or publish came after the first record's acknowledgement"},
 			fails: `the case's shape is "before-landing", and the trial ran "after-landing"`},
@@ -266,6 +285,38 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 		t.Run(r.name, func(t *testing.T) {
 			if _, err := r.c.expectations(r.declared); err == nil || !strings.Contains(err.Error(), r.err) {
 				t.Errorf("expectations answered %v, want an error naming %q", err, r.err)
+			}
+		})
+	}
+}
+
+// The commit a run's nats-server is linked at is read from the pseudo-version of the module that
+// replaces nats-server, the 7 hex digits a server's INFO gives; any other build reads no commit, so
+// it is listed nowhere.
+func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
+	replaced := func(version string) *debug.BuildInfo {
+		return &debug.BuildInfo{Deps: []*debug.Module{
+			{Path: "github.com/nats-io/nats.go", Version: "v1.56.1"},
+			{Path: natsServerModule, Version: "v2.15.4", Replace: &debug.Module{Path: "github.com/sjawhar/nats-server/v2", Version: version}},
+		}}
+	}
+	for _, c := range []struct {
+		name string
+		info *debug.BuildInfo
+		ok   bool
+		want string
+	}{
+		{"a fork's commit after a release", replaced("v2.15.5-0.20261220120000-c0ffee1a2b3c"), true, "c0ffee1"},
+		{"a fork's commit after a prerelease", replaced("v2.15.4-envoy.0.20261220120000-0123456789ab"), true, "0123456"},
+		{"a replace by a tagged version", replaced("v2.15.4-envoy.1"), true, ""},
+		{"a replace by a directory", &debug.BuildInfo{Deps: []*debug.Module{{Path: natsServerModule, Version: "v2.15.4", Replace: &debug.Module{Path: "/tmp/hooked"}}}}, true, ""},
+		{"no replace", &debug.BuildInfo{Deps: []*debug.Module{{Path: natsServerModule, Version: "v2.15.4"}}}, true, ""},
+		{"another module's pseudo-version", &debug.BuildInfo{Deps: []*debug.Module{{Path: "github.com/nats-io/nats.go", Replace: &debug.Module{Version: "v1.56.1-0.20261214110948-3817e088bf1f"}}}}, true, ""},
+		{"no build information", nil, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := linkedCommit(c.info, c.ok); got != c.want {
+				t.Errorf("linkedCommit answered %q, want %q", got, c.want)
 			}
 		})
 	}

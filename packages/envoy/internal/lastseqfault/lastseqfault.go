@@ -74,6 +74,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -323,6 +325,9 @@ type Outcome struct {
 	Variant    string `json:"variant"`
 	Head       string `json:"head"`
 	NATSServer string `json:"nats_server"`
+	// NATSCommit is the commit of the nats-server the run linked, as linkedCommit reads it, ""
+	// where none is readable.
+	NATSCommit string `json:"nats_commit,omitempty"`
 	// Answers is each contender's answer, by connection name.
 	Answers map[string]string `json:"answers"`
 	// WroteNothing is set where the second writer of an AfterLanding case read the first record
@@ -503,11 +508,12 @@ func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
 // record only while rule's Minimum is set and passes the record's release, a patched build alone
 // counting for nothing: until then that service's check keeps no hub without the fix from serving.
 // A row only the listener writes holds no service, so it needs no rule. A rule no release may
-// carry (natsversion.HubRule.Invalid) fails every trial of Envoy's code. And at or above a release
-// with the fix, by the nats-server the run itself linked (Outcome.NATSServer) and never by a
-// record's release, every declared harm fails: the rule's Minimum, or, while it has none, the
-// release of a minimum record in records (fixedRelease). Every trial, a control's too, fails where
-// its hook events show it ran another shape than its case's (Outcome.ObservedShape).
+// carry (natsversion.HubRule.Invalid) fails every trial of Envoy's code. And at a build with the
+// fix, by the nats-server the run itself linked (Outcome.NATSServer and Outcome.NATSCommit) and
+// never by a record's release, every declared harm fails: a patched build rule lists, a release
+// at or above rule's Minimum, or, while it has none, at or above the release of a minimum record in
+// records (fixedBuild). Every trial, a control's too, fails where its hook events show it ran
+// another shape than its case's (Outcome.ObservedShape).
 func problems(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, rule natsversion.HubRule) []string {
 	var found []string
 	add := func(format string, args ...any) { found = append(found, fmt.Sprintf(format, args...)) }
@@ -532,8 +538,12 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 		} else if !slices.Equal(got, wanted) {
 			add("under %s Envoy's code shows %s, and the case expects %s: %s", run, harmText(got), harmText(wanted), out.Interpreted)
 		}
-		if fixed := fixedRelease(out.NATSServer, rule, records); len(wanted) > 0 && fixed != "" {
-			add("under %s the case declares %s from Envoy's code, and the run's nats-server %s is at or above %s, a release with the fix, which has no harm to declare", run, harmText(wanted), out.NATSServer, fixed)
+		if fixed := fixedBuild(natsversion.HubBuild{Version: out.NATSServer, GitCommit: out.NATSCommit}, rule, records); len(wanted) > 0 && fixed != "" {
+			linked := out.NATSServer
+			if out.NATSCommit != "" {
+				linked += " at commit " + out.NATSCommit
+			}
+			add("under %s the case declares %s from Envoy's code, and the run's nats-server %s is %s, a build with the fix, which has no harm to declare", run, harmText(wanted), linked, fixed)
 		}
 		if ask, recorded := records[want.Ask]; len(wanted) > 0 {
 			ask.Answer = strings.ToLower(ask.Answer)
@@ -578,21 +588,52 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 	return found
 }
 
-// fixedRelease names the release with the fix that a run linking nats-server version is at or
-// above, "" for none: rule's Minimum where it is set, and otherwise the release of any minimum
-// record in records, a shipped fix the rule has not taken as its minimum yet.
-func fixedRelease(version string, rule natsversion.HubRule, records map[string]asks.Ask) string {
-	build := natsversion.HubBuild{Version: version}
+// fixedBuild names how build, the nats-server a run linked, carries the fix, "" where it does not:
+// a patched build rule lists, by version and commit both; at or above rule's Minimum where it is
+// set; and otherwise at or above the release of any minimum record in records, a shipped fix the
+// rule has not taken as its minimum yet.
+func fixedBuild(build natsversion.HubBuild, rule natsversion.HubRule, records map[string]asks.Ask) string {
+	if build.GitCommit != "" && slices.Contains(rule.Patched, build) {
+		return "the hub rule's listed patched build " + build.Version + " at " + build.GitCommit
+	}
+	release := natsversion.HubBuild{Version: build.Version}
 	if rule.Minimum != "" {
-		if (natsversion.HubRule{Minimum: rule.Minimum}).Passes(build) {
-			return "the hub rule's minimum " + rule.Minimum
+		if (natsversion.HubRule{Minimum: rule.Minimum}).Passes(release) {
+			return "at or above the hub rule's minimum " + rule.Minimum
 		}
 		return ""
 	}
 	for _, link := range slices.Sorted(maps.Keys(records)) {
 		ask := records[link]
-		if strings.EqualFold(ask.Answer, asks.AnswerMinimum) && (natsversion.HubRule{Minimum: ask.Build.Version}).Passes(build) {
-			return fmt.Sprintf("the shipped fix's release %s (%s)", ask.Build.Version, link)
+		if strings.EqualFold(ask.Answer, asks.AnswerMinimum) && (natsversion.HubRule{Minimum: ask.Build.Version}).Passes(release) {
+			return fmt.Sprintf("at or above the shipped fix's release %s (%s)", ask.Build.Version, link)
+		}
+	}
+	return ""
+}
+
+// natsServerModule is nats-server's module path, as a binary's build information names it.
+const natsServerModule = "github.com/nats-io/nats-server/v2"
+
+// pseudoRevision is the tail of a Go pseudo-version, its commit's time and its 12-hex commit:
+// v2.15.4-0.20261220120000-0123456789ab, or v2.15.4-envoy.0.20261220120000-0123456789ab.
+var pseudoRevision = regexp.MustCompile(`[.-][0-9]{14}-([0-9a-f]{12})$`)
+
+// linkedCommit is the commit of the nats-server that info's binary links, in the 7 hex digits a
+// server's INFO gives as git_commit, read from the version of the module that replaces nats-server:
+// a build of a fork's commit is a pseudo-version. With no build information (ok false), no
+// replace, a replace by a directory, as forced-order.sh's hooked copy is, or a replace version that
+// is no pseudo-version, it is "": no commit is readable, so the build is listed nowhere.
+func linkedCommit(info *debug.BuildInfo, ok bool) string {
+	if !ok {
+		return ""
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != natsServerModule || dep.Replace == nil {
+			continue
+		}
+		if m := pseudoRevision.FindStringSubmatch(dep.Replace.Version); m != nil {
+			return m[1][:7]
 		}
 	}
 	return ""
@@ -757,6 +798,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 
 	out.Row, out.Writer, out.Record, out.Owner, out.Fault, out.Placement = c.Row, c.Writer, c.Record, c.Owner, run.Fault, string(run.Placement)
 	out.Variant, out.Head, out.NATSServer = string(run.Variant), reportHead(t), natsserver.VERSION
+	out.NATSCommit = linkedCommit(debug.ReadBuildInfo())
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
 	out.WroteNothing = wroteNothing
 	out.FaultedCalls, out.FaultedTheCheck = rig.faultedCalls(c, mark, failure)

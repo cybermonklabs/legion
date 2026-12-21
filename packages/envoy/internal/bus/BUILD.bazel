@@ -346,6 +346,9 @@ go_test(
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # TestAGateRefusesAStampedServerReadWithoutItsCommit needs an in-process server whose INFO names
+    # a git_commit; a host go test passes the same stamp as -ldflags (hub_build_test.go's stampFlag).
+    x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus/bustest",
