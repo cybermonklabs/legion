@@ -124,13 +124,14 @@ func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNot
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
+	// The agent's own turn has not taken the task that requires a refresh.
 	h.must(StreamTurnStart{Claim: testToken})
 	loc := h.locator()
 	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
 	h.m.deps.PluginContract = 25
+	h.queueRefreshWork()
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin while held = %v, want nil", err)
@@ -177,7 +178,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	h := newBareHarness(t)
 	c := fixture(StateWorking)
 	c.PluginContract = 1
-	c.Pending = &Delivery{ID: "outbox:42", Task: "continue the plan", QueuedAt: epoch}
+	c.Pending = &Delivery{ID: "outbox:42", Task: "continue the plan", MinPluginContract: 24, QueuedAt: epoch}
 	c.LastTurnStart = epoch
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -371,30 +372,24 @@ func TestMarkedRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 	}
 }
 
-// A registration that records the daemon's own contract clears whatever PluginRelaunchFor an
-// earlier stale relaunch left: the claim remembers only the contract its last relaunch was made
-// for, and a current registration means that relaunch landed.
-func TestACurrentRegistrationClearsPluginRelaunchFor(t *testing.T) {
+// The refresh mark describes the new attempt until it reaches ready.
+func TestACompletedRefreshClearsItsLaunchMark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-
-	if err := h.handle(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
-	}); err == nil {
-		t.Fatal("the stale registration was not refused")
+	h.reach(StateReady)
+	h.m.deps.PluginContract = h.deps.PluginContract + 1
+	h.queueRefreshWork()
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	if c := h.claim(); c.PluginRelaunchFor != h.m.deps.PluginContract {
+		t.Fatalf("the new attempt's refresh mark = %d, want %d", c.PluginRelaunchFor, h.m.deps.PluginContract)
 	}
-	if claim := h.claim(); claim.PluginRelaunchFor != 24 {
-		t.Fatalf("PluginRelaunchFor = %d, want 24", claim.PluginRelaunchFor)
-	}
+	h.connect()
 
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 24,
+		CapabilityHash: []byte("capability"), PluginContract: h.m.deps.PluginContract,
 	})
+	h.ready()
 	if claim := h.claim(); claim.PluginRelaunchFor != 0 {
 		t.Fatalf("PluginRelaunchFor after a current registration = %d, want 0", claim.PluginRelaunchFor)
 	}
