@@ -147,8 +147,8 @@ const tasksAtTheCutStatement = `
 
 // tasksAtTheCut is progress.tasks at the cut ctx carries for each of keys whose primary
 // document's newest version at the cut is not the version its stored count names (decision 9):
-// the task items of that version's markdown, counted as a version write counts them
-// (pmdoc.CountTasksMarkdown), nil for none. An issue it does not name keeps the stored count,
+// the task items of that version's markdown, counted with pmdoc.CountTasksMarkdown, as the
+// reconciliation counts them, nil for none. An issue it does not name keeps the stored count,
 // which counts the version at the cut. Markdown the reader cannot read counts as no task, as the
 // reconciliation counts it.
 func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
