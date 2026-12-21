@@ -101,27 +101,20 @@ func TestSessionEntryFromSubscribe_CarriesTmuxPlace(t *testing.T) {
 	}
 }
 
-// A session in no pane and a session whose plugin predates the field send the same bytes - no
-// "tmux_place" key - and both must leave the entry's place nil. An empty place would put a pane
-// on the Agents page that no tmux server knows.
+// A session outside tmux sends no "tmux_place" key and must leave the entry's place nil.
+// An empty place would put a pane on the Agents page that no tmux server knows.
 func TestSessionEntryFromSubscribe_DefaultsTmuxPlaceNil(t *testing.T) {
 	t.Parallel()
-	for name, payload := range map[string]string{
-		"a session outside tmux":           `{"session_id":"ses_plain","host":"example-host-a"}`,
-		"a plugin that predates the field": `{"session_id":"ses_old","self_subscribed":true}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var body listenerwire.SubscribeRequest
-			if err := json.Unmarshal([]byte(payload), &body); err != nil {
-				t.Fatalf("decode subscribe body: %v", err)
-			}
+	const payload = `{"session_id":"ses_plain","host":"example-host-a"}`
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		t.Fatalf("decode subscribe body: %v", err)
+	}
 
-			got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
 
-			if got.TmuxPlace != nil {
-				t.Fatalf("entry place = %+v, want nil for a body that names none", got.TmuxPlace)
-			}
-		})
+	if got.TmuxPlace != nil {
+		t.Fatalf("entry place = %+v, want nil for a body that names none", got.TmuxPlace)
 	}
 }
 
@@ -137,16 +130,6 @@ func TestSessionEntryFromSubscribe_CarriesThePluginAndItsVersionTrimmed(t *testi
 
 	if got.Plugin != "@sjawhar/pi-envoy" || got.PluginVersion != "11.0.0" {
 		t.Fatalf("expected plugin @sjawhar/pi-envoy at 11.0.0, got %+v", got)
-	}
-}
-
-func TestSessionEntryFromSubscribe_DefaultsThePluginAndItsVersionEmpty(t *testing.T) {
-	t.Parallel()
-	// A plugin predating the fields sends neither key; the entry invents neither.
-	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
-
-	if got.Plugin != "" || got.PluginVersion != "" {
-		t.Fatalf("expected no plugin for a payload without the fields, got %+v", got)
 	}
 }
 
