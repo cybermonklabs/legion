@@ -325,12 +325,12 @@ A test that compares files at the base can read them from a change-base reposito
 The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, a file's or each file below a directory's, read from the checkout's objects.
 The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
 `//packages/dispatch:check_clones` reads the clone baseline that way, and `//packages/envoy/internal/dispatch/store:store_test` the Dispatch store's migrations, with which its apply-order test pairs the head's.
+`//.github/scripts:dispatch_boundary` reads both generated lint inputs and the move manifest tree through the same kind of repository. It reconstructs only those base paths in a scratch Git history for the mode check.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
 A run with a base carries no `CI_COMPARISON_KIND`.
-`.github/scripts/with-legion-base.sh` runs its checker with the fact and no base variable, so the daemon API contract target and the Dispatch boundary check (`//.github/scripts:dispatch_boundary`), which inherit the fact, run their head-only rules.
-Supporting checkers run their head-only rules, report that they compared no base and do not fetch one.
+The daemon API contract reads the fact through `.github/scripts/with-legion-base.sh`. The Dispatch boundary check reads it from the change-base repository. Both run their head-only checks and report that they compared no base.
 They refuse any other value, or that fact together with an explicit base.
 
 ## Concurrency and check names

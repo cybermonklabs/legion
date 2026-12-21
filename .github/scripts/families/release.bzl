@@ -78,7 +78,6 @@ _RELEASE_BINARIES = [
 
 def release_targets():
     """Declares the targets."""
-
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
     # with, the declared PyYAML workflow_conditions.py reads, and the pinned git, jq and ssh-keygen
     # (bazel/tools/alpine_tools.bzl, the jq row) the cases' repositories, rewrites and deploy key
@@ -235,6 +234,8 @@ def release_targets():
         tags = ["no-sandbox"],
     )
 
+    # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go
+    # sources the notices read, compiling nothing.
     go_srcs(
         name = "go_release_notices_go_srcs",
         deps = [
