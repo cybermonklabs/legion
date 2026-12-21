@@ -141,10 +141,10 @@ type Client interface {
 	// Reviews is every review Dispatch keeps of a document, newest first.
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
 	// VersionBlocks reads one version of a document with its typed blocks, in one request: the
-	// daemon's one read of what a stored document's typed blocks are, a design gate's requirements
-	// and checks and a close's check blocks among them, which Dispatch's own block read gives and
-	// the daemon never reads from the version's Markdown. A Dispatch that predates the read with
-	// blocks answers ErrNoBlocks.
+	// daemon's read of the blocks a stored version holds, a design gate's requirements and checks
+	// and a close's check blocks among them, which Dispatch's own block read gives and the daemon
+	// never reads from the version's Markdown. A Dispatch that predates the read with blocks
+	// answers ErrNoBlocks.
 	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
 	// PlanDocument reads one version of a document with its typed blocks (VersionBlocks) and the
 	// issue carrying it (the type DocumentVersion): what register_plan reads a plan from at the

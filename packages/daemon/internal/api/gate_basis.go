@@ -105,8 +105,9 @@ func (f *readFailure) Unwrap() error { return f.err }
 // VERSION_STORED_FILE, naming the version: a read of it again answers the same bytes, so the
 // refusal asks for a version written as Markdown, as register_plan's PLAN_VERSION_STORED_FILE does.
 // A version Dispatch gives without its blocks (dispatch.WithoutBlocks) is 502 BLOCKS_UNREADABLE,
-// naming the version and Dispatch's answer: no requirement or check of it can be read until the
-// build that serves it reads its blocks, and the same read answers the same until then. Every other
+// naming the version and Dispatch's answer: while a release of Dispatch rolls out, the build that
+// answered can be the older one, so a retry can pass once the roll ends; otherwise Dispatch needs an
+// upgrade that reads those blocks, or the version a fix that its build can read. Every other
 // failure, a failed request, is 502 DISPATCH_FAILED, so the architect's register_gate retries.
 func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err error) {
 	what, cause := "Dispatch", err
@@ -122,7 +123,7 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 	}
 	if answer, without := dispatch.WithoutBlocks(cause); without {
 		s.writeFailure(w, r, http.StatusBadGateway, "BLOCKS_UNREADABLE", fmt.Sprintf(
-			"Dispatch gave %s without its blocks (%s), so Legion cannot read the requirements and checks it holds. Nothing was recorded; register the gate again once Dispatch serves that version with its blocks",
+			"Dispatch gave %s without its blocks (%s), so Legion cannot read the requirements and checks it holds. Nothing was recorded. Register the gate again: it can pass once a roll of Dispatch ends. Otherwise Dispatch needs an upgrade that reads these blocks, or the version needs a fix that Dispatch's build can read",
 			what, answer))
 		return
 	}
