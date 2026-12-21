@@ -100,7 +100,7 @@ const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=r
  * else `GITHUB_TOKEN`, an empty value passed over, as the gh commands of this repository take a
  * caller's token (packages/daemon/cmd/legion/gh.go). GitHub answers 60 reads an hour from one
  * address with no token and 5,000 an hour on one. */
-function githubToken(env: Readonly<Record<string, string | undefined>>): string | undefined {
+export function githubToken(env: Readonly<Record<string, string | undefined>>): string | undefined {
   return [env.GH_TOKEN, env.GITHUB_TOKEN].find((token) => token !== undefined && token !== "");
 }
 
@@ -164,7 +164,7 @@ const SECOND = 1_000_000_000n;
  *
  * Each page is read with `token` where one is given, the token the environment set (githubToken).
  */
-function mainAtFrom(read: Fetch, token?: string): (at: string) => Promise<string> {
+export function mainAtFrom(read: Fetch, token?: string): (at: string) => Promise<string> {
   return async (at) => {
     const moment = parseInstant(at);
     if (moment === undefined) throw new Error(`the moment ${at} is not an RFC 3339 time`);

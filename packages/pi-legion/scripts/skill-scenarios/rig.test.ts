@@ -486,6 +486,207 @@ describe.skipIf(withoutPython)("nats_endpoint", () => {
   });
 });
 
+function checkRigPrograms() {
+  const dir = freshDir("rig-program");
+  const current = path.join(dir, "current");
+  const old = path.join(dir, "old");
+  const tools = path.join(dir, "tools");
+  mkdirSync(path.join(current, "packages/envoy"), { recursive: true });
+  mkdirSync(path.join(old, "packages/envoy"), { recursive: true });
+  mkdirSync(tools);
+  const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(entry, { recursive: true });
+  writeFileSync(path.join(entry, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  const supplied = path.join(dir, "supplied");
+  writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
+  writeFileSync(
+    path.join(tools, "go"),
+    '#!/bin/sh\nprintf \'#!/bin/sh\\necho historical\\n\' >"$3"\nchmod +x "$3"\n',
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
+      `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
+      `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
+      `changed=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener)\n` +
+      `"$current"; "$old"; "$changed"`,
+    [current, old, dir],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
+  const refused = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    [current, path.join(dir, "unexpected-bin")],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LISTENER");
+  expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
+  const mismatched = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    [current, path.join(dir, "mismatched-bin")],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-two",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(mismatched.code).not.toBe(0);
+  expect(mismatched.stderr).toContain("current tree");
+  expect(existsSync(path.join(dir, "mismatched-bin"))).toBe(false);
+}
+function checkPrebuiltConnections() {
+  const dir = freshDir("rig-connections");
+  const binary = path.join(dir, "connections");
+  writeFileSync(binary, '#!/bin/sh\n[ "$1" = -process ] || exit 1\necho 17\n', {
+    mode: 0o755,
+  });
+  const result = bash(
+    `set -euo pipefail\n${fn("fail")}\n${fn("connections_needed")}\n` +
+      `current_prebuilt() { return 0; }\nroot=$1\nparallel=3\nconnections_needed\nprintf '%s %s\\n' "$per_run" "$needs"`,
+    [dir],
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: binary }
+  );
+  expect(result).toEqual({ code: 0, stdout: "17 71\n", stderr: "" });
+  const refused = bash(
+    `set -euo pipefail\n${fn("fail")}\n${fn("connections_needed")}\n` +
+      `current_prebuilt() { return 0; }\nroot=$1\nparallel=3\nconnections_needed`,
+    [dir],
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: "", SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_CONNECTIONS");
+}
+
+function checkPrebuiltLoopback() {
+  const dir = freshDir("prebuilt-nats-host");
+  const checkout = path.join(dir, "checkout");
+  const scripts = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
+  const binary = path.join(dir, "loopbackhost");
+  const calls = path.join(dir, "calls");
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(scripts, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  writeFileSync(
+    binary,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\n` +
+      `if [ "$#" = 2 ]; then echo 127.66.10.11; fi\n`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n. "$1"\n${fn("current_prebuilt")}\n${fn("claim_rig_nats_host")}\n` +
+      `claim_nats_host() { echo fallback; }\nroot=$2\n` +
+      `claim_rig_nats_host "$3"\nprintf 'claimed %s\\n' "$nats_host"\n` +
+      `release_nats_host\nSKILL_SCENARIOS_PREBUILT_KEY=tree-two\nclaim_rig_nats_host "$3"`,
+    [path.join(root, "packages/envoy/scripts/lib/nats-host.sh"), checkout, dir],
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: binary, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+  );
+  expect(result).toEqual({ code: 0, stdout: "claimed 127.66.10.11\nfallback\n", stderr: "" });
+  const [claim, release] = readFileSync(calls, "utf8").trim().split("\n");
+  expect(claim).toMatch(/^-owner [0-9]+$/);
+  expect(release).toBe(`${claim} -release 127.66.10.11`);
+  const refused = bash(
+    `set -euo pipefail\n${fn("claim_rig_nats_host")}\n` +
+      `current_prebuilt() { return 0; }\nclaim_nats_host() { echo unexpected-fallback; }\n` +
+      `root=$1\nclaim_rig_nats_host "$1"`,
+    [checkout],
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: "", SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST");
+  expect(refused.stdout).not.toContain("unexpected-fallback");
+}
+
+test("services_down frees the NATS address lease after services_up returns", () => {
+  checkRigPrograms();
+  checkPrebuiltConnections();
+  checkPrebuiltLoopback();
+  const dir = freshDir("services-address-lease");
+  const bin = path.join(dir, "bin");
+  const services = path.join(dir, "services");
+  const lease = path.join(dir, "lease");
+  const loopbackhost = path.join(dir, "loopbackhost");
+  mkdirSync(bin);
+  mkdirSync(services);
+  // The real claim/release helpers use this built stand-in. mkdir holds an exclusive lease:
+  // another claim must fail before services_down and succeed afterwards, not just record a call.
+  writeFileSync(
+    loopbackhost,
+    `#!/bin/sh\nowner="" release=""\n` +
+      `while [ "$#" -gt 0 ]; do\n` +
+      `  case "$1" in -owner) owner=$2 ;; -release) release=$2 ;; *) exit 2 ;; esac\n` +
+      `  shift 2\n` +
+      `done\n` +
+      `lease=${JSON.stringify(lease)}\n` +
+      `if [ -n "$release" ]; then\n` +
+      `  [ "$release" = 127.66.10.11 ] && [ "$(cat "$lease/owner")" = "$owner" ] || exit 1\n` +
+      `  rm "$lease/owner" && rmdir "$lease"\n` +
+      `else\n` +
+      `  mkdir "$lease" 2>/dev/null || exit 1\n` +
+      `  printf '%s\\n' "$owner" >"$lease/owner"\n` +
+      `  echo 127.66.10.11\n` +
+      `fi\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    path.join(bin, "go"),
+    `#!/bin/sh\n[ "$1" = -C ] && shift 2\n` +
+      `[ "$1" = build ] && [ "$2" = -o ] || exit 2\n` +
+      `cp "$FAKE_LOOPBACKHOST" "$3"\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    path.join(bin, "docker"),
+    `#!/bin/sh\ncase "$1" in\n` +
+      `  run) echo fixture-container ;;\n` +
+      `  logs) printf '[INF] Listening for client connections on 127.66.10.11:%s\\n[INF] Server is ready\\n' "$$" ;;\n` +
+      `  exec | rm) ;;\n` +
+      `  *) exit 2 ;;\n` +
+      `esac\n`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n. "$1"\n` +
+      `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
+      `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
+      `connections_needed() { per_run=1; needs=32; }\n` +
+      `until_true() { shift 2; "$@"; }\n` +
+      `listener_up() { envoy_port=$$; }\n` +
+      `stop_tree() { :; }\nnote() { :; }\n` +
+      // No socket is opened by the stand-ins, so keep even the modeled Postgres socket in S.
+      `mktemp() {\n` +
+      `  if [[ "$*" == "-d /tmp/rig-pg.XXXXXX" ]]; then command mktemp -d "$S/pg.XXXXXX";\n` +
+      `  else command mktemp "$@"; fi\n` +
+      `}\n` +
+      `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
+      `root=$2\nS=$3\ntag=fixture\npg_socket=""\n` +
+      `services_env=$S/env\nservices_postgres=$S/postgres-url\n` +
+      `services_up\n` +
+      `if "$S/loopbackhost" -owner "$$" >"$S/contender-host"; then\n` +
+      `  echo "the batch's address was free while its services were up" >&2; exit 1\n` +
+      `fi\n` +
+      `services_down\n` +
+      `"$S/loopbackhost" -owner "$$"\n` +
+      `release_nats_host`,
+    [path.join(root, "packages/envoy/scripts/lib/nats-host.sh"), root, services],
+    { PATH: `${bin}:${callerPath}`, FAKE_LOOPBACKHOST: loopbackhost }
+  );
+  expect(result).toEqual({ code: 0, stdout: "127.66.10.11\n", stderr: "" });
+  expect(existsSync(lease)).toBe(false);
+});
+
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
   const loopbackDsn = path.join(root, "scripts/e2e/lib/loopback-dsn.sh");
@@ -1076,6 +1277,38 @@ exec "\${argv[@]}"
       ])
     );
     expect(answer).not.toContain("HOST_ONLY=");
+  });
+
+  test("the judge's inner timeout sends TERM to omp before the bwrap hard limit", () => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ rigWork }) => {
+      const omp = path.join(rigWork, "install/bin/omp");
+      writeFileSync(omp, "#!/bin/bash\ntrap 'echo received TERM; exit 0' TERM\n/bin/sleep 600\n", {
+        mode: 0o755,
+      });
+      return { SKILL_SCENARIOS_JUDGE_OMP: omp, SKILL_SCENARIOS_TIMEOUT: "1" };
+    });
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 124, stderr: "" });
+    expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
+  });
+
+  // The row waits through the hard deadline, so it sets a 4 s grace instead of the 30 s default.
+  test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
+      writeFileSync(
+        path.join(bin, "bwrap"),
+        `#!/bin/bash\ntrap '' TERM\nfor group in "${parent}"/judge-*; do : >"$group/cgroup.procs"; done\necho started\nexec /bin/sleep 60\n`
+      );
+      return {
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused",
+        SKILL_SCENARIOS_TIMEOUT: "1",
+        SKILL_SCENARIOS_JUDGE_GRACE: "4",
+      };
+    });
+    expect(exitCode).toBe(1);
+    expect(stderr.toString()).toBe(
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 5 s (SKILL_SCENARIOS_TIMEOUT plus 4 s)\n"
+    );
+    expect(read("out.txt")).toBe("started\nexit=137\n");
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {

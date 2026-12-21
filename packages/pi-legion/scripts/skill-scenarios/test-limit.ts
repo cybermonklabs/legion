@@ -92,7 +92,7 @@ const DOCKER_BOUND_MARGIN = 4.4;
  * measured a `docker run -d` of 113.4 s at a load of 1,531), and there a call past 24 s fails its
  * row, naming the call.
  */
-export const JUDGE_DOCKER_CALL: Wait = {
+const JUDGE_DOCKER_CALL: Wait = {
   part: "a Docker call of rig.sh judge-omp",
   boundMs: Math.ceil((DOCKER_BOUND_MARGIN * JUDGE_ROW_WORK.boundMs) / 1000) * 1000,
 };
