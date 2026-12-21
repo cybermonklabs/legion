@@ -22,8 +22,7 @@ function utcDaysAgo(daysAgo: number): string {
   return new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-// @pr: Live delivery: a session group is one Parent agent on the delivery page, which no other row reads.
-test("grouping two sessions makes them one Parent agent @pr", async ({ browser }) => {
+test("grouping two sessions makes them one Parent agent", async ({ browser }) => {
   await seedSessionGroupsFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();

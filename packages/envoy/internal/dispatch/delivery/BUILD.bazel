@@ -256,6 +256,7 @@ go_test(
         "window_code_owners_test.go",
         "window_events_test.go",
         "window_facts_test.go",
+        "window_file_choose_test.go",
         "window_group_evidence_test.go",
         "window_head_repair_test.go",
         "window_link_issue_test.go",
@@ -295,6 +296,9 @@ go_test(
     race = "on",  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
+    # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -344,6 +348,7 @@ go_test(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

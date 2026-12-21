@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run named Go tests in a build Job with its own PostgreSQL and NATS.
-# Needs git, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Needs git, jq, python3, gcc, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
 timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
@@ -36,8 +36,8 @@ image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-jo
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TESTPG_DIR|LEGION_TEST_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL)
-      refuse 'runner-owned names: LEGION_TESTPG_DIR LEGION_TEST_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL' ;;
+    LEGION_TESTPG_DIR|LEGION_TEST_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE)
+      refuse 'runner-owned names: LEGION_TESTPG_DIR LEGION_TEST_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE' ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
@@ -133,10 +133,36 @@ input="gs://$bucket/in/builds/$project/$run"
 output="gs://$bucket/out/builds/$project/$run"
 env_json='{}'
 for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg key "${pair%%=*}" --arg value "${pair#*=}" '$env + {($key):$value}'); done
+# The leak guard's push tests record with the strace that .github/actions/install-strace builds
+# (LEGION_PREPUSH_STRACE). The worker image has no make, so the Job cannot build it: the bucket
+# keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
+# install.sh or a patch, and the client copies it into this run's input.
+prepush_strace=null
+if [ "$dry" = false ]; then
+  # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
+  # the patch) must hold the same one.
+  GIT_INDEX_FILE="$work/strace.index" git -C "$root" read-tree "$ref"
+  [ -z "$patch" ] || GIT_INDEX_FILE="$work/strace.index" git -C "$root" apply --cached "$patch"
+  GIT_INDEX_FILE="$work/strace.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
+    refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
+  strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
+  strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
+  [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
+  strace_store="gs://$bucket/out/builds/$project/prepush-strace/$strace_inputs"
+  strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  gcloud storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
+    refuse "the bucket holds no prepush strace recorder of install-strace inputs $strace_inputs. $strace_rebuild"
+  strace_sha=$(jq -er --arg inputs "$strace_inputs" 'select(.inputs_sha256 == $inputs) | .binary_sha256 | select(test("^[0-9a-f]{64}$"))' "$work/prepush-strace.json") ||
+    refuse "$strace_store/install-identity.json does not record a build of install-strace inputs $strace_inputs. $strace_rebuild"
+  gcloud storage cp --if-generation-match=0 "$strace_store/strace" "$input/prepush-strace"
+  strace_gen=$(gcloud storage objects describe "$input/prepush-strace" --format='value(generation)')
+  prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
+    '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
+fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 bundle_gen=none bundle_sha=none patch_gen=none tools_gen=none tools_sha=none config_gen=none
