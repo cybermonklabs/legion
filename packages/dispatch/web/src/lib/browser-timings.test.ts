@@ -1781,6 +1781,58 @@ test.each([
   }
 );
 
+// The result was complete at the frame estimate, so an open left while its result draws again
+// after it still ends at that estimate: its record names the hold the last pass stopped at, and
+// its lower bound is the one its completion had, so a hold that came after completion never
+// counts it above the target.
+test.each([
+  { left: "a press of another row", pressToMark: 1_132 },
+  { left: "its read given up", pressToMark: 416 },
+] as const)(
+  "an Inbox open left by $left while its result draws again after its frame estimate ends at that estimate with its completion's lower bound",
+  async ({ left, pressToMark }) => {
+    await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+      let current = true;
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
+      frame(216);
+      frame(232);
+      to(500);
+      result.append(pendingReply());
+      await mutationsDelivered();
+      frame(516);
+      if (left === "a press of another row") current = false;
+      else timings.dropNamedPress(press);
+      to(1_232);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 132,
+            element_timing: "supported",
+            missed_paint: {
+              changes: [],
+              checked_ms: 416,
+              checks: {},
+              commit_ms: 100,
+              entries: [],
+              incomplete: "pending_markdown",
+              layout_changes: 1,
+              lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
+              targets: 1,
+              unpainted: ["root"],
+            },
+            press_to_mark_ms: pressToMark,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+          },
+        ],
+      ]);
+      to(20_000);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+    });
+  }
+);
+
 test("an Inbox result estimated just before the press bound remains a missing observation, not a late-content bound", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     to(14_900);

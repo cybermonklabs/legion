@@ -557,9 +557,9 @@ function markWriteOverBound(press: NamedWritePress): void {
  *  answer a timed attempt of it took (`endNamedWrite`) or whose answer cannot be timed, a press
  *  whose result cannot be told apart or is no longer watched, and an Inbox open whose read the
  *  page gave up on after its last retry (`useInboxOpenTiming`). An Inbox open's watches stop here
- *  first, so one that took its frame estimate with its result drawn ends the open at that estimate
- *  (`waitForInboxOpen`). A failed attempt drops nothing: the page may try the read or the write
- *  again, and each attempt is timed (`timeRequest`). */
+ *  first, the open ending with them, so one that took its frame estimate ends the open at that
+ *  estimate (`waitForInboxOpen`). A failed attempt drops nothing: the page may try the read or the
+ *  write again, and each attempt is timed (`timeRequest`). */
 export function dropNamedPress(press: NamedPress): void {
   if (press.name === TIMING_MARK.inboxOpen) {
     for (const draw of namedDraws) if (draw.press === press) draw.cancel();
@@ -738,13 +738,17 @@ export function drawInboxOpenResult(
       watchScroll: true,
     }
   );
-  const watcher = { cancel, leaveView: cancel, press };
+  // The page's drops of the press, a new visit and an identity change end the open with its watch.
+  const ends = () => {
+    cancel(true);
+  };
+  const watcher = { cancel: ends, leaveView: ends, press };
   namedDraws.add(watcher);
   // An estimate turns the press's bound off while its watch waits, and leaves the press with no
-  // bound's cancel. A watch stopped with its result drawn ends the open at its estimate. The page
-  // can stop one whose result draws again and arm none in its place: the result's data turns
-  // undefined, or its inputs change past the bound. The open's last watch so stopped arms the bound
-  // again, for the time left.
+  // bound's cancel. A watch stopped with its result drawn, or once the open is no longer current,
+  // ends the open at its estimate. The page can stop one whose result draws again while the open
+  // goes on and arm none in its place: the result's data turns undefined, or its inputs change past
+  // the bound. The open's last watch so stopped arms the bound again, for the time left.
   return () => {
     const { markOverBound } = press;
     if (

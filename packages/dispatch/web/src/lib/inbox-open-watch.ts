@@ -498,11 +498,23 @@ function judged(
   return INBOX_ENTRY_CHECK.accepted;
 }
 
-function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
+type LowerBound = { readonly at: number; readonly hold: InboxOpenIncomplete };
+
+/** The open's lower bound at `now`: the hold its last pass stopped at, still holding then, or the
+ *  last hold a pass got past and when. */
+function lowerBound(open: OpenWatch, now: number): LowerBound {
+  return open.holding !== undefined
+    ? { at: now, hold: open.holding }
+    : (open.released ?? { at: now, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted });
+}
+
+function missedPaint(
+  open: OpenWatch,
+  bound = lowerBound(open, performance.now())
+): InboxOpenWatchRecord | undefined {
   const { acts, journal } = open;
   const last = journal.last;
   if (last === undefined) return;
-  const now = performance.now();
   const checks: Partial<Record<InboxEntryCheck, number>> = {};
   const received = journal.received.map((entry, index) => {
     const held = index < journal.held;
@@ -579,10 +591,6 @@ function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
     at_ms: msFromPress(open, act.at),
     ...(beforePaint ? { before_paint: true as const } : {}),
   });
-  const bound =
-    open.holding !== undefined
-      ? { at: now, hold: open.holding }
-      : (open.released ?? { at: now, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted });
   const changes = keepRecords(journal.changes, () => 0);
   const record = {
     changes: changes.kept.map(({ at, change, identifier }) => ({
@@ -630,10 +638,11 @@ function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
  *  no result fades in from opacity 0, and the Inbox loads no web font. Break one and the watch
  *  awaits no entry for those words, or Chromium makes none in time (it records nothing painted
  *  at opacity 0 or before its font), so the open ends early or at a frame estimate. A watch that
- *  took its frame estimate and stops with its result drawn, because the open is no longer current
- *  (`isCurrent`) or by the cancel it returns, ends the open at that estimate: `done` then gets it
- *  though the open is no longer current. The cancel stops a watch still running, and says whether
- *  it did. */
+ *  took its frame estimate ends the open at that estimate when it stops, because the open is no
+ *  longer current (`isCurrent`) or by the cancel it returns, whose `ends` says the open ends with
+ *  the watch; `done` then gets the estimate though the open is no longer current. Only a watch
+ *  whose result draws again and whose open goes on leaves the open to what comes after it. The
+ *  cancel stops a watch still running, and says whether it did. */
 export function waitForInboxOpen(
   draws: BrowserDraws,
   isCurrent: () => boolean,
@@ -660,8 +669,11 @@ export function waitForInboxOpen(
       readonly held?: InboxPaintHold;
     };
   }
-): () => boolean {
+): (ends?: boolean) => boolean {
   let frameBound: Draw | undefined;
+  // The lower bound the result had when the estimate was taken: a hold that came after that
+  // completion bounds no end at the estimate.
+  let completion: LowerBound | undefined;
   let painted = false;
   // The end rule reads when each element was put into the page and the entries this watch was
   // offered, from the press where the press holds the page, else from this arming; it and a
@@ -770,17 +782,20 @@ export function waitForInboxOpen(
     output(end.draw, end.record);
     return true;
   };
-  /** Ends the open at the watch's estimate where it took one and its last pass found the result
-   *  drawn, with the record of why no native paint ended it where that record can be made: the
-   *  result was then complete but for its native paint, so however the watch stops, the open ends
-   *  there. Says whether it did. */
-  const endAtEstimate = (): boolean => {
+  /** Ends the open at the watch's estimate where it took one, with the record of why no native
+   *  paint ended it where that record can be made: the result was then complete but for its
+   *  native paint. A result drawing again since ends there only where the open ends with the watch
+   *  (`ends`, or the open no longer current), its record naming the hold its last pass stopped at
+   *  and the lower bound its completion had; while the open goes on, the redrawn result's own end
+   *  is still to come. Says whether it ended the open. */
+  const endAtEstimate = (ends = false): boolean => {
     const draw = frameBound;
-    if (draw === undefined || open.drawing || !draws.isWatching(receive)) return false;
+    if (draw === undefined || !draws.isWatching(receive)) return false;
+    if (open.drawing && !ends && isCurrent()) return false;
     const { attempt, rethrow } = failuresCollected("An Inbox open's missed-paint record failed");
     let missed: InboxOpenWatchRecord | undefined;
     attempt(() => {
-      missed = missedPaint(open);
+      missed = missedPaint(open, open.drawing ? completion : undefined);
     });
     output(draw, missed);
     rethrow();
@@ -832,6 +847,7 @@ export function waitForInboxOpen(
       return;
     }
     frameBound = draw;
+    completion = lowerBound(open, draw.at);
     const waitNative = (wait: number) => {
       clearTimeout(timeout);
       timeout = setTimeout(() => {
@@ -937,5 +953,5 @@ export function waitForInboxOpen(
   // No completion runs synchronously from replay: the first sample judges completeness, once
   // the caller has the watch's cancel handle. All live checks apply.
   for (const entry of inboxOpen.held?.entries ?? []) drawn(entry);
-  return () => endAtEstimate() || finish();
+  return (ends = false) => endAtEstimate(ends) || finish();
 }
