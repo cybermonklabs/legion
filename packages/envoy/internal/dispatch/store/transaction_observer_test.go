@@ -99,12 +99,14 @@ func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *t
 // the lock go, which ends the transaction on the server while its answer waits unread. The end
 // waits for that read because a read that a loaded runner makes late can otherwise find the
 // transaction already gone, and then no read has found it open. With hold set, the test takes the
-// observer's one connection before it lets the lock go, and gives it back 5.3 s after the message
-// was sent, so the look due before 5 s comes late. The answer is read 6.5 s after the message was
-// sent. The result is the log's records, with the transaction's xact_start and its end on the
-// server, its backend's state_change, which the test reads on a connection of its own while the
-// answer waits unread: once the client has it, the connection can run more and move state_change.
-// A held run writes its records to the capture file too (transactionWatchCapture).
+// observer's one connection before it lets the lock go, and gives it back 5.3 s after the
+// transaction's xact_start, so the look due before 5 s comes late. The hold counts from xact_start,
+// which the server sets after the traced call began, so the watch's own count from that call's
+// start has passed 5 s too when the look answers, however late the call began. The answer is read
+// 6.5 s after xact_start. The result is the log's records, with the transaction's xact_start and
+// its end on the server, its backend's state_change, which the test reads on a connection of its
+// own while the answer waits unread: once the client has it, the connection can run more and move
+// state_change. A held run writes its records to the capture file too (transactionWatchCapture).
 func unreadResponse(t *testing.T, hold bool) unread {
 	t.Helper()
 	database := watchedDatabase(t)
@@ -128,7 +130,6 @@ func unreadResponse(t *testing.T, hold bool) unread {
 	if watched == nil {
 		t.Fatal("the store's connection carries no transaction watch")
 	}
-	sent := time.Now()
 	rows, err := conn.Query(ctx, `select repeat('x', 65536); select pg_advisory_xact_lock(hashtext('transaction-watch-unread-response'))`,
 		pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
@@ -170,10 +171,10 @@ func unreadResponse(t *testing.T, hold bool) unread {
 		return *change, true
 	})
 	if hold {
-		testwait.Span(t, time.Until(sent.Add(5300*time.Millisecond)), "the test keeps the observer's one connection until 5.3 s after the message was sent, so the look due before 5 s comes late; nothing of the observer shows the hold has lasted it")
+		testwait.Span(t, time.Until(result.xactStart.Add(5300*time.Millisecond)), "the test keeps the observer's one connection until 5.3 s after the transaction's xact_start, so the look due before 5 s comes late; nothing of the observer shows the hold has lasted it")
 		release()
 	}
-	testwait.Span(t, time.Until(sent.Add(6500*time.Millisecond)), "the answer is read 6.5 s after the message was sent, past its transaction's end on the server, a moment of the message's own time that no state of the run reports")
+	testwait.Span(t, time.Until(result.xactStart.Add(6500*time.Millisecond)), "the answer is read 6.5 s after the transaction's xact_start, past its end on the server, a moment of the transaction's own time that no state of the run reports")
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
