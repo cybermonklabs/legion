@@ -354,18 +354,19 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 // events show it.
 type lifecycleAnswer int
 
+// The answer names who made the newest close or reopen since the moment. The events list in the
+// order GitHub made them, so an older event in the same second does not change who made the newest.
 const (
 	// lifecycleUnknown: the read failed, the events may run past its one page, an event lacks its
-	// actor, id or clock, or the events leave Legion's part unclear.
+	// actor, id or clock, or the newest is the App bot's reopen.
 	lifecycleUnknown lifecycleAnswer = iota
 	// lifecycleUnchanged: no close or reopen since.
 	lifecycleUnchanged
-	// lifecycleOwnClose: only the implement App's bot closed or reopened it since, and its close
-	// came last.
+	// lifecycleOwnClose: the newest is the implement App bot's close.
 	lifecycleOwnClose
-	// lifecyclePersonClose: another actor closed or reopened it since, and a close came last.
+	// lifecyclePersonClose: the newest is another actor's close.
 	lifecyclePersonClose
-	// lifecyclePersonReopen: another actor closed or reopened it since, and a reopen came last.
+	// lifecyclePersonReopen: the newest is another actor's reopen.
 	lifecyclePersonReopen
 )
 
@@ -413,8 +414,7 @@ func (r *outbox) siblingLifecycle(ctx context.Context, github githubrest.Client,
 		err = errors.New("the events run past the one page read")
 		return answer
 	}
-	var people int
-	var last string
+	var last, lastActor string
 	for _, event := range page.Items {
 		if event.Event != "closed" && event.Event != "reopened" {
 			continue
@@ -432,20 +432,17 @@ func (r *outbox) siblingLifecycle(ctx context.Context, github githubrest.Client,
 			err = fmt.Errorf("event %d does not show who acted or whether it came after the attempt", event.ID)
 			return answer
 		}
-		if actor != bot {
-			people++
-		}
-		last = event.Event
+		last, lastActor = event.Event, actor
 	}
 	switch {
 	case last == "":
 		answer = lifecycleUnchanged
-	case people > 0 && last == "closed":
-		answer = lifecyclePersonClose
-	case people > 0:
-		answer = lifecyclePersonReopen
-	case last == "closed":
+	case last == "closed" && lastActor == bot:
 		answer = lifecycleOwnClose
+	case last == "closed":
+		answer = lifecyclePersonClose
+	case lastActor != bot:
+		answer = lifecyclePersonReopen
 	}
 	return answer
 }

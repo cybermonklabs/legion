@@ -273,6 +273,9 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a PATCH 5xx after the notice of a missing proof still tells the architect of the hold", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, noticedUnproved: true})
 	})
+	t.Run("Legion's own close after a person's reopen in the same second is still Legion's to undo", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenedBeforeClose: true})
+	})
 }
 
 // siblingCloseScenario is what happens around the cleanup of #1. recloseBeforeRead has a person
@@ -284,7 +287,8 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 // clock at the cleanup. recloseDuringEvents has a person reopen and close #1 in the second of the
 // close while its events are read, and delivers the close's webhook then. reopenBeforeEvents has a
 // person reopen #1 after the read that found it closed, with no webhook. noticedUnproved has the
-// architect told that #1's head lacked proof before a read proved it.
+// architect told that #1's head lacked proof before a read proved it. reopenedBeforeClose has a
+// person close and reopen #1 in the second of the close, before it.
 type siblingCloseScenario struct {
 	pushBefore, pushDuring, rejectOnce       bool
 	recloseDuringRecovery, reopenOnComment   bool
@@ -301,6 +305,7 @@ type siblingCloseScenario struct {
 
 	lastUpdateWasReopen, recloseDuringEvents bool
 	reopenBeforeEvents, noticedUnproved      bool
+	reopenedBeforeClose                      bool
 }
 
 // siblingTimeline is what GitHub's list of the issue events of #1 shows of a close attempt: the one
@@ -681,6 +686,11 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				closedAt = at
 				if scenario.pushDuring {
 					head = advanced
+				}
+				if scenario.reopenedBeforeClose {
+					// A person closed and reopened #1 in this second, before the close.
+					logEvent("closed", siblingPerson, at)
+					logEvent("reopened", siblingPerson, at)
 				}
 				switch scenario.timeline {
 				case timelineWithoutClose:
