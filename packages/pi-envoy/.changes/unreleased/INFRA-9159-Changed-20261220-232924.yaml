@@ -2,8 +2,7 @@ kind: Changed
 body: |-
   The agent-secrets skill says that a live grant of the same names, `--ttl` and `--target` serves
   the use command whatever else waits, and that it waits only behind a request for one of its
-  names with other names, another `--ttl` or another `--target`, then asks for its own; run again
-  meanwhile, it waits a little longer each time before it asks the broker, up to a minute.
+  names with other names, another `--ttl` or another `--target`, then asks for its own.
 time: 2026-12-20T23:29:24Z
 custom:
     Issue: INFRA-9159

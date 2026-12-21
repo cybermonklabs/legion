@@ -146,13 +146,11 @@ func TestAnAskWhoseBlockerEndsBeforeItsLocksIsCheckedBeforeAPersonIsAsked(t *tes
 	}
 }
 
-// TestAnApprovalDuringAnIdenticalAskLeavesOneRequest: APP_KEY's request waits for its person, and
-// an identical ask waits on the name's lock, which the test holds as another Create of the
-// enrollment would, while the person approves the request. The approval takes the same lock
-// first, so it lands before the ask takes its locks or after the ask ends; either way the ask gets
-// the request the person decides, and the person holds one request, whose grant the ask's
-// session gets.
-func TestAnApprovalDuringAnIdenticalAskLeavesOneRequest(t *testing.T) {
+// TestAnApprovalWaitsForTheNamesLockOfItsRequest: while another Create of the enrollment holds
+// the lock of APP_KEY's name (the test holds it as one would), the person's approval of APP_KEY's
+// request waits for that lock and commits nothing; once the lock is let go, it commits. An
+// approval that took no such lock would commit at once.
+func TestAnApprovalWaitsForTheNamesLockOfItsRequest(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, nil)
 	first, err := f.create(t, "APP_KEY")
@@ -160,26 +158,66 @@ func TestAnApprovalDuringAnIdenticalAskLeavesOneRequest(t *testing.T) {
 		t.Fatalf("Create(APP_KEY) = %+v, %v; want it pending on its approver", first, err)
 	}
 	hold := f.holdNames(t, "APP_KEY")
-	signed := f.signedFor(t, "APP_KEY", nil)
-	asked := make(chan created, 1)
-	go func() {
-		request, err := f.Create(context.Background(), f.enrollmentID, signed, "")
-		asked <- created{request, err}
-	}()
-	testwait.Until(t, "the ask to wait on APP_KEY's lock", func() (int, bool) {
-		waiting := f.waitingOnNames(t)
-		return waiting, waiting == 1
-	})
 	decided := make(chan error, 1)
 	go func() {
 		_, err := f.ApplyDecision(context.Background(), *first.RecordID, true, checkOperator)
 		decided <- err
 	}()
-	// The approval waits on the same lock, or, on a broker whose approval takes no such lock,
-	// commits at once.
-	testwait.Until(t, "the approval to wait on APP_KEY's lock behind the ask, or to end", func() (int, bool) {
+	waited := testwait.Until(t, "the approval to wait on APP_KEY's lock, or to end", func() (bool, bool) {
+		if len(decided) == 1 {
+			return false, true
+		}
+		return true, f.waitingOnNames(t) == 1
+	})
+	if !waited {
+		t.Fatalf("the approval ended (%v) while another Create held APP_KEY's lock; want it to wait for that lock", <-decided)
+	}
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-decided; err != nil {
+		t.Fatalf("the approval: %v", err)
+	}
+	if again, err := f.create(t, "APP_KEY"); err != nil || again.ID != first.ID || again.GrantID == nil {
+		t.Fatalf("the same ask once the approval committed = %+v, %v; want request %s's grant", again, err, first.ID)
+	}
+}
+
+// TestAnIdenticalAskGetsTheGrantAnApprovalMadeBeforeItsLocks: while another Create of the
+// enrollment holds the lock of PLAIN_KEY's name, the person's approval of PLAIN_KEY's request
+// queues for that lock, and then an identical ask, whose look for a live grant has found none,
+// queues behind it. Once the lock is let go the approval commits first, so the ask takes its
+// locks with PLAIN_KEY's request granted and no request left pending to join. It looks for a live
+// grant again under its locks and gets that grant: the person holds one request, and the ask's
+// session runs on its grant. An ask that did not look again would write a second request for the
+// person. PLAIN_KEY names no GitHub profile, so no profile check runs and no start again after a
+// skipped check stands in for that look.
+func TestAnIdenticalAskGetsTheGrantAnApprovalMadeBeforeItsLocks(t *testing.T) {
+	t.Parallel()
+	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, nil)
+	first, err := f.create(t, "PLAIN_KEY")
+	if err != nil || first.State != "pending" || first.RecordID == nil {
+		t.Fatalf("Create(PLAIN_KEY) = %+v, %v; want it pending on its approver", first, err)
+	}
+	hold := f.holdNames(t, "PLAIN_KEY")
+	decided := make(chan error, 1)
+	go func() {
+		_, err := f.ApplyDecision(context.Background(), *first.RecordID, true, checkOperator)
+		decided <- err
+	}()
+	testwait.Until(t, "the approval to wait on PLAIN_KEY's lock", func() (int, bool) {
 		waiting := f.waitingOnNames(t)
-		return waiting, waiting == 2 || len(decided) == 1
+		return waiting, waiting == 1
+	})
+	signed := f.signedFor(t, "PLAIN_KEY", nil)
+	asked := make(chan created, 1)
+	go func() {
+		request, err := f.Create(context.Background(), f.enrollmentID, signed, "")
+		asked <- created{request, err}
+	}()
+	testwait.Until(t, "the identical ask to wait on PLAIN_KEY's lock behind the approval", func() (int, bool) {
+		waiting := f.waitingOnNames(t)
+		return waiting, waiting == 2
 	})
 	if err := hold.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -188,14 +226,10 @@ func TestAnApprovalDuringAnIdenticalAskLeavesOneRequest(t *testing.T) {
 		t.Fatalf("the approval: %v", err)
 	}
 	got := <-asked
-	if got.err != nil || got.request.ID != first.ID {
-		t.Fatalf("the identical ask = %+v, %v; want request %s, the one the person decided", got.request, got.err, first.ID)
+	if got.err != nil || got.request.ID != first.ID || got.request.GrantID == nil {
+		t.Fatalf("the identical ask = %+v, %v; want request %s's grant, made before the ask took its locks", got.request, got.err, first.ID)
 	}
 	if rows, grants, _ := heldRows(t, f.Machine); rows != 1 || grants != 1 {
 		t.Fatalf("the broker holds %d requests and %d grants; want the one request and its grant", rows, grants)
-	}
-	again, err := f.create(t, "APP_KEY")
-	if err != nil || again.ID != first.ID || again.GrantID == nil {
-		t.Fatalf("the same ask once more = %+v, %v; want request %s's grant", again, err, first.ID)
 	}
 }

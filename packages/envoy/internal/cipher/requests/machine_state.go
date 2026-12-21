@@ -950,7 +950,11 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // request's names in the same sorted order, then the enrollment's lock for share and then the
 // row's; Cancel takes the row's alone, and an enrollment's end (enroll's endEnrollment) updates
 // the enrollment before it ends the enrollment's pending requests, so none of them waits on a lock
-// Create holds while Create waits on a lock it holds, and none of them deadlocks with it. Two
+// Create holds while Create waits on a lock it holds, and none of them deadlocks with it. The
+// policy head is the one lock the two take in other orders: Create takes it before the advisory
+// locks (beginFenced), and applyDecisionAttempt after them and the row's (fence). Both take it
+// FOR SHARE, which never waits on another share, so neither waits on the other there; a fence
+// that took the head more strongly than FOR SHARE would make these two orders deadlock. Two
 // Creates of the enrollment for different names can both find one request that holds a name of
 // each; they end what they find in one order (pendingRequests), so the second waits on the
 // first's row and holds none the first waits on.
@@ -1096,9 +1100,9 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	return m.createDeciding(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces, false)
 }
 
-// createDeciding is createChecked's work. With checkAlways it runs the profile check before a
-// person is asked (checkProfiles) whatever is pending; without it, it skips that check while a
-// pending request already holds one of the names (pendingOverlap), and starts again with
+// createDeciding is createChecked's work. With checkAlways the profile check before a person is
+// asked (checkProfiles) runs whatever is pending; without it, that check makes no mint while a
+// pending request already holds one of the names, and createDeciding starts again with
 // checkAlways where that request turns out to be gone once it holds its locks.
 func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, checkAlways bool) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
@@ -1214,22 +1218,13 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	// same grant wrote. It then reads for its reuse again, with every check, outside the locks,
 	// which is at most maxReuseReads reads in all.
 	//
-	// blocked is whether a pending request of this broker already holds one of the names, read on
-	// the pool before the locks (pendingOverlap); a request signed for another broker address is
-	// ended below rather than kept, so it blocks nothing. The locked transaction then joins the ask
-	// to that request or refuses the ask over it, and puts no new request to a person, so the
-	// profile check before a person is asked would mint at GitHub, and spend the enrollment's
-	// checks (DefaultNarrowingChecks), for nothing: a session that reruns its ask while such a
-	// request waits would spend both on every run. A request decided, cancelled or expired before
-	// the locks leaves the transaction nothing to join or refuse over; the ask then gives its locks
-	// back and starts again with the check (checkAlways), so no request reaches a person on a path
-	// the check would have taken that it skipped.
+	// blocked is whether the profile check found a pending request of this broker already holding
+	// one of the names, and so made no check (checkProfiles): the transaction will join the ask to
+	// that request or refuse it, and put no new request to a person. A request decided, cancelled
+	// or expired before the locks leaves the transaction nothing to join or refuse over; the ask
+	// then gives its locks back and starts again with the check (checkAlways), so no request
+	// reaches a person on a path the check would have taken that it skipped.
 	blocked := false
-	if narrowing == nil && !checkAlways {
-		if blocked, err = m.pendingOverlap(ctx, enrollmentID, sorted); err != nil {
-			return Request{}, err
-		}
-	}
 	var tx *fencedTx
 	assignee := ""
 	for attempt := 1; tx == nil; attempt++ {
@@ -1254,10 +1249,9 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			// and before anybody is asked (checkProfiles, profile_check.go): a refusal returns
 			// here, so the approval a profile the broker cannot mint would have spent is never
 			// asked for. A request narrowed by a github_app field is never put to a person
-			// (below), so it needs none, and an ask a pending request blocks (blocked) puts no
-			// new request to one.
-			if narrowing == nil && !blocked {
-				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+			// (below), so it needs none.
+			if narrowing == nil {
+				if blocked, err = m.checkProfiles(ctx, enr, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
 					return Request{}, err
 				}
 			}

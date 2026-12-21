@@ -291,12 +291,8 @@ the pending request, after which the command asks nothing more until that reques
 then asks for its own. Both waits
 count against the one `--wait`. A command records each request it leaves or finds waiting in the
 renewal directory's `pending/`, by its id alone, so the sign-in's renewer keeps the enrollment
-while it waits. After a `REQUEST_PENDING` refusal it also writes
-`${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/backoff/<key>`, keyed by a SHA-256 of the
-broker address, the session, the names, the target and `--ttl`: the next run of that exact ask
-waits until the time it names, from 1 second after the refusal, doubling after each refusal over
-the same request up to a minute, before it asks. That wait ends at once when the named request is
-decided, and any other answer from the broker removes the file.
+while it waits. Every run asks the broker first: no run holds back an ask because an earlier
+one was refused.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,
