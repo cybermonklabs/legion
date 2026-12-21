@@ -67,11 +67,16 @@ _WEB_DATA = _LANE_DATA + glob([
 ]
 
 # Job test-arm64: the web lane (`bun run test:web web/src --path-ignore-patterns
-# web/src/app-sign-out.test.tsx`), eight workers in random order (bunfig.toml). Its
+# web/src/app-sign-out.test.tsx`), four workers in random order (bunfig.toml), one for each CPU of a
+# test leg's runner, so the target asks for those four (cpu:4). Bazel 8.9.0 counts a CPU request at
+# 0.6 to admit it (ResourceManager.java), so cpu:4 starts beside at most one running one-CPU action;
+# cpu:8 asked for 4.8 of the leg's 4 and waited until the leg ran nothing else (INFRA-6469). Its
 # web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
 # packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
 # of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
 # copy (API_GENERATED).
+# resources:memory: its processes held 2,458 MB at once (run 50592398535's test-arm64 (8), its
+# leg's `ci-leg: machine` line at 07:12:30Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -91,7 +96,10 @@ bun_test(
     data = _WEB_DATA,
     overlay = API_GENERATED,
     script = "test:web",
-    tags = ["cpu:8"],
+    tags = [
+        "cpu:4",
+        "resources:memory:2800",
+    ],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -112,8 +120,9 @@ bun_test(
     script = "test:web",
 )
 
-# Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), eight workers in random
-# order. e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
+# Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), four workers in random
+# order, one for each CPU of a test leg's runner (cpu:4, as the web lane's comment says).
+# e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
 # contracts' built dist/, so the lane builds contracts in its copy first (`bun run build:contracts`,
 # the first command of the test script). Two files run a row under zsh, which skips where zsh is
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
@@ -144,6 +153,8 @@ _POPULATION_TEST = "e2e/__tests__/population.test.ts"
 # `tailnetLeg` bound, about 1 070 s, which `long` (900 s) does not. deadline.sh stops the run at
 # it, naming it, and targets.py raises the leg's limit to cover it. The module's header holds the
 # same reading.
+# resources:memory: its processes held 2,731 MB at once (run 50601219288's test-arm64 (2), its
+# leg's `ci-leg: machine` line at 08:46:20Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test_harness_cached",
     srcs = glob(
@@ -184,7 +195,10 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:harness",
     services = ["postgres_bun"],
-    tags = ["cpu:8"],
+    tags = [
+        "cpu:4",
+        "resources:memory:3100",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -278,9 +292,12 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# memory: its tsc held 2,033 MB (run 50592398535's test-arm64 (10), its leg's `ci-leg: machine`
+# line at 06:49:53Z, while the progress line named this build), with a tenth more (INFRA-6469).
 bun_build(
     name = "typecheck_declarations",
     srcs = _TYPECHECK_WEB_DATA,
+    memory = 2300,
     out_dir = ".tsbuild",
     script = "typecheck:declarations",
 )
@@ -297,6 +314,8 @@ chmod -R u+w .tsbuild
 """
 
 # Job test-arm64: the app program, which references none.
+# resources:memory: its processes held 2,412 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:30:04Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_app",
     command = [
@@ -310,6 +329,7 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: every planted fault of this package applies to a copy of the tree and leaves a
@@ -326,6 +346,9 @@ bun_script_test(
 # arm64 machine of the build cluster such a fault took 21 to 25 s, as long as the first check of
 # the whole program, and merge group 1's 21 faults took 165 s in one run; on CI's loaded arm64
 # leg that run passed its 300 s timeout (run 50613743207).
+# resources:memory: a fault's tsc held 2,294 MB (run 50601219288's test-arm64 (5), its leg's
+# `ci-leg: machine` line at 08:29:29Z, when one action ran every fault); each shard runs its faults
+# one at a time, so each reserves that with a tenth more (INFRA-6469).
 bun_script_test(
     name = "e2e_planted_faults_apply",
     command = [
@@ -347,6 +370,7 @@ bun_script_test(
     directory = ".",
     overlay = API_GENERATED,
     shard_count = 4,
+    tags = ["resources:memory:2600"],
 )
 
 # Job test-arm64: the scripts program.
@@ -367,6 +391,8 @@ bun_script_test(
 )
 
 # Job test-arm64: the unit tests' program.
+# resources:memory: its processes held 3,928 MB at once (run 50592398535's test-arm64 (3), its
+# leg's `ci-leg: machine` line at 06:53:10Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_test",
     before = _WITH_DECLARATIONS,
@@ -381,9 +407,12 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tags = ["resources:memory:4400"],
 )
 
 # Job test-arm64: the browser tests' program.
+# resources:memory: its processes held 2,839 MB at once (run 50592398535's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 06:52:55Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_e2e",
     before = _WITH_DECLARATIONS,
@@ -398,6 +427,7 @@ bun_script_test(
     ],
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tags = ["resources:memory:3200"],
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
@@ -457,6 +487,8 @@ bun_script_test(
 # source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
 # install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
 # a change elsewhere reuses its result.
+# resources:memory: its processes held 1,038 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:26Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "census_design",
     data = glob([
@@ -469,6 +501,7 @@ bun_script_test(
     ],
     git_index = True,
     script = "census:ui",
+    tags = ["resources:memory:1200"],
 )
 
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
@@ -519,6 +552,8 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
 
 # Job test-arm64: the dashboard's build, its chunk-rule check, its route budgets, its CSS class
 # check and its asset-size check, in that order (scripts/build-checks.sh).
+# resources:memory: its processes held 3,074 MB at once (run 50601219288's test-arm64 (9), its
+# leg's `ci-leg: machine` line at 08:29:46Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "build",
     command = [
@@ -526,6 +561,7 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tags = ["resources:memory:3400"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
@@ -536,10 +572,14 @@ bun_script_test(
 # it, and the targets that read it keep their keys. A deployment's entry chunk stays distinct:
 # build-dispatch-build.sh stamps the commit it builds, and the image build
 # (packages/envoy/docker/Dockerfile) sets no DISPATCH_BUILD, so its stamp is the clock.
+# memory: its Vite build held 5,016 MB (run 50601219288's test-browser (2), its leg's
+# `ci-leg: machine` line at 08:25:36Z, the only build then running), with a tenth more
+# (INFRA-6469).
 bun_build(
     name = "web_dist",
     srcs = _BUILD_DATA,
     env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
 )
@@ -788,13 +828,13 @@ _HOST_BROWSER_TOOLS = [
     "postgresql_server",
 ]
 
-# The browser spec groups, the full lane's and the pull-request lane's rows of the parallel
-# projects: one Bazel test a group and lane, each declaring the specs it runs, their import
-# closure and the fixtures they open, so a change to one spec reaches its group's two targets and
-# no other. The real-stack groups are browser-groups.bzl's, packed by measured time so each runs
-# about six minutes of tests in the full lane and its start (its file store, database and servers,
-# about 90 s) once; the stub specs are one group, the layout rows among them; the concurrent-edit
-# witness, the lane's longest spec, runs in parts of its own with Playwright's --shard.
+# The browser spec groups, the full lane's rows of the parallel projects: one Bazel test a group,
+# each declaring the specs it runs, their import closure and the fixtures they open, so a change to
+# one spec reaches its group's target and no other. The real-stack groups are browser-groups.bzl's,
+# packed by measured time so each runs about six minutes of tests and its start (its file store,
+# database and servers, about 90 s) once; the stub specs are one group, the layout rows among them;
+# the concurrent-edit witness, the lane's longest spec, runs in parts of its own with Playwright's
+# --shard.
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
 # Every browser spec file of the package, which the population index at the end of this file
@@ -810,7 +850,7 @@ _ON_DEMAND_SPECS = {
 }
 
 # Every spec the parallel projects run: all but those the step targets below run
-# (e2e/browser-step-specs.bzl, which pull-request-lane.test.ts holds to each lane's selection).
+# (e2e/browser-step-specs.bzl, which e2e/__tests__/full-lane.test.ts holds to the lane's selection).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
@@ -837,10 +877,10 @@ _REAL_GROUP_OF = {
     for spec in group["specs"]
 }
 
-# Each group's number is its e2e-shard tag and names its targets, e2e_<lane>_shard_<number>: the
+# Each group's number is its e2e-shard tag and names its target, e2e_full_shard_<number>: the
 # real-stack groups 11 up, the stub group 101, the parts of a split spec 201 up, so a group added
 # to one kind renumbers no other, and no group takes the label of one of the six all-spec shard
-# targets these replaced (e2e_<lane>_shard_1 to _6), whose measured times would otherwise attach to
+# targets these replaced (e2e_full_shard_1 to _6), whose measured times would otherwise attach to
 # it. `seconds` is a group's measured full-lane test time, which places it on the nightly's legs.
 _BROWSER_GROUPS = [
     {
@@ -910,7 +950,7 @@ _E2E_READERS = {
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
 
-# Each group's import closure and what its modules open by path, a directory its two targets take
+# Each group's import closure and what its modules open by path, a directory its target takes
 # as data, which a build action computes from the harness's modules (:e2e_closure_srcs) and the
 # group's specs (e2e/import-closure.bzl). The shard reporter reads the row-time table only to place
 # a run of more than one shard (e2e/shard-reporter.ts), which only a split spec's parts are.
@@ -1032,31 +1072,25 @@ _REAL_BROWSER_DATA = [
 # the wait at most 3 s, where the default's window is 15 s (e2e/witness/recheck.ts).
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-# The group targets, two a group: e2e_full_shard_<n> and e2e_pull_request_shard_<n>. Each runs its
-# group with four Playwright workers (cpu:4; exclusive runs it alone in its leg), the full lane in
-# merge groups (merge-group-placement) and the pull-request lane on pull requests
-# (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
-# identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
-# job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
-# import closure with what the closure's modules open by path (its :e2e_<id>_closure directory), its
-# stub specs' recordings and its stack's built app and programs.
+# The group targets, e2e_full_shard_<n>, one a group. Each runs its group with four Playwright
+# workers (cpu:4; exclusive runs it alone in its leg). browser: the browser image's container
+# class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its records under,
+# `full-shard-<n>`. They key the job-supplied browser runtime, so Bazel may reuse their results and
+# reports. A group's data is its import closure with what the closure's modules open by path (its
+# :e2e_<id>_closure directory), its stub specs' recordings and its stack's built app and programs.
 [
     with_tools_test(
-        name = "e2e_%s_shard_%d" % (
-            lane.replace("-", "_"),
-            group["number"],
-        ),
+        name = "e2e_full_shard_%d" % group["number"],
         timeout = "long",
         args = [shell.quote(word) for word in [
             "--in",
             "packages/dispatch",
             "--",
             _RUN_IDENTITY,
-        ] + ((_FULL_BUILT if lane == "full" else _BUILT) if group["mode"] == "real" else []) + [
+        ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
-            lane,
             group["mode"],
         ] + ([
             "--web-dist",
@@ -1075,7 +1109,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            (_FULL_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
         env = _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {},
         env_inherit = _CI_IDENTITY + [
@@ -1088,11 +1122,11 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         tags = [
             "browser",
             "cpu:4",
-            "e2e-lane:" + lane,
+            "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive",
             "no-sandbox",
-        ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
+        ],
         test = ":e2e_group_command",
         tools = [
             "bun",
@@ -1103,10 +1137,6 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "bun_checkout",
         ],
     )
-    for lane in [
-        "full",
-        "pull-request",
-    ]
     for group in _BROWSER_GROUPS_RUN
 ]
 
@@ -1238,8 +1268,7 @@ step_test(
 # Postgres from the declared tree and Chromium is the declared one. Each run starts its own stack,
 # runs Chromium with one worker, retries no row and writes its traces under a directory of its own
 # in the target's undeclared outputs (--output), which Bazel keeps with the result and CI's legs
-# keep in their bazel-bep artifact. It carries neither slow nor merge-group-placement, so a pull
-# request whose change reaches it runs it, as it runs :e2e_multiprocess.
+# keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
     timeout = "long",
@@ -1286,8 +1315,7 @@ bun_script_test(
 # dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
 # empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
 # e2e/test-results), so each writes under a directory of its own beneath it (--output, which
-# Playwright resolves from this package, the target's working directory). The
-# merge-group-placement tag keeps these comparisons in the merge group rather than pull requests.
+# Playwright resolves from this package, the target's working directory).
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
@@ -1313,7 +1341,6 @@ bun_script_test(
         tags = [
             "exclusive",
             "leg-prepare:dispatch-host",
-            "merge-group-placement",
             "no-sandbox",
             "release-comparison",
             "requires-network",
@@ -1342,8 +1369,7 @@ bun_script_test(
 # the run identity reader exports from the job's identity file outside the test's key; a copy of the
 # declared files holds no git history to read it from. Its traces go to the target's undeclared
 # outputs (--output). "eternal", not "long": its rows can take long enough that their run can pass
-# Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the job back from
-# them.
+# Bazel's 900 s.
 bun_script_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
@@ -1372,13 +1398,12 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "exclusive",
-        "merge-group-placement",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
+# The embedder job (the full lane): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
@@ -1407,42 +1432,6 @@ step_test(
     tags = [
         "exclusive",
         "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
-# Job test-x86_64: the ask-card suite. Its run writes under
-# e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
-# merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
-step_test(
-    name = "e2e_ask_card",
-    timeout = "moderate",
-    command = _BUILT + [
-        "bun",
-        "run",
-        "e2e:ask-card:run",
-        "--",
-        "--output",
-        "e2e/test-results/e2e_ask_card",
-    ],
-    data = _BUILT_DATA + [":e2e_harness_data"] + [
-        "e2e/ask-card-define.e2e.ts",
-        "e2e/ask-card-menu.e2e.ts",
-        "e2e/ask-card-quote.e2e.ts",
-        "e2e/ask-card-rewrite.e2e.ts",
-    ],
-    directory = "packages/dispatch",
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    tags = [
-        "exclusive",
-        "leg-prepare:dispatch-host",
-        "merge-group-excluded",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -1487,7 +1476,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
 # under. exclusive runs it alone in its leg.
-# slow: its one attempt measured above 600 s, so pull requests leave it out.
+# deadline: its one measured attempt, times 1.15, in whole minutes.
 step_test(
     name = "e2e_layout",
     command = [_RUN_IDENTITY] + _BUILT + [
@@ -1516,7 +1505,6 @@ step_test(
         "e2e-project:" + _LAYOUT_PROJECT,
         "exclusive",
         "no-sandbox",
-        "slow",
     ],
 )
 
