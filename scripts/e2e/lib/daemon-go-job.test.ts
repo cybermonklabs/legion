@@ -721,6 +721,67 @@ function commitAt(repo: string, path: string, body: string, date: string): strin
   return fixtureGit(repo, ["rev-parse", "HEAD"]);
 }
 
+test("a failed walk of the anchor's files uploads no snapshot", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [, , main] = mainHistory(repo);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const git = Bun.which("git");
+  if (!git) throw new Error("git is required");
+  // The first walk of a commit's whole tree is the snapshot's; it dies as a lazy fetch that fails
+  // partway through would, after printing part of its list.
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/bash
+case "$*" in
+  *"rev-list --objects --no-walk "*)
+    if [ ! -e "$FAILED_ONCE" ]; then
+      : > "$FAILED_ONCE"
+      ${JSON.stringify(git)} "$@" | head -n 2
+      echo "fatal: could not fetch from promisor remote" >&2
+      exit 128
+    fi;;
+esac
+exec ${JSON.stringify(git)} "$@"
+`,
+    { mode: 0o755 }
+  );
+  const calls = join(dir, "calls");
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *"objects describe"*"/nats-server/"*) printf '7\\t%s\\n' ${"c".repeat(64)}; exit 0;;
+  *"objects describe"*"/legion-snapshot/"*) exit 1;;
+  *"storage cp"*"/legion-snapshot/"*) exit 0;;
+esac
+${straceAnswers}
+exit 1
+`,
+    { mode: 0o755 }
+  );
+  const result = client(
+    repo,
+    [
+      "--ref", main, "--step", "packages/daemon:./internal/intake:TestExample",
+      "--session", "abc", "--session-title", "fixture", "--out", join(dir, "out"),
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      CALLS: calls,
+      FAILED_ONCE: join(dir, "failed-once"),
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect(existsSync(join(dir, "failed-once"))).toBe(true);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("no snapshot of");
+  const uploads = readFileSync(calls, "utf8").split("\n").filter((line) => line.includes("storage cp") && line.includes("/legion-snapshot/"));
+  expect(uploads).toEqual([]);
+});
+
 test("two refs whose merge bases share a six-hour window share one snapshot", () => {
   const dir = scratch();
   const repo = checkout(dir);

@@ -159,17 +159,18 @@ daemon_go_shared() {
   printf '%s\n' "$read"
 }
 # daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
-# and trees of its history, without their files.
+# and trees of its history, without their files. It runs under daemon_go_shared with errexit off, so
+# the walks are joined with && to keep a failed first walk from packing a snapshot without its files.
 # shellcheck disable=SC2329 # run by daemon_go_shared
-daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1"; git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
+daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # daemon_go_modules <file>: the tar of a Go module download cache (cache/download) holding each
 # module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
 # What this machine's own module cache lacks comes through this machine's GOPROXY.
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
   local tree=$work/modules proxy dir want work_file
-  mkdir -p "$tree" "$work/gomod/cache/download"
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}"
+  mkdir -p "$tree" "$work/gomod/cache/download" || return 1
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
   proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
   for dir in "${module_dirs[@]}"; do
     # The Job's go finds go.work as the default GOWORK=auto does; a GOWORK this shell sets would
