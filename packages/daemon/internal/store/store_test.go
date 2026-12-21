@@ -854,6 +854,10 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
+// Older-schema fixtures that use the current claim reader also need this
+// delivery column.
+const deliveryPluginContractFloorVersion = 20261221114404
+
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
