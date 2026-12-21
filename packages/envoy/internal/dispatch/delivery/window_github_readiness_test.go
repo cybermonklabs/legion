@@ -13,7 +13,9 @@ import (
 
 func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repos...)
+	// A GraphQL fixture with no CI check runs must not be paired with the legacy test's
+	// synthetic passing CI record, which names runs the observation correctly rejects.
+	r, fake := newWindowTestReconcile(t, &windowTestCI{}, repos...)
 	r.WithGitHubReadiness([]string{"acme/widgets"})
 	fake.readinessRepos = map[string]bool{"acme/widgets": true}
 	return r, fake

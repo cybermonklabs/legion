@@ -376,14 +376,14 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, readinessLeases, swee
 	if r == nil || len(r.repos) == 0 {
 		return
 	}
-	if r.events != nil && wake != nil && len(r.readiness) != 0 {
+	if len(r.readiness) != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		wake = r.splitReadinessWake(ctx, readinessLeases, wake)
-	}
-	if len(r.readiness) != 0 {
-		go r.runGitHubReadinessSweep(ctx, sweepLeases)
+		if r.events != nil && wake != nil {
+			wake = r.splitReadinessWake(ctx, readinessLeases, wake)
+		}
+		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -1308,9 +1308,8 @@ type windowGitHubPull struct {
 	ReadinessBase  *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
-	ReadinessHead       json.RawMessage       `json:"readinessHead"`
-	ReadinessMerge      *windowReadinessMerge `json:"potentialMergeCommit"`
-	readiness           *mergewindow.GitHubReadiness
+	ReadinessHead       json.RawMessage            `json:"readinessHead"`
+	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
 	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
 	Stack               *windowStack               `json:"stack"`
 	StackUnread         bool                       `json:"-"`

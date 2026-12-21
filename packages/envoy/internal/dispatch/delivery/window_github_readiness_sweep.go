@@ -16,10 +16,12 @@ import (
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
 	windowReadinessSweepInterval = 5 * time.Minute
-	windowReadinessSweepTimeout  = 5 * time.Minute
-	windowReadinessSweepShare    = 18 * time.Second
-	windowReadinessEventShare    = 2 * time.Second
-	windowReadinessCheckBatch    = 20
+	// 578 candidates took an estimated 95 GitHub seconds. At 18 seconds per minute
+	// that is 5m17s before storage; two complete 6m30s attempts fit the 15-minute limit.
+	windowReadinessSweepTimeout = 6*time.Minute + 30*time.Second
+	windowReadinessSweepShare   = 18 * time.Second
+	windowReadinessEventShare   = 6 * time.Second // a measured 2.2s batch becomes 22s after pacing
+	windowReadinessCheckBatch   = 20
 )
 
 const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mergeable reviewDecision stack{number baseRefName}`
@@ -27,15 +29,14 @@ const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mer
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
-func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases) {
-	first := r.clock.Now().Add(windowReadinessSweepInterval)
+func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); now.Before(first) {
 				return first
 			}
 			next := r.clock.Now().Add(windowReadinessSweepInterval)
-			duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
+			duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
 				if err := r.sweepGitHubReadiness(ctx); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window readiness sweep", "error", err)
 				}
@@ -214,6 +215,11 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 func readinessSubjectCovered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
+	}
+	switch p.Mergeable {
+	case "MERGEABLE", "CONFLICTING", "UNKNOWN":
+	default:
+		return false
 	}
 	if o == nil || o.Review == "" || o.Rules == nil {
 		return false

@@ -146,7 +146,7 @@ Only a delivery lowers that count by one and only a stored message raises it, so
 A purge while no intake runs, or one that as many new messages mask between two deliveries, shows no fall; the slow reconcile bounds it.
 A failed HTTP delivery never reaches the stream; Dispatch's webhook redelivery sweep has GitHub send it again, and the window applies it then.
 A lost event that leaves no other evidence, a dismissal or request for changes, a draft flip, a retarget or stack change, a close, or an `opened` of a pull request no other event names, is caught by a gap where one is recorded, and otherwise by the slow reconcile, so no lost event leaves a pull request's state wrong longer than an hour.
-The complete read lists open pull requests 20 per page so a page can carry the GitHub check observations.
+The ordinary complete read lists open pull requests and their review facts 100 per page.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page; in a repository whose merge bot mode is not `off` it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`), which asks GitHub nothing beyond the list's pages for a pull request whose reviews end on the list's page.
 `readPull` reads further review pages, subject to the ten-page bound and failure rules below.
 It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
@@ -166,7 +166,9 @@ No read writes `approval_check_asked`, so a read that stored a run still running
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
 An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next repair pass reads it, since its check is unread.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
-The repair passes, cold starts and ordinary refreshes share their original reconcile lease. A separate bounded reader takes pull requests whose GitHub observations an event invalidated, so a delayed repository list does not stop that work.
+The repair passes, cold starts and ordinary refreshes share their original reconcile lease.
+A separate reader takes the pull requests whose GitHub observations an event invalidated.
+It takes its own connection, so a delayed census does not stop that work.
 A pull request whose reviews are unread is not read again by a refresh: the next repair pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next repair pass, or before GitHub's own wait after a rate limit.
 The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
@@ -243,7 +245,13 @@ The listener's CI record still supplies checks for the existing approval path.
 It also supplies the checks of a head with a run of the approval check read there.
 An absent, expired or failed CI read does not establish readiness.
 
-Dispatch also records the GitHub review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base. A missing page is not a complete read. An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result. The separate readiness coverage clock advances only after a complete repository read. These observations do not change the admission policy in this release.
+The independent readiness sweep records GitHub's review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base.
+It reads the complete merge queue and lists every open pull request, then reads rollups in batches of 20 for pull requests that can still pass the observed review and conflict rules.
+It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
+The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
+A missing page is not coverage.
+An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result.
+The independent observations do not change admission in this release.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.

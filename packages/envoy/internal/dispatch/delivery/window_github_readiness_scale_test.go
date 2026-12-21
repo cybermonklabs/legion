@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Advance the fake through production pacing sleeps, not just GitHub time. A deadline still
@@ -88,7 +90,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			// 63 seconds of observed GitHub time over 11 baseline list pages.
 			clock.Advance(5700 * time.Millisecond)
 		case strings.Contains(query, "object(oid:"):
-			clock.Advance(170 * time.Millisecond)
+			clock.Advance(190 * time.Millisecond)
 		case strings.Contains(query, "statusCheckRollup"):
 			// Measured expanded shape: 2.2 seconds for 20 subjects. The check-only query
 			// costs no more in the stand-in, but the test charges the expanded rate anyway.
@@ -98,8 +100,8 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			}
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
 		case strings.Contains(query, "pullRequests(states:OPEN"):
-			// Ask the independent subject list for a cheap page, with no review rows or rollups.
-			clock.Advance(time.Second)
+			// 27 seconds of observed GitHub time over 11 independent subject-list pages.
+			clock.Advance(2450 * time.Millisecond)
 		default:
 			clock.Advance(200 * time.Millisecond)
 		}
@@ -113,9 +115,14 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
 	}
 	start = clock.Now()
-	if err := r.sweepGitHubReadiness(ctx); err != nil || clock.Now().Sub(start) >= 9*time.Minute {
-		t.Fatalf("readiness census took %v (health target below 9 minutes): %v", clock.Now().Sub(start), err)
+	err = r.sweepGitHubReadiness(ctx)
+	elapsed := clock.Now().Sub(start)
+	if err != nil || elapsed >= windowReadinessSweepTimeout ||
+		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
+		t.Fatalf("readiness census took %v (attempt bound %v; two healthy sweeps must fit 15 minutes): %v",
+			elapsed, windowReadinessSweepTimeout, err)
 	}
+	t.Logf("readiness census of %d subjects and %d candidates at measured latency took %v with pacing", pulls, candidates, elapsed)
 	var count int
 	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
 		where repo = $1 and github_readiness is not null`, repo).Scan(&count); err != nil || count != pulls {
@@ -145,5 +152,52 @@ func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
 		count(*) filter (where repo='acme/legacy') from pull_request_window_facts
 		where github_readiness is not null`).Scan(&ready, &legacy); err != nil || ready != 1 || legacy != 0 {
 		t.Fatalf("facts from configured and legacy repos = %d and %d, want 1 and 0: %v", ready, legacy, err)
+	}
+}
+
+func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	r.WithEventFeed(CaughtUpWindowEventFeed())
+	run := startWindowRun(t, r, nil)
+	first := windowTestStart.Add(windowReadinessSweepInterval)
+	run.clock.AwaitArmedAt(t, "first independent sweep", first)
+	waitForSweep := func(at time.Time) *time.Time {
+		t.Helper()
+		run.clock.Set(at)
+		testwait.Until(t, "the scheduled readiness lease completed", func() (any, bool) {
+			served, err := duty.PeriodServed(ctx, r.pool, windowReadinessSweepLease, at, windowReadinessSweepInterval)
+			return err, served && err == nil
+		})
+		var coverage *time.Time
+		if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at from merge_window_repositories
+			where repo=$1`, repo).Scan(&coverage); err != nil {
+			t.Fatal(err)
+		}
+		return coverage
+	}
+	// Keep the first PR's alias absent on a healthy event stream. The sweep ran, but
+	// a successful ordinary pass cannot fill its clock.
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	if got := waitForSweep(first); got != nil {
+		t.Fatalf("a sweep with a missing alias stamped coverage at %v", got)
+	}
+	fake.mu.Lock()
+	delete(fake.omitDirect, 7)
+	fake.mu.Unlock()
+	second := first.Add(windowReadinessSweepInterval)
+	covered := waitForSweep(second)
+	if covered == nil {
+		t.Fatal("the complete scheduled sweep recorded no coverage")
+	}
+	fake.mu.Lock()
+	fake.omitDirect[7] = true
+	fake.mu.Unlock()
+	if got := waitForSweep(second.Add(windowReadinessSweepInterval)); got == nil || !got.Equal(*covered) {
+		t.Fatalf("the next incomplete sweep replaced coverage %v with %v", covered, got)
 	}
 }
