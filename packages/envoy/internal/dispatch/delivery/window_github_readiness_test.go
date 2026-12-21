@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -420,5 +421,73 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	due, more, err := r.windowRepairsDue(ctx, repo, false)
 	if err != nil || more || len(due) != 0 {
 		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
+	}
+}
+
+func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	request := windowBodyEnvelope(t, "request", "pr.7.review", "pull_request_review",
+		windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
+	approval := windowBodyEnvelope(t, "approval", "pr.7.review", "pull_request_review",
+		windowReviewBody(7, 702, "alice", "approved", "head-7", "head-7", "2026-09-03T12:03:01Z"))
+	for _, e := range []*contracts.Envelope{request, approval} {
+		if _, err := in.route(ctx, nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GitHub's aggregate view still has the approval from before Bob asked for changes.
+	if err := r.sweepGitHubReadiness(ctx); err == nil {
+		t.Error("the sweep accepted a stale approval after the changes request")
+	}
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+		t.Fatalf("a different reviewer's approval cleared the denial fence: %v", got)
+	}
+}
+
+func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	readCoverage := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at from merge_window_repositories
+			where repo='acme/widgets'`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	first := readCoverage()
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	event := windowBodyEnvelope(t, "ahead-of-sweep", "pr.7.review", "pull_request_review",
+		windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
+	applied := make(chan error, 1)
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest") && strings.Contains(query, "statusCheckRollup") {
+			_, err := in.route(ctx, nil, event)
+			applied <- err
+		}
+	}
+	sweepErr := r.sweepGitHubReadiness(ctx)
+	select {
+	case err := <-applied:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("the control did not deliver its event during a sweep")
+	}
+	if sweepErr != nil || !readCoverage().After(first) {
+		t.Fatalf("the event-fenced subject blocked complete repository coverage: %v", sweepErr)
+	}
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+		t.Fatalf("the in-flight read restored a review after the event: %v", got)
 	}
 }
