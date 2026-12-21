@@ -12,6 +12,7 @@ harness_test(
 go_control_run_test(
     name = "control_noop_inner",
     filter = "TestAnswer",
+    inner = True,
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "noop.patch",
@@ -48,6 +49,7 @@ go_control_run_test(
     name = "control_bad_metadata",
     env = {"CONTROL_FIXTURE_SENTINEL": "not declared by the test"},
     filter = "TestAnswer",
+    inner = True,
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "change-answer.patch",

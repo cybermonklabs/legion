@@ -13,6 +13,7 @@ go_test(
     name = "fixture_test",
     srcs = ["fixture_test.go"],
     args = ["-fixture-arg=present"],  # keep
+    data = glob(["testdata/**"]),
     embed = [":fixture"],
     visibility = ["//bazel/controltest:__pkg__"],  # keep
 )

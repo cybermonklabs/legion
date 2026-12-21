@@ -296,29 +296,42 @@ def _control_run_impl(ctx):
         _ControlRunInfo(name = control, test = test.label),
     ]
 
+_CONTROL_RUN_ATTRS = {
+    "library": attr.string(mandatory = True),
+    "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+    "patch_label": attr.string(mandatory = True),
+    "test": attr.label(mandatory = True, cfg = _mutant_transition, aspects = [_test_invocation]),
+    "test_args": attr.string_list(),
+    "run_line": attr.string(mandatory = True),
+    "message": attr.string(mandatory = True),
+    "data_override": attr.label(allow_single_file = True),
+    "data_override_env": attr.string(),
+    "service_labels": attr.string_list(),
+    "expected_env": attr.string_dict(),
+    "expected_env_inherit": attr.string_list(),
+    "_runner": attr.label(default = "//bazel:control_run.sh", allow_single_file = True),
+    "_pins": attr.label(default = "//:bazel_pins"),
+    "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+}
+
 _go_control_run_test = rule(
     implementation = _control_run_impl,
-    attrs = {
-        "library": attr.string(mandatory = True),
-        "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
-        "patch_label": attr.string(mandatory = True),
-        "test": attr.label(mandatory = True, cfg = _mutant_transition, aspects = [_test_invocation]),
-        "test_args": attr.string_list(),
-        "run_line": attr.string(mandatory = True),
-        "message": attr.string(mandatory = True),
-        "data_override": attr.label(allow_single_file = True),
-        "data_override_env": attr.string(),
-        "service_labels": attr.string_list(),
-        "expected_env": attr.string_dict(),
-        "expected_env_inherit": attr.string_list(),
-        "_runner": attr.label(default = "//bazel:control_run.sh", allow_single_file = True),
-        "_pins": attr.label(default = "//:bazel_pins"),
-        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
-    },
+    attrs = _CONTROL_RUN_ATTRS,
     test = True,
 )
 
-def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], job_services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, **kwargs):
+# CI selects test targets by label, including manual ones. The verdict fixtures must run only
+# through the outer checks that expect their failures.
+_go_control_run = rule(
+    implementation = _control_run_impl,
+    attrs = _CONTROL_RUN_ATTRS | {
+        "control_size": attr.string(),
+        "control_timeout": attr.string(),
+    },
+    executable = True,
+)
+
+def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], job_services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
     """Run the named test against the mutant, accepting only its named failure."""
     if not filter or not message:
         fail("%s: filter and message must not be empty" % name)
@@ -354,7 +367,12 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
     if deadline != None:
         normalized_tags = normalized_tags + ["deadline:" + str(deadline)]
         timeout = deadline_timeout(deadline, timeout, size)
-    _go_control_run_test(
+    runner = _go_control_run_test
+    budget = {"size": size, "timeout": timeout}
+    if inner:
+        runner = _go_control_run
+        budget = {"control_size": size, "control_timeout": timeout, "testonly": True}
+    runner(
         name = name,
         library = "//%s:%s" % (library.package, library.name) if library else "",
         patch = patch,
@@ -369,9 +387,7 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         service_labels = service_labels,
         expected_env = env,
         expected_env_inherit = env_inherit,
-        size = size,
-        timeout = timeout,
-        **kwargs
+        **(budget | kwargs)
     )
 
 def _control_must_fail_impl(ctx):
@@ -408,6 +424,6 @@ def control_must_fail_test(name, control):
         name = name,
         control = label,
         tags = [tag for tag in inner["tags"] if tag != "manual"],
-        size = inner.get("size"),
-        timeout = inner.get("timeout"),
+        size = inner.get("control_size") or inner.get("size"),
+        timeout = inner.get("control_timeout") or inner.get("timeout"),
     )
