@@ -1211,7 +1211,7 @@ func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 			wToB = config(w, b)
 			if sides["B"].envoyRefused {
 				wToB = r4WithWToB(wToB, func(c *identifierWToBObservationCase) {
-					c.Fixture.EnvoyRefused = map[string]bool{name: true}
+					c.Fixture.InterestReadsFailed = map[string]bool{name: true}
 				})
 			}
 		}
@@ -1417,13 +1417,15 @@ func (e *r4NativeEphemeralStack) stop(t *testing.T) {
 // r4NativeFaultProxy sits between Dispatch and a native listener so a subcase can
 // inject deterministic outage statuses, opaque reasons, or gate/hold specific reads.
 // While an intercept is set, the stack's delivery attempts are held as the case shapes them
-// (r4HoldEffects). It keeps the answer of each send it forwards (listenerProxyCall.Answer).
+// (r4HoldEffects). It keeps the answer of each send it forwards (listenerProxyCall.Answer), and for
+// each call whether the case's stub answered it in place of the listener (stubbed).
 type r4NativeFaultProxy struct {
 	server    *httptest.Server
 	target    *url.URL
 	mu        sync.Mutex
 	intercept func(w http.ResponseWriter, r *http.Request) (handled bool)
 	calls     []listenerProxyCall
+	stubbed   []bool
 	pool      *pgxpool.Pool
 	release   func()
 }
@@ -1450,6 +1452,7 @@ func r4NativeNewFaultProxy(t *testing.T, targetURL string) *r4NativeFaultProxy {
 			if fn(rec, r) {
 				fp.mu.Lock()
 				fp.calls = append(fp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+				fp.stubbed = append(fp.stubbed, true)
 				fp.mu.Unlock()
 				return
 			}
@@ -1469,6 +1472,7 @@ func r4NativeNewFaultProxy(t *testing.T, targetURL string) *r4NativeFaultProxy {
 		}
 		fp.mu.Lock()
 		fp.calls = append(fp.calls, call)
+		fp.stubbed = append(fp.stubbed, false)
 		fp.mu.Unlock()
 	}))
 	t.Cleanup(fp.server.Close)
@@ -1495,6 +1499,25 @@ func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
 	fp.mu.Lock()
 	defer fp.mu.Unlock()
 	return slices.Clone(fp.calls)
+}
+
+// StubbedInterestReads reports whether, among the calls from the from-th on, the stack read some
+// subject's interests and the case's stub answered every such read in place of the listener: the
+// stack's own setup made its interest reads fail (WB-1's identifierWToBFixture.InterestReadsFailed).
+func (fp *r4NativeFaultProxy) StubbedInterestReads(from int) bool {
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	reads := 0
+	for i := from; i < len(fp.calls); i++ {
+		if fp.calls[i].Method != http.MethodGet || !strings.HasPrefix(fp.calls[i].Path, "/v1/interests/") {
+			continue
+		}
+		if !fp.stubbed[i] {
+			return false
+		}
+		reads++
+	}
+	return reads > 0
 }
 
 // r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
@@ -1871,7 +1894,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 // r4NativeRefusedEnvoys holds each stack whose Envoy URL, the case's own for a stack with no
 // listener (r4NativeEphemeralOpts.NoListener and CustomEnvoyURL), refused a connection when the
 // stack started; a shared setup answer the stack gives names it to WB-1
-// (identifierWToBFixture.EnvoyRefused), so the claim comes from the stack and not from a list.
+// (identifierWToBFixture.InterestReadsFailed), so the claim comes from the stack and not from a list.
 var r4NativeRefusedEnvoys sync.Map
 
 // r4NativeEnvoyRefuses is whether a TCP connection to rawURL's host is refused.
