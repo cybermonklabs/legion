@@ -1082,12 +1082,16 @@ func (f plpgsqlFunction) integerVariables(vars map[string]bool) {
 	}
 }
 
+// whiteSpace is PostgreSQL's white space, the six bytes its scanner_isspace skips: space, tab,
+// newline, carriage return, form feed and vertical tab.
+const whiteSpace = " \t\n\r\f\v"
+
 // keywordSpelling is typname, a declared type as the tree writes it (its source text up to the
-// next token), read as the grammar reads a keyword: PostgreSQL's white space trimmed and ASCII
-// letters lowered (asciiLower). PostgreSQL folds nothing else in an unquoted name, so any other
-// character, a double quote included, stays and the name matches no keyword.
+// next token), read as the grammar reads a keyword: whiteSpace trimmed and ASCII letters lowered
+// (asciiLower). PostgreSQL folds nothing else in an unquoted name, so any other character, a
+// double quote included, stays and the name matches no keyword.
 func keywordSpelling(typname string) string {
-	return asciiLower(strings.Trim(typname, " \t\n\r\v\f"))
+	return asciiLower(strings.Trim(typname, whiteSpace))
 }
 
 // readRecordDefaults refuses a routine that gives one of its record variables, on lines (the
@@ -1579,11 +1583,10 @@ func formatWithZeros(template string) (string, int, bool) {
 }
 
 // formatSpecifierStandsAlone reports whether the two-character specifier at index of template
-// has, on each side, the template's edge, white space (a tab, newline, form feed, carriage return
-// or space), a parenthesis or a comma.
+// has, on each side, the template's edge, whiteSpace, a parenthesis or a comma.
 func formatSpecifierStandsAlone(template string, index int) bool {
-	before := index == 0 || strings.IndexByte(" \t\n\f\r(,", template[index-1]) >= 0
-	after := index+2 >= len(template) || strings.IndexByte(" \t\n\f\r),", template[index+2]) >= 0
+	before := index == 0 || strings.IndexByte(whiteSpace+"(,", template[index-1]) >= 0
+	after := index+2 >= len(template) || strings.IndexByte(whiteSpace+"),", template[index+2]) >= 0
 	return before && after
 }
 
@@ -1642,7 +1645,11 @@ func functionIs(raw json.RawMessage, want ...string) bool {
 // literal of digits alone is an OID, and a backslash, a quote or any other character can spell
 // events_id_seq under standard_conforming_strings off or name it some other way, so none of them
 // is matched.
-var sequenceNameLiteral = regexp.MustCompile(`^\s*(?:("[\w.$\s\x{80}-\x{10FFFF}]*"|[a-zA-Z_\x{80}-\x{10FFFF}][\w$\x{80}-\x{10FFFF}]*)\s*\.\s*)?("[\w.$\s\x{80}-\x{10FFFF}]*"|[a-zA-Z_\x{80}-\x{10FFFF}][\w$\x{80}-\x{10FFFF}]*)\s*$`)
+var sequenceNameLiteral = func() *regexp.Regexp {
+	space := "[" + whiteSpace + "]*"
+	identifier := `("[\w.$` + whiteSpace + `\x{80}-\x{10FFFF}]*"|[a-zA-Z_\x{80}-\x{10FFFF}][\w$\x{80}-\x{10FFFF}]*)`
+	return regexp.MustCompile(`^` + space + `(?:` + identifier + space + `\.` + space + `)?` + identifier + space + `$`)
+}()
 
 // otherSequenceLiteral reports a call of Postgres's own nextval or setval, bare or as
 // pg_catalog's, whose sequence is one plain string literal naming a sequence other than

@@ -57,8 +57,8 @@
 // as one: ALTER FOREIGN TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE
 // ... OWNER TO among them. Each comparison a refusal below rests on ignores case, but for extension
 // names and a double-quoted part of a sequence name, which are compared as written; the exempt
-// spellings below must match exactly. White space is a tab, newline, form feed, carriage return
-// or space. It refuses:
+// spellings below must match exactly. White space is PostgreSQL's: a space, tab, newline, carriage
+// return, form feed or vertical tab (eventidtest's whiteSpace). It refuses:
 //   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
 //     resolves to is the catalog guard's check) and its first argument is one string constant,
 //     with no cast, holding a sequence name with or without its schema, each part a plain
@@ -110,16 +110,19 @@
 //     cast, its template, and it has at least one other, each an integer literal or a variable
 //     named by one bare name, where every variable of that name in the routine is declared in a
 //     DECLARE section as smallint, integer, bigint or int, written unquoted in ASCII letters of
-//     either case with nothing around it but PostgreSQL's white space (a space, tab, newline,
-//     carriage return, form feed or vertical tab): keywords the grammar maps to pg_catalog's
-//     int2, int4 and int8 on any search path, which the catalog guard keeps Postgres's own (a
-//     variable PL/pgSQL declares itself, such as a parameter or a FOR loop's, is not), and the
-//     routine's body holds no word alias; its template holds no $, backslash, -- or /*, and no %
-//     but one %s or %L for each other argument, each outside every quote, with the template's
-//     edge, white space, ( or , before it and the template's edge, white space, ) or , after it
-//     (what a bare format resolves to is kept pg_catalog's by the routine rule above and by the
-//     catalog guard); COPY with PROGRAM; and a CREATE EXTENSION of anything but btree_gin,
-//     pg_textsearch and vector;
+//     either case with nothing around it but white space (a variable PL/pgSQL declares itself,
+//     such as a parameter or a FOR loop's, is not, nor is one declared with %TYPE, whatever type
+//     that names), and the routine's body holds no word alias; the rule takes those keywords,
+//     which the grammar maps to pg_catalog's int2, int4 and int8 on any search path, to mean
+//     those types as Postgres made them: the catalog guard checks them only after the last
+//     migration, and a migration that renames a type or domain in pg_catalog, moves one into or
+//     out of pg_catalog with SET SCHEMA, or creates one in pg_catalog, and puts the integer types
+//     back before the last migration ends, is covered by review, not by either guard; its
+//     template holds no $, backslash, -- or /*, and no % but one %s or %L for each other
+//     argument, each outside every quote, with the template's edge, white space, ( or , before it
+//     and the template's edge, white space, ) or , after it (what a bare format resolves to is
+//     kept pg_catalog's by the routine rule above and by the catalog guard); COPY with PROGRAM;
+//     and a CREATE EXTENSION of anything but btree_gin, pg_textsearch and vector;
 //   - a routine or DO block in a language other than sql or plpgsql, a routine with a
 //     SQL-standard body in a language other than sql, or a routine or DO block whose body the
 //     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
