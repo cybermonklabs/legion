@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -250,3 +250,19 @@ test(
   },
   rowLimit("short", "short")
 );
+
+// An entry outside the roots the group reads covers nothing.
+test("each entry of the repository's pending list is under a root the group reads", () => {
+  const root = fileURLToPath(new URL("../../../..", import.meta.url));
+  const entries = readdirSync(join(root, PENDING)).flatMap((file) =>
+    readFileSync(join(root, PENDING, file), "utf8")
+      .split("\n")
+      .filter((entry) => entry !== "")
+      .map((entry) => ({ file, entry }))
+  );
+  expect(entries.length).toBeGreaterThan(0);
+  const roots = ["packages/dispatch/web/src/", "packages/proof-editor/src/"];
+  expect(entries.filter(({ entry }) => !roots.some((prefix) => entry.startsWith(prefix)))).toEqual(
+    []
+  );
+});
