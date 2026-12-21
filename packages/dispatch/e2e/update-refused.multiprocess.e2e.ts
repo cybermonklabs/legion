@@ -138,17 +138,11 @@ async function storedState(artifactId: string): Promise<Uint8Array> {
   return stored;
 }
 
-/** A seeded issue's document: its id, its issue's key and its stored state. */
-interface SeededDocument {
-  readonly id: string;
-  readonly key: string;
-  readonly state: Uint8Array;
-}
-
-/** A fresh issue of the corpus document, and its document's stored state. Every issue of this file
- *  holds the same corpus spec under titles a word or a digit apart, so the create is forced past
- *  the near-copy check, which would refuse one as a possible duplicate of another. */
-async function seededDocument(title: string): Promise<SeededDocument> {
+/** A fresh issue of the corpus document, and its document's stored state. Every issue of this
+ *  file holds that one spec, and the near-copy gate scores the spec with the title, so each create
+ *  is a near copy of any committed before it. It is forced past the gate, which no row here tests,
+ *  so rows that seed at once never depend on which create commits first. */
+async function seededDocument(title: string) {
   const issue = await createIssue({ force: true, project: "REFUSE", spec: SEED, title });
   return {
     id: issue.primary_artifact_id,
@@ -1123,9 +1117,9 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
 async function refusedDepthRow(
   browser: Browser,
   testInfo: TestInfo,
-  kind: "7" | "8" | "9",
-  document: SeededDocument
+  kind: "7" | "8" | "9"
 ): Promise<void> {
+  const document = await seededDocument(`Depth case ${kind} as a pending row`);
   const x = earlierClient();
   const { dependent, refusedAt, row } = depthRows(kind, document.state, x);
   if (dependent === undefined || refusedAt === undefined)
@@ -1194,18 +1188,13 @@ async function refusedDepthRow(
 }
 
 // SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each page's
-// timers run 30 s on after both before its sends are read. The documents are seeded one after
-// another, the order in which the near-copy check would refuse the second (seededDocument).
+// timers run 30 s on after both before its sends are read.
 test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
-  const documents: [kind: "7" | "8" | "9", document: SeededDocument][] = [];
-  for (const kind of ["7", "8", "9"] as const) {
-    documents.push([kind, await seededDocument(`Depth case ${kind} as a pending row`)]);
-  }
   await Promise.all(
-    documents.map(([kind, document]) => refusedDepthRow(browser, testInfo, kind, document))
+    (["7", "8", "9"] as const).map((kind) => refusedDepthRow(browser, testInfo, kind))
   );
 });
 
