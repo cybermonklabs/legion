@@ -1841,13 +1841,15 @@ func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string)
 	return commit.Tree, err
 }
 
-// GitCommit is a commit's root tree and its parents, as GitHub's git data names them.
+// GitCommit is a commit's root tree, its parents and its committer date, as GitHub's git data
+// names them; CommittedAt is zero where GitHub answered no date, or one that is no RFC 3339 time.
 type GitCommit struct {
-	Tree    string
-	Parents []string
+	Tree        string
+	Parents     []string
+	CommittedAt time.Time
 }
 
-// GitCommit reads the root tree and the parents of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+// GitCommit reads the root tree, the parents and the committer date of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
 func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
 		return GitCommit{}, ErrNoAppKey
@@ -1864,6 +1866,9 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 		Parents []struct {
 			SHA string `json:"sha"`
 		} `json:"parents"`
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
 		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
@@ -1871,7 +1876,9 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
 		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
-	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents))}
+	// A date that is no RFC 3339 time parses as the zero time, so the commit then has no date.
+	committed, _ := time.Parse(time.RFC3339, commit.Committer.Date)
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents)), CommittedAt: committed.UTC()}
 	for i, p := range commit.Parents {
 		if !commitSHA.MatchString(p.SHA) {
 			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)
