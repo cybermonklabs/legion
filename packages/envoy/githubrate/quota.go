@@ -46,6 +46,7 @@ type QuotaWindow struct {
 	QuotaSource
 	Slot                   int
 	Used, Remaining, Limit int
+	Utilization            float64
 	Reset, ObservedAt      time.Time
 	LatestAt               time.Time
 }
@@ -83,7 +84,13 @@ type quotaWindows struct {
 type quotaPeak struct {
 	Bucket
 	remaining        int
+	utilization      float64
 	observed, latest time.Time
+}
+
+func (p *quotaPeak) record(bucket Bucket, remaining int, at time.Time) {
+	p.Bucket, p.remaining, p.observed = bucket, remaining, at
+	p.utilization = float64(bucket.Used) / float64(bucket.Limit)
 }
 
 type quotaRefusalKey struct {
@@ -257,7 +264,7 @@ func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining
 		slot := &w.slots[i]
 		if slot.Reset.Equal(bucket.Reset) {
 			if higherQuota(bucket, slot.Bucket) {
-				slot.Bucket, slot.remaining, slot.observed = bucket, remaining, at
+				slot.record(bucket, remaining, at)
 			}
 			if at.After(slot.latest) {
 				slot.latest = at
@@ -283,10 +290,12 @@ func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining
 		}
 		return
 	}
-	w.slots[free] = quotaPeak{Bucket: bucket, remaining: remaining, observed: at, latest: at}
+	slot := &w.slots[free]
+	slot.record(bucket, remaining, at)
+	slot.latest = at
 }
 
-// Compare fractions without dividing on the request path or overflowing on large headers.
+// Compare exact fractions without overflowing on large headers.
 func higherQuota(a, b Bucket) bool {
 	leftHigh, left := bits.Mul64(uint64(a.Used), uint64(b.Limit))
 	rightHigh, right := bits.Mul64(uint64(b.Used), uint64(a.Limit))
@@ -312,7 +321,8 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 			live = true
 			snapshot.Windows = append(snapshot.Windows, QuotaWindow{
 				QuotaSource: source, Slot: i, Used: peak.Used, Remaining: peak.remaining, Limit: peak.Limit,
-				Reset: peak.Reset, ObservedAt: peak.observed, LatestAt: peak.latest,
+				Utilization: peak.utilization,
+				Reset:       peak.Reset, ObservedAt: peak.observed, LatestAt: peak.latest,
 			})
 		}
 		if !live && !incomplete {

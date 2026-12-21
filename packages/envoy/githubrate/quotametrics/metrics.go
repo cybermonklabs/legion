@@ -71,7 +71,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			samples[remaining][i] = metrics.GaugeSample{Labels: labels, Value: int64(window.Remaining)}
 			samples[limit][i] = metrics.GaugeSample{Labels: labels, Value: int64(window.Limit)}
 			samples[reset][i] = metrics.GaugeSample{Labels: labels, Value: window.Reset.Unix()}
-			samples[ratio][i] = metrics.NewFloatGaugeSample(labels, float64(window.Used)/float64(window.Limit))
+			samples[ratio][i] = metrics.GaugeSample{Labels: labels, FloatValue: window.Utilization}
 			samples[observed][i] = metrics.GaugeSample{Labels: labels, Value: window.ObservedAt.Unix()}
 			samples[latest][i] = metrics.GaugeSample{Labels: labels, Value: window.LatestAt.Unix()}
 		}
