@@ -1071,8 +1071,9 @@ var copyHubSizeExceptions = map[string]string{
 	"diskSizeGb": "the copy's claims hold the run's own writes, not production's retention, for which production's claim is ⌈maxFileStoreGb / 0.9⌉. " +
 		"At multiple 1 the topology's measured loads write revision 84.73/s × 11,652 B, workflow_job 27.01/s × 10,615 B and workflow_run 3.10/s × 24,963 B, 1,351,454 B/s rounded up; " +
 		"a run writes them at --background-multiple M over its pre-window phase T and at --rate-multiple R over the window's 30 s warm-up and its --duration W, " +
-		"so cluster.sh sizes each claim ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB under the store watch's 80% stop line, never below the 114 GiB default " +
-		"(R = M = 10, T = W = 1 h: 91.0 GiB of writes); tenfold sizes the claims from its own inputs, up refuses claims the namespace's quota cannot hold beside the Postgres claim, " +
+		"so cluster.sh sizes each claim ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB under the store watch's 80% stop line, " +
+		"never below 20 GiB for NATS's own state, the KV buckets and the Raft logs; up alone makes the 114 GiB default (R = M = 10, T = W = 1 h: 91.0 GiB of writes); " +
+		"tenfold sizes the claims from its own inputs, up refuses claims the namespace's quota cannot hold beside the Postgres claim, " +
 		"and replay-mix refuses a run its copy's claims cannot hold. " +
 		"With max_file_store above the claim the disk can fill before a stream's limit holds, so the store watch stops the run, naming the pod, its use and its claim, once a claim passes 80%",
 }

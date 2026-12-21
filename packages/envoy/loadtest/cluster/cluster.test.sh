@@ -303,12 +303,14 @@
 # on, a claim under the store watch's 80% stop line and a failed read stop nothing, the first
 # reading past it stops the run by name (each live command of the run says the pod, its use and
 # its claim and exits 143, each runner job still running takes a SIGTERM) once, and the step's
-# hub-store.json gives each claim's size and peak, a pod no read reached with none (hub-store).
+# hub-store.json gives each claim's size and peak, a pod no read reached with none (hub-store);
+# (ddd) with a hub claim missing 120 s after its applies, up dies naming the missing claims, their
+# size and the run's sum of claims before any rollout wait (hub-claims).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
   replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods
-  apply-render-refusals hub-store)
+  apply-render-refusals hub-store hub-claims)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -702,6 +704,11 @@ case $verb in
           fi
         fi
         print_json_file "$file"
+        ;;
+      # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
+      # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none).
+      *" get pvc -l "*" -o name")
+        for p in ${FAKE_HUB_PVCS-nats-0 nats-1 nats-2}; do echo "persistentvolumeclaim/nats-js-$p"; done
         ;;
       # The drive's and the restore's pods while their Jobs last (the fake create below writes
       # each, its delete removes it).
@@ -2085,7 +2092,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   FAKE_MIGRATE_REFUSE_NULL_DEFAULT CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
-  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL
+  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -5639,13 +5646,13 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-pgdisk
 readonly pg_used_mid=32212254720 pg_free_mid=128849018880
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 7000Gi
 ((RC != 0)) || fail "up accepted --pg-volume 7000Gi, which the namespace's quota cannot hold beside NATS"
-grep -q -- '--pg-volume 7000Gi is more than the 6458Gi' "$tmp/out" ||
+grep -q -- '--pg-volume 7000Gi is more than the 6690Gi' "$tmp/out" ||
   fail "up's refusal of --pg-volume 7000Gi does not name what the quota leaves: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing --pg-volume 7000Gi"
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6459Gi
-{ ((RC != 0)) && grep -q -- '--pg-volume 6459Gi is more than the 6458Gi the namespace.s quota leaves for the Postgres claim (requests.storage 6800Gi, of which the hub.s 3 claims of 114Gi take 342Gi)' "$tmp/out"; } ||
-  fail "up accepted --pg-volume 6459Gi, a Gi past what the quota leaves beside the hub's claims: $(cat "$tmp/out")"
-no_create || fail "up created something before refusing --pg-volume 6459Gi"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6691Gi
+{ ((RC != 0)) && grep -q -- '--pg-volume 6691Gi is more than the 6690Gi the namespace.s quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub.s 3 claims of 114Gi take 342Gi)' "$tmp/out"; } ||
+  fail "up accepted --pg-volume 6691Gi, a Gi past what the quota leaves beside the hub's claims: $(cat "$tmp/out")"
+no_create || fail "up created something before refusing --pg-volume 6691Gi"
 # tenfold's default claim, production's 642.6 GiB at multiple 7 with 30% free, fits beside them.
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -5657,7 +5664,7 @@ no_create || fail "up created something before refusing --pg-volume 6459Gi"
 # The claim of a run at a multiple: 1000 GiB at multiple 7 with 30% free is 10000Gi, above it; each
 # of the two flags alone, or beside --pg-volume, is refused by name.
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
-{ ((RC != 0)) && grep -q -- 'at multiple 7 with 30% free is 10000Gi, more than the 6458Gi' "$tmp/out"; } ||
+{ ((RC != 0)) && grep -q -- 'at multiple 7 with 30% free is 10000Gi, more than the 6690Gi' "$tmp/out"; } ||
   fail "up accepted a claim of 10000Gi for a 1000 GiB source at multiple 7: $(cat "$tmp/out")"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 642.6
 { ((RC != 0)) && grep -q -- '--source-size-gib and --claim-multiple size the claim together' "$tmp/out"; } ||
@@ -8668,14 +8675,14 @@ for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
   no_create || fail "tenfold created something before refusing ${bad%%|*}"
 done
 
-# A window of 3 h at --rate-multiple 10 needs hub claims of 171Gi, 513Gi, which beside the dump's
-# Postgres claim of 6426Gi pass the namespace's quota of 6800Gi: up refuses, naming the run's inputs,
+# A window of 4 h at --rate-multiple 10 needs hub claims of 228Gi, 684Gi, which beside the dump's
+# Postgres claim of 6426Gi pass the namespace's quota of 7032Gi: up refuses, naming the run's inputs,
 # before anything is created.
-local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 3h --probe both --name tf "${embed_args[@]}")
+local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 4h --probe both --name tf "${embed_args[@]}")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA --run-start "$restore_start" "${big_args[@]}"
-{ ((RC != 0)) && grep -qF "is 6426Gi, more than the 6287Gi the namespace's quota leaves for the Postgres claim (requests.storage 6800Gi, of which the hub's 3 claims of 171Gi take 513Gi); its window of 30 + 10800 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 10800) + 0 × 0) = 146362468200 B (136.3 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 171Gi" "$tmp/out"; } ||
-  fail "tenfold took hub claims for a 3 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
+{ ((RC != 0)) && grep -qF "is 6426Gi, more than the 6348Gi the namespace's quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub's 3 claims of 228Gi take 684Gi); its window of 30 + 14400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 14400) + 0 × 0) = 195014812200 B (181.6 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 228Gi" "$tmp/out"; } ||
+  fail "tenfold took hub claims for a 4 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA --run-start "$restore_start" "${mix_args[@]}"
@@ -8686,7 +8693,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket
 # removed the lock.
 grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "tenfold's up applied no Postgres StatefulSet"
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
-grep -q '^ *storage: 114Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not keep the default hub claim, 114Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
+grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not take the hub claims' floor, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -qF " sh /dump $restore_prefix $restore_start 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump at the run's start: $(cat "$fake/restore-runs" 2>/dev/null)"
 grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -run-start $restore_start -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply does not choose its multiple from the default counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
@@ -10993,10 +11000,12 @@ mkdir -p "$hub_df"
     and (.pods[2] | .size_bytes == null and .peak_used_bytes == null and .readings == 0 and .errors >= 2 and (.last_error | test("nats-2")))' \
     "$tmp/hub-store.json" >/dev/null ||
     fail "hub-store.json does not give the claims' sizing, each claim's size and peak, and the pod no read reached none: $(cat "$tmp/hub-store.json")"
-  # The claim a run's inputs need, never below the default: at both multiples 10, an hour of phase
-  # and an hour of window, 114Gi; three hours of phase, 228Gi; a five-minute window alone at
-  # multiple 1, the default.
-  for c in "10 10 1h 1h 97710124200 114" "10 10 3h 1h 195014812200 228" "1 - - 5m 445979820 114"; do
+  # The claim a run's inputs need, never below the floor: at both multiples 10, an hour of phase
+  # and an hour of window, 114Gi; three hours of phase, 228Gi; a quarter hour of each, 29Gi; a
+  # five-minute phase at --background-multiple 2 and a ten-minute window at multiple 1, and a
+  # five-minute window alone at multiple 1, the floor, 20Gi.
+  for c in "10 10 1h 1h 97710124200 114" "10 10 3h 1h 195014812200 228" "10 10 15m 15m 24731608200 29" \
+    "1 2 5m 10m 1662288420 20" "1 - - 5m 445979820 20"; do
     read -r r m t w bytes gi <<<"$c"
     OPT=([rate-multiple]=$r [duration]=$w)
     [ "$m" = - ] || OPT+=([background-multiple]=$m [phase-duration]=$t)
@@ -11055,6 +11064,36 @@ mkdir -p "$hub_df"
 pass "the first reading past 80% of a claim stops the run by name: each live command of it says the pod, its use and its claim and exits 143, each runner job still running takes a SIGTERM, and a later reading past the line stops nothing more"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the store watch's cases exited $RC: $(cat "$tmp/out")"
+}
+
+part_hub_claims() {
+# ---- (ddd) up's wait for the hub's claims -----------------------------------------------------------
+
+# A namespace quota below the run's claims refuses the StatefulSet's claims, so the hub's pods never
+# come and its rollout wait would hold up for its whole 15 minutes. After its applies up reads the
+# run's claims every 10 s for 120 s and dies naming the missing ones, their size and the run's sum
+# of claims, before any rollout wait; with every claim there it reads them once and goes on.
+local claims_run
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-hub-claims FAKE_FAST_SLEEP=10 FAKE_HUB_PVCS=nats-0
+run_cluster_fake_clock up "${up_args[@]}" --dispatch-commit "$commit_ok"
+claims_run=$(jq -r .data.run "$fake/lock.json")
+{ ((RC == 1)) && grep -qF "up: the hub's claims nats-js-nats-1, nats-js-nats-2 (114Gi each) did not exist within 120 s of its apply; the run's claims sum to 442Gi (the Postgres claim of 100Gi and the hub's 3 × 114Gi), and a namespace quota below them (requests.storage, which the runner cannot read) is the usual cause" "$tmp/out"; } ||
+  fail "up with the claims of nats-1 and nats-2 missing did not die naming them, their size, the run's sum of claims and the quota (exit $RC): $(cat "$tmp/out")"
+! grep -q ' rollout status ' "$fake/kubectl.log" || fail "up waited on a rollout with the hub's claims missing: $(grep ' rollout status ' "$fake/kubectl.log")"
+[ "$(grep -cF -- "-n $ns get pvc -l dispatch-loadtest/run=$claims_run -o name" "$fake/kubectl.log")" = 13 ] && [ "$(grep -cx 10 "$fake/sleep.log")" = 12 ] ||
+  fail "up did not read the run's claims every 10 s for 120 s: $(grep -c ' get pvc ' "$fake/kubectl.log") reads, sleeps $(tr '\n' ' ' <"$fake/sleep.log")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused up exited $RC: $(cat "$tmp/out")"
+reset_fake
+unset FAKE_HUB_PVCS
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up with every hub claim there exited $RC: $(cat "$tmp/out")"
+{ [ "$(grep -c ' get pvc -l ' "$fake/kubectl.log")" = 1 ] && ! grep -qx 10 "$fake/sleep.log" 2>/dev/null; } ||
+  fail "up with every hub claim there did not read them once and go on: $(grep -c ' get pvc -l ' "$fake/kubectl.log") reads, sleeps $(tr '\n' ' ' <"$fake/sleep.log" 2>/dev/null)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
+pass "up reads the run's hub claims after its applies and, with any missing after 120 s, dies naming them, their size and the run's sum of claims before any rollout wait; with every claim there it reads them once and goes on"
 }
 
 "part_${cluster_test_part//-/_}"

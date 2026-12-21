@@ -18,11 +18,12 @@
 # rounded up); a run writes them at --background-multiple M over its pre-window phase T and at
 # --rate-multiple R over the window's 30 s warm-up and its --duration W, and under the store
 # watch's 80% stop line its claim is ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole
-# GiB, and never below the 114Gi default up alone makes (R = M = 10, T = W = 1 h: 91.0 GiB, so
-# ⌈91.0 / 0.8⌉ = 114Gi). The store is above the claim, so the disk can fill before any stream's
-# limit holds: cluster.sh's store watch reads each pod's data volume and stops the run, naming the
-# pod, its use and its claim, once a claim passes 80%. cluster_settings_test.go holds the store,
-# the rate and the default claim to the topology.
+# GiB, never below 20Gi for NATS's own state, the KV buckets and the Raft logs; up alone makes the
+# 114Gi default (R = M = 10, T = W = 1 h: 91.0 GiB, so ⌈91.0 / 0.8⌉ = 114Gi). The store is above
+# the claim, so the disk can fill before any stream's limit holds: cluster.sh's store watch reads
+# each pod's data volume and stops the run, naming the pod, its use and its claim, once a claim
+# passes 80%. cluster_settings_test.go holds the store, the rate and the default claim to the
+# topology.
 #
 # Differences from the clustered hub's design, each for the copy alone:
 #   - podDisruptionBudget off: the load-test Role writes no PodDisruptionBudget, and a budget at

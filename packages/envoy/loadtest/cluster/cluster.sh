@@ -31,7 +31,7 @@
 #       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
 #       and Prebuilt binaries, below), a
 #       --pg-volume that is not a whole number of Gi
-#       or is above the 6458Gi the namespace's quota (requests.storage 6800Gi) leaves beside
+#       or is above the 6690Gi the namespace's quota (requests.storage 7032Gi) leaves beside
 #       the hub's three claims (114Gi each, or tenfold's sized from its run), a claim of
 #       --source-size-gib and --claim-multiple above it too (tenfold's default, 6426Gi, fits
 #       beside the default hub claims),
@@ -739,22 +739,26 @@
 # topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND, 1,351,454 B/s) at
 # --background-multiple M over the pre-window phase T and at --rate-multiple R over the window's
 # 30 s warm-up and its --duration W, under the store watch's 80% stop line:
-# ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB, never below the 114Gi default
-# (R = M = 10, T = W = 1 h). up alone makes the default; tenfold sizes the claims from its own
-# inputs before up, which refuses claims the namespace's quota cannot hold beside the Postgres
-# claim, naming the inputs; replay-mix refuses, before anything starts, a run whose inputs need more
-# than the copy's claims, naming T, the window, the claim and the bytes. state.json keeps the claim
-# (hub_claim_gi). JetStream's max_file_store (192Gi, production's rule applied to the topology's
-# streams) is above the claim, so a pod's disk can fill before any stream's limit holds. So the
-# sampler's store watch reads each hub pod's data volume (df -Pk of /data in its nats container,
-# a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run ends, through the pre-window
-# phase and the window, into hub-store.jsonl. The first reading past HUB_STORE_STOP_PCT (80
-# percent) of a claim stops the run, before its window or in it: hub-store-stop.txt holds the
-# sentence naming the pod, its use and its claim; each live command of the run gets a SIGTERM,
-# and up, all, tenfold and replay-mix say that sentence and exit 143 (tenfold then tears the copy
-# down); and each runner job with no exit status gets a SIGTERM. Each replay-mix step writes
-# <step>/hub-store.json: stop_pct, poll_seconds, sizing {write_bytes_per_second, rate_multiple,
-# background_multiple, phase_seconds, warmup_seconds, window_seconds, need_bytes, claim_bytes} and
+# ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB. up alone makes the 114Gi default
+# (R = M = 10, T = W = 1 h); tenfold sizes the claims from its own inputs, never below 20Gi for
+# NATS's own state, the KV buckets and the Raft logs, before up, which refuses claims the
+# namespace's quota cannot hold beside the Postgres claim, naming the inputs; replay-mix refuses,
+# before anything starts, a run whose inputs need more than the copy's claims, naming T, the
+# window, the claim and the bytes. state.json keeps the claim (hub_claim_gi). After its applies up
+# waits 120 s for the hub's claims, and dies naming those still missing, their size and the run's
+# sum of claims, since a namespace quota below them (which the runner cannot read) refuses them and
+# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (192Gi, production's rule
+# applied to the topology's streams) is above the claim, so a pod's disk can fill before any
+# stream's limit holds. So the sampler's store watch reads each hub pod's data volume (df -Pk of
+# /data in its nats container, a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run
+# ends, through the pre-window phase and the window, into hub-store.jsonl. The first reading past
+# HUB_STORE_STOP_PCT (80 percent) of a claim stops the run, before its window or in it:
+# hub-store-stop.txt holds the sentence naming the pod, its use and its claim; each live command of
+# the run gets a SIGTERM, and up, all, tenfold and replay-mix say that sentence and exit 143
+# (tenfold then tears the copy down); and each runner job with no exit status gets a SIGTERM. Each
+# replay-mix step writes <step>/hub-store.json: stop_pct, poll_seconds, sizing
+# {write_bytes_per_second, rate_multiple, background_multiple, phase_seconds, warmup_seconds,
+# window_seconds, need_bytes, claim_bytes} and
 # pods [{pod, size_bytes, peak_used_bytes, peak_at, readings, errors, last_error}], each hub pod's
 # claim and its peak use from up to the window's end, a pod no read reached with a null size and
 # peak, which the judge's report gives (its hub_store part, loadgen run -step-parts).
@@ -1060,23 +1064,30 @@ HUB_STORE_FILE=hub-store.json
 # Each hub pod's claim holds the run's own writes into its replica (nats-values.yaml): the
 # topology's measured loads at multiple 1, in bytes a second rounded up, at --background-multiple
 # over the pre-window phase and at --rate-multiple over the window's warm-up and its --duration,
-# under the store watch's stop line (hub_claim_size). up alone, which knows no run's inputs, makes
-# the default claim, the claim of a run at both multiples 10 with a phase and a window of an hour
-# each; tenfold sets HUB_CLAIM_GI from its own inputs before up, and replay-mix refuses a run its
-# copy's claims (state.json hub_claim_gi) cannot hold.
+# under the store watch's stop line (hub_claim_size), never below HUB_CLAIM_FLOOR_GI, which holds
+# NATS's own state, the KV buckets and the Raft logs beside a short run's writes. up alone, which
+# knows no run's inputs, makes the default claim, the claim of a run at both multiples 10 with a
+# phase and a window of an hour each; tenfold sets HUB_CLAIM_GI from its own inputs before up, and
+# replay-mix refuses a run its copy's claims (state.json hub_claim_gi) cannot hold. A quota below
+# the claims refuses the StatefulSet's claims, and the runner's Role reads claims but neither the
+# quota nor its events, so up waits HUB_CLAIM_WAIT_SECONDS for the claims (hub_claims_wait).
 HUB_WRITE_BYTES_PER_SECOND=1351454
 HUB_WARMUP_SECONDS=30
 HUB_CLAIM_DEFAULT_GI=114
+HUB_CLAIM_FLOOR_GI=20
 HUB_CLAIM_GI=$HUB_CLAIM_DEFAULT_GI HUB_CLAIM_WHY=""
+HUB_CLAIM_WAIT_SECONDS=120
+HUB_CLAIM_POLL_SECONDS=10
 # The Postgres data volume: where postgres.yaml mounts the claim (PGDATA is under it), the
 # default and the largest --pg-volume, and what the namespace's ResourceQuota leaves for it.
-# The quota allows requests.storage 6800Gi beside the hub's three claims, so at the default claim
-# the Postgres claim may ask for at most 6800 - 3 × 114 = 6458Gi, which holds tenfold's default
-# claim, 642.6 GiB at multiple 7 with 30% free, 6426Gi; up takes the run's own claims from the
-# quota in their place. db-size keeps the claim it finds.
+# The quota allows requests.storage 7032Gi (theorem-labs/agent-infra cluster-grants/
+# dispatchscratchrun.go, dispatchScratchQuota, which counts the hub's three default claims), so at
+# the default claims the Postgres claim may ask for at most 7032 - 3 × 114 = 6690Gi, which holds
+# tenfold's default claim, 642.6 GiB at multiple 7 with 30% free, 6426Gi; up takes the run's own
+# claims from the quota in their place. db-size keeps the claim it finds.
 PG_DATA_MOUNT=/var/lib/postgresql/copy
 PG_VOLUME_DEFAULT=100Gi
-PG_QUOTA_STORAGE_GI=6800
+PG_QUOTA_STORAGE_GI=7032
 PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - ${#HUB_PODS[@]} * HUB_CLAIM_DEFAULT_GI))
 # The Postgres pod's tier when up is given no --pg-cpu or --pg-memory: production's Cloud SQL
 # tier, db-custom-32-212992 (32 vCPU, 208 GiB, gcloud sql instances describe on 2026-12-18), and
@@ -3125,12 +3136,32 @@ hub_claim_inputs() {
 # hub_claim_size: what the run's inputs (hub_claim_inputs) write into each hub pod's replica,
 # HUB_WRITE_BYTES_PER_SECOND × (HUB_R × (HUB_WARMUP_SECONDS + HUB_W) + HUB_M × HUB_T) bytes, into
 # HUB_NEED_BYTES, and the claim that holds them under the store watch's stop line, in whole GiB and
-# never below HUB_CLAIM_DEFAULT_GI, into HUB_NEED_GI; HUB_NEED_WORDS says both with their inputs.
+# never below HUB_CLAIM_FLOOR_GI, into HUB_NEED_GI; HUB_NEED_WORDS says both with their inputs.
 hub_claim_size() {
   read -r HUB_NEED_BYTES HUB_NEED_GI < <(awk -v b="$HUB_WRITE_BYTES_PER_SECOND" -v r="$HUB_R" -v m="$HUB_M" -v t="$HUB_T" -v w="$HUB_W" \
-    -v warm="$HUB_WARMUP_SECONDS" -v pct="$HUB_STORE_STOP_PCT" -v floor="$HUB_CLAIM_DEFAULT_GI" \
+    -v warm="$HUB_WARMUP_SECONDS" -v pct="$HUB_STORE_STOP_PCT" -v floor="$HUB_CLAIM_FLOOR_GI" \
     'BEGIN { n = b * (r * (warm + w) + m * t); g = n * 100 / pct / 1073741824; c = int(g); if (c < g) c++; if (c < floor) c = floor; printf "%.0f %d\n", n, c }')
   HUB_NEED_WORDS="its window of $HUB_WARMUP_SECONDS + $HUB_W s at --rate-multiple $HUB_R and its pre-window phase of $HUB_T s at --background-multiple $HUB_M write $HUB_WRITE_BYTES_PER_SECOND B/s × ($HUB_R × ($HUB_WARMUP_SECONDS + $HUB_W) + $HUB_M × $HUB_T) = $HUB_NEED_BYTES B ($(pg_disk_gib "$HUB_NEED_BYTES")) into each hub pod, which under the store watch's $HUB_STORE_STOP_PCT% stop line need a claim of ${HUB_NEED_GI}Gi"
+}
+
+# hub_claims_wait PG_GI: within HUB_CLAIM_WAIT_SECONDS of up's applies, the StatefulSet has made the
+# claim of each hub pod (nats-js-<pod>, carrying the run's label), or up dies naming the missing
+# ones, their size and the run's sum of claims beside the Postgres claim of PG_GI (0 for none).
+hub_claims_wait() {
+  local pg_gi=$1 deadline=$(($(now) + HUB_CLAIM_WAIT_SECONDS)) have pod missing
+  while :; do
+    have=$(kube_read get pvc -l "$RUN_LABEL=$RUN" -o name) || have=""
+    missing=""
+    for pod in "${HUB_PODS[@]}"; do
+      grep -qxF "persistentvolumeclaim/nats-js-$pod" <<<"$have" || missing+="${missing:+, }nats-js-$pod"
+    done
+    [ -n "$missing" ] || return 0
+    (($(now) < deadline)) || break
+    sleep "$HUB_CLAIM_POLL_SECONDS"
+  done
+  local hub_gi=$((${#HUB_PODS[@]} * HUB_CLAIM_GI)) pg_words=""
+  ((pg_gi == 0)) || pg_words="the Postgres claim of ${pg_gi}Gi and "
+  die "up: the hub's claims $missing (${HUB_CLAIM_GI}Gi each) did not exist within $HUB_CLAIM_WAIT_SECONDS s of its apply; the run's claims sum to $((pg_gi + hub_gi))Gi (${pg_words}the hub's ${#HUB_PODS[@]} × ${HUB_CLAIM_GI}Gi), and a namespace quota below them (requests.storage, which the runner cannot read) is the usual cause${HUB_CLAIM_WHY}"
 }
 
 # nats_box ARGS: the nats CLI in the run's nats-box pod: NATS_BOX_POD when reset_copy has looked it
@@ -7485,6 +7516,7 @@ up_run() {
   sign_in_issuer_place
   apply_dispatch
   apply_manifest runner.yaml create -f -
+  if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0; else hub_claims_wait "${pg_volume%Gi}"; fi
   [ "$DATABASE" = cloudsql ] || kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
   kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
   kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
