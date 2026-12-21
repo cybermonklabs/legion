@@ -381,6 +381,9 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		return true, nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
+	if a.service.hooks != nil {
+		time.Sleep(700 * time.Millisecond)
+	}
 	// An early read of the mark, before the append takes a connection and the document's lock: an
 	// update of an instance that holds one the store never will - the gate refused it, or ygo
 	// logged it unobserved (classifyDrained) - is dropped here as the gate would drop it
