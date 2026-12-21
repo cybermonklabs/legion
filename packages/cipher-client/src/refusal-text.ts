@@ -47,9 +47,11 @@ const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
  *  the policy joins them, with ", ". */
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`). */
+/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`): a released
+ * broker's 40-digit commit, today's commit of either length (envoy's commitid.Words), and a
+ * number. */
 const CLAIM_FORM =
-  "(?:40 lowercase hex digits|a positive decimal number a signed 64-bit integer holds)";
+  "(?:40 lowercase hex digits|40 lowercase hex characters, or 64 for a SHA-256 repository|a positive decimal number a signed 64-bit integer holds)";
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;

@@ -63,7 +63,7 @@ run_removed() { decide '' REMOVED_REF="$1" RUNS="$2" READ_FIRST="$3" READ_SECOND
 # exactly the fields of its mode; each run has the fields gh gives, a workflow_dispatch run its
 # title and actor too.
 read -r -d '' table_shape <<'JQ' || true
-def sha: type == "string" and test("^[0-9a-f]{40}$");
+def sha: type == "string" and test("^([0-9a-f]{40}|[0-9a-f]{64})$");
 def fields($names): (keys | sort) == ($names | sort);
 def run:
   type == "object"
