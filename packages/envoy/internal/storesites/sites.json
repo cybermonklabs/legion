@@ -371,6 +371,25 @@
   "sites": [
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "main",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_storeaudit_later",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "loop:storeaudit-later"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "(*sessionRelays).probeIncarnationMatches",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
       "store": "ENVOY_NOTIFICATIONS",
@@ -5628,6 +5647,18 @@
     }
   ],
   "stores": [
+    {
+      "name": "KV_envoy_storeaudit_later",
+      "needed_by": [
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
     {
       "name": "ENVOY_CI_EVENTS",
       "needed_by": [
