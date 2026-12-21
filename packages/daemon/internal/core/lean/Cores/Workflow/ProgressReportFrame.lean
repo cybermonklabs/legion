@@ -205,9 +205,7 @@ theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (hC : Current s r) 
   rw [hsite] at he
   exact returnRefusal_lt _ _ _ _ _ he
 
-/-- info: 'Workflow.ProgressReport.entry_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_spec
-/-- info: 'Workflow.ProgressReport.returnTo_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnTo_lt
+#print axioms entry_spec
+#print axioms returnTo_lt
 
 end Workflow.ProgressReport

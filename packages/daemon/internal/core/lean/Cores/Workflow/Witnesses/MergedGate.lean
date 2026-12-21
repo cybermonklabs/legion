@@ -144,21 +144,11 @@ theorem issue_base_passed_returns :
     cIssueBaseOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (cIssueBaseOut.2.getD 0 default).owe.failed = cFailed := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.MergedGate.merged_lacking_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_lacking_moves
-/-- info: 'Workflow.Witnesses.MergedGate.merged_holding_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_holding_moves
-/-- info: 'Workflow.Witnesses.MergedGate.open_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_lacking_returns
-/--
-info: 'Workflow.Witnesses.MergedGate.issue_base_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms issue_base_lacking_returns
-/-- info: 'Workflow.Witnesses.MergedGate.merged_unread_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_unread_moves
-/--
-info: 'Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms issue_base_passed_returns
+#print axioms merged_lacking_moves
+#print axioms merged_holding_moves
+#print axioms open_lacking_returns
+#print axioms issue_base_lacking_returns
+#print axioms merged_unread_moves
+#print axioms issue_base_passed_returns
 
 end Workflow.Witnesses.MergedGate

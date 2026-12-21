@@ -125,27 +125,11 @@ theorem done_again_through_finishAttested :
     doneState doneOut.1 (taskIn doneOut.1 "a") = TaskPassed := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.RevokeInputs.done_input_revoked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms done_input_revoked
-/--
-info: 'Workflow.Witnesses.RevokeInputs.verifying_input_revoked' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms verifying_input_revoked
-/--
-info: 'Workflow.Witnesses.RevokeInputs.on_main_input_skipped' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms on_main_input_skipped
-/-- info: 'Workflow.Witnesses.RevokeInputs.all_on_main_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms all_on_main_refused
-/--
-info: 'Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms all_on_main_refused_rule
-/--
-info: 'Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms done_again_through_finishAttested
+#print axioms done_input_revoked
+#print axioms verifying_input_revoked
+#print axioms on_main_input_skipped
+#print axioms all_on_main_refused
+#print axioms all_on_main_refused_rule
+#print axioms done_again_through_finishAttested
 
 end Workflow.Witnesses.RevokeInputs

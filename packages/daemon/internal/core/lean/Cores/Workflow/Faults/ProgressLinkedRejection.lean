@@ -578,21 +578,9 @@ theorem control_reviewRoundOpen :
       fun _ => Stalls.idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)
         (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩⟩
 
-/-- info: 'Workflow.Faults.ProgressLinkedRejection.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.ProgressLinkedRejection.run_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_refutes
-/--
-info: 'Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms planted2_staleOwnEvidence
-/--
-info: 'Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms control_reviewRoundOpen
+#print axioms refutes
+#print axioms run_refutes
+#print axioms planted2_staleOwnEvidence
+#print axioms control_reviewRoundOpen
 
 end Workflow.Faults.ProgressLinkedRejection

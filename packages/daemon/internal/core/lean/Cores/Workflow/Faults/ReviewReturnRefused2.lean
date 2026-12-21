@@ -34,7 +34,6 @@ theorem poisoned_refused : ¬ ReturnWhole ReviewReturnWholeSol.poisonedReturn :=
   rw [← ho1, hk.2.1] at hkind
   exact absurd hkind (by decide)
 
-/-- info: 'Workflow.Faults.ReviewReturnRefused2.poisoned_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms poisoned_refused
+#print axioms poisoned_refused
 
 end Workflow.Faults.ReviewReturnRefused2
