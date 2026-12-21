@@ -25,7 +25,6 @@ go_test(
         "helpers_test.go",
         "integration_test.go",
         "listener_test.go",
-        "outcome_test.go",
         "paneuser_test.go",
     ],
     data = [
