@@ -1,5 +1,12 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# The bus's test that reads the module path from ../../go.mod and parses every non-test Go file of
+# the module (giveup_census_test.go): bus_census_test runs it, the one target that holds them.
+# keep
+CENSUS = [
+    "TestEveryGivenUpBucketWritePassesItsCallersContext",
+]
+
 go_library(
     name = "bus",
     srcs = [
@@ -322,15 +329,17 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
-        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-    ],
+    # Every test but CENSUS, which bus_census_test runs on this binary.
+    args = [
+        "-test.skip",
+        anchored(CENSUS),
+    ],  # keep
+    data = glob(["testdata/**"]),  # keep
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # bus_census_test runs this test's inner with args of its own, compiled and linked once.
+    shared_inner = True,  # keep
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
     # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1500"],  # keep
@@ -395,6 +404,24 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# CENSUS, on bus_test's race binary (shared), with the module's go.mod and every Go file of it
+# (go_tree): the one bus target a change to any of them reruns.
+# keep
+go_test_part(
+    name = "bus_census_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(CENSUS),
+    ],
+    data = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 600,
+    shared = True,
 )
 
 # The one test the race build cannot run (//go:build !race), in the plain build.
