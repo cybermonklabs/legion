@@ -1,0 +1,5 @@
+kind: Changed
+body: The `merge-bot-check required-set` command accepts `Dispatch verification` and `Legion verification` only from App 5341305, the App named by `DISPATCH_APP_ID`. Before, the command accepted `Legion verification` from App 5341240 and rejected `Dispatch verification` as an extra check. Zero approving reviews pass only when ruleset 12331919 and the rules GitHub applies to `main` both require the check from App 5341305. Without it in either read, zero reviews fail.
+time: 2026-12-21T03:33:52.553872959Z
+custom:
+    Issue: INFRA-7964
