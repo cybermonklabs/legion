@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -101,6 +101,28 @@
+@@ -101,6 +101,38 @@
  			if err != nil {
  				return err
  			}
@@ -21,7 +21,17 @@
 +					if perr != nil {
 +						return perr
 +					}
-+					if _, perr := s.log().Write(ctx, s.id, s.lease.epoch, plan, result); perr != nil {
++					// Record the same call in a later, failed attempt so only an order-aware
++					// trace check rejects the plan, without dispatching a second tool call.
++					item.CallID = id
++					saved, perr := event.New(event.KindModelReply, event.AuthorDriver, event.ModelReply{
++						Turn: turn, Step: step, Items: []event.Item{item},
++						Fault: &event.Fault{Detail: "control attempt failed"},
++					})
++					if perr != nil {
++						return perr
++					}
++					if _, perr := s.log().Write(ctx, s.id, s.lease.epoch, plan, saved, result); perr != nil {
 +						return perr
 +					}
 +				}

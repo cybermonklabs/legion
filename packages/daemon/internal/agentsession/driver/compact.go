@@ -100,13 +100,20 @@ func (s *session) compact(e core.Compact) error {
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: methods, Attempts: attempts, Usage: spent,
 			Reason: "no method of the order produced a checkpoint"})
 	}
+	before := window
+	if len(tail) > 0 {
+		before, err = reqctx.Build(current, s.window, target)
+		if err != nil {
+			return fmt.Errorf("build request before compaction: %w", err)
+		}
+	}
 	if res.WindowItems == nil {
 		res.WindowItems = []event.Item{}
 	}
 	cp := event.Checkpoint{
 		Method: event.Method(name), CoversToSeq: e.CoversTo, CoreState: core.EncodeState(st),
 		WindowHead: &head, WindowItems: res.WindowItems, Provider: res.Provider, Frames: len(res.Frames),
-		TokensBefore: reqctx.EstimateTokens(window), TokensAfter: res.TokensAfter, Usage: &spent, Attempts: attempts, Totals: f.totals,
+		TokensBefore: reqctx.EstimateTokens(before, target.API), TokensAfter: res.TokensAfter, Usage: &spent, Attempts: attempts, Totals: f.totals,
 	}
 	if cp.Totals.ChangedFiles == nil {
 		cp.Totals.ChangedFiles = []string{}
@@ -165,7 +172,7 @@ func estimateCompaction(cp event.Checkpoint, res compact.Result, tail []event.Ev
 	if err != nil {
 		return 0, err
 	}
-	return reqctx.EstimateTokens(req), nil
+	return reqctx.EstimateTokens(req, target.API), nil
 }
 
 // summarize keeps soft compaction on the definition's model fallback path.

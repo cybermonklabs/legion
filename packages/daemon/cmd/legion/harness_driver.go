@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/compact"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
@@ -47,6 +48,7 @@ type driverFlags struct {
 	lease, renew, stop time.Duration
 	toolEnv            []string
 	compactAt          int
+	compactionOrder    []string
 	outputTokens       int
 	costLimit          float64
 	// models is harness.models of --config, which --models-file overrides.
@@ -63,6 +65,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&f.stop, "stop", driver.DefaultStop, "how long without a renewal the driver keeps a session before it gives the lease up")
 	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
 	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
+	cmd.Flags().StringArrayVar(&f.compactionOrder, "compaction-order", nil, "a compaction method to try when the agent definition sets no order; repeatable; default order is shake, remote, snapcompact, handoff, soft")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the most tokens one model reply may hold")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the most a turn's model calls may cost, in US dollars, before the turn ends with cost_limit; 0 sets none")
 }
@@ -88,10 +91,15 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		host, _ := os.Hostname()
 		owner = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
+	order := make([]compact.Name, len(f.compactionOrder))
+	for i, name := range f.compactionOrder {
+		order[i] = compact.Name(name)
+	}
 	return driver.Config{
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(f.agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
+		CompactionOrder: order,
 	}, nil
 }
 

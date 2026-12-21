@@ -44,7 +44,6 @@ type Definition struct {
 	Compaction []event.Method
 }
 
-// DefaultCompaction is the order of compaction methods a definition that names none takes.
 var DefaultCompaction = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodSoft}
 
 // compactionMethods are the methods a definition may name: every method but the first window's.

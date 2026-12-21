@@ -131,3 +131,29 @@ func TestCompactFailedIdle(t *testing.T) {
 		t.Fatalf("after the turn ended, log holds %v; want just the compact request and its failure", after)
 	}
 }
+
+func TestCompactCountsTheUnansweredInputInBothSizes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: fake/m1\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("answered"), nil }
+	r.start("driver", func(c *Config) { c.CompactAt = 1000 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "first", "first")
+	r.await(sid, "first turn to end", turnEnded(1))
+
+	const userTokens = 4000
+	input := r.send(sid, "large", strings.Repeat("abcd", userTokens))
+	ev := r.await(sid, "compaction before the large call", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && ev.Seq > input
+	})
+	cp := decode[event.Checkpoint](t, ev)
+	if cp.CoversToSeq >= input {
+		t.Fatalf("checkpoint covers through %d; unanswered input at %d must stay in the tail", cp.CoversToSeq, input)
+	}
+	if cp.TokensBefore < userTokens || cp.TokensAfter < userTokens {
+		t.Fatalf("checkpoint sizes before=%d after=%d; both must include the %d-token unanswered input",
+			cp.TokensBefore, cp.TokensAfter, userTokens)
+	}
+	r.await(sid, "second turn to end", turnEnded(2))
+}
