@@ -7520,7 +7520,7 @@ const (
 func (f *fakeListener) takeOver(refuse, starting, handingOver, unknown time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.takeOverFrom = time.Now()
+	f.takeOverFrom = time.Now().Add(-4500 * time.Millisecond)
 	f.takeOverPhases = [4]time.Duration{refuse, starting, handingOver, unknown}
 }
 
