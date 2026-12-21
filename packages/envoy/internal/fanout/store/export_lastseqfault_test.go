@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -15,6 +16,22 @@ import (
 // a copy id derived from a source the case's servers have not stored yet.
 func (o *Owner) RecordNonce(ctx context.Context, id, nonce string, source uint64) (string, error) {
 	return o.recordNonce(ctx, id, nonce, source)
+}
+
+// AwaitStateRead is, for row C1 of the LoadLastSeq fault cases (lastseqfault_acquire_test.go), the
+// join of the read of the partition's state that step 1 started (startStateRead), the write of its
+// checkpoint witness among it, as Activate joins it, without the activation's write: it answers
+// the read's error once the read ends, or ctx's.
+func (c *Contender) AwaitStateRead(ctx context.Context) error {
+	if c.stateRead == nil {
+		return errors.New("store: no raw state read started")
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.stateRead.done:
+	}
+	return c.stateRead.err
 }
 
 // ProvedKeyRecord is, for row C5 of the LoadLastSeq fault cases (lastseqfault_authority_test.go),
