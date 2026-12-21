@@ -17,8 +17,10 @@ import (
 // under the span.
 const spanGrace = time.Second
 
-// Bound is one bound an internal testwait package handed to a wait. A deadline bound ends at the
-// test binary's deadline less a caller's spare; a span ends by itself.
+// Bound is one bound an internal testwait package handed to a wait. A deadline bound (Span false)
+// ends at the test binary's deadline less a spare, or at the end of the default span an internal
+// testwait package gives a wait where that is sooner, as the daemon's Context and Remaining do; a
+// span (Span true) is a caller's own span (Bounded), which ends by itself.
 type Bound struct {
 	Function       string
 	EndDescription string
