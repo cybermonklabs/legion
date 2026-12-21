@@ -2484,12 +2484,14 @@ These arrive as messages on the Dispatch issue:
 - **A worker's completion refused `HANDOFF_JOIN_WAITING`.** The worker's task waits for the join
   of its needs: a rejoin sent it back to join again, or its owner stopped it and the plan gave it
   again. Its step has no run until the join ends, so the completion is of a run from before the
-  join, and nothing is recorded; the completion's key stays unspent. The refusal names the task and
-  the issue and ends `Nothing was recorded; end this turn without completing`. The worker ends the
-  turn; the step's next task comes when the join ends, and the owed answer tells such a claim it
-  owes nothing meanwhile. A completion of another step of the task is answered
-  `HANDOFF_NOT_CURRENT_STEP`, and one of a step the task already left `HANDOFF_NOT_CURRENT_PHASE`,
-  as above.
+  join, and nothing is recorded: no handoff record is written to Dispatch, and the completion's
+  key stays unspent. The refusal names the task and the issue and ends `Nothing was recorded; end
+  this turn without completing`. The worker ends the turn; the step's next task comes when the join
+  ends, and the owed answer tells such a claim it owes nothing meanwhile. A completion of another
+  place or another run of the task, at the phase it stands in, is answered
+  `HANDOFF_NOT_CURRENT_STEP`. A completion of a step the task already left is judged as before the
+  wait: recorded where the role's step ran and was not reported when the task left it, else
+  `HANDOFF_NOT_CURRENT_PHASE`, as above.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

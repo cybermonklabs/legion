@@ -6,9 +6,11 @@ package api
 // is of a run from before the join: a run a rejoin ended, or the run of a task that was stopped,
 // removed by one version of the plan and given again by the next. Its words name the task and the
 // issue and end "Nothing was recorded; end this turn without completing". The refusal moves
-// nothing and counts no pass, and the route writes no handoff record to Dispatch and reads no pull
-// request for such a completion: the core refuses it whatever either holds. Against the answers
-// before this entry:
+// nothing and counts no pass, and the daemon writes no handoff record to Dispatch for such a
+// completion: whether to write a completion's record is now decided in the fact's own transaction,
+// under the fact lock, on the state the core then judges, so a join wait that begins or ends while
+// the call is under way is seen by both alike. The route reads no pull request for a completion
+// its earlier read finds waiting. Against the answers before this entry:
 //   - At a step that attests nothing (a planner's), or on a plan that does not attest, such a
 //     completion was taken: it moved the task out of its join wait before the join ended, with no
 //     joined head, or the same completion's settle joined it again with its pass counted twice. It

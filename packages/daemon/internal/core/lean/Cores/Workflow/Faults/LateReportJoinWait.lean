@@ -11,8 +11,9 @@ reaches the core as a report of X's planner, of X's own run at X's place (rule 9
 - `lateWait`: X stands at place 1, its planner's step, which attests nothing; it runs and waits for its join at attempt
   1 with no joined head. Task a, the input X needs, is done. The run of X's planner at entry 1 is in the record and not
   open.
-- `reportPlant`, `stepPlant`: the plant, the copy without rule 9b: rule 17 takes a report that only rule 9b refuses
-  (`afterTaken`, the path `report_afterTaken` reads for a taken report); every other report is the copy's.
+- `reportPlant`, `stepPlant`: the plant, which bypasses rule 9b only for a report in its case that no later rule
+  refuses: rule 17 takes such a report (`afterTaken`, the path `report_afterTaken` reads for a taken report); every other
+  report, those rule 9b and a later rule both refuse among them, is the copy's.
 - `route_plant`: under the plant the late report is taken with no refusal and its key spent, and X leaves its join wait
   for its implementer's step at place 2, with no wait and joined head "": its join never ended.
 - `route`: under the copy the same report is refused 409 HANDOFF_JOIN_WAITING, the state as it was but for the
@@ -30,7 +31,7 @@ namespace Workflow.Faults.LateReportJoinWait
 
 open Workflow Workflow.JoinWaitingRules
 
-/-! ## The plant: the copy without rule 9b -/
+/-! ## The plant: rule 9b bypassed where no later rule refuses -/
 
 /-- Rules 10 to 16, the refusals past rule 9a that the copy tests without rule 9b. -/
 def RefusedLaterPlant (s : State) (r : Report) : Prop :=

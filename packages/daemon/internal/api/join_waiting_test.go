@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,15 +131,18 @@ func joinWaitingFixture(t *testing.T, attests, waits bool, line joinWaitingLine)
 // ended run, which the fixture checks. Otherwise the run is open and the step waits for nothing.
 // Where workflow holds, the workflow decides every fact the route applies, the completion through
 // the workflow core's runner (newWorkflowHandoffHarness); otherwise a stand-in records each fact
-// (newHandoffHarnessWith). It answers the rig, the worker's completion of that run among it, its
-// grant minted.
-func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, waits bool, line joinWaitingLine) joinWaitingRig {
+// (newHandoffHarnessWith). Each adjust then changes the server's Options. It answers the rig, the
+// worker's completion of that run among it, its grant minted.
+func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, waits bool, line joinWaitingLine, adjust ...func(*Options)) joinWaitingRig {
 	t.Helper()
 	logged, handoffs, github := &lockedLog{}, &dispatchHandoffs{versions: map[string]int{}}, newHandoffGitHub(t)
 	stand := httptest.NewServer(handoffs)
 	t.Cleanup(stand.Close)
 	writer := func(o *Options) {
 		o.Dispatch = realHandoffWriter{statusRecorder: o.Dispatch.(*statusRecorder), client: dispatch.New(stand.URL, http.DefaultTransport)}
+		for _, change := range adjust {
+			change(o)
+		}
 	}
 	var h *harness
 	var facts *factRecorder
@@ -208,22 +212,10 @@ func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, wa
 	worker.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: ran,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
 	if waits {
+		if err := beginJoinWait(h, key, worker.token); err != nil {
+			t.Fatal(err)
+		}
 		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			open, err := records.OpenRuns(ctx, tx, []string{key})
-			if err != nil {
-				return err
-			}
-			for _, other := range open {
-				if other.Claim != worker.token {
-					continue
-				}
-				if _, _, err := records.EndRun(ctx, tx, other.Ref, ""); err != nil {
-					return err
-				}
-			}
-			if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", time.Now()); err != nil {
-				return err
-			}
 			reported, found, err := records.RunOfClaim(ctx, tx, key, 1, worker.token)
 			if err != nil {
 				return err
@@ -233,12 +225,58 @@ func joinWaitingFixtureOn(t *testing.T, key string, workflowDecides, attests, wa
 			}
 			return nil
 		}); err != nil {
-			t.Fatalf("setup: end the runs of the %s's claim and wait for c's join: %v", role, err)
+			t.Fatalf("setup: %v", err)
 		}
 	}
 	req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "Worked c.", Verdict: verdict, Commit: "head-c",
 		Report: worker.report(word, 1)}
 	return joinWaitingRig{h: h, logged: logged, github: github, handoffs: handoffs, facts: facts, worker: worker, req: req}
+}
+
+// beginJoinWait ends each open run of the claim token on key and writes that the step of task c
+// at generation 1 waits for its join (record.Store.WaitForJoin), in one transaction under the fact
+// lock every writer of the workflow's tables takes, as a rejoin of c commits it.
+func beginJoinWait(h *harness, key string, token claim.Token) error {
+	records := record.NewStore()
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`); err != nil {
+			return err
+		}
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, other := range open {
+			if other.Claim != token {
+				continue
+			}
+			if _, _, err := records.EndRun(ctx, tx, other.Ref, ""); err != nil {
+				return err
+			}
+		}
+		_, err = records.WaitForJoin(ctx, tx, key, 1, "c", time.Now())
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("end the runs of %s and wait for c's join: %w", token, err)
+	}
+	return nil
+}
+
+// endJoinWait writes that the step of task c of key at generation 1 waits for nothing
+// (record.Store.SetStepWait), in one transaction under the fact lock, as the end of c's join
+// commits it.
+func endJoinWait(h *harness, key string) error {
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`); err != nil {
+			return err
+		}
+		return record.NewStore().SetStepWait(ctx, tx, key, 1, "c", record.StepWaitNone, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("end c's join wait: %w", err)
+	}
+	return nil
 }
 
 // joinWaitingRefusal is the workflow core's answer to a current completion of c while c waits for
@@ -373,12 +411,15 @@ func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) 
 //   - the reviewer's step, which attests c's needs where the plan attests;
 //   - the implementer's step with no pull request open on c's branch, which the route would refuse
 //     HANDOFF_NO_PULL_REQUEST were it to read GitHub;
-//   - the implementer's step with its pull request open at the completion's commit, which the route
-//     would record open (intake.PullRequestOpened) were it to read GitHub.
+//   - the implementer's step with its pull request open at the completion's commit against c's
+//     recorded base (legion/LEGION-208), which the route would record open and go on with were it
+//     to read GitHub, as the open-pull control shows.
 //
-// The control is the planner's completion while its run is open and c's step waits for nothing: the
-// workflow takes it and spends its key (a row of core_events), and the route sends Dispatch exactly
-// one handoff write.
+// The controls: the planner's completion while its run is open and c's step waits for nothing,
+// which the workflow takes, spending its key (a row of core_events), with exactly one handoff write
+// sent to Dispatch; and, on the plan that does not attest (where the implementer's step reads no
+// attestation), the implementer's completion with that same open pull request while its run is
+// open, which the route reads GitHub for and the workflow takes, with exactly one handoff write.
 //
 // The fault it catches is a route that writes a Dispatch record of, reads GitHub for or records a
 // fact of a completion before the core refuses it for its join wait.
@@ -407,7 +448,7 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 						if tc.pull == "" {
 							g.pullState = "closed"
 						} else {
-							g.pullState, g.pullHead = "open", tc.pull
+							g.pullState, g.pullHead, g.pullBase = "open", tc.pull, "legion/LEGION-208"
 						}
 					})
 					again := rig.req
@@ -442,6 +483,136 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 					t.Fatalf("the taken completion sent Dispatch %q; want %q", taken, want)
 				}
 			})
+			if attests {
+				return
+			}
+			t.Run("control: the implementer's run is open, its pull request open at the commit against c's base", func(t *testing.T) {
+				rig := joinWaitingFixtureOn(t, key, true, attests, false, joinWaitingImplementer)
+				rig.github.set(func(g *handoffGitHub) { g.pullState, g.pullHead, g.pullBase = "open", "head-c", "legion/LEGION-208" })
+				completion(t, rig.h.complete(rig.req))
+				if served := rig.github.serves(); !slices.Contains(served, "pulls") {
+					t.Fatalf("the taken completion read GitHub %q; want the list of c's open pull requests among them", served)
+				}
+				if taken, want := rig.handoffs.taken(), []string{"POST /api/v1/issues/" + key + "/handoffs/implement"}; !slices.Equal(taken, want) {
+					t.Fatalf("the taken completion sent Dispatch %q; want %q", taken, want)
+				}
+			})
+		})
+	}
+}
+
+// A join wait that begins or ends between the route's read of the completion's position and the
+// workflow core's judgment of it. The route's read sees one state, and a barrier then commits the
+// other under the fact lock, as a rejoin or the end of a join commits it, at the route's last step
+// before the fact's transaction (Options.AwaitStream, which the route calls there for a requester
+// whose step runs). The workflow decides every fact (newWorkflowHandoffHarness); Dispatch's handoff
+// route is the stand-in the real Dispatch client writes to.
+//   - The wait begins after the read (the planner's step on both plans, the reviewer's on the plan
+//     that does not attest, where it reads no attestation): the core refuses the completion 409
+//     HANDOFF_JOIN_WAITING, and Dispatch takes no request, the key stays unspent (no core_events
+//     row) and one answer line names the issue, task c and the code.
+//   - The wait ends after the read (the planner's step, its run open, waiting at the read): the core
+//     takes the completion, Dispatch takes exactly one handoff write, and c's planner row names the
+//     record written.
+//   - Control: nothing changes after the read: the core takes the planner's completion and Dispatch
+//     takes exactly one handoff write.
+//
+// Every case checks that the barrier ran. The faults it catches are a route that decides from its
+// own read whether to write the record: one that writes the record of a completion the core then
+// refuses for a wait that began, and one that lets the core take a completion with no record
+// because its read saw a wait that ended.
+func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testing.T) {
+	const key = "LEGION-208"
+	for _, attests := range []bool{true, false} {
+		name := "a plan that attests"
+		if !attests {
+			name = "a plan that does not attest"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				line joinWaitingLine
+				// begins: the wait begins after the read; ends: it ends after it; neither: control.
+				begins, ends bool
+				word         string
+			}{
+				{name: "a wait that begins after the read, the planner's step", line: joinWaitingPlanner, begins: true, word: "plan"},
+				{name: "a wait that begins after the read, the reviewer's step", line: joinWaitingReviewer, begins: true, word: "review"},
+				{name: "a wait that ends after the read, the planner's step", line: joinWaitingPlanner, ends: true, word: "plan"},
+				{name: "control: nothing changes after the read", line: joinWaitingPlanner, word: "plan"},
+			} {
+				if attests && tc.line == joinWaitingReviewer {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					// The barrier runs on the server's goroutine: it is handed over atomically, and
+					// its error is read back once the request is answered.
+					var barrier atomic.Pointer[func() error]
+					var ran atomic.Bool
+					var failed atomic.Pointer[error]
+					rig := joinWaitingFixtureOn(t, key, true, attests, false, tc.line, func(o *Options) {
+						o.AwaitStream = func(context.Context, claim.Token) {
+							if step := barrier.Load(); step != nil && ran.CompareAndSwap(false, true) {
+								if err := (*step)(); err != nil {
+									failed.Store(&err)
+								}
+							}
+						}
+					})
+					if tc.ends {
+						if err := store.Transact(context.Background(), rig.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+							_, err := record.NewStore().WaitForJoin(ctx, tx, key, 1, "c", time.Now())
+							return err
+						}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					step := func() error {
+						switch {
+						case tc.begins:
+							return beginJoinWait(rig.h, key, rig.worker.token)
+						case tc.ends:
+							return endJoinWait(rig.h, key)
+						}
+						return nil
+					}
+					barrier.Store(&step)
+					before := testdb.TableRows(t, rig.h.store.Pool())
+					answer := rig.h.complete(rig.req)
+					if !ran.Load() {
+						t.Fatal("the barrier never ran: the route did not reach its last step before the fact's transaction")
+					}
+					if err := failed.Load(); err != nil {
+						t.Fatalf("the barrier: %v", *err)
+					}
+					changed := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool()))
+					if tc.begins {
+						refusal := joinWaitingRefusalOf(key)
+						refusedSaying(t, answer, refusal.Status, refusal.Code, refusal.Message)
+						if taken := rig.handoffs.taken(); len(taken) != 0 {
+							t.Fatalf("the completion refused for a wait that began after the read sent Dispatch %q; want nothing", taken)
+						}
+						if slices.Contains(changed, "core_events") {
+							t.Fatalf("the refused completion changed the rows of %q; want no core_events row, its key unspent", changed)
+						}
+						if lines := rig.logged.lines(`msg="api: handoff completion answered"`, "issue="+key+" ", " task=c ", "code="+refusal.Code); len(lines) != 1 {
+							t.Fatalf("the answer lines naming issue %s, task c and %s are %q; want one. The log:\n%s", key, refusal.Code, lines, rig.logged.String())
+						}
+						return
+					}
+					completion(t, answer)
+					want := []string{"POST /api/v1/issues/" + key + "/handoffs/" + tc.word}
+					if taken := rig.handoffs.taken(); !slices.Equal(taken, want) {
+						t.Fatalf("the taken completion sent Dispatch %q; want %q", taken, want)
+					}
+					if !slices.Contains(changed, "core_events") {
+						t.Fatalf("the taken completion changed the rows of %q; want core_events among them, its key spent", changed)
+					}
+					if row := phaseRowOf(t, rig.h, key, claim.RolePlanner); row == nil || row.HandoffRecord != "handoff-"+key+"-"+tc.word+"-v1" || row.HandoffVersion != 1 {
+						t.Fatalf("c's planner row after the taken completion is %+v; want it naming the record written, handoff-%s-%s-v1", row, key, tc.word)
+					}
+				})
+			}
 		})
 	}
 }

@@ -38,20 +38,20 @@ import (
 // (planning, implementing, testing, reviewing; phase.Handoff) ends with a handoff record on the
 // Dispatch issue, and its completion by the role that writes it carries that handoff as Report,
 // one JSON object as text of at most dispatch.DispatchHandoffBodyMax bytes: the daemon writes the
-// record itself under the session the claim registered, keyed by the completion, before it applies
-// the fact (writeHandoffRecord), so one call finishes the step. Commit is the commit the
-// completion is of: for the planner, the implementer's implementing round, the tester and the
-// reviewer the head their report names, the commit their work was done against, which the `legion`
-// tool reads out of the report and, for the implementer, holds to be its pushed @- on its task's
-// branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
-// commit the implementer stands on for retro; and the commit the merger's own completion stands
-// on. The workflow core's entry rule reads it against the head the record holds. The
-// implementer's completion of implementing is also held to an open pull request on its branch at
-// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
-// the task's base is a need's branch or its join branch, the open pull request must be against
-// that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
-// was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail.
+// record itself under the session the claim registered, keyed by the completion, in the fact's own
+// transaction just before the workflow core applies it (judgedRecord), so one call finishes the
+// step. Commit is the commit the completion is of: for the planner, the implementer's implementing
+// round, the tester and the reviewer the head their report names, the commit their work was done
+// against, which the `legion` tool reads out of the report and, for the implementer, holds to be its
+// pushed @- on its task's branch at origin (legion/<issue>@origin for the task that holds the
+// issue's own branch); the commit the implementer stands on for retro; and the commit the merger's
+// own completion stands on. The workflow core's entry rule reads it against the head the record
+// holds. The implementer's completion of implementing is also held to an open pull request on its
+// branch at its commit, or a merged one recorded (implementationPullRequest:
+// HANDOFF_NO_PULL_REQUEST). If the task's base is a need's branch or its join branch, the open pull
+// request must be against that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit
+// and no report (nothing was pushed or written) and a Verdict of pass, pending or fail; a tester's
+// completion a Verdict of pass or fail.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -576,11 +576,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A current completion of a task whose step waits for its join is one the workflow core refuses
 	// whatever GitHub shows and whatever it carries: its rule 9b refuses each that the rules before it
 	// pass, and no rule takes one (doc.go). The report is of a run from before the join, so the route
-	// neither reads the task's pull request for it nor writes its handoff record, which Dispatch
-	// would keep beside no completion; the core still judges it, so every refusal keeps its code and
-	// its order. A completion of a step the task left, which the core may take, is read and written
-	// as before.
-	joinWaits := of == stands && position.waitsForJoin()
+	// reads no pull request for it where its position says the step waits (snapshotWaits); the core
+	// still judges it, so every refusal keeps its code and its order. Whether the daemon writes its
+	// handoff record is decided again under the fact lock, on the state the core judges
+	// (judgedRecord), since a join wait can begin or end after this read.
+	snapshotWaits := of == stands && position.waitsForJoin()
+	readsPull := role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != ""
 	if works {
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
@@ -590,21 +591,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" && !joinWaits {
+		if readsPull && !snapshotWaits {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
 		}
-	}
-	// The record is written last of every read this route makes, so a completion any of them
-	// refuses writes nothing to Dispatch, and before the fact, which names the record written.
-	if recordBacked && !joinWaits {
-		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID)
-		if refusal != nil {
-			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-			return
-		}
-		wrote = written
 	}
 	// The rating rides the fact as the completion named it, beside whether the claim must rate,
 	// and the workflow core judges both (PlanRatingContract). It is left out of the key as the
@@ -614,15 +605,22 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
-		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
-		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
+		Report: req.Report, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
-	var result intake.Result
+	judged := &judgedRecord{session: c.Session, pullUnread: works && readsPull && snapshotWaits}
 	if s.completions != nil {
-		result, err = s.apply(r.Context(), "api", eventID, fact, workflowcore.Completion(s.completions, eventID))
-	} else {
-		result, err = s.apply(r.Context(), "api", eventID, fact)
+		judged.ahead = workflowcore.Completion(s.completions, eventID)
 	}
+	if recordBacked {
+		judged.waits = func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return s.joinWaitsNow(ctx, tx, issue.Key, grant.Claim, position.task, of)
+		}
+		judged.write = func(ctx context.Context) (dispatch.Handoff, *intake.Refusal) {
+			return s.writeHandoffRecord(r.WithContext(ctx), issue.Key, word, c.Session, req.Report, eventID)
+		}
+	}
+	result, err := s.apply(r.Context(), "api", eventID, fact, judged)
+	wrote = judged.wrote
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a completion", "issue", grant.Issue, "role", role)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
@@ -722,6 +720,75 @@ func (s *server) writeHandoffRecord(r *http.Request, issue, word, session, repor
 	s.logRequestFailure(r, err, "api: write the handoff record of a completion", "issue", issue, "phase", word)
 	return dispatch.Handoff{}, &intake.Refusal{Status: http.StatusBadGateway, Code: "DISPATCH_WRITE_FAILED", Message: fmt.Sprintf(
 		"Dispatch did not take the %s handoff record of %s (%v): send the same completion again; nothing was recorded", word, issue, err)}
+}
+
+// judgedRecord is the handler a completion applies through (server.apply hands it the server's
+// handlers, chain, and applies it alone): in the fact's own transaction, under the fact lock every
+// writer of the workflow's tables takes (intake.ApplyFact), where waits is set, it asks waits
+// whether the completion is a current report of a task whose step waits for its join, on the state
+// the workflow core then judges (server.joinWaitsNow). Where it is not, it writes the completion's
+// handoff record (write) and names it on the fact; where it is, it writes none, and the core
+// refuses the completion by its rule 9b or a rule before it, since no rule takes such a report. So
+// no join wait can begin or end between the decision and the core's judgment, and a refusal for the
+// join wait leaves no record behind it, while a completion the core can take carries its record.
+// The fact lock is held across the write: every other fact waits for it, at most the Dispatch
+// client's bound per request (dispatch.HTTPClient). A write refused (HANDOFF_RETRY_CHANGED,
+// DISPATCH_WRITE_FAILED) is the answer, with nothing applied and the fact's key left unspent.
+// Where pullUnread is set, the route read no pull request because its read of the position said
+// the step waits; a completion the decision finds no longer waiting carries GitHubUnread, which the
+// core holds to the pull request the record holds. ahead is the workflow core's completion handler,
+// which runs before chain; nil in a daemon without a workflow. wrote is the record written.
+type judgedRecord struct {
+	*handlerChain
+	ahead      intake.Handler
+	waits      func(ctx context.Context, tx pgx.Tx) (bool, error)
+	write      func(ctx context.Context) (dispatch.Handoff, *intake.Refusal)
+	session    string
+	pullUnread bool
+	wrote      dispatch.Handoff
+}
+
+// chain sets the server's handlers judgedRecord runs after its decision (server.apply).
+func (j *judgedRecord) chain(c *handlerChain) { j.handlerChain = c }
+
+func (j *judgedRecord) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if f, ok := fact.(intake.HandoffComplete); ok && j.waits != nil {
+		waits, err := j.waits(ctx, tx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !waits {
+			written, refusal := j.write(ctx)
+			if refusal != nil {
+				return intake.Result{Refusal: refusal, Unspent: true}, nil
+			}
+			j.wrote = written
+			f.HandoffRecord, f.HandoffVersion, f.Session = written.ID, written.Version, recordedSession(written, j.session)
+			f.GitHubUnread = f.GitHubUnread || j.pullUnread
+			fact = f
+		}
+	}
+	if j.ahead == nil {
+		return j.handlerChain.Apply(ctx, tx, fact)
+	}
+	return intake.ApplyHandlers(ctx, tx, fact, []intake.Handler{j.ahead, j.handlerChain})
+}
+
+// joinWaitsNow says, through tx, whether a completion of the phase of, by the claim completing of
+// the task of key, is a current report of a task whose step waits for its join: the task stands in
+// of (record.StandingOfTask) and its step waits for the join of its needs (record.StepWaitJoin), as
+// the route reads a position (completionStanding, completionPosition.waitsForJoin), read again in
+// the fact's transaction (judgedRecord).
+func (s *server) joinWaitsNow(ctx context.Context, tx pgx.Tx, key string, completing claim.Token, task string, of phase.Phase) (bool, error) {
+	issue, err := s.records.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return false, err
+	}
+	now, err := s.completionStanding(ctx, tx, issue, completing)
+	if err != nil {
+		return false, err
+	}
+	return now.task == task && now.phase == of && now.waitsForJoin(), nil
 }
 
 // completionAlreadyRecorded answers a completion whose key was already applied, naming the phase

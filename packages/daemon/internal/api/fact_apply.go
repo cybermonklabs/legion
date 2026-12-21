@@ -54,7 +54,9 @@ func requesterOf(ctx context.Context) claim.Token {
 
 // apply applies fact under source and eventID through the handlers (intake.ApplyFact), ahead first
 // where a route names one, in the fact's own transaction. It is the package's one call of
-// intake.ApplyFact, so every fact a route applies passes it.
+// intake.ApplyFact, so every fact a route applies passes it. A handler a route names that runs the
+// server's handlers itself, after work of its own in the fact's transaction (chaining: the
+// completion route's judgedRecord), is handed them and applies alone.
 //
 // An agent's answer and its request reach the daemon apart, and the record of a step names the
 // model of the answer the agent's machine has handled (workflow's endStep), so a fact of an
@@ -88,7 +90,21 @@ func (s *server) apply(ctx context.Context, source, eventID string, fact intake.
 	if len(ahead) == 0 {
 		return intake.ApplyFact(ctx, s.pool, source, eventID, fact, s.handlers...)
 	}
+	if c, chains := ahead[0].(chaining); chains {
+		c.chain(&handlerChain{handlers: s.handlers})
+		return intake.ApplyFact(ctx, s.pool, source, eventID, fact, c)
+	}
 	return intake.ApplyFact(ctx, s.pool, source, eventID, fact, ahead[0], &handlerChain{handlers: s.handlers})
+}
+
+// chaining is a handler that runs the server's handlers itself, after work of its own in the
+// fact's transaction, and is their Reader and their Settler as handlerChain is (judgedRecord, which
+// embeds the chain it is handed): apply hands it the chain and applies it alone.
+type chaining interface {
+	intake.Handler
+	intake.Reader
+	intake.Settler
+	chain(*handlerChain)
 }
 
 // handlerChain applies the server's handlers as one handler (intake.ApplyHandlers), so a handler a
