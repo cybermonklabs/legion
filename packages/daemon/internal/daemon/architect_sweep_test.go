@@ -361,7 +361,9 @@ func TestCorePointExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20261221052204 })
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool {
+		return strings.HasSuffix(m.Name, "_legacy_technical_reads.up.sql")
+	})
 	if at == -1 {
 		t.Fatal("legacy technical read migration not found")
 	}

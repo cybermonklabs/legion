@@ -108,13 +108,20 @@ func TestATechnicalReadAnswerCancelsItsWorkPoint(t *testing.T) {
 func TestATechnicalReadOutlivesSerialTestingAndRunnerRestart(t *testing.T) {
 	t.Parallel()
 	r, id := openedTechnicalRead(t)
-	stand := func(key string, at int64) {
-		r.carry(key, func(s *workflow.State) { s.Tasks[0].At = at })
-		if s := r.load(workflow.Event{}); s.Tasks[0].At != at {
+	// Stage the task's place without starting a worker, whose task-delivery point would share the lane.
+	stand := func(at int) {
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			return standTask(ctx, tx, "default", contractStep(at), record.TaskRunning)
+		})
+		if s := r.load(workflow.Event{}); s.Tasks[0].At != int64(at) {
 			t.Fatalf("the fixture did not put the task at place %d: %+v", at, s.Tasks[0])
 		}
+		if points := payloads[record.CorePoint](r, record.OutboxKindCorePoint); len(points) != 1 ||
+			points[0].Obligation != refOf(id) || points[0].Point != string(composed.PointWork) {
+			t.Fatalf("at place %d the fixture queued %+v; want only the work point of %+v", at, points, id)
+		}
 	}
-	stand("back-to-testing", 3)
+	stand(3)
 	r.clock.Advance(30 * time.Minute)
 	if n, err := r.daemon().Sweep(t.Context()); n != 1 || err != nil {
 		t.Fatalf("the due point in serial testing applied %d points, %v; want one", n, err)
@@ -125,7 +132,7 @@ func TestATechnicalReadOutlivesSerialTestingAndRunnerRestart(t *testing.T) {
 		got.entry.WorkPoint != ms(epoch.Add(30*time.Minute)) || technicalReviewerRow(t, r).Decision.Deferred.Episode != id.Episode {
 		t.Fatalf("serial testing did not keep the original episode and persist its retry: %+v", got)
 	}
-	stand("resume-review", 4)
+	stand(4)
 	r.clock.Advance(time.Minute)
 	if n, err := r.daemon().Sweep(t.Context()); n != 1 || err != nil {
 		t.Fatalf("after release and restart, the lane applied %d points, %v; want the retry", n, err)

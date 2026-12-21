@@ -222,8 +222,8 @@ func rCases() []rCase {
 		name:    "a_the_deferred_completion_at_a_conflicting_head_asks_no_round",
 		start:   trConflicting(),
 		event:   NewReport(200, reviewerReport()),
-		want:    rView{Effects: []Effect{rRead(3, trRepo, 42)}},
-		control: "a round that waits on GitHub's merge state asks no round effect, and only the read (openRound's guard)",
+		want:    rView{Effects: []Effect{rRead(4, trRepo, 42)}},
+		control: "a deferred round asks for no round effect and reads its pull request once, after opening the technical read",
 	}, {
 		name:    "b_a_completion_that_answers_nothing_keeps_the_round_episode",
 		start:   unanswered,

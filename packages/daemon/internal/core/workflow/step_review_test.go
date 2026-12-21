@@ -352,15 +352,15 @@ func reviewSequences() []sequence {
 		},
 		{
 			name:    "an approved round of a head that attests no input's work moves nothing",
-			control: "the approval's attestation gate is not read",
+			control: "the attestation gate is bypassed, or the standing own approval does not ask for exactly one read",
 			start:   attestingOwn("h1"),
 			steps: []step{
 				{NewReport(200, reviewedAt("h1")), rounded(with(completed(attestingOwn("h1"), "reviewer-h1", 200), func(s *State) {
 					s.Rows[3].Commit = "h1"
 					s.Evidence = []Attestation{{Task: "a", Attester: "a", Position: 4, Entry: 1, Attempt: 1, SourceHead: "h1", ReadHead: "h1",
 						Verdict: VerdictRead, Report: "rec-review"}}
-					s.LastEffect = 1
-				}), "a", 1), []Effect{roundAsked(1, "a", 4)}},
+					s.LastEffect = 2
+				}), "a", 1), []Effect{roundAsked(1, "a", 4), rRead(2, "o/r", 7)}},
 			},
 		},
 		{

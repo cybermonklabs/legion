@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func migrateLegacyTechnicalReads(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	for _, migration := range all {
-		if migration.Version == 20261221052204 {
+		if strings.HasSuffix(migration.Name, "_legacy_technical_reads.up.sql") {
 			if _, err := pool.Exec(t.Context(), migration.SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatal(err)
 			}

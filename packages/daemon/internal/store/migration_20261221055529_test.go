@@ -3,18 +3,31 @@ package store
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // A legacy wait uses the reviewer's current row on each task, even if the task is held or
 // another task has the higher entry. Its original completion, not the deploy, sets the deadline.
 func TestLegacyTechnicalReviewsGainLiveCorePoints(t *testing.T) {
 	t.Parallel()
-	const version = 20261221055529
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool {
+		return strings.HasSuffix(m.Name, "_legacy_technical_reads.up.sql")
+	})
+	if at < 0 {
+		t.Fatal("legacy technical read migration not found")
+	}
+	version := all[at].Version
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, held_from)
@@ -31,8 +44,8 @@ func TestLegacyTechnicalReviewsGainLiveCorePoints(t *testing.T) {
 		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, role, branch)
 		 select 'LEGION-901', generation, task, 'step', place, 1, 'reviewer', '2026-12-21T01:00:00Z', 'ended', entry, 'reviewer', ''
 		 from (values (2, 'a', 5, 7), (2, 'a', 2, 4), (2, 'b', 1, 5), (2, 'b', 2, 6), (1, 'a', 5, 9)) s(generation, task, place, entry)`,
-		`insert into phases (issue, role, step_task, step_place, completed_at, handoff_commit, handoff_record, handoff_version, decision)
-		 select issue, 'reviewer', task, place, completed, 'head', 'review', 1,
+		`insert into phases (issue, role, claim, step_task, step_place, completed_at, handoff_commit, verdict, handoff_record, handoff_version, decision)
+		 select issue, 'reviewer', 'reviewer', task, place, completed, 'head', '', 'review', 1,
 		   case when deferred then '{"state":"","deferredStuck":{"repo":"acme/widgets","number":42,"head":"head","handoffRecord":"review","handoffVersion":1}}'::jsonb end
 		 from (values ('LEGION-901', 'a', 5, '2026-12-21T01:00:00Z'::timestamptz, true),
 		              ('LEGION-901', 'a', 2, '2026-12-21T02:01:00.123456Z', true),
