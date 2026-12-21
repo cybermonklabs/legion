@@ -243,14 +243,14 @@ func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	}
 }
 
-// A credential error, a rate limit, a timeout and an overload all send the task again, and none
-// costs the claim a prompt failure: chargePrompt retires and then fails a claim past
-// Limits.PromptFailures, which would fail every claim of a project at once in a provider outage
-// — and a credential is the fleet's, so a 401 or a 403 reaches every claim of the project at
-// once (classifyProviderError).
+// A credential error, a rate limit and a timeout all send the task again, as an overload does
+// (TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder), and none costs the claim a
+// prompt failure: chargePrompt retires and then fails a claim past Limits.PromptFailures, which
+// would fail every claim of a project at once in a provider outage — and a credential is the
+// fleet's, so a 401 or a 403 reaches every claim of the project at once (classifyProviderError).
 func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{401, 403, 408, 429, 529} {
+	for _, status := range []int{401, 403, 408, 429} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
 			sent := 1
@@ -315,7 +315,8 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-// The whole rule, status by status. A 400 to 499 other than 401, 403, 408 and 429 holds the
+// The rule, status by status, beside the tests of the malformed request, the four exceptions and
+// the statusless refusal above. A 400 to 499 other than 401, 403, 408 and 429 holds the
 // issue; every other error — 5xx, the four exceptions, and the statusless turn every
 // content-filter refusal ends in — keeps the task and sends it again. 401 and 403 are a
 // credential, which is the fleet's and not this claim's work: failing every claim whose turn
@@ -327,8 +328,7 @@ func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(
 		status int
 		holds  bool
 	}{
-		{0, false}, {400, true}, {401, false}, {403, false}, {404, true}, {408, false},
-		{422, true}, {429, false}, {499, true}, {500, false}, {503, false}, {529, false},
+		{404, true}, {422, true}, {499, true}, {500, false}, {503, false},
 	} {
 		t.Run(fmt.Sprintf("HTTP %d", tc.status), func(t *testing.T) {
 			h := workingClaim(t)
@@ -347,27 +347,6 @@ func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(
 			h.climbs(1, 30*time.Second)
 		})
 	}
-}
-
-// One turn's error decides that turn and nothing else. A refusal with no status keeps the task
-// and sends it again; the turn that re-sent task runs ends in a malformed request, and that
-// error holds the issue, whatever the turn before it did.
-func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
-	t.Parallel()
-	h := workingClaim(t)
-
-	h.errorTurn(StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help with that."})
-	h.climbs(1, 30*time.Second)
-
-	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
-
-	h.wantState(StateFailed)
-	if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
-		t.Errorf("the failure is %q, want the status the provider answered", failure)
-	}
-	// Two prompts: the task itself and the one send the refusal earned. The malformed request is
-	// not sent again at all.
-	h.wantPrompts(2)
 }
 
 // A session past Oh My Pi's cost cap is the other class the daemon reads: it can clear when a
