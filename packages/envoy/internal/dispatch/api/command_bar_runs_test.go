@@ -1,10 +1,15 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
 const commandBarRuns = "/api/v2/going-runs"
@@ -31,14 +36,26 @@ func TestCommandBarRunCreateReadResumeAndStop(t *testing.T) {
 	if res.Code != http.StatusOK || decodeBody[struct{ Words string }](t, res).Words != "What changed?" {
 		t.Fatalf("read run: status=%d body=%s", res.Code, res.Body)
 	}
-	if _, err := db.Pool.Exec(t.Context(), `insert into going_run_events (run_id, sequence, name, data) values ($1, 1, 'text', '{"text":"first"}'), ($1, 2, 'text', '{"text":"second"}')`, run); err != nil {
-		t.Fatal(err)
+	lease, err := goingrun.Claim(t.Context(), db.Pool, "worker", 1)
+	if err != nil || lease == nil || lease.ID != run {
+		t.Fatalf("claim run: %+v, %v", lease, err)
+	}
+	if sequence, err := goingrun.Append(t.Context(), db.Pool, run, lease.LeaseToken, []goingrun.Frame{
+		{Name: "text", Data: []byte(`{"text":"first"}`)},
+		{Name: "text", Data: []byte(`{"text":"second"}`)},
+	}); err != nil || sequence != 2 {
+		t.Fatalf("write with live lease: sequence=%d, %v", sequence, err)
 	}
 	for range 2 {
-		res = dispatchRequest(t, handler, http.MethodPost, path+"/stop", nil, "alice")
+		res = dispatchRequest(t, handler, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, "alice")
 		if res.Code != http.StatusOK || decodeBody[struct{ State string }](t, res).State != "stopped" {
 			t.Fatalf("stop run: status=%d body=%s", res.Code, res.Body)
 		}
+	}
+	if _, err := goingrun.Append(t.Context(), db.Pool, run, lease.LeaseToken, []goingrun.Frame{
+		{Name: "text", Data: []byte(`{"text":"write after stop"}`)},
+	}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("write with stopped run's lease: %v, want no rows", err)
 	}
 	request := newDispatchRequest(t, http.MethodGet, path+"/events", nil, "alice")
 	request.Header.Set("Last-Event-ID", "1")
@@ -55,15 +72,28 @@ func TestCommandBarRunOwnerAndInputRefusals(t *testing.T) {
 	handler := newTestHandler(t)
 	run := startCommandBarRun(t, handler, "alice")
 	path := commandBarRuns + "/" + run
-	for _, route := range []struct{ method, path string }{
-		{http.MethodGet, path}, {http.MethodGet, path + "/events"}, {http.MethodPost, path + "/stop"},
+	for _, route := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, path, nil},
+		{http.MethodGet, path + "/events", nil},
+		{http.MethodPut, path + "/state", map[string]string{"state": "stopped"}},
 	} {
-		res := dispatchRequest(t, handler, route.method, route.path, nil, "bob")
+		res := dispatchRequest(t, handler, route.method, route.path, route.body, "bob")
 		if res.Code != http.StatusNotFound || !strings.Contains(res.Body.String(), `"GOING_RUN_NOT_FOUND"`) {
 			t.Errorf("%s %s: status=%d body=%s", route.method, route.path, res.Code, res.Body)
 		}
 	}
-	res := dispatchRequest(t, handler, http.MethodPost, commandBarRuns, map[string]string{"words": "Read this", "mode": "unknown"}, "alice")
+	res := dispatchRequest(t, handler, http.MethodPut, path+"/state", map[string]string{"state": "running"}, "alice")
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), `"STATE_INVALID"`) {
+		t.Errorf("unknown state: status=%d body=%s", res.Code, res.Body)
+	}
+	res = dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if res.Code != http.StatusOK || decodeBody[struct{ State string }](t, res).State != "queued" {
+		t.Fatalf("foreign and invalid state writes must leave the run queued: status=%d body=%s", res.Code, res.Body)
+	}
+	res = dispatchRequest(t, handler, http.MethodPost, commandBarRuns, map[string]string{"words": "Read this", "mode": "unknown"}, "alice")
 	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), `"RUN_MODE_UNKNOWN"`) {
 		t.Errorf("unknown mode: status=%d body=%s", res.Code, res.Body)
 	}

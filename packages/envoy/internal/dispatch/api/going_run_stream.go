@@ -291,6 +291,10 @@ func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id, login
 	}
 }
 
+type stopGoingRunStateInput struct {
+	State string `json:"state"`
+}
+
 func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	id, login, ok := s.callGoingRun(w, r)
 	if !ok {

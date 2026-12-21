@@ -460,9 +460,10 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 
 ## Command-bar runs
 
-Dispatch stores command-bar runs separately from short answers. A run's creator can read or stop
-it on `/api/v2/going-runs/{id}` or `/api/v2/going-runs/{id}/stop`, and can reconnect to its events
-with `Last-Event-ID` on `/api/v2/going-runs/{id}/events`.
+Dispatch stores command-bar runs separately from short answers. The creator reads a run with
+`GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON
+body `{"state":"stopped"}`. The stop releases the worker's lease before returning. To reconnect to a
+run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its newest run starts. It stops a
 run whose worker lease and remaining working time have expired. The server logs each terminal
