@@ -161,7 +161,11 @@ bun_test(
         # directory it runs in, bazel/bun/defs.bzl).
         "//:bun_install_inputs",
         # Workflow files and scripts the lane's tests read as text.
-        "//:reads_dispatch_harness",
+        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix, and
+        # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
+        # repository, including the testing index and its per-rule guides.
+        "//:.github/workflows/dispatch-browser.yaml",
+        "//:testing_guides",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
