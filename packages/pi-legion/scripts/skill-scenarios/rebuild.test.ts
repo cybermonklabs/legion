@@ -26,7 +26,7 @@ import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { type Checkout, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
-import { captureDispatch, SEARCH_TIMEOUT } from "./dispatch-capture";
+import { captureDispatch, type PresentAnswer, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
   builtParserCheck,
   capturedAnswer,
@@ -2586,16 +2586,19 @@ const loggedEvent = (
 const childRemoved = (parent: string, child: string, seq = 1) =>
   loggedEvent(parent, seq, "child.removed", { child_key: child });
 
-/** How stageCatchUp stages a catch-up case: the daemon's recorded history; the case's session;
- * by the cut, each document's approval by its id where it is not the one CATCH_UP_DOCUMENTS
- * gives it, null for none, the documents absent from their lists, and the routes Dispatch
- * answers 404 (`notFound`); each issue's parent where it is not the one CATCH_UP_PARENTS gives it,
- * and its status where it is not the one CATCH_UP_STATUSES gives it; each issue read as `issueOver`
- * gives it from the stand-in's answer; each issue's event log by its key (`events`), none for
- * an issue it does not name, each page from its first event where `afterIgnored`, as a server
- * that ignored `after` would answer it; and main at the case's time, or the error its read throws. */
+/** How stageCatchUp stages a catch-up case: the daemon's recorded history; each answer of
+ * Dispatch's present as `presentOver` gives it from the one presentDispatch gives, its route's URL
+ * beside it, where it throws the read failing; the case's session; by the cut, each document's
+ * approval by its id where it is not the one CATCH_UP_DOCUMENTS gives it, null for none, the
+ * documents absent from their lists, and the routes Dispatch answers 404 (`notFound`); each issue's
+ * parent where it is not the one CATCH_UP_PARENTS gives it, and its status where it is not the one
+ * CATCH_UP_STATUSES gives it; each issue read as `issueOver` gives it from the one the stand-in
+ * gives; each issue's event log by its key (`events`), none for an issue it does not name, each
+ * page of it from its first event where `afterIgnored`, as a server that ignored `after` would
+ * answer it; and main at the case's time, or the error its read throws. */
 type CatchUpStaging = {
   history?: readonly Observed[];
+  presentOver?: (url: URL, answer: PresentAnswer) => PresentAnswer;
   session?: readonly string[];
   approvals?: Readonly<
     Record<string, Readonly<Record<string, ReturnType<typeof approval> | null>>>
@@ -2628,6 +2631,7 @@ async function stageCatchUp(
   input: RebuildCase,
   {
     history = HISTORY,
+    presentOver = (_url, answer) => answer,
     session = OWNER_SESSION,
     approvals = {},
     absent = {},
@@ -2679,7 +2683,10 @@ async function stageCatchUp(
         parsed.push(commit);
         return deps.parser(commit);
       },
-      present: presentDispatch(history, presentReads),
+      async present(env, route) {
+        const answer = await presentDispatch(history, presentReads)(env, route);
+        return presentOver(new URL(route, "http://dispatch.invalid"), answer);
+      },
       async dispatch(_env, paths, cut) {
         if (captures.length >= 100)
           throw new Error(`the stage asked Dispatch at a cut ${captures.length} times`);
@@ -2776,6 +2783,26 @@ test("rebuild stages a catch-up case at the microsecond before its earliest act,
   }
 });
 
+// Control: remove the `if (main !== input.commit)` block in rebuild.
+test("a catch-up case uses main at its moment, and refuses a different commit with both in its record", async () => {
+  const input = catchUpKase();
+  const main = "a".repeat(40);
+  const refused = await stageCatchUp(input, { main });
+  expect(refused.staged).toBeUndefined();
+  expect(refused.result).toBeInstanceOf(Error);
+  expect(refused.record).toEqual([
+    {
+      case: input.id,
+      event: "commit",
+      result: "refused",
+      at: input.at,
+      commit: input.commit,
+      main,
+    },
+  ]);
+  expect((await stageCatchUp(input, { main: input.commit })).result).toBeUndefined();
+});
+
 // Catches: the stage building the case's Dispatch parser before it reads main at the moment, so a
 // case GitHub's record refuses pays a Go build of the served commit, and the read that refused it
 // is made after it; and a case whose commit is main at the moment left without that build.
@@ -2807,6 +2834,45 @@ test("a catch-up case whose main at its moment is refused builds no parser", asy
     parsed: [input.commit],
   });
 });
+
+/** The route of DEMO's observations of `field` from `offset`, as the stage of a catch-up case at
+ * CATCH_UP_AT reads them for its tree. */
+const observationsRoute = (field: string, offset: number) =>
+  `/api/v2/projects/DEMO/legion/observations?from=2026-11-03T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00.000001Z&field=${field}&limit=1000&offset=${offset}`;
+
+/** The injected answer, its route, and the reason the stage's failure row names. */
+const PRESENT_FAILURES: [string, CatchUpStaging["presentOver"], string, string][] = [
+  // The tree's first page holds no row of DEMO-20, so a short answer would refuse the case as one
+  // whose owner has no recorded tree.
+  [
+    "a page of the observations that holds no row before its total",
+    (url, answer) =>
+      url.searchParams.get("field") === "tree" && url.searchParams.get("offset") !== "0"
+        ? { status: 200, body: JSON.stringify({ ...JSON.parse(answer.body), items: [] }) }
+        : answer,
+    observationsRoute("tree", 2),
+    "answered no rows at offset 2, short of its total of 10",
+  ],
+];
+
+// An empty page before the reported total must stop the stage with a row naming the read.
+test.each(PRESENT_FAILURES)(
+  "a catch-up case with %s is not staged, and its present row names the read",
+  async (_failure, presentOver, route, reason) => {
+    const { result, staged, record } = await stageCatchUp(catchUpKase(), { presentOver });
+    expect(staged).toBeUndefined();
+    expect(String(result)).toContain(
+      `case planning-case cannot read Dispatch's present: Dispatch GET ${route} ${reason}`
+    );
+    expect(record.at(-1)).toEqual({
+      case: "planning-case",
+      event: "present",
+      result: "unavailable",
+      path: route,
+      reason,
+    });
+  }
+);
 
 /** DEMO-40 at `phase` in the tree of DEMO-1 at the moment, which the parents of a staging put
  * under DEMO-2 in Dispatch: admission keeps an issue a person moved under another parent in its
