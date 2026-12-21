@@ -58,14 +58,17 @@ const movedImage =
 const options =
   "--user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined";
 
-/** A directory of stand-ins for every command that reaches the catalog, a cluster, the bucket or
- *  a container: each appends its name and arguments to `called` and fails. */
-function trapped(): { bin: string; called: string } {
+/** Each named command records its arguments and fails instead of reaching an external service
+ * or touching the host. */
+function trapped(names = ["agent-secrets", "docker", "gcloud", "gh", "kubectl"]): {
+  bin: string;
+  called: string;
+} {
   const dir = scratch();
   const bin = join(dir, "bin");
   const called = join(dir, "called");
   mkdirSync(bin);
-  for (const name of ["agent-secrets", "docker", "gcloud", "gh", "kubectl"]) {
+  for (const name of names) {
     writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${called}'\nexit 97\n`);
     chmodSync(join(bin, name), 0o755);
   }
@@ -404,43 +407,25 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     rowLimit("short", "short", "short", "short", "short")
   );
 
-  test(
-    "a pre-helper commit with a browser command renders a Job with the launcher's script",
-    async () => {
-      const { env, repo, shas } = repository({
-        workflow: fixture("ci.yaml"),
-        runtimeSource: "func browser() {}\n",
-      });
-      const { bin, called } = trapped();
-      const ran = await browserJob(
-        join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
-        ["--commit", shas[0], "--targets", "//a:b", "--out", join(scratch(), "out"), "--dry-run"],
-        {
-          ...env,
-          PATH: `${bin}:${env.PATH}`,
-          BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt"),
-        }
-      );
-      expect(ran.code).toBe(0);
-      const manifest = Bun.YAML.parse(ran.stdout) as {
-        spec: { template: { spec: { containers: { args: string[] }[] } } };
-      };
-      const args = manifest.spec.template.spec.containers[0].args;
-      expect(args).toHaveLength(4);
-      expect(args[3]).toBe(
-        readFileSync(join(repo, ".github/scripts/dispatch-browser-runtime-inputs.sh"), "utf8")
-      );
-      expect(existsSync(called)).toBe(false);
-    },
-    rowLimit("short")
-  );
-
-  for (const [form, runtimeSource] of [
-    ["needs a browser lane", "func browser(lane string) {}\n"],
-    ["has no browser command", "func identities() {}\n"],
+  for (const [name, runtimeSource, accepted] of [
+    [
+      "a pre-helper commit with a lane-free browser command renders a Job",
+      "func browser() {}\n",
+      true,
+    ],
+    [
+      "refuses a commit whose runtime-inputs needs a browser lane",
+      "func browser(lane string) {}\n",
+      false,
+    ],
+    [
+      "refuses a commit whose runtime-inputs has no browser command",
+      "func identities() {}\n",
+      false,
+    ],
   ] as const) {
     test(
-      `refuses a commit whose runtime-inputs ${form} before starting a job`,
+      name,
       async () => {
         const { env, repo, shas } = repository({ workflow: fixture("ci.yaml"), runtimeSource });
         const { bin, called } = trapped();
@@ -453,12 +438,24 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
             BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt"),
           }
         );
-        expect(ran.code).toBe(2);
-        expect(ran.stderr).toContain(
-          `${shas[0]} does not support runtime-inputs browser without a lane`
-        );
-        expect(ran.stderr).toContain("688f1614");
-        expect(ran.stdout).toBe("");
+        if (accepted) {
+          expect(ran.code).toBe(0);
+          const manifest = Bun.YAML.parse(ran.stdout) as {
+            spec: { template: { spec: { containers: { args: string[] }[] } } };
+          };
+          const args = manifest.spec.template.spec.containers[0].args;
+          expect(args).toHaveLength(4);
+          expect(args[3]).toBe(
+            readFileSync(join(repo, ".github/scripts/dispatch-browser-runtime-inputs.sh"), "utf8")
+          );
+        } else {
+          expect(ran.code).toBe(2);
+          expect(ran.stderr).toContain(
+            `${shas[0]} does not support runtime-inputs browser without a lane`
+          );
+          expect(ran.stderr).toContain("688f1614");
+          expect(ran.stdout).toBe("");
+        }
         expect(existsSync(called)).toBe(false);
       },
       rowLimit("short")
@@ -480,6 +477,24 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     rowLimit("short")
   );
 });
+
+test(
+  "pod.sh refuses an empty runtime script before creating its work directories",
+  async () => {
+    const { bin, called } = trapped(["mkdir"]);
+    const ran = await runBounded({
+      argv: ["bash", join(tools, "job/pod.sh"), "https://example.invalid/legion.git", ""],
+      bound: "short",
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      from: import.meta.url,
+    });
+    expect(ran.code).toBe(0);
+    expect(ran.stdout).toContain("BJ-SETUP-FAILED the launcher supplied no browser runtime script");
+    expect(ran.stdout.trimEnd()).toEndWith("BJ-DONE");
+    expect(existsSync(called)).toBe(false);
+  },
+  rowLimit("short")
+);
 
 describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every end but an unread one", () => {
   /** A run of browser-job.sh at a commit of a repository of the test's own, against the stand-ins

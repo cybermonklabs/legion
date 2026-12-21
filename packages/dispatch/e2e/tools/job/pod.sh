@@ -1,8 +1,10 @@
 # shellcheck shell=bash
-# pod.sh <repository URL> <browser runtime script>: run `bazel test --config=ci` as the CI
-# container's user (uid 1001), for BJ_TARGETS at BJ_COMMIT, with the tools, the
-# preparation and the runtime identities a test-browser leg gives its targets (setup-bazel,
-# ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service), then the targets' records.
+# pod.sh <repository URL> <browser runtime script>: one browser-job.sh run inside the image
+# ci.yaml's test-browser job runs in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at
+# BJ_COMMIT, with the tools, the preparation and the runtime identities a test-browser leg gives
+# its targets (setup-bazel, ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service),
+# then the targets' records. Argument 2 is the text of the launcher's
+# dispatch-browser-runtime-inputs.sh, which the pod runs only for a tree that has none.
 # render.sh puts this file into a Job's args; browser-job.sh --via local runs it in a container of
 # the same image. Its inputs are the environment:
 #   BJ_COMMIT       the 40-hex commit, fetched from the repository URL
