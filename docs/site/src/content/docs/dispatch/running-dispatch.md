@@ -1129,7 +1129,7 @@ The actual-server proofs and their controls are documented in the [scenario proo
 
 ## Embedding write counts
 
-Migration `20261221052946_embeddings_write_counts` and the triggers the server installs after it count each committed write to `embeddings` by class and by the hour its transaction started.
+Migration `20261221080710_embeddings_write_counts` and the triggers the server installs after it count each committed write to `embeddings` by class and by the hour its transaction started.
 `embeddings_write_counts` holds one row for each class a write statement wrote, at most five a statement: `class`, one of `insert`, `delete`, `update_embed` (an update that gives a row its first vector: the old `embedding` null, the new one not), `update_vector` (an update that replaces or removes a vector: the old `embedding` not null and distinct from the new one) and `update_keep` (an update that leaves it); `n`, how many rows of that class the statement wrote; and `at`, the writing transaction's `now()`, which `embeddings_write_counts_at` indexes.
 A first vector adds an element to each HNSW graph of `embeddings` whose predicate the row meets and kills none, while a replaced or removed vector can leave a dead element in each graph that held the row, as a delete of a row that holds one can; `update_vector` and `delete` together are therefore a conservative count of the changes that can leave dead elements, since a delete of a row with no vector, or of a row no graph holds, counts too.
 Three statement-level `AFTER` triggers on `embeddings` (`embeddings_write_counts_insert`, `embeddings_write_counts_update` and `embeddings_write_counts_delete`) share the function `embeddings_write_counts_append()`, which reads only the statement's transition tables and appends inside the writing transaction, so a write that rolls back counts nothing, whatever path or build wrote it.
@@ -1166,7 +1166,7 @@ So the last two hours keep a row for each write statement and class, and once th
 Only the sweep reads the table among the server's code; the hourly read above is an operator's.
 It is a new-table migration: the release before it neither reads nor writes the table, and the triggers are the table's, so from the coverage start the release before's writes are counted too while it serves beside this one.
 A rollback to a release before this one leaves the triggers, the function and the table in place and takes no lock on `embeddings`: that release's writes still succeed and are counted, and nothing folds or deletes the rows until this release serves again, when its sweep folds that backlog at most 10,000 rows a pass.
-`20261221052946_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
+`20261221080710_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
 Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends; it is no part of a rollback.
 
 ## Migrations

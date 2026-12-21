@@ -515,7 +515,7 @@ func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t 
 	if got, want := writeCountsAt(t, database, started), map[string]int64{"insert": 1, "update_vector": 1, "delete": 1}; !mapsEqual(got, want) {
 		t.Fatalf("the writes behind the holder counted %v, want %v", got, want)
 	}
-	script, err := migrationFiles.ReadFile("migrations/20261221052946_embeddings_write_counts.down.sql")
+	script, err := migrationFiles.ReadFile("migrations/20261221080710_embeddings_write_counts.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

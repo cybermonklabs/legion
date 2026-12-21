@@ -12,7 +12,7 @@ import (
 
 // The sources the wrong builds change, under packages/envoy.
 const (
-	migrationSource = "internal/dispatch/store/migrations/20261221052946_embeddings_write_counts.up.sql"
+	migrationSource = "internal/dispatch/store/migrations/20261221080710_embeddings_write_counts.up.sql"
 	sweepSource     = "internal/dispatch/store/embeddings_write_counts.go"
 	triggersSource  = "internal/dispatch/store/embeddings_write_counts_triggers.go"
 )

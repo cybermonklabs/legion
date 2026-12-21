@@ -14,5 +14,5 @@ drop trigger if exists embeddings_write_counts_update on public.embeddings;
 drop trigger if exists embeddings_write_counts_delete on public.embeddings;
 drop function public.embeddings_write_counts_append();
 drop table public.embeddings_write_counts;
-delete from public.schema_migrations where version = 20261221052946;
+delete from public.schema_migrations where version = 20261221080710;
 commit;

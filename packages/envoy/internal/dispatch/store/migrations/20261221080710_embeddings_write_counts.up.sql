@@ -1,4 +1,4 @@
--- 20261221052946_embeddings_write_counts.up.sql: a count of the committed writes to embeddings,
+-- 20261221080710_embeddings_write_counts.up.sql: a count of the committed writes to embeddings,
 -- by class and by the start of the transaction that wrote them.
 --
 -- Why it exists. Neither the table statistics nor embeddings' own columns tell how many writes to

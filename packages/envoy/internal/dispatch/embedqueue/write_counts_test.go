@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The write counts of embeddings (store migration 20261221052946_embeddings_write_counts) count the
+// The write counts of embeddings (store migration 20261221080710_embeddings_write_counts) count the
 // writes that the content triggers' enqueue and this queue make, through their own code.
 
 type writeCountRow struct {
