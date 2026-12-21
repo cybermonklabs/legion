@@ -36,10 +36,11 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # reaches this target; .github/scripts/check-image-trigger-paths.sh holds the list to the
 # Dockerfile. A directory whose Go test files or testdata the .dockerignore drops is held by its
 # context_tree (bazel/go/defs.bzl, context_files), so a change to those alone reaches no image
-# target, as it reaches no build's context. It inherits HOME, where Docker keeps its client
-# configuration and builders. The Dockerfile refuses to build without two of the build arguments.
+# target, as it reaches no build's context.
 # Every package's all_files() declares its context_files and builds context_tree from its own
 # files and subpackages, so a new package needs no separate aggregate edit.
+# It inherits HOME, where Docker keeps its client configuration and builders. The Dockerfile
+# refuses to build without two of the build arguments.
 # The target's wrapper, worker-image.sh, sets both, as that step's job computes them, and fails
 # naming the one it cannot set: LEGION_REVISION, the checkout's HEAD, and LEGION_CONTRACT_ORDER,
 # the contract entries' merge order, which scripts/daemon-contract-order.sh reads from git history
