@@ -109,16 +109,3 @@ It restores `agent_message` only while `20261203093000_outbox_kind_agent_message
 So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go` and `git show <tag>:packages/daemon/internal/stateevent/stateevent.go`) and that the way back's restored table does not hold (the `insert` statements of the way back in `packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql`), `delete from outbox where kind = '<kind>';`.
 Leave the rows of the restored kinds to the ways back: a delete before them would take rows that a way back reads first, such as those merge reads.
 Where the way back of `20261207062440_drop_outbox_kinds` refuses a row all the same, the error names a kind its list lacks: delete that kind's rows and run it again.
-
-**Queued Verification branch-entry notices.**
-When rolling back to a daemon that does not know `verification-branch-entry`, stop the daemon for the project being rolled back and remove its queued notices before starting the older image.
-The older daemon does not decode these notices even though it knows their outbox kind, `notice`.
-
-```sql
-delete from outbox
-where project = '<PROJECT>' and kind = 'notice'
-  and payload->>'kind' = 'verification-branch-entry';
-```
-
-Each deleted row drops an undelivered notice to the architect.
-The command changes no plan, step or check result, and leaves the receipts for notices already sent intact.

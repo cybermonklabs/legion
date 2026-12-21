@@ -206,7 +206,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				client := &eventLogDispatch{}
 				client.issues = map[string]dispatch.Issue{whoParked: {Key: whoParked, Status: "backlog", Title: whoParked, Rank: "A", HandedOver: true,
 					Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: whoParkedDoc, LastSeq: 8}}
-				w := &workflowRuntime{dispatch: client, log: log}
+				w := &workflowRuntime{pool: pool, records: records, dispatch: client, log: log}
 				prepared, err := w.prepareArtifact(context.Background(), m.fact(whoParked, whoParkedDoc, 2))
 				if err != nil {
 					t.Fatalf("prepare the approval: %v", err)

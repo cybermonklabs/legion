@@ -6827,12 +6827,6 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 		Reason: read.Reason, Mark: read.Mark, Actor: read.Actor, Latest: approval.LatestVersion, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
 		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
 		ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown}
-	if fact.OpensGate() {
-		if fact.VerificationBranches, err = approvedVerificationBranches(ctx, r.pool, r.records, r.dispatch, fact.Key, payload.ArtifactID, fact.Version,
-			func() (string, error) { return approval.Role, nil }); err != nil {
-			return err
-		}
-	}
 	found := ""
 	if verdict {
 		// The id names the latest version too: a read of an approval below it carries its version
@@ -6846,6 +6840,12 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 			return fmt.Errorf("reset the gate of %s to the version Dispatch holds: %w", row.Issue, err)
 		}
 		return nil
+	}
+	if fact.OpensGate() {
+		if fact.VerificationBranches, err = approvedVerificationBranches(ctx, r.pool, r.records, r.dispatch, fact.Key, payload.ArtifactID, fact.Version,
+			func() (string, error) { return approval.Role, nil }); err != nil {
+			return err
+		}
 	}
 	id := fmt.Sprintf("gate-seed:%s:%d:%s:%s:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, fact.Kind, fact.Version, fact.Mark.ID()) + found
 	// A version fact carries no mark, so its id also says whether the read showed the request with

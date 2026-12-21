@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1237,4 +1238,77 @@ func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T)
 			t.Fatalf("the tree reads ever opened %t, open %t; want it opened once and closed now", gate.EverOpened(), gate.Open())
 		}
 	})
+}
+
+func TestVerificationApprovalsTellEachNonMergingCheckBranchOnce(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+
+	putPlan := func(version int, needs ...string) {
+		t.Helper()
+		v := record.PlanVersion{Issue: gatedRoot, Generation: 1, Version: version, ArtifactID: "plan-md", Source: record.PlanSourceOwner,
+			GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: engine.cfg.Clock()}
+		tasks := []record.PlanTask{
+			{Issue: gatedRoot, Generation: 1, Task: "b", PlanVersion: version, Needs: needs, State: record.TaskWaiting},
+		}
+		for _, task := range needs {
+			tasks = append(tasks, record.PlanTask{Issue: gatedRoot, Generation: 1, Task: task, PlanVersion: version, State: record.TaskWaiting})
+		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			if err := record.NewStore().PutPlan(t.Context(), tx, v, tasks, nil); err != nil {
+				return err
+			}
+			_, err := tx.Exec(t.Context(), `update plan_tasks set branch = case task when 't' then 'x' when 'x:t' then 'prep' end
+				where issue = $1 and generation = 1 and task = any($2)`, gatedRoot, needs)
+			return err
+		})
+	}
+	approve := func(event string, version int, checks ...plan.CheckBranches) {
+		t.Helper()
+		fact := stepApproval(gatedRoot, criteriaDoc, version, record.EventMark{Seq: int64(version)})
+		fact.VerificationBranches = checks
+		applyMirrored(t, pool, engine, event, fact)
+	}
+	noticeAfter := func(event string, count int, entries ...string) string {
+		t.Helper()
+		notices := noticesOf(t, pool, gatedRoot, record.VerificationBranchEntryNotice)
+		if len(notices) != count {
+			t.Fatalf("%s: got %d branch entry notices, want %d", event, len(notices), count)
+		}
+		notice := notices[count-1]
+		if notice.Role != claim.RoleArchitect {
+			t.Fatalf("%s: notice role = %q, want architect", event, notice.Role)
+		}
+		for _, entry := range entries {
+			if !strings.Contains(notice.Reason, entry) {
+				t.Errorf("%s: notice reason %q does not name %q", event, notice.Reason, entry)
+			}
+		}
+		return notice.Reason
+	}
+
+	putPlan(1, "t")
+	checks := []plan.CheckBranches{{Check: "C1", Branches: "x"}, {Check: "C2", Branches: "x"}}
+	approve("first approval", 1, checks...)
+	noticeAfter("first approval", 1, "C1 names branch x, but task t ", "C2 names branch x, but task t ")
+
+	approve("replayed approval", 1, checks...)
+	noticeAfter("replayed approval", 1)
+
+	approve("later approval", 2, append(checks, plan.CheckBranches{Check: "C3", Branches: "x"})...)
+	reason := noticeAfter("later approval", 2, "C3 names branch x, but task t ")
+	if strings.Contains(reason, "C1") || strings.Contains(reason, "C2") {
+		t.Errorf("later approval repeats an already reported check: %q", reason)
+	}
+
+	// Seed the colon-bearing task as a stored row so both tuples can reach the notice
+	// writer. Joining ("c", "prep", "x:t") and ("c:prep", "x", "t") yields c:prep:x:t for both.
+	putPlan(2, "t", "x:t")
+	approve("first colliding approval", 3, plan.CheckBranches{Check: "c", Branches: "prep"})
+	noticeAfter("first colliding approval", 3, "c names branch prep, but task x:t ")
+	approve("second colliding approval", 4, plan.CheckBranches{Check: "c:prep", Branches: "x"})
+	noticeAfter("second colliding approval", 4, "c:prep names branch x, but task t ")
 }

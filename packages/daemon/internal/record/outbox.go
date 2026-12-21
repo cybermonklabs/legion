@@ -687,8 +687,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // registrations already took. It is told once for each check, branch and task of the document, so
 // a later approval that keeps the check, a redelivery and a reread of the approval tell nobody
 // again, also after a restart. No earlier release decodes it, so a rollback deletes its unsent rows
-// first (docs/kubernetes/the-ways-back-a-rollback-runs.md, "Queued Verification branch-entry
-// notices").
+// first (docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-of-a-check-on-a-nonmerging-branch.md).
 //
 // Three kinds are of an issue with several pull requests, its tasks' and the ones it links in
 // Dispatch: `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused`,

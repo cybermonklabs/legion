@@ -35,7 +35,7 @@ func (e *Engine) tellNonMergingBranches(ctx context.Context, tx pgx.Tx, fact int
 	var told []string
 	for _, violation := range violations {
 		fresh, err := e.store.MarkProcessed(ctx, tx, nonMergingBranchToldSource,
-			strings.Join([]string{fact.Key, fact.ArtifactID, violation.Check, violation.Branch, violation.Task}, ":"))
+			fmt.Sprintf("%q %q %q %q %q", fact.Key, fact.ArtifactID, violation.Check, violation.Branch, violation.Task))
 		if err != nil {
 			return err
 		}
