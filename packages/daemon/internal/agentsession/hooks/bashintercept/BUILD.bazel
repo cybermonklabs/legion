@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bashintercept",
+    srcs = [
+        "check.go",
+        "hook.go",
+        "rules.go",
+        "segments.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/hooks/bashintercept",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/hooks",
+        "@com_github_dlclark_regexp2//:regexp2",
+    ],
+)
+
+go_test(
+    name = "bashintercept_test",
+    srcs = [
+        "bashintercept_test.go",
+        "hook_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":bashintercept"],
+    deps = ["//packages/daemon/internal/agentsession/hooks"],
+)
