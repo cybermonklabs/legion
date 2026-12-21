@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -153,27 +152,6 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 		t.Fatalf("the plan of %s at generation %d = %+v, want one task", key, issue.Generation, stored)
 	}
 	return stored.Tasks[0]
-}
-
-// holdTask writes task a of key's plan at its generation held for reason (record.Store.HoldTask), as
-// store migration 20261204000100_task_held leaves the running task of an issue held at the upgrade.
-func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
-	t.Helper()
-	issue := issueOf(t, pool, engine, key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.store.HoldTask(ctx, tx, storedTaskID(t, tx, engine.store, key, issue.Generation, "a"), reason)
-	})
-}
-
-// assertNoHeldStep fails unless key's running steps (record.Issue.Running) number want and none is
-// held: the end of a hold writes its task running again, so no step of a task the hold held reads
-// held after it.
-func assertNoHeldStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want int) {
-	t.Helper()
-	steps := issueOf(t, pool, engine, key).Running
-	if len(steps) != want || slices.ContainsFunc(steps, func(step record.RunningStep) bool { return step.Held }) {
-		t.Fatalf("the running steps of %s = %+v, want %d, none held", key, steps, want)
-	}
 }
 
 // roleRowOf is role's phases row of key as the engine reads it now, where its task stands

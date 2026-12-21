@@ -332,14 +332,15 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		}
 	})
 
-	// A todo written through the status route releases a held root and starts the phase's
-	// worker again. Assert the reason on the start the workflow puts in the outbox.
+	// A todo written through the status route on a root its owner's stop holds starts the stopped
+	// task again at its first step, planning on today's line. Assert the reason on the start the
+	// workflow puts in the outbox.
 	t.Run("POST /legion/v1/issues/status", func(t *testing.T) {
 		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})
 		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
-			Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+			Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
 		statuses.handoffs.issues = map[string]dispatch.Issue{failureStatusRoot: {Key: failureStatusRoot, ResolvedRepo: "acme/widgets",
 			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
@@ -351,18 +352,18 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 			t.Fatalf("set %s to todo = %d, want 200; body %s", failureStatusRoot, got.Code, got.Body)
 		}
 		released := recordedChild(t, statuses, failureStatusRoot)
-		if released == nil || released.Phase != phase.Implementing || released.Hold != nil {
-			t.Fatalf("the held root once the status route answered = %#v, want it back in implementing with its hold cleared", released)
+		if released == nil || released.Phase != phase.Planning || released.Hold != nil {
+			t.Fatalf("the stopped root once the status route answered = %#v, want its task started again at planning with its hold cleared", released)
 		}
-		task := startedTask(t, statuses, failureStatusRoot, claim.RoleImplementer)
+		task := startedTask(t, statuses, failureStatusRoot, claim.RolePlanner)
 		if task == "" {
-			t.Fatalf("the todo on %s started no implementer, so nothing carries the reason for its release", failureStatusRoot)
+			t.Fatalf("the todo on %s started no planner, so nothing carries the reason for its restart", failureStatusRoot)
 		}
-		if want := "Reason: the issue was set to todo while its phase was held."; !strings.Contains(task, want) {
-			t.Errorf("the restarted implementer of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
+		if want := "Reason: the issue was set to todo while its task was stopped."; !strings.Contains(task, want) {
+			t.Errorf("the restarted planner of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
 		}
-		if !strings.Contains(task, "Phase: "+string(phase.Implementing)+".") {
-			t.Errorf("the restarted implementer of %s is told %q, want the phase the hold took it out of", failureStatusRoot, task)
+		if !strings.Contains(task, "Phase: "+string(phase.Planning)+".") {
+			t.Errorf("the restarted planner of %s is told %q, want the phase of its task's first step", failureStatusRoot, task)
 		}
 	})
 }

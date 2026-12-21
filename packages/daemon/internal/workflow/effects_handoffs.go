@@ -135,7 +135,7 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // not on (EnterArchitect: StartArchitect and ResumeAwaitedRoot). Every other start carries the
 // entry already recorded for its role — on its run for a phase worker, on its phases row for a
 // root architect — the send of an owed entry (SendOwedEntry), the sweep's start of a root architect
-// behind its entry (SendArchitectStart), the held phase's retry (restart) — or is a start of no
+// behind its entry (SendArchitectStart), the operator's retry of a step (SendOwedEntryOfStep) — or is a start of no
 // entry (record.SuperviseRequest.Entry). None raises an entry, so an in-flight completion is never
 // refused for an entry the worker was never given.
 //

@@ -463,7 +463,7 @@ func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 //     implementer's and the owner's acceptance comes back to accepting whatever its pull request
 //     did, and is told the same way.
 //   - The start raises a new phase entry (enter, through start), not a resend of the entry the
-//     wait stopped (restart), and marks it as a move back's out of awaiting_children
+//     wait stopped (SendOwedEntryOfStep), and marks it as a move back's out of awaiting_children
 //     (record.RunEntry.MovedBack, record.RunEntry.From): the return asks for the
 //     phase's work to be done again now that the children's work is in, so the workflow core
 //     refuses a completion of an entry from before the wait whatever head it names, the head the

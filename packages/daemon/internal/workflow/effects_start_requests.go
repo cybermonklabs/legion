@@ -159,14 +159,13 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend marks work of the entry the run already names: a held phase's retry or
-	// a level-entry resume. The latter uses that entry to fence its start row and queues its
-	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
+	// resend marks work of the entry the run already names: a retry of its step
+	// (SendOwedEntryOfStep) or a level-entry resume. The latter uses that entry to fence its start
+	// row and queues its delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
 	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
-	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
-	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
-	// runs again. A lost worker's re-owe names none.
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), so the
+	// restarted worker reads why it runs again. A lost worker's re-owe names none.
 	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
@@ -198,7 +197,7 @@ type startMarks struct {
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
-	// --fresh-session` asks for it, which reaches the retry of a held phase alone (restart).
+	// --fresh-session` asks for it, through the workflow core's retry (SendOwedEntryOfStep).
 	freshSession bool
 	// readmission names the person's re-admission that produced the start
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches
@@ -217,10 +216,9 @@ type startMarks struct {
 	// with its entry the phase's resume task set it too, the boot's resume by rule, the cutover's
 	// repair of a merger the `awaiting_merge` cutover left stopped and the silence repair
 	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence), since
-	// that resume is the same work sent again. The other three starts are news of the issue and
+	// that resume is the same work sent again. The other two starts are news of the issue and
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
-	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
-	// operator's own request brings (restart).
+	// raising the entry it hands (enter).
 	reasserts bool
 	// afterSignOff belongs only to the first merge start caused by that sign-off.
 	afterSignOff bool
@@ -443,7 +441,7 @@ const (
 // start is written in place of the start the issue already holds rather than beside it: two
 // rows serving the phase the issue stands in, at its own generation and at one entry, would
 // start its worker twice for one piece of work, and no fence of the outbox's ends the second.
-// That pair is what the held phase's retry writes (restart, which sends the entry its row
+// That pair is what a retry of a step writes (SendOwedEntryOfStep, which sends the entry its run
 // already names), while the first start is still queued. The one row is claimable the moment it
 // commits, since no slot holds it back, and the outbox's own phase, generation and entry fences
 // still end a stale one.

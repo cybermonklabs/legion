@@ -73,12 +73,6 @@ func (s TaskScope) placedAt() phase.Phase {
 	return record.PlacedAtOf(s.standing())
 }
 
-// heldFor says whether s's task stands held for reason.
-func (s TaskScope) heldFor(reason record.HoldReason) bool {
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, reason)
-}
-
 // workPhase is the phase the worker of s's task works where the task stands (Walk.workPhase): the
 // phase of its place on its walk, which a start of its step is stamped with and its task names,
 // whatever wait or hold the issue's own states lay over the task (standing).
@@ -1088,42 +1082,4 @@ func waitingOwner(issue record.Issue, tasks []Walk) int {
 		return -1
 	}
 	return slices.IndexFunc(tasks, func(w Walk) bool { return issue.WaitHolds(w.planTask(), w.placePhase()) })
-}
-
-// holdTask holds s's task at its place for reason (record.Store.HoldTask), for a run with plan
-// rows whatever the plan's count of tasks, and sets that state on s's walk, which putScope's
-// derivation reads: every hold of a step is written on its task row, so the issue's hold is derived
-// from its tasks. A held task takes the new reason and keeps whether its hold's origin is unknown
-// (Walk.HoldOriginUnknown), on its row and on the walk. A run with no plan rows has no task row to
-// hold.
-func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
-	if !s.walk.Stored {
-		return nil
-	}
-	if err := e.store.HoldTask(ctx, tx, s.taskID, reason); err != nil {
-		return err
-	}
-	s.walk.State, s.walk.HoldReason = record.TaskHeld, reason
-	return nil
-}
-
-// releaseTask writes s's task free of its hold, with no hold reason and no unknown origin of its
-// hold (record.Store.ReleaseTask), where it is held, and sets that state on s's walk as the store
-// writes it: running again at its place where it stands at an act, and waiting at no act for its
-// first act where it stands at none, so the release of one task frees no other. A task that is not
-// held, and a run with no plan rows, have nothing to release. The writes that end an issue's hold
-// with no task of their own release each held task of the issue (ReleaseHeldTasks).
-func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	if !s.walk.Stored || s.walk.State != record.TaskHeld {
-		return nil
-	}
-	if err := e.store.ReleaseTask(ctx, tx, s.taskID); err != nil {
-		return err
-	}
-	released := record.TaskRunning
-	if !s.walk.Place.Started() {
-		released = record.TaskWaiting
-	}
-	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = released, "", false
-	return nil
 }

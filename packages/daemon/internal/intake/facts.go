@@ -3566,28 +3566,6 @@ func TaskOfNoPlan(issue, task string) *Refusal {
 		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
 }
 
-// RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
-// architect's retry or escalation, the operator's restart — where the issue is held because task
-// was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
-// owner, or by a failed step with no step before it to take the work back (record.HoldTaskStopped).
-// Its first sentence is that reason (stoppedSentence). A later version of the plan starts the task
-// again, and so does a person's todo on a root (workflow's releaseStoppedRoot), but no retry of the
-// hold does.
-func RetryOfStoppedTask(issue, task, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
-		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
-}
-
-// stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
-// reason the task stores: the reason itself where it names the task already, as an owner's stop
-// does, and otherwise that the task was stopped for it, as a failed step's stop does.
-func stoppedSentence(issue, task, reason string) string {
-	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
-		return reason
-	}
-	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
-}
-
 // ChildInOtherTree is the 409 CHILD_IN_OTHER_TREE refusal of key, a child recorded in the tree of
 // tree, when it is asked to join want: it is that tree's, not want's. A release of children and
 // the workflow's adoption both answer it.

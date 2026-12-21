@@ -129,11 +129,11 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 				t.Fatalf("%s left the runs %+v (%v), want %+v: it creates no run", op, after, err, before)
 			}
 		}
-		if err := engine.holdTask(ctx, tx, &s, record.HoldEscalated); err != nil {
+		if err := engine.store.HoldTask(ctx, tx, s.taskID, record.HoldEscalated); err != nil {
 			return err
 		}
 		stands("the hold of y", record.TaskHeld, record.HoldEscalated)
-		if err := engine.releaseTask(ctx, tx, &s); err != nil {
+		if err := engine.store.ReleaseTask(ctx, tx, s.taskID); err != nil {
 			return err
 		}
 		stands("the release of y", record.TaskRunning, "")
