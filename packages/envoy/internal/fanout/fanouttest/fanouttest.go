@@ -51,6 +51,10 @@ type Options struct {
 	// loses the messages past the damage, and the stream's deleted list names them though it refuses
 	// every delete.
 	NotificationsAllowDeletes bool
+	// NotificationsAllowPurges makes ENVOY_NOTIFICATIONS without deny_purge while it keeps
+	// deny_delete, for a case of a reader that must refuse a stream from which a purge can take a
+	// message other than by age.
+	NotificationsAllowPurges bool
 	// NotificationsAllowMsgTTL makes ENVOY_NOTIFICATIONS allow a per-message TTL (Nats-TTL), for a
 	// case of a reader that must refuse a stream whose messages can leave other than by age.
 	NotificationsAllowMsgTTL bool
@@ -90,7 +94,7 @@ func declared(options Options) []topology.Store {
 			MaxBytes:    options.NotificationsMaxBytes,
 			Discard:     natsgo.DiscardNew,
 			DenyDelete:  !options.NotificationsAllowDeletes,
-			DenyPurge:   !options.NotificationsAllowDeletes,
+			DenyPurge:   !options.NotificationsAllowDeletes && !options.NotificationsAllowPurges,
 			AllowMsgTTL: options.NotificationsAllowMsgTTL,
 			Storage:     natsgo.FileStorage,
 			Replicas:    3,

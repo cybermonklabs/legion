@@ -134,7 +134,7 @@ type AuthorityConfig struct {
 // write proves which is the last. The validation record carries the subject's own condition, not
 // the copy fence, which it cannot carry beside it; it holds no set and decides nothing, and the
 // term's first record there names it. Its claim holds only as ValidationClaims checks it: one that
-// expects a message stands where a reading of the stream shows deletes and per-message TTLs denied,
+// expects a message stands where the stream's reading denies deletes, purges and per-message TTLs,
 // and one that expects 0 where one scan of its subject finds no message before it; one found makes
 // it a race write, a deposed owner's that expects 0 over the current owner's record among them,
 // which no record of the writer's names, and the writer stores another, expecting the subject's last
@@ -876,8 +876,8 @@ func (a *AuthorityWriter) validateFrom(ctx context.Context, subject string, firs
 }
 
 // proves reports whether the validation record at seq on subject, which expects expected, proves
-// its claim (ValidationClaims): one that expects a message where the stream denies deletes and
-// per-message TTLs, and one that expects 0 where its subject holds no message before it.
+// its claim (ValidationClaims): one that expects a message where the stream denies deletes,
+// purges and per-message TTLs, and one that expects 0 where its subject holds no message before it.
 func (a *AuthorityWriter) proves(ctx context.Context, subject string, seq, expected uint64) (bool, error) {
 	next, err := a.owner.cfg.ValidationClaims.next(ctx, a.owner.h.client, a.owner.h.api.Unreadable, "", subject, seq, expected)
 	return next == expected, err
