@@ -350,20 +350,21 @@ describe("goal arguments", () => {
     expect(schema.safeParse({ session: "session-1" }).success).toBe(false);
   });
 
-  test("measures require both window bounds and allow optional issue and project filters", () => {
+  test("measures require both window bounds and accept repeatable project filters", () => {
     const schema = schemaFor("dispatch_goal_measures");
     const from = "2026-01-01T00:00:00Z";
     const to = "2026-01-02T00:00:00Z";
     expect(schema.parse({ from, to })).toEqual({ from, to });
-    expect(schema.parse({ from, to, issue: "DSP-1", project: "DSP" })).toEqual({
+    expect(schema.parse({ from, to, issue: "DSP-1", project: ["DSP", "INFRA"] })).toEqual({
       from,
       to,
       issue: "DSP-1",
-      project: "DSP",
+      project: ["DSP", "INFRA"],
     });
     expect(schema.safeParse({ from }).success).toBe(false);
     expect(schema.safeParse({ to }).success).toBe(false);
     expect(schema.safeParse({ from, to, issue: "" }).success).toBe(false);
+    expect(schema.safeParse({ from, to, project: "DSP" }).success).toBe(false);
     expect(schema.safeParse({ from, to, since: from }).success).toBe(false);
   });
 });
