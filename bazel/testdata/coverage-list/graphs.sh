@@ -66,13 +66,15 @@ service_graph() {
 # deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
 # x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner, a plain
 # build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh runs with-tools.sh, which runs
-# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST; and four
+# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST; and six
 # with_tools_tests whose env names a runner, not an inner: tools_harness_test (with-tools.sh runs
 # harness.sh on pkg/tools.test.sh), tools_bun_test, given a deadline (deadline.sh runs
 # with-tools.sh, which runs the Bun runner's `bun test`), docker_bun_test, a requires-docker
-# bun_test (with-tools.sh runs the Bun runner its env names, with the target's args), and
+# bun_test (with-tools.sh runs the Bun runner its env names, with the target's args),
 # tool_harness_test, a tool_harness_test given a deadline (deadline.sh runs with-tools.sh, which
-# runs harness.sh). Each inner is tagged ci-inner and manual.
+# runs harness.sh), tool_checkout_test, a tool_harness_test with checkout (with-tools.sh runs
+# checkout.sh on pkg/check.sh), and tool_step_test (with-tools.sh runs checkout.sh's step form).
+# Each inner is tagged ci-inner and manual.
 #
 # rule <label> <rule class> <tags> <srcs> <data> <race> <gotags> [<arg>...]: one rule as bazel
 # query --output=streamed_jsonproto prints it; each list is comma-separated, - for none (and, for
@@ -145,4 +147,12 @@ wrap_graph() {
     rule //pkg:tool_harness_test sh_test deadline:600 //bazel/sh:deadline.sh \
     //bazel/tools:with-tools.sh,//bazel/sh:harness.sh,//pkg:tool.test.sh - - \
     600 '$(rootpath //bazel/tools:with-tools.sh)' pkg/tool.test.sh
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
+    rule //pkg:tool_checkout_test sh_test no-sandbox //bazel/tools:with-tools.sh \
+    //bazel/sh:checkout.sh,//pkg:check.sh - - \
+    pkg/check.sh tree
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
+    rule //pkg:tool_step_test sh_test no-sandbox //bazel/tools:with-tools.sh \
+    //bazel/sh:checkout.sh,//pkg:step.sh - - \
+    --in pkg -- bash step.sh
 }

@@ -5,12 +5,16 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Ask, AskRewriteAnswer, TextRewrite } from "../../api/types";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
+import { TIMING_MARK } from "../../lib/timing-contract";
+import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
@@ -34,7 +38,7 @@ function trustedClick(target: Element): void {
 test("a trusted press of Answer in the issue page's Conversation sends the answer timed", async () => {
   const ask = openAsk({ id: "00000000-0000-4000-8000-0000000000a2" });
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -114,5 +118,156 @@ test("a trusted press of Answer in the issue page's Conversation sends the answe
     reset.mockRestore();
     mark.mockRestore();
     tracking.mockRestore();
+  }
+});
+
+/** The ask `ask` as its read carries a rewrite in state `state`, which ran after any press. */
+function rewrittenRead(ask: Ask, state: TextRewrite["state"], question = ask.question): Ask {
+  return openAsk({
+    ...ask,
+    question,
+    rewrite: {
+      at: new Date(Date.now() + 60_000).toISOString(),
+      by: "person",
+      original: { body: ask.question },
+      state,
+    },
+  });
+}
+
+/** Dispatch's answer to a press of Rewrite on `ask`: the run started. */
+function startedRun(ask: Ask): AskRewriteAnswer {
+  return {
+    ask_id: ask.id,
+    rewrite: {
+      at: new Date().toISOString(),
+      by: "person",
+      original: { body: ask.question },
+      state: "rewriting",
+    },
+    started: true,
+  };
+}
+
+/** Draws the body of `ask` with Rewrite's write `rewrite`, with the page's clock and RUM in the
+ *  row's hands: `clock.now` is what `performance.now()` answers, and `marks()` the page's
+ *  `dispatch.model-aid` actions so far. */
+function drawRewrite(ask: Ask, rewrite: (id: string) => Promise<AskRewriteAnswer>) {
+  const clock = { now: 1_000 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const drawn = renderCard(<Body ask={ask} rewrite={rewrite} />, queryClient);
+  const user = userEvent.setup();
+  return {
+    ...drawn,
+    clock,
+    marks: () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context),
+    press: async () => {
+      const body = bodyOf(drawn.view.container);
+      await user.click(within(body).getByRole("button", { name: "More actions" }));
+      await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+    },
+    restore: () => {
+      mark.mockRestore();
+      now.mockRestore();
+    },
+  };
+}
+
+test("a press of Rewrite sends one model-aid action, shown, timed from the press to the render that draws the rewrite", async () => {
+  const ask = openAsk();
+  const card = drawRewrite(ask, () => Promise.resolve(startedRun(ask)));
+  try {
+    await card.press();
+    await within(card.view.container).findByRole("status");
+    // A read the press did not cause, drawn before it: the read still carries no rewrite.
+    expect(card.marks()).toEqual([]);
+    card.clock.now = 1_640;
+    card.rerender(
+      <Body
+        ask={rewrittenRead(ask, "rewritten", "Clearer?")}
+        rewrite={() => Promise.resolve(startedRun(ask))}
+      />
+    );
+    await within(card.view.container).findByRole("button", { name: "Rewritten" });
+    // A refine of the same run draws new words under the same badge: the press is measured.
+    card.rerender(
+      <Body
+        ask={rewrittenRead(ask, "rewritten", "Clearer still?")}
+        rewrite={() => Promise.resolve(startedRun(ask))}
+      />
+    );
+    await within(card.view.container).findByText("Clearer still?");
+    expect(card.marks()).toEqual([
+      { aid: "rewrite", first_word_ms: 640, outcome: "shown", whole_ms: 640 },
+    ]);
+  } finally {
+    card.view.unmount();
+    card.restore();
+  }
+});
+
+test("a refused press of Rewrite sends one model-aid action, failed, with no time", async () => {
+  const ask = openAsk();
+  const card = drawRewrite(ask, () => Promise.reject(new Error("Quota exceeded")));
+  try {
+    await card.press();
+    await within(card.view.container).findByRole("button", { name: "Rewrite failed" });
+    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "failed" }]);
+  } finally {
+    card.view.unmount();
+    card.restore();
+  }
+});
+
+test("a press of Rewrite whose card goes before the rewrite is drawn sends one model-aid action, abandoned", async () => {
+  const ask = openAsk();
+  const held = Promise.withResolvers<AskRewriteAnswer>();
+  const card = drawRewrite(ask, () => held.promise);
+  try {
+    await card.press();
+    await within(card.view.container).findByRole("status");
+    card.view.unmount();
+    await act(async () => {});
+    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "abandoned" }]);
+  } finally {
+    card.restore();
+  }
+});
+
+test("a rewrite of another ask drawn in the card after a press sends nothing for that ask, and the press ends abandoned", async () => {
+  const ask = openAsk();
+  const other = openAsk({ id: "ask-other", question: "Which region first?" });
+  const held = Promise.withResolvers<AskRewriteAnswer>();
+  const rewrite = () => held.promise;
+  const card = drawRewrite(ask, rewrite);
+  try {
+    await card.press();
+    await within(card.view.container).findByRole("status");
+    card.rerender(
+      <Body
+        ask={rewrittenRead(other, "rewritten", "Which region moves first?")}
+        rewrite={rewrite}
+      />
+    );
+    await within(card.view.container).findByRole("button", { name: "Rewritten" });
+    // The card draws the first ask again, its rewrite in place by now: that press has ended.
+    card.rerender(<Body ask={rewrittenRead(ask, "rewritten", "Clearer?")} rewrite={rewrite} />);
+    await within(card.view.container).findByText("Clearer?");
+    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "abandoned" }]);
+  } finally {
+    card.view.unmount();
+    card.restore();
   }
 });

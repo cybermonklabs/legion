@@ -723,12 +723,12 @@ func newGatedPrompt() *gatedPrompt {
 	return &gatedPrompt{Conn: fake.NewConn(), entered: make(chan string, 4), release: make(chan struct{})}
 }
 
-func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) error {
+func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	g.entered <- deliveryID
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }
@@ -852,14 +852,13 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
-// The tasks of a plan of several each work a working copy of their own and run at one time,
-// so the daemon's answer to which claim of an issue is in a turn
-// (claimInTurn) names only a claim whose turn or send may be in the working copy a phase task
-// adopts (supervise.ClaimView.TurnIn). The tester's task of task b adopts task b's copy and goes
-// while the implementer works task a in the issue's own copy, in a turn or with that task's prompt
-// on its way; a task of the issue's own copy waits for that turn's end, as every task of an issue
-// of one task does. The daemon walk this guards is the tasks rig's, where the second task's first
-// prompt waited for the first task's turn.
+// The tasks of a plan of several each work a working copy of their own and run at one time, so the
+// daemon's answer to which claim of an issue is in a turn (claimInTurn) names only a claim whose turn
+// or send may be in the working copy a phase task adopts (supervise.ClaimView.TurnIn). The tester's
+// task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
+// copy, in a turn or with that task's prompt on its way; a task of the issue's own copy waits for
+// that turn's end, as every task of an issue of one task does. The daemon walk this guards is the
+// tasks rig's, where the second task's first prompt must not wait for the first task's turn.
 func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

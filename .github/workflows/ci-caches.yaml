@@ -166,7 +166,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local.
+      # The stack binaries, as packages/envoy-client/test/envoy-stack.ts builds them.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -284,15 +284,14 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build and sizing program the host go of ci.yaml's test-arm64 legs
-  # reads (the forced-order targets' race builds, and pg-connection-ceiling.sh's sizing program),
-  # on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
+  # go-envoy-race: the race build the host go of ci.yaml's test-arm64 legs reads (the forced-order
+  # targets' race builds), on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
-    # Cold: the race build 143 s, modules 7 s, the sizing program 15 s (probe run 45779631560, of
-    # the broader package list the fill built before it took its readers' packages alone).
+    # Cold: the race build 143 s, modules 7 s (probe run 45779631560, of the broader package list
+    # the fill built before it took its readers' packages alone).
     timeout-minutes: 20
     outputs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
@@ -327,9 +326,8 @@ jobs:
       # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
       # directory of its own (nats-server, what imports it and the odatrace files compile there), so
       # those targets read the race standard library, the packages they share and their vet facts.
-      # Then the sizing program, whose objects every leg's pg-connection-ceiling.sh reads. A
-      # `go build -race` would leave no vet facts, so the fill runs `go test`.
-      - name: Build the race test binaries and the sizing program
+      # A `go build -race` would leave no vet facts, so the fill runs `go test`.
+      - name: Build the race test binaries
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
 
@@ -401,12 +399,13 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
-          tool=$(go env GOTOOLDIR)/vet
+          tool=$(go env GOTOOLDIR)/vet status=0
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+            echo "Vetting for darwin/arm64 with $flag"
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || status=1
           done <<< "$flags"
+          exit "$status"
         working-directory: packages/envoy
 
       - name: Delete the darwin build cache's entries the vet did not use
@@ -594,6 +593,7 @@ jobs:
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
       retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
+      rank-first: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -614,7 +614,7 @@ jobs:
       - name: Resolve the earlier Dispatch builds
         id: builds
         run: |
-          for build in previous first-rollout base retry-rollback; do
+          for build in previous first-rollout base retry-rollback rank-first; do
             echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
           done
 
@@ -711,6 +711,27 @@ jobs:
             ${{ runner.temp }}/dispatch-base
           key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
 
+      - id: dispatch-rank-first
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.rank-first }}
+          lookup-only: true
+
+      - name: Build the rank-first release
+        if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
+        env:
+          RANK_FIRST_COMMIT: ${{ steps.builds.outputs.rank-first }}
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RANK_FIRST_COMMIT" --out "$RUNNER_TEMP/dispatch-rank-first"
+
+      - if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
+
   # The entries of the Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
@@ -719,7 +740,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, base]
+        build: [previous, first-rollout, base, rank-first]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

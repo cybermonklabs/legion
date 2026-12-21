@@ -65,16 +65,16 @@
 --
 -- The rows stored before this migration lack the new words, and a document's row its name and its
 -- slug, until the refresh writes them again: the migration reopens search_items_refresh, as
--- 20261217015906 says a later change to what a row holds does, on a database whose search table
+-- 20261221014431 says a later change to what a row holds does, on a database whose search table
 -- holds a row. Both changes are in this one migration, so the refresh reopens once and one pass
--- writes both. Where 20261217015906 and this migration run in one boot, the refresh has made no
+-- writes both. Where 20261221014431 and this migration run in one boot, the refresh has made no
 -- pass yet, and the one record they share is open once: a single pass writes every change. A
 -- database with no search item keeps the record done and never runs a pass.
 --
 -- Replacing the two functions writes the catalog alone; the trigger calls the new body from the
 -- next insert on, with no lock on search_items. The probe of search_items stops at its first row,
 -- and the update writes the refresh's one row. Each table and function the trigger and the words
--- reach is named with its schema, as 20261217015906 says why.
+-- reach is named with its schema, as 20261221014431 says why.
 
 -- The added words of body, each token's or run's on a line of its own: first, in the order body
 -- writes them, the words of each token Postgres's default parser reads as a file path and that
@@ -157,7 +157,7 @@ language sql stable parallel safe strict as $$
           select 2, r.at, r.words from run_lines r) l
 $$;
 
--- The row an insert into search_items writes, as 20261217015906 writes it but for which texts it
+-- The row an insert into search_items writes, as 20261221014431 writes it but for which texts it
 -- parses and for a document's name and slug: every token or run that adds words holds a `/` (a
 -- file token by search_token_words' own test, a URL token in its path) or a dot or a colon between
 -- two letters or digits (a run by its test), so a text with neither is not parsed. It leaves a row

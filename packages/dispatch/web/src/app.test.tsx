@@ -27,6 +27,7 @@ import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import * as issueDetail from "./features/issue/useIssueDetail";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -104,6 +105,63 @@ test("an answer of the Inbox number's reads draws the number again and not the s
     listProjects.mockRestore();
     getMyState.mockRestore();
     getInbox.mockRestore();
+    queryClient.clear();
+  }
+});
+
+// The shell draws the page through the router's routes, which hand every link and every page
+// that navigates the route context. A render of the shell hands them none that is new, so it
+// draws no page again: the connection pill's change, here, draws the pill and not the issue page
+// under it.
+test("a render of the shell, the connection pill's, draws no page under it again", async () => {
+  const sockets = installFakeLiveSockets();
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  const pageDraws = spyOn(issueDetail, "useIssueDetail");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("heading", { name: "Issue not found" });
+    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+    act(() => sockets.latest().open());
+    const drawn = pageDraws.mock.calls.length;
+
+    act(() => sockets.latest().drop(1006));
+    expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
+    expect(pageDraws, "the issue page is not drawn again").toHaveBeenCalledTimes(drawn);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    pageDraws.mockRestore();
+    for (const read of reads) read.mockRestore();
+    window.matchMedia = originalMatchMedia;
     queryClient.clear();
   }
 });

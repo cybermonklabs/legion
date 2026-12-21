@@ -17,10 +17,6 @@
 # targets split; a whole group runs as `--shard=1/1`. The specs are the group's files, relative
 # to packages/dispatch, and nothing else runs.
 #
-# They are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
-#
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
 # config and reporter paths below are read from, and bounds the target's execution.
 #
@@ -218,13 +214,20 @@ stop_browser() {
   browser=
 }
 
-# Check the same live store after every suite outcome, then stop it before collecting its
-# complete log. An earlier failure keeps its status even when a cleanup also fails.
+# Check the same live store after every suite outcome but a stop signal (below), then stop it before
+# collecting its complete log. An earlier failure keeps its status even when a cleanup also fails.
 # finish [STATUS] runs once: from the EXIT trap with the exit status, or from on_signal with the
 # signal's status, and marks that it has begun before anything else.
+#
+# After a stop signal the store is not asked anything, and its check reads only its log
+# (one-collection.sh check-log). The signal that stops a target, Bazel's at its timeout, goes to the
+# whole process group, the store included, and a SeaweedFS that has it drops its volume server
+# from its master at once: asked then, the master lists none, and the check printed a file-store
+# error for what was the target's own stop (run 50223462540, e2e_full_shard_20, timed out at
+# 904 s with its store healthy until the signal).
 finishing=
 finish() {
-  local status=${1:-$?} cleanup_status=0 check_status=0 job
+  local status=${1:-$?} cleanup_status=0 check_status=0 check_step=check job
   finishing=1
   trap - EXIT
   trap '' HUP INT TERM
@@ -242,15 +245,18 @@ finish() {
     stop_owned_group "$sampler" TERM 5 sampler
   fi
   if [ -f "$RUNNER_TEMP/file-store-prepared" ]; then
-    if [ -z "$(proc_start "$store")" ]; then
+    if [ "$#" -gt 0 ]; then
+      check_step=check-log
+      echo "file-store no-growth check: a stop signal (exit $status) ended the run and reaches the store too, so the check reads the store's log alone"
+    elif [ -z "$(proc_start "$store")" ]; then
       echo "::error::the target's file store stopped during the browser run"
       cleanup_status=1
     fi
-    timeout --kill-after=5s 120s "$collection" check dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
+    timeout --kill-after=5s 120s "$collection" "$check_step" dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
       check_status=$?
     echo "file-store no-growth check: dispatch-e2e-objects exit $check_status"
     [ "$check_status" -eq 0 ] || cleanup_status=$check_status
-    printf 'collection=dispatch-e2e-objects\nstatus=%s\n' "$check_status" \
+    printf 'collection=dispatch-e2e-objects\nstep=%s\nstatus=%s\n' "$check_step" "$check_status" \
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
   fi
   if [ -n "$store" ]; then

@@ -128,6 +128,14 @@ type statusWrite struct {
 	seq    int64
 }
 
+// writtenHandoff is one handoff record the daemon wrote through statusRecorder: the issue, the
+// phase word, the session the record was written under, its body, the request's Idempotency-Key,
+// and the record Dispatch answered.
+type writtenHandoff struct {
+	issue, phase, session, body, key string
+	record                           dispatch.Handoff
+}
+
 type statusRecorder struct {
 	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error
@@ -189,9 +197,11 @@ type statusRecorder struct {
 	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
 	// trouble.
 	artifactFails map[string]error
-	// handoffs is each Dispatch handoff record this fake knows, by id; handoffErr, when set, is
-	// every handoff read's answer instead, Dispatch's trouble.
-	handoffs   map[string]dispatch.Handoff
+	// written is each handoff record the daemon wrote through this fake, in order: a write under a
+	// key the fake holds is answered from that key and adds none, and one under that key with
+	// another body is Dispatch's 422 KEY_REUSED. handoffErr, when set, is every handoff write's
+	// answer instead, Dispatch's trouble, and writes nothing.
+	written    []writtenHandoff
 	handoffErr error
 	// readFails names the issues whose detail read fails with the error given, as Dispatch's did
 	// for some children in a deployment; the listing still carries them unless listFails is set.
@@ -621,15 +631,30 @@ func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, v
 	return markdown, nil
 }
 
-func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+// WriteHandoff writes a handoff record as Dispatch's keyed layer takes one: the next version of
+// the issue's phase, for the session the write names, recorded in written; the same key again
+// answers its first record, and with another body 422 KEY_REUSED, naming the key back.
+func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
 	}
-	handoff, ok := r.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND", Message: "handoff not found"}
+	version := 1
+	for _, held := range r.written {
+		if held.key == write.Key {
+			if held.body != write.Body {
+				return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
+					Message: "the key was used for another request", Echoed: true}
+			}
+			return held.record, nil
+		}
+		if held.issue == write.Issue && held.phase == write.Phase {
+			version++
+		}
 	}
-	return handoff, nil
+	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
+		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
+	return record, nil
 }
 
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -670,7 +695,7 @@ func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.Pl
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil
 }
-func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument) error {
+func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
 	r.taken = append(r.taken, "PutDesignGates "+key)
 	return nil
 }
@@ -688,6 +713,17 @@ func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispa
 // children.
 func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return nil, nil
+}
+
+// errNoOutageRoute is statusRecorder's answer to an outage write. No route of this package writes
+// an outage.
+var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
+
+func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
+	return "", errNoOutageRoute
+}
+func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error {
+	return errNoOutageRoute
 }
 
 // UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no
@@ -728,8 +764,9 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 // newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
 // register_gate resolves a registration's step against; nil steps take the shipped default, the
 // one step spec. The server is the daemon of testDispatchProject, and its log is the harness's
-// (serverLog), which a test reads.
-func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
+// (serverLog), which a test reads. Each of adjust changes the server's Options before the server
+// is built.
+func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
@@ -738,7 +775,7 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	// Dispatch shows the tree root LEGION-208 at event sequence 7, which register_gate reads before
 	// the approval; a test that reads other issues replaces the map.
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Supervisor:          h.supervisor,
 		BootTokens:          h.tokens,
 		Project:             testProject,
@@ -753,7 +790,11 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 		Dispatch:            statuses,
 		AcceptanceRetryWait: time.Millisecond,
 		Log:                 slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
+	}
+	for _, change := range adjust {
+		change(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, facts, statuses
 }
 
@@ -906,7 +947,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 	if gate.Code != http.StatusOK {
 		t.Fatalf("gate register = %d: %s", gate.Code, gate.Body)
 	}
-	// The id names the generation, the step and the read as well as the version: the root stands
+	// The id names the generation, the step and the read as well as the version: LEGION-208 stands
 	// at treeGeneration, and Dispatch shows it at sequence 7.
 	assertProcessedEvent(t, h, "gate:LEGION-208:1:spec:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093:7:7")
 

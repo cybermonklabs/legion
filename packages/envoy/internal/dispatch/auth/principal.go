@@ -27,7 +27,7 @@ func (p Principal) Valid() bool {
 }
 
 // PrincipalStore is the durable browser principals of the people a PeopleStore records, apart from
-// their email membership: store.PgPeopleStore implements both. Each address holds at most one
+// their email membership: peoplestore.PgPeopleStore implements both. Each address holds at most one
 // binding, a principal and its run; each browser a verified sign-in signed in holds the run in its
 // principal cookie (IssuePrincipalSession), beside its session cookie.
 type PrincipalStore interface {

@@ -29,7 +29,7 @@ import (
 // no space at either end. Every stored name goes through it (SearchNameOfIssue,
 // SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
 // `infra-controller` are the one name `infra controller`, and `Dispatch/Legion/Envoy` holds the
-// word `legion`. Migration 20261217015906's search_items_name_of_the_release_before reads `/` as a
+// word `legion`. Migration 20261221014431's search_items_name_of_the_release_before reads `/` as a
 // space in SQL too, for a name the release before wrote, so the two must read it alike.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -54,7 +54,7 @@ func SearchNameOfIssue(key, title string) string {
 // `infra-controller-md`), so a document named for a file and a document named in words give one
 // name: SearchNameOfDocument("infra-controller.md", "infra-controller-md") and
 // SearchNameOfDocument("Infra_Controller", "infra-controller") are both `infra controller`.
-// search_items_name_of_the_release_before (migration 20261217015906) repeats its rule for a slug
+// search_items_name_of_the_release_before (migration 20261221014431) repeats its rule for a slug
 // that spells the extension, to store a name the release before wrote as this function's.
 func SearchNameOfDocument(name, slug string) string {
 	stem, extension := documentNameExtension(name)
@@ -77,7 +77,7 @@ func SearchNameOfDocument(name, slug string) string {
 // what follows the name's last `.`: 1 to 10 ASCII letters or digits, at least one of them a
 // letter, after a stem that holds a word. So `report.tar.gz` is `report.tar` and `gz`, while
 // `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem). Migration
-// 20261217015906's search_items_name_of_the_release_before reads an extension by the same rule.
+// 20261221014431's search_items_name_of_the_release_before reads an extension by the same rule.
 func documentNameExtension(name string) (stem, extension string) {
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 0 {
@@ -312,7 +312,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 //
 // Each source's text, vector and name go as read: the table's trigger adds the words and this
 // build's name to each row it inserts, before the `where` compares it (search_items_add_words,
-// migration 20261217015906), so that every writer's row holds them, the release before's too.
+// migration 20261221014431), so that every writer's row holds them, the release before's too.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
@@ -581,7 +581,7 @@ func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) 
 const searchItemsFillProgressEvery = 30 * time.Second
 
 // ErrSearchItemsRefreshGone is ErrSearchItemsFillGone for the refresh's record, the row
-// 20261217015906 creates in search_items_refresh.
+// 20261221014431 creates in search_items_refresh.
 var ErrSearchItemsRefreshGone = errors.New("the search items refresh has no progress row to read")
 
 // searchItemsWalk is one of the two walks over every item through searchItemSources and the
@@ -682,7 +682,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 }
 
 // RefreshSearchItemsWhen writes every item's row again, as FillSearchItems writes it, where the
-// refresh's record (20261217015906) says a change to what a row holds left rows written in an
+// refresh's record (20261221014431) says a change to what a row holds left rows written in an
 // older form, and answers how many rows it changed. The upsert leaves a row that already holds
 // the current form as it is, so only the rows the change touched are rewritten, each one an entry
 // in the bm25 and GIN indexes. So it paces itself: it calls pause before each batch, which waits

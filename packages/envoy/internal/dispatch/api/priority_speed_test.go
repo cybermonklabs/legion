@@ -8,10 +8,8 @@
 // # One corpus, two tests
 //
 // A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. The corpus is therefore built once,
-// by whichever of the two runs first, and both sets of readings are taken over it in that run;
-// the other test reads its own out of what that run left here. Every number either test prints
-// is a reading taken against the one corpus, in the one run, minutes apart at most.
+// are two tests, so the second could not read the first's. Within one process of the test binary
+// they reuse the first set of readings taken whole over one corpus (speedCorpusReadings).
 //
 // # What these numbers are, and what they are not
 //
@@ -36,16 +34,13 @@
 // The priorities read is held to counts too (speedRequestWork): the statements the server sends
 // to answer it and the round trips they go in, as the traced pool it reads through sees them
 // (speedTrace), and the buffer accesses of each of those statements under both plans, counted as
-// the relation read's are, against a fixed ceiling for each read and plan. When it was timed
-// instead (the whole body under two seconds and under five times the listing, the summary under
-// 300 ms, the least of 21 runs each), how fast the server answered decided it: on a
-// box at a load near 1,000 the body read 3.10 times the listing (47.4 ms against 15.3 ms), and a
-// server that answered each statement of the body's batch 30 ms late, as a loaded one answers
-// them, put it at 8.26 times (135.9 ms against 16.5 ms, 2026-11-22), over the bound, though the
-// read did the same work in both. The Go side of the read, which was inside those times, is held
-// in what it allocates for each relation the store holds more (speedPriorityGrowth); the encoding
-// of its body, its fixed costs and any spill of a statement to temporary files are held by no
-// test.
+// the relation read's are, against a fixed ceiling for each read and plan. Those counts do not
+// move with the box's load; the read's times do. The times, the whole body under two seconds and
+// at most five times the listing and the summary under 300 ms, are held by
+// TestPrioritiesReadTimeOnTheClock alone, over a corpus of its own, in benchtime's timing lane,
+// which CI never opens (priority_speed_timing_test.go). The Go side of the read is held in what it
+// allocates for each relation the store holds more (speedPriorityGrowth); its body's encoding,
+// its fixed costs and any spill of a statement to temporary files are in no count.
 package api
 
 import (
@@ -331,8 +326,7 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // whatever the store holds is held by no bound.
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes local blocks no count here reads; the timed bound took those
-// in, and no bound holds them now.
+// temporary files reads and writes temporary blocks, which no count here reads.
 func TestPrioritiesReadSpeed(t *testing.T) {
 	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
 	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no

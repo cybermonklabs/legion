@@ -1,7 +1,8 @@
 // What a GitHub profile in the project form (policy.RepositoriesProject) holds a request's target
 // to: the repositories the issues of each project the requesting credential names resolve to, as
-// Dispatch answers it now. Create, an approval and every release read it on the pool, before any
-// transaction and before any mint (readProjectRepositories), and gitHubScope, the one place the
+// Dispatch answers it now. Create, an approval and every release read it on the pool and before
+// any mint (readProjectRepositories): Create and an approval before any transaction, a release
+// after its fenced preflight transaction commits. gitHubScope, the one place the
 // scope rule is written, decides on it. Nothing here keeps an answer: every call reads Dispatch
 // again.
 package requests

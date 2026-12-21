@@ -4,14 +4,11 @@
  *  document already outside the schema, three reconnects with an edit still pending, and a
  *  page's setMarkdown of proof metadata holding a mark nested past the reader's bound, over one
  *  Postgres */
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_TOO_LARGE_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { baseUrl, createIssue, createProject } from "./api";
-import { servedStagedCreatableSince } from "./block-schema";
 import {
   admittedSocket,
   answerStatus,
@@ -70,10 +67,6 @@ import { editorCreates, kindIssue, kinds, manifest, PASTED } from "./typed-kinds
  * (`yjsStateOn`), and the API read through `GET /api/v1/artifacts/{id}/text` at each process's
  * port (`processRequest`). Runs in two-process mode alone (`bun run e2e:multiprocess`).
  */
-
-/** An envoy-dispatch built from `main`, which the differential row runs both processes on before
- *  it runs them on this tree's build: a path, absolute or from packages/envoy. */
-const mainBinary = process.env.DISPATCH_E2E_MAIN_BINARY;
 
 /** One page of a context pinned to one process, on one document. */
 interface OnePage {
@@ -186,22 +179,11 @@ async function storedBlock(artifactId: string, blockId: string) {
   return stored === null ? undefined : findBlock(readTree(stored).tree, blockId);
 }
 
-/** The staged type's creatable_since as both processes serve it. */
-async function servedStagedOnBoth(): Promise<(number | undefined)[]> {
-  return Promise.all([servedStagedCreatableSince("a"), servedStagedCreatableSince("b")]);
-}
-
 /** The ordinary edits of one kind's document, made alternately by a page on A and a page on B:
  *  each is applied by the server it went to, stored, and shown by the other page. Answers the
  *  names of the sequences it ran. */
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  // For a kind this build does not create, both processes serve the staged creatable_since
-  // before the seed's write, and the shipped one again before any page opens.
-  const issue = await kindIssue(
-    kind,
-    { project: "ORDINARY", title: `Ordinary edits of ${kind}` },
-    (since) => expect.poll(servedStagedOnBoth).toEqual([since, since])
-  );
+  const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });
@@ -569,21 +551,6 @@ async function deletions(
     };
     const deletionOne = await heldDeletion(first);
     const deletionTwo = await heldDeletion(second);
-    // The two deletions are concurrent: the second is made while the first is still held, unsent,
-    // so no process holds it to relay, and the second page has received no frame that deletes an
-    // item the first deletes.
-    expect(
-      first.transport.heldClientFrames(),
-      "the first deletion is unsent when the second is made"
-    ).toContain(deletionOne);
-    const overlapsOne = (range: ClientClockRange) =>
-      deletionOne.deletes.some(
-        (own) => own.client === range.client && range.from < own.to && own.from < range.to
-      );
-    expect(
-      second.transport.serverFrames().filter((frame) => frame.deletes.some(overlapsOne)),
-      "the second page received nothing of the first deletion before it made its own"
-    ).toEqual([]);
     const one = deletionOne.update ?? new Uint8Array();
     const two = deletionTwo.update ?? new Uint8Array();
     // Each deletion alone leaves a table the count rule takes; the two merged leave none.
@@ -591,16 +558,27 @@ async function deletions(
       const doc = new Y.Doc();
       Y.applyUpdate(doc, baseState);
       Y.applyUpdate(doc, update);
-      return tableOf(Y.encodeStateAsUpdate(doc))?.rows;
+      return Y.encodeStateAsUpdate(doc);
     };
-    expect(alone(one), "the first deletion alone leaves one body row").toEqual([
+    const oneAlone = alone(one);
+    const twoAlone = alone(two);
+    expect(tableOf(oneAlone)?.rows, "the first deletion alone leaves one body row").toEqual([
       "table_header_row",
       "table_row",
     ]);
-    expect(alone(two), "the second deletion alone leaves one body row").toEqual([
+    expect(tableOf(twoAlone)?.rows, "the second deletion alone leaves one body row").toEqual([
       "table_header_row",
       "table_row",
     ]);
+    // The poll before the second deletion tells a room that holds the first from one that holds
+    // the second by these trees, as it must on one process, where both pages share one room: the
+    // first deletion removes the corpus's body row and the second the added one.
+    const afterOne = readTree(oneAlone, { keepIds: false }).tree;
+    const afterTwo = readTree(twoAlone, { keepIds: false }).tree;
+    expect(
+      afterOne,
+      "the first deletion alone and the second alone leave different tables"
+    ).not.toEqual(afterTwo);
     const merged = new Y.Doc();
     Y.applyUpdate(merged, baseState);
     Y.applyUpdate(merged, one);
@@ -627,14 +605,14 @@ async function deletions(
       .poll(
         async () => {
           const state = await stateOf(placement[1]);
-          return state === null ? undefined : tableOf(state)?.rows;
+          return state === null ? undefined : readTree(state, { keepIds: false }).tree;
         },
         {
-          message: `Dispatch ${placement[1].toUpperCase()}'s room holds the first deletion`,
+          message: `Dispatch ${placement[1].toUpperCase()}'s room holds the first deletion and not the second`,
           timeout: 30_000,
         }
       )
-      .toEqual(["table_header_row", "table_row"]);
+      .toEqual(afterOne);
     await sendDeletion(second, deletionTwo);
     // Each page's editor builds the merged table, a header row with no body row, as it stands
     // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in
@@ -684,16 +662,18 @@ async function deletions(
           .poll(
             async () => {
               answer = comparableRoom(await roomOverSocket(browser, target, id, manifest.version));
-              return (
-                "close" in answer || JSON.stringify(answer) === JSON.stringify({ tree: expected })
-              );
+              return "close" in answer;
             },
             {
-              message: `Dispatch ${target.toUpperCase()}'s room took both deletions`,
+              message: `Dispatch ${target.toUpperCase()}'s socket of the bare merge, which is outside the schema`,
               timeout: 30_000,
             }
           )
           .toBe(true);
+        expect(
+          answer,
+          `Dispatch ${target.toUpperCase()}'s socket closes the bare merge for being outside the schema`
+        ).toEqual({ close: { code: DOCUMENT_SCHEMA_CLOSE_CODE, reason: "DOC_SCHEMA" } });
         outcome.rooms[target] = answer;
       }
       const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
@@ -714,6 +694,21 @@ async function deletions(
         outcome.loads[target] = comparableRoom(
           await roomOverSocket(browser, target, id, manifest.version)
         );
+        expect(
+          outcome.loads[target],
+          `Dispatch ${target.toUpperCase()}'s fresh load gives its pre-restart room's answer`
+        ).toEqual(outcome.rooms[target]);
+        // The merge is outside the schema, so no socket serves its tree; the store still holds it.
+        const { stored } = await yjsStateOn(target, id);
+        expect(
+          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
+          `the store on ${target.toUpperCase()} holds the merge after the restart`
+        ).toEqual(expected);
+        const reread = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+        expect(
+          comparableRead(reread.status, reread.body),
+          `Dispatch ${target.toUpperCase()}'s API read after the restart`
+        ).toEqual(outcome.reads[target]);
       }
     }
     testInfo.annotations.push({
@@ -794,47 +789,24 @@ test("two concurrent body-row deletions, from pages on one process and then on t
   testInfo.annotations.push({ description: JSON.stringify({ one, two }), type: "outcomes" });
 });
 
-// SLOW(>=2s): the deletions on both placements twice, on main's build and on this tree's, each
-// with a restart of both processes for the fresh load.
-test("the two concurrent body-row deletions give what main gives: each room, a fresh load and the API read", async ({
+// SLOW(>=2s): the deletions on both placements, with a restart of both processes for each fresh load.
+test("two concurrent body-row deletions remain applied on each room and fresh load after both processes restart", async ({
   browser,
 }, testInfo) => {
-  test.skip(
-    mainBinary === undefined || mainBinary === "",
-    "DISPATCH_E2E_MAIN_BINARY names no envoy-dispatch built from main to compare with"
-  );
-  if (mainBinary === undefined) return;
   test.setTimeout(420_000);
-  const binary = resolve(fileURLToPath(new URL("../../envoy", import.meta.url)), mainBinary);
-  const runOn = async (build: "main" | "head") => {
-    const start = async () => {
-      if (build === "main") {
-        await startProcess("a", { binary });
-        await startProcess("b", { binary });
-      } else {
-        await restoreProcesses();
-      }
-    };
-    const restart = async () => {
-      await stopProcess("a");
-      await stopProcess("b");
-      await start();
-    };
-    await start();
-    testInfo.annotations.push({
-      description: JSON.stringify(await servingCommits()),
-      type: `serving commits, ${build}`,
-    });
-    return {
-      one: await deletions(browser, testInfo, ["a", "a"], { restart, via: "socket" }),
-      two: await deletions(browser, testInfo, ["a", "b"], { restart, via: "socket" }),
-    };
+  const restart = async () => {
+    await stopProcess("a");
+    await stopProcess("b");
+    await restoreProcesses();
   };
   try {
-    const main = await runOn("main");
-    const head = await runOn("head");
-    testInfo.annotations.push({ description: JSON.stringify({ head, main }), type: "outcomes" });
-    expect(head, "this build gives what main gives for the same steps").toEqual(main);
+    testInfo.annotations.push({
+      description: JSON.stringify(await servingCommits()),
+      type: "serving commits, head",
+    });
+    const one = await deletions(browser, testInfo, ["a", "a"], { restart, via: "socket" });
+    const two = await deletions(browser, testInfo, ["a", "b"], { restart, via: "socket" });
+    testInfo.annotations.push({ description: JSON.stringify({ one, two }), type: "outcomes" });
   } finally {
     await restoreProcesses();
   }

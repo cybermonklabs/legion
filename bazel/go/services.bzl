@@ -120,13 +120,15 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs. No configuration passes them to every test: the Go, shell
-# and Bun macros add them to a test's env_inherit, every one for an external test and those of its
-# job_services for a service owner (job_service_urls), so a test whose result may be reused reads
-# no job's server.
+# The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
+# (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
+# together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
+# test's env_inherit, every one for an external test and those of its job_services for a service
+# owner (job_service_urls), so a test whose result may be reused reads no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_TEST_SLOTS_DIR",
     "LEGION_E2E_PG_DSN",
     "LEGION_TEST_NATS_MONITOR_URL",
     "LEGION_TEST_NATS_URL",

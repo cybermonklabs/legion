@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The three event logs at a cut (decision 13): the log of an issue (listIssueEvents), of a
@@ -61,7 +62,7 @@ func eventPageAtTheCut(ctx context.Context, events []model.Event) error {
 	at := elementsOf("")
 	for index := range events {
 		kind := events[index].Type
-		_, carriesBody := postBodyEventKinds[kind]
+		_, carriesBody := refs.EventPostKinds[kind]
 		if !carriesBody && !askEventKinds[kind] {
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -125,12 +126,16 @@ func TestTheProjectFormMovesTheProfilesDigest(t *testing.T) {
 // TestTheProjectFormIsRefusedOnAGitHubInstallationsSource: a github-installations secret holds
 // tokens a minter made ahead of any request, which cannot be cut to the repositories a request
 // names, so a profile of one in the project form is refused at the load as a block that does not
-// fit its source. The same profile of a github-app source is served.
+// fit its source. The same profile of a github-app source, and of a github-app-kms source, which
+// mints on request as a github-app source does, is served. Named revert: refuse the form on every
+// source but github-app, and KMS_TASK is refused.
 func TestTheProjectFormIsRefusedOnAGitHubInstallationsSource(t *testing.T) {
 	const github = `"github": {"accounts": ["acme"], "repositories": "project", "permissions": {"contents": "read", "metadata": "read"}}`
-	cur, _ := profiled(t, []memory.Secret{tokensSource(), appSource()},
+	kmsSource := policytest.TypeSecret("LEGION_KMS_APP", appOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS))
+	cur, _ := profiled(t, []memory.Secret{tokensSource(), appSource(), kmsSource},
 		`{"name": "TOKENS_TASK", "source": "`+tokensSourceName+`", `+github+`}`,
 		`{"name": "APP_TASK", "source": "`+appSourceName+`", `+github+`}`,
+		`{"name": "KMS_TASK", "source": "LEGION_KMS_APP", `+github+`}`,
 	)
 	set := cur.Get()
 	refusal := refusedProfile(t, set, "TOKENS_TASK", policy.ReasonProfileBlockMismatch)
@@ -139,7 +144,9 @@ func TestTheProjectFormIsRefusedOnAGitHubInstallationsSource(t *testing.T) {
 			t.Errorf("TOKENS_TASK's refusal = %+v; want its detail to name %q", refusal, want)
 		}
 	}
-	if served := servedProfile(t, set, "APP_TASK"); !served.Profile.GitHub.ProjectRepositories() {
-		t.Errorf("APP_TASK is served as %+v; want the project form", served.Profile.GitHub)
+	for _, name := range []string{"APP_TASK", "KMS_TASK"} {
+		if served := servedProfile(t, set, name); !served.Profile.GitHub.ProjectRepositories() {
+			t.Errorf("%s is served as %+v; want the project form", name, served.Profile.GitHub)
+		}
 	}
 }

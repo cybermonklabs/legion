@@ -58,6 +58,26 @@
 # process of the run holds a GitHub token or an App key. check_github_apps proves the App inside a
 # proxy run of its own, as the caller's daemon must run inside one. The proxy route's caller runs
 # `require_app_inputs implement` alone, since both roles act as that App.
+# The third route, the minted-token route, is a run whose installation tokens a workflow minted
+# beforehand, as CI does, which holds no App key and no broker identity. It is taken whenever
+# LEGION_E2E_TOKEN_DIR is set, and reads three inputs in place of every other:
+#   LEGION_E2E_TOKEN_DIR    the absolute path of the directory the tokens were minted into, one
+#                           JSON file an installation, each an entry of the release appauth reads
+#                           ({"installation_id":…,"token":"ghs_…","expires_at":"…"}):
+#                           implement.json, review.json and read.json for the rig's own owner, and
+#                           <login>.json for each other owner
+#   LEGION_E2E_APP_ID       the numeric id of the one App those tokens are of, which both roles
+#                           act as; it has no default
+#   LEGION_E2E_TOKEN_OWNER  the login, in lower case, of the rig's own owner, whose three files
+#                           the directory holds; it defaults to the login below
+# require_app_inputs refuses the run, naming the variable and printing no value, while any
+# exported variable is a key command (*_KEY_COMMAND) or names a private key (*PRIVATE_KEY*), or
+# holds a private key's PEM, that PEM in base64 or the key's DER in base64, and while a per-role
+# App id differs from LEGION_E2E_APP_ID or a broker profile's name is set. write_github_apps
+# writes the implement App alone with one_app_for_both_roles, its token_command
+# app_file_token_command's, which reads the directory at every call, so a later mint step's
+# rewrite of a file reaches the next call. No
+# function of the route runs agent-secrets, and --proxy is refused.
 # Each caller that writes a legion.yaml includes $work/github-apps.yaml as it is
 # (`$(<"$work/github-apps.yaml")` in its heredoc), never a copy or an edit, so the block the check
 # proved is the block the daemon loads. app_key_unsets is the `env` argument list that keeps
@@ -123,13 +143,15 @@ if app_token_flag_taken stdbuf -o0 head -c 1; then
 fi
 
 # The defaults, which a run that sets no input takes: the App ids of the legion-implementer and
-# legion-reviewer Apps, and the name of the secrets broker github-app secret the implement App's
-# tokens come from, which is agent tier. The review App has no default credential, since the only
+# legion-reviewer Apps, the name of the secrets broker github-app secret the implement App's
+# tokens come from, which is agent tier, and the minted-token route's own owner, the account of
+# this repository's live proofs. The review App has no default credential, since the only
 # credential it takes is a key (see the header). A deployment with Apps of its own passes them
 # through the inputs; no other deployment's ids or names belong here.
 default_implement_app_id=5341240
 default_implement_app_secret=LEGION_IMPLEMENT_APP
 default_review_app_id=5341243
+default_token_owner=cybermonklabs
 
 # app_key_squeezed VALUE prints VALUE with every whitespace character, one surrounding quote of
 # either kind and a leading UTF-8 byte-order mark taken out: the text the key guard below judges,
@@ -181,8 +203,13 @@ app_key_squeezed() {
 # alone reads and whose value may be a key itself, and for every exported variable whose name
 # holds PRIVATE_KEY, so a process the run starts inherits no App credential, the proof human's
 # included.
+# On the minted-token route, whenever LEGION_E2E_TOKEN_DIR is set, it reads that route's inputs
+# instead (require_token_dir_inputs), and the route's token directory and owner are
+# github_apps_token_dir and github_apps_token_owner, both empty after a call that took another route.
 github_apps_read=()
 github_apps_one_app=
+github_apps_token_dir=
+github_apps_token_owner=
 app_key_unsets=()
 require_app_inputs() {
   # The key command may be a key itself, so a run under `bash -x` traces none of this function
@@ -193,6 +220,12 @@ require_app_inputs() {
   # UTF-8 locale [0-9] and [A-Za-z] admit fullwidth digits and accented letters. C keeps them ASCII.
   local LC_ALL=C
   local role upper id_var id_default id secret key_command key_squeezed key_line key_b64_lines name roles_read=()
+  github_apps_token_dir=
+  github_apps_token_owner=
+  if [ -n "${LEGION_E2E_TOKEN_DIR+set}" ]; then
+    require_token_dir_inputs "$@"
+    return
+  fi
   for role in "$@"; do
     case "$role" in implement | review) ;; *) fail "require_app_inputs: no App role '$role'" ;; esac
     upper=${role^^}
@@ -281,13 +314,20 @@ require_app_inputs() {
   if [[ " ${roles_read[*]} " == *" implement "* ]]; then
     app_key_unsets+=(-u "$implement_app_secret" -u "${implement_app_secret}_READ")
   fi
-  # The implement default's two profiles; LEGION_REVIEW_APP, the broker secret that released the
-  # review App's tokens before its key replaced them; GH_REVIEW_APP_PRIVATE_KEY_B64, the variable
-  # an older recipe's private_key_command read that key out of; and the review role's own key
-  # command. A stale export of any of the first four must not reach a process the run starts, and
-  # neither must the fifth: the refusals above turn back the common pastes of a key, but a value
-  # that holds one and still runs — a one-line `printf` of a PEM — is taken, so that input may be
-  # a key itself, and this lib is the only thing that reads it.
+  app_key_unsets_add_shared
+}
+
+# app_key_unsets_add_shared adds to app_key_unsets what every route strips. The implement
+# default's two profiles; LEGION_REVIEW_APP, the broker secret that released the review App's
+# tokens before its key replaced them; GH_REVIEW_APP_PRIVATE_KEY_B64, the variable an older
+# recipe's private_key_command read that key out of; and the review role's own key command. A
+# stale export of any of the first four must not reach a process the run starts, and neither must
+# the fifth: the refusals above turn back the common pastes of a key, but a value that holds one
+# and still runs — a one-line `printf` of a PEM — is taken, so that input may be a key itself, and
+# this lib is the only thing that reads it. Then every exported variable whose name holds
+# PRIVATE_KEY.
+app_key_unsets_add_shared() {
+  local name
   for name in "$default_implement_app_secret" "${default_implement_app_secret}_READ" LEGION_REVIEW_APP \
     GH_REVIEW_APP_PRIVATE_KEY_B64 LEGION_E2E_REVIEW_APP_KEY_COMMAND; do
     app_key_unsets+=(-u "$name")
@@ -295,6 +335,84 @@ require_app_inputs() {
   while IFS= read -r name; do
     [[ "$name" != *PRIVATE_KEY* ]] || app_key_unsets+=(-u "$name")
   done < <(compgen -e)
+}
+
+# require_token_dir_inputs ROLE... is require_app_inputs on the minted-token route (the header),
+# which require_app_inputs calls under its own `set +x` and C locale. It refuses, before it reads
+# anything else and printing no value, a run whose environment holds an App key in any form this
+# route can see: an exported variable whose name ends in _KEY_COMMAND, set even empty, or holds
+# PRIVATE_KEY, and one whose value, read as app_key_squeezed reads a pasted key (whitespace, both
+# surrounding quotes and a byte-order mark taken out), holds a private key's PEM armour anywhere
+# (after openssl's Bag Attributes lines too), is a private key's DER in base64 (MII, a length,
+# then the version integer, 0, as PKCS#1 and PKCS#8 both start, and 600 or more base64 characters
+# in all, a key of 1024 bits or more), or is base64 that decodes to text holding a private key's
+# armour (the GH_REVIEW_APP_PRIVATE_KEY_B64 form). A public key or a certificate, PEM or base64,
+# is taken. A key in another shape, a raw one split across variables among them, is not seen. It
+# then reads LEGION_E2E_TOKEN_DIR, which must name an existing directory by an absolute path of
+# letters, digits and `_ . / -` alone, since the token command carries it in its shell text;
+# LEGION_E2E_APP_ID, required, 1 to 12 digits, which it sets as every role's <role>_app_id, so
+# both roles read are one App (github_apps_one_app); and LEGION_E2E_TOKEN_OWNER, defaulting to the
+# login above, a lower-case login. A per-role LEGION_E2E_<ROLE>_APP_ID that is set must be that
+# id, and LEGION_E2E_IMPLEMENT_APP_SECRET and the retired LEGION_E2E_REVIEW_APP_SECRET, broker
+# profiles the route never asks, must be unset. It sets app_key_unsets as the other routes do,
+# with no implement profile of its own.
+require_token_dir_inputs() {
+  local role id name entry value decoded roles_read=()
+  local dir=$LEGION_E2E_TOKEN_DIR owner=${LEGION_E2E_TOKEN_OWNER-$default_token_owner}
+  local why=" but LEGION_E2E_TOKEN_DIR runs the rig on the installation tokens minted into that directory, which takes no App key: unset it; its value is not printed"
+  # `env -0` lists what this shell exports, each NAME=VALUE whole, newlines and all.
+  while IFS= read -r -d '' entry; do
+    name=${entry%%=*}
+    case "$name" in
+      *_KEY_COMMAND) fail "$name is set,$why" ;;
+      *PRIVATE_KEY*) fail "$name names a private key,$why" ;;
+    esac
+    value=$(app_key_squeezed "${entry#*=}")
+    case "$value" in
+      *-----BEGIN*PRIVATEKEY-----*) fail "$name holds a PEM private key,$why" ;;
+    esac
+    [[ "$value" =~ ^[A-Za-z0-9+/=]{200,}$ ]] || continue
+    [[ ! "$value" =~ ^MII[A-Za-z0-9+/]{3}IBA[A-Za-z0-9+/=]{594,}$ ]] ||
+      fail "$name holds a base64 private key (its DER in base64),$why"
+    decoded=$(printf '%s' "$value" | base64 -d 2>/dev/null | LC_ALL=C tr -d '\000') || true
+    [[ "$decoded" != *"PRIVATE KEY-----"* ]] || fail "$name holds a base64 private key (a PEM in base64),$why"
+  done < <(env -0)
+  [[ "$dir" == /* && "$dir" =~ ^[A-Za-z0-9_./-]+$ && -d "$dir" ]] ||
+    fail "LEGION_E2E_TOKEN_DIR must be the absolute path of the directory the App's tokens were minted into, of letters, digits and _ . / - alone, which the token command carries in its shell text; its value is not printed"
+  id=${LEGION_E2E_APP_ID-}
+  [[ "$id" =~ ^[1-9][0-9]*$ && ${#id} -le 12 ]] ||
+    fail "LEGION_E2E_APP_ID must be the numeric id of the App whose tokens LEGION_E2E_TOKEN_DIR holds (1 to 12 digits, no leading zero), which both roles act as; its value is not printed"
+  app_token_route_id LEGION_E2E_IMPLEMENT_APP_ID "${LEGION_E2E_IMPLEMENT_APP_ID+set}" "${LEGION_E2E_IMPLEMENT_APP_ID-}" "$id"
+  app_token_route_id LEGION_E2E_REVIEW_APP_ID "${LEGION_E2E_REVIEW_APP_ID+set}" "${LEGION_E2E_REVIEW_APP_ID-}" "$id"
+  for name in LEGION_E2E_IMPLEMENT_APP_SECRET LEGION_E2E_REVIEW_APP_SECRET; do
+    [ -z "${!name+set}" ] ||
+      fail "$name names a secrets broker profile, but LEGION_E2E_TOKEN_DIR takes the App's tokens from that directory and asks the broker nothing: unset it; its value is not printed"
+  done
+  [[ "$owner" =~ ^[a-z0-9][a-z0-9_-]{0,38}$ ]] ||
+    fail "LEGION_E2E_TOKEN_OWNER must be the GitHub login, in lower case, of the account whose implement.json, review.json and read.json LEGION_E2E_TOKEN_DIR holds; its value is not printed"
+  for role in "$@"; do
+    case "$role" in implement | review) ;; *) fail "require_app_inputs: no App role '$role'" ;; esac
+    printf -v "${role}_app_id" %s "$id"
+    roles_read+=("$role")
+  done
+  github_apps_one_app=
+  [[ " ${roles_read[*]} " != *" implement "* || " ${roles_read[*]} " != *" review "* ]] || github_apps_one_app=1
+  github_apps_read=("${roles_read[@]}")
+  github_apps_token_dir=$dir
+  github_apps_token_owner=$owner
+  app_key_unsets=()
+  app_key_unsets_add_shared
+}
+
+# app_token_route_id NAME SET VALUE ID fails unless the per-role id input NAME, whose value is VALUE
+# where SET is not empty, is unset or ID, the minted-token route's one App id. A malformed value is
+# refused without being printed.
+app_token_route_id() {
+  [ -n "$2" ] || return 0
+  [[ "$3" =~ ^[0-9]{1,12}$ ]] ||
+    fail "$1 must be the App's numeric id (1 to 12 digits); its value is not printed"
+  [ "$3" = "$4" ] ||
+    fail "$1 is $3, but LEGION_E2E_TOKEN_DIR runs one App, $4, the one LEGION_E2E_APP_ID names: unset $1 or set it to that id"
 }
 
 # app_token_command NAME prints the token command that prints the release of the secrets broker's
@@ -310,9 +428,9 @@ require_app_inputs() {
 # and owner, up to 2N+1 every twelve hours for N owners (docs/deployment.md). The `${…}`
 # expansions are the command's own, expanded by the sh the daemon runs it with:
 # LEGION_GITHUB_READ_ONLY, when set, picks the read profile, and LEGION_GITHUB_OWNER, when set,
-# narrows the profile to that owner's
-# installation (--target). A release reaches every repository the installation holds: the daemon
-# asks for no narrowing by repository. It depends on nothing but NAME.
+# narrows the profile to that owner's installation (--target). This command reads no
+# LEGION_GITHUB_REPOSITORY, the repositories the daemon asks the token to name, so a release
+# reaches every repository the installation holds. It depends on nothing but NAME.
 app_token_command() {
   # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
   printf 'P=%s${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"\n' "$1"
@@ -360,6 +478,60 @@ app_proxy_token_command() {
   printf 'owner=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case $owner in "" | %s) ;; *) echo '\''{"installations":{}}'\''; exit 0 ;; esac; P=%s; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=%s; exec agent-secrets "$P" --target '\''%s'\'' --ttl 1h --reason '\''%s'\'' -- jq -cn --arg owner '\''%s'\'' --arg p "$P" '\''{installations: {($owner): {installation_id: 1, token: ($ENV[$p] // error("agent-secrets set no " + $p)), expires_at: (now + 3000 | floor | todate)}}}'\''\n' \
     "${owner,,}" "$app_proxy_write_profile" "$app_proxy_read_profile" "$1" "$(app_proxy_reason "$1")" "$owner"
 }
+
+# app_file_token_command DIR OWNER prints the minted-token route's token command (the header) for
+# the token directory DIR and the rig's own owner OWNER. It prints, in the release form appauth
+# reads ({"installations":{"<login>":<entry>,…}}), the entry of each file the call chooses:
+#   a call naming OWNER (LEGION_GITHUB_OWNER, in any case) gets read.json where
+#   LEGION_GITHUB_READ_ONLY is set, else review.json where LEGION_GITHUB_ROLE is a role of the
+#   planning, design, review, testing and controller set, and implement.json where it is a role of
+#   the implementation and merger set or empty;
+#   a call naming another login gets <login>.json;
+#   a call naming no owner (InstalledOwners and AppLogin, which the daemon and check_github_apps
+#   ask) gets one release of every owner: OWNER's entry from read.json where read-only and from
+#   implement.json otherwise, which it requires, then the entry of each <login>.json DIR holds.
+# The two sets are the daemon's own (internal/appauth's AppRoleFor gives the first the review App
+# and the second the implement App), and the two names the daemon tells a role of the deployment
+# or of a plan by (LeaseRoleFor), architect and implementer, are in them. A role of neither is
+# refused with no token, since no permission set is known for it, and so is a call whose chosen
+# file is missing or holds white space alone: one naming a login DIR holds no file for, or a login
+# no file can be named for (implement, review or read, or one holding a character a login lacks),
+# included, which the daemon reads as an owner the App is not installed on once its release of
+# every owner has not named it. Each call reads its files afresh, so a mint step's rewrite reaches
+# the next call. What it writes to stderr names a role, an owner or a file, never a token. It runs
+# in any POSIX sh, busybox's included, with cat and tr. DIR and OWNER are one single-quoted word
+# each: require_token_dir_inputs holds DIR to letters, digits and `_ . / -` and OWNER to a
+# lower-case login.
+app_file_token_command() {
+  printf "d='%s'; own='%s'\n%s\n" "$1" "$2" "$app_file_token_body"
+}
+# shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
+app_file_token_body='export LC_ALL=C
+owner=$(printf %s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]")
+case $LEGION_GITHUB_ROLE in
+  "" | implementer | merger) file=implement ;;
+  architect | planner | tester | reviewer | controller | sub-owner | acceptance) file=review ;;
+  *) printf "the token command knows no role %s, so it gives no token\n" "$LEGION_GITHUB_ROLE" >&2; exit 1 ;;
+esac
+[ -z "$LEGION_GITHUB_READ_ONLY" ] || file=read
+entry() {
+  if [ -f "$1" ]; then e=$(cat -- "$1") || e=; else e=; fi
+  [ -n "$(printf %s "$e" | tr -d "[:space:]")" ] || { printf "%s is missing or empty, so the token command gives no token\n" "$1" >&2; exit 1; }
+}
+case $owner in
+  "")
+    [ "$file" = read ] || file=implement
+    entry "$d/$file.json"; out="\"$own\":$e"
+    for f in "$d"/*.json; do
+      n=${f##*/}; n=${n%.json}
+      case $n in implement | review | read | "$own" | *[!a-z0-9_-]*) continue ;; esac
+      entry "$f"; out="$out,\"$n\":$e"
+    done ;;
+  "$own") entry "$d/$file.json"; out="\"$own\":$e" ;;
+  implement | review | read | *[!a-z0-9_-]*) printf "the token command has no file for the owner %s, so it gives no token\n" "$owner" >&2; exit 1 ;;
+  *) entry "$d/$owner.json"; out="\"$owner\":$e" ;;
+esac
+printf "{\"installations\":{%s}}\n" "$out"'
 
 # app_token_dir_ok DIR fails unless DIR is a path of letters, digits and `_ . / -` alone, since the
 # path is quoted in the private_key_command field write_github_apps --key-dir writes.
@@ -570,7 +742,14 @@ app_token_mint_key() {
 # read one id for both (github_apps_one_app), writes the implement App alone and sets
 # one_app_for_both_roles: true, the daemon's setting that gives the review role that App
 # (stage3.go, readGitHubApps), and resolves no review key.
+# On the minted-token route (github_apps_token_dir, set by require_app_inputs) the implement App's
+# token_command is app_file_token_command's over that directory and owner, --key-dir is taken and
+# resolves nothing, --proxy is refused, and a call must write the implement role, whose one App
+# the review role is too.
 # The block names commands, never a token and never a key.
+# github_apps_client_preamble, when the caller sets it, is shell text each token_command runs before
+# its agent-secrets: a caller whose daemon trades at a fake broker (lib/dispatch-broker.sh's
+# dispatch_broker_client_preamble) gives that agent-secrets the caller's own broker back with it.
 write_github_apps() {
   local LC_ALL=C
   local role id_var key_dir='' proxy='' one_app='' field command block="github_apps:"$'\n'
@@ -591,6 +770,12 @@ write_github_apps() {
   done
   [ -z "$proxy" ] || [ -z "$key_dir" ] ||
     fail "write_github_apps: --proxy takes the route with no key file, so it does not take --key-dir"
+  if [ -n "$github_apps_token_dir" ]; then
+    [ -z "$proxy" ] ||
+      fail "write_github_apps: --proxy runs agent-secrets, and LEGION_E2E_TOKEN_DIR takes the App's tokens from that directory: give no --proxy"
+    [[ " $* " == *" implement "* ]] ||
+      fail "write_github_apps: LEGION_E2E_TOKEN_DIR runs one App, which the implement role names: write the implement role too"
+  fi
   for role in "$@"; do
     if [ -n "$proxy" ]; then
       case "$role" in implement | review) ;; *) fail "write_github_apps: no App role '$role'" ;; esac
@@ -622,10 +807,14 @@ write_github_apps() {
       field=private_key_command
       # The single quotes hold the path to one word: app_token_dir_ok admits no quote in DIR.
       command=$(printf "cat -- '%s/review/key.pem'" "$key_dir")
+    elif [ -n "$github_apps_token_dir" ]; then
+      field=token_command
+      command=$(app_file_token_command "$github_apps_token_dir" "$github_apps_token_owner")
     else
       field=token_command
       command=$(app_token_command "$implement_app_secret")
     fi
+    [ "$field" != token_command ] || command=${github_apps_client_preamble:-}$command
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'

@@ -48,11 +48,13 @@ const GitHubAppFieldAnsweredMessage = "broker: answered the github_app field of 
 
 // GitHubAppNarrowing is a github_app field as a released client sends it: the one account whose
 // installation it asks for, lowercased, the repositories of that account it names, sorted and each
-// once (nil for every repository the installation reaches), and whether it asks to read alone.
+// once (nil for every repository the installation reaches), and whether it asks to read alone. It
+// encodes as the field's own JSON, which is how a request.created detail names it
+// (newRequest.auditDetail).
 type GitHubAppNarrowing struct {
-	Owner        string
-	Repositories []string
-	ReadOnly     bool
+	Owner        string   `json:"owner"`
+	Repositories []string `json:"repositories"`
+	ReadOnly     bool     `json:"read_only"`
 }
 
 // target is the narrowing as a request's target, the form a profile's scope is cut by.
@@ -75,11 +77,7 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 	if m.GitHubAppFieldOff {
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
 	}
-	var sent struct {
-		Owner        string   `json:"owner"`
-		Repositories []string `json:"repositories"`
-		ReadOnly     bool     `json:"read_only"`
-	}
+	var sent GitHubAppNarrowing
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&sent); err != nil {
@@ -144,7 +142,7 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 	if owner != "" && requester.Operator != "" && owner == record.CanonicalLogin(requester.Operator) {
 		return true
 	}
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldRequesters, ",", " ")) {
+	for _, entry := range m.GitHubAppFieldRequesters {
 		if requester.Service != "" && entry == requester.Service ||
 			requester.Operator != "" && record.CanonicalLogin(entry) == record.CanonicalLogin(requester.Operator) {
 			return true
@@ -160,23 +158,18 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 // token past the proxy, so the Apps that may leave it are named one by one rather than taken
 // from the requester list, which bounds who asks and not which App.
 func (m *Machine) gitHubAppFieldSecret(name string) bool {
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldSecrets, ",", " ")) {
-		if entry == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.GitHubAppFieldSecrets, name)
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old
-// body may be served as: a github-app profile of source, outside the airlock's reach of a
-// private project's channels (policy.ReasonProjectChannelsNeedAirlock holds such a name to the
-// proxy, which this answer hands the token past). gitHubAppCandidates is its one caller, and
-// Create's choice and every release read it through checkGitHubAppField, so no route serves
-// what another refuses.
+// body may be served as: a profile of source, a github-app or github-app-kms secret
+// (policy.ActsAsGitHubApp), outside the airlock's reach of a private project's channels
+// (policy.ReasonProjectChannelsNeedAirlock holds such a name to the proxy, which this answer hands
+// the token past). gitHubAppCandidates is its one caller, and Create's choice and every release read
+// it through checkGitHubAppField, so no route serves what another refuses.
 func gitHubAppServable(served policy.Secret, source string) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		served.Type() == policy.TypeGitHubApp && served.ProjectChannels == ""
+		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == ""
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,
