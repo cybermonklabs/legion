@@ -20,8 +20,9 @@ import (
 // row 3): a step whose role or model the deployment lost fails to start, and the workflow core's
 // owe of it stays open with no run (Engine.refuseLostStart). A report read against a run below a
 // start the core owes its task at that place and role is refused 409 HANDOFF_RUN_SUPERSEDED,
-// unspent; and a task whose owed start has no run makes no role current (runsAt). These tests walk
-// the two paths of #10082 on which a restart that loses a role reaches such an owe, with real facts.
+// unspent; and a completion of a task's step it no longer stands at is refused 409
+// HANDOFF_NOT_CURRENT_STEP, unspent, whatever another task's start (rule 9a). These tests walk the
+// two paths of #10082 on which a restart that loses a role reaches such an owe, with real facts.
 
 // lostCheckerKeepingLinter is an engine whose deployment defines the roles these tests name but the
 // checker: a restart under it loses the checker and keeps the linter.
@@ -181,16 +182,16 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 // step is behind its place. a's linter then fails a back to its checker's step 1 (returnTo 1): the
 // core owes the checker's start there, and the engine refuses it, so a stands at step 1 with no run
 // of that entry. b's checker claim, whose latest run is b's, completes again, so the route gives
-// the completion to b, which stands at its linter's step with its own run. That completion makes
-// no step current: only a stands at a checker's step, and a runs none, its owed start having no run
-// (runsAt, option (iii)). It is refused HANDOFF_NOT_CURRENT_PHASE at rule 10 and spent; b stays at
-// its linter's step, and a's owe stays open at a's place.
+// the completion to b, which stands at its linter's step with its own run. That completion is of
+// b's checker's step 1, behind b, so it is of no current run of b: rule 9a refuses it
+// HANDOFF_NOT_CURRENT_STEP, unspent, whatever a's start; b stays at its linter's step, and a's owe
+// stays open at a's place.
 //
-// The fault it catches is runsAt counting a, whose start was refused (0d2156a2): the checker's late
-// completion is taken as b's current step's, and b moves on from its linter's step. Its control, on
-// every tree, is a held start: c's checker's step runs on agent checker, d's checker's start waits
-// for that agent (await_agent), and c's completion is taken and c moves on.
-func TestALostRolesRefusedStartMakesNoRoleCurrentForAnotherTasksCompletion(t *testing.T) {
+// The fault it catches is a report of another step read as current: the checker's late completion
+// is taken as b's current step's, and b moves on from its linter's step. Its control, on every
+// tree, is a held start: c's checker's step runs on agent checker, d's checker's start waits for
+// that agent (await_agent), and c's completion is taken and c moves on.
+func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testing.T) {
 	t.Parallel()
 	t.Run("a refused start", func(t *testing.T) {
 		t.Parallel()
@@ -254,12 +255,13 @@ func TestALostRolesRefusedStartMakesNoRoleCurrentForAnotherTasksCompletion(t *te
 		before := olStandingOf(t, pool, engine, key)
 		result := complete(t, pool, engine, "b-checker-again", stepDone(key, deploymentChecker, bChecker, "b", bFirst, "pass", "Checked b again.", 0))
 		after := olStandingOf(t, pool, engine, key)
-		const notCurrent = "the checker does not run phase step of LEGION-208; this completion changed nothing"
-		if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" || result.Refusal.Message != notCurrent ||
-			result.Unspent || result.Duplicate || !processed(t, pool, "b-checker-again") {
+		const notCurrentStep = "the checker's completion is not of the run of step 2 of task b of LEGION-208, where the task stands; " +
+			"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself"
+		if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_STEP" ||
+			result.Refusal.Message != notCurrentStep || !result.Unspent || processed(t, pool, "b-checker-again") {
 			t.Fatalf("b's checker's completion again = %+v (refusal %+v), processed %t; task b then %s at %+v, open step obligations %q; "+
-				"want 409 HANDOFF_NOT_CURRENT_PHASE %q, spent", result, result.Refusal, processed(t, pool, "b-checker-again"),
-				after.tasks["b"].State, after.tasks["b"].Place, after.owed, notCurrent)
+				"want 409 HANDOFF_NOT_CURRENT_STEP %q, unspent", result, result.Refusal, processed(t, pool, "b-checker-again"),
+				after.tasks["b"].State, after.tasks["b"].Place, after.owed, notCurrentStep)
 		}
 		if !reflect.DeepEqual(after, before) {
 			t.Fatalf("the refused completion changed %s:\n before %+v\n after  %+v", key, before, after)

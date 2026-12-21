@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
@@ -25,8 +24,9 @@ func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
 	if err := os.Symlink(executable, serverExecutable); err != nil {
 		t.Fatal(err)
 	}
+	directory, commit := twoBuildCurrentSource(t)
 	builds := &twoBuilds{executable: twoBuildExecutable{path: serverExecutable, input: twoBuildInput{
-		Directory: testcheckout.Dir(t), CheckoutCommit: defectsCheckoutCommit(t),
+		Directory: directory, CheckoutCommit: commit,
 	}}}
 	var first cliBuild
 	var identity os.FileInfo
@@ -65,7 +65,7 @@ func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
 
 func requireCurrentCLIBundleHelp(t *testing.T, cli cliBuild, home string) {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), cli.argv[0], cli.argv[1], "--help")
+	cmd := exec.CommandContext(testwait.Context(t), cli.program(t), cli.argv[1], "--help")
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
