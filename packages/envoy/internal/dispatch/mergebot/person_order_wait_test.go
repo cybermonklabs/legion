@@ -75,7 +75,7 @@ func TestAnUnreadPersonOrderLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
 			if ready, judged := b.stagingReadyAtConclusion(t.Context(), s); ready || judged {
 				t.Fatalf("staging conclusion = ready %t judged %t, want a wait for the next step", ready, judged)
 			}
-			if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0]); !errors.Is(err, errLandingWaits) {
+			if err := orderTestLanding(t.Context(), b, s); !errors.Is(err, errLandingWaits) {
 				t.Fatalf("landing recheck = %v, want a wait for the next step", err)
 			}
 			if orders.reads != 2 {
@@ -92,7 +92,7 @@ func TestAnUnreadOrderHeadProofLeavesTheStagingAndTheLandingWaiting(t *testing.T
 	if ready, judged := b.stagingReadyAtConclusion(t.Context(), s); ready || judged {
 		t.Fatalf("staging conclusion = ready %t judged %t, want a wait for the next step", ready, judged)
 	}
-	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0]); !errors.Is(err, errLandingWaits) {
+	if err := orderTestLanding(t.Context(), b, s); !errors.Is(err, errLandingWaits) {
 		t.Fatalf("landing recheck = %v, want a wait for the next step", err)
 	}
 }
@@ -103,10 +103,16 @@ func TestAMemberTheWindowFreesReadsNoPersonOrder(t *testing.T) {
 	if ready, judged := b.stagingReadyAtConclusion(t.Context(), s); !ready || !judged {
 		t.Fatalf("the staging conclusion of a member the window frees = ready %t judged %t", ready, judged)
 	}
-	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0]); errors.Is(err, errLandingWaits) {
+	if err := orderTestLanding(t.Context(), b, s); errors.Is(err, errLandingWaits) {
 		t.Fatalf("the landing recheck of a member the window frees waited on its person orders: %v", err)
 	}
 	if orders.reads != 0 {
 		t.Fatalf("read person orders %d times for a member the window frees, want none", orders.reads)
 	}
+}
+
+func orderTestLanding(ctx context.Context, b *Bot, s Staging) error {
+	seen := b.latest[s.Repo]
+	pr := seen.snapshot.PullRequests[0]
+	return b.landingMemberReady(ctx, s, seen, s.Members[0], pr, seen.snapshot.BaseSHA)
 }
