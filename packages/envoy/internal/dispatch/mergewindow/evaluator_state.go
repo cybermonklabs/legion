@@ -268,7 +268,11 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err = j.storeVerdict(ctx, tx, repo, head, row); err != nil {
+	if err = j.storeVerdict(ctx, tx, repo, head, row, `
+		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+		values ($1,$2,$3,$4,$5,$6,$7,$8)
+		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
 		return err
 	}
 	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
@@ -534,7 +538,11 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
 	if adopt {
-		if err := j.storeVerdict(ctx, tx, repo, head, latest); err != nil {
+		if err := j.storeVerdict(ctx, tx, repo, head, latest, `
+			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+			values ($1,$2,$3,$4,$5,$6,$7,$8)
+			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
 			return nil, err
 		}
 	}
