@@ -70,7 +70,9 @@ function checkCall(node: ts.CallExpression): Finding[] {
   return attributes.properties.flatMap((property) => {
     if (!ts.isPropertyAssignment(property)) return [];
     const name = ts.isIdentifier(property.name) ? property.name.text : literal(property.name);
-    return name === undefined ? [] : checkAttribute(property, name, literalText(property.initializer));
+    return name === undefined
+      ? []
+      : checkAttribute(property, name, literalText(property.initializer));
   });
 }
 

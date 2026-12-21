@@ -40,7 +40,8 @@ export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus)
     if (target?.isConnected && !target.closest("[hidden]")) return target;
     // A write may remove the trigger. For ordinary dismissal Base UI knows whether focus moved.
     const next = successor.current;
-    if (!invoker.current?.isConnected && next?.isConnected && !next.closest("[hidden]")) return next;
+    if (!invoker.current?.isConnected && next?.isConnected && !next.closest("[hidden]"))
+      return next;
     return true;
   };
 }

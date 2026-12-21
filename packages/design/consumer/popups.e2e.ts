@@ -217,6 +217,29 @@ for (const width of [1440, 390]) {
       );
     });
 
+    test("an open typeable combobox leaves outside controls exposed and tabbable", async ({
+      page,
+    }) => {
+      await open(page, width);
+      const labels = page.getByRole("combobox", { name: "Search labels" });
+      const list = page.getByRole("listbox", { name: "Labels" });
+      const priority = page.getByRole("combobox", { name: "Priority" });
+      await expect(priority).toBeVisible();
+      await labels.press("ArrowDown");
+      await expect(list).toBeVisible();
+      await expect(labels).toBeFocused();
+      expect(
+        await page
+          .locator('[aria-label="Priority"]')
+          .evaluate((node) => node.closest('[aria-hidden="true"]') === null),
+        "Priority has no aria-hidden ancestor while Search labels is open"
+      ).toBe(true);
+      await expect(priority).toBeVisible();
+      await page.keyboard.press("Shift+Tab");
+      await expect(priority).toBeFocused();
+      await expect(list).toBeHidden();
+    });
+
     test("the single combobox fills its input and closes after a choice", async ({ page }) => {
       await open(page, width);
       const single = page.getByRole("combobox", { name: "Search assignee" });

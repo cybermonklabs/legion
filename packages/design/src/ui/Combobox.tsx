@@ -22,7 +22,14 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, PICKER_FIELD, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
+import {
+  CHECK_PATH,
+  LIST_MARK,
+  LIST_ROW,
+  PICKER_FIELD,
+  POPUP_SURFACE,
+  SCROLL_LIST,
+} from "./list-row";
 
 export type ComboboxActions = BaseCombobox.Root.Actions;
 
@@ -113,14 +120,14 @@ export function ComboboxTextarea({ ref, className, onKeyDown, ...props }: Combob
     if (!textarea || !open) return;
     // Base UI's input owns list navigation; this native listener gives open-picker Escape to it
     // before the containing editor gets the key, without taking Escape away from an IME.
-    const escape = (event: KeyboardEvent) => {
+    const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || isInputMethodKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
       actions?.current?.close();
     };
-    textarea.addEventListener("keydown", escape);
-    return () => textarea.removeEventListener("keydown", escape);
+    textarea.addEventListener("keydown", handleEscape);
+    return () => textarea.removeEventListener("keydown", handleEscape);
   }, [textarea, open, actions]);
 
   return (
@@ -251,7 +258,10 @@ export type ComboboxEmptyProps = Omit<BaseCombobox.Empty.Props, "className"> & {
 };
 export function ComboboxEmpty({ className, ...props }: ComboboxEmptyProps) {
   return (
-    <BaseCombobox.Empty {...props} className={`px-2 py-1 text-sm text-text-muted ${className ?? ""}`} />
+    <BaseCombobox.Empty
+      {...props}
+      className={`px-2 py-1 text-sm text-text-muted ${className ?? ""}`}
+    />
   );
 }
 
@@ -259,7 +269,9 @@ export type ComboboxStatusProps = Omit<BaseCombobox.Status.Props, "className"> &
   className?: string;
 };
 export function ComboboxStatus({ className, ...props }: ComboboxStatusProps) {
-  return <BaseCombobox.Status {...props} className={`text-xs text-text-muted ${className ?? ""}`} />;
+  return (
+    <BaseCombobox.Status {...props} className={`text-xs text-text-muted ${className ?? ""}`} />
+  );
 }
 
 export type ComboboxChipsProps = Omit<BaseCombobox.Chips.Props, "className"> & {

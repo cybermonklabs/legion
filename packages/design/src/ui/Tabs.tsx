@@ -29,6 +29,10 @@ export function Tab({ className, ...props }: TabProps) {
 
 export function TabPanel({ className, ...props }: TabPanelProps) {
   return (
-    <BaseTabs.Panel {...props} data-design-focus="" className={`text-sm text-text ${className ?? ""}`} />
+    <BaseTabs.Panel
+      {...props}
+      data-design-focus=""
+      className={`text-sm text-text ${className ?? ""}`}
+    />
   );
 }

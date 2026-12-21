@@ -104,7 +104,9 @@ function Preferences() {
             <PopoverClose>Done</PopoverClose>
           </PopoverPopup>
         </Popover>
-        <p className="text-sm">When project labels change, refresh the results to see new labels.</p>
+        <p className="text-sm">
+          When project labels change, refresh the results to see new labels.
+        </p>
         <DialogClose>Close preferences</DialogClose>
       </DialogPopup>
     </Dialog>

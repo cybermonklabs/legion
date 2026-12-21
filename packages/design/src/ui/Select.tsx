@@ -10,14 +10,21 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, PICKER_FIELD, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
+import {
+  CHECK_PATH,
+  LIST_MARK,
+  LIST_ROW,
+  PICKER_FIELD,
+  POPUP_SURFACE,
+  SCROLL_LIST,
+} from "./list-row";
 
 const SelectFocus = createContext<BaseSelect.Popup.Props["finalFocus"]>(undefined);
 
-export type SelectProps<Value, Multiple extends boolean | undefined = false> = BaseSelect.Root.Props<
+export type SelectProps<
   Value,
-  Multiple
-> & { restoreFocusTo?: RestoreFocus };
+  Multiple extends boolean | undefined = false,
+> = BaseSelect.Root.Props<Value, Multiple> & { restoreFocusTo?: RestoreFocus };
 
 export function Select<Value, Multiple extends boolean | undefined = false>({
   open: controlledOpen,
@@ -52,7 +59,12 @@ export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className"> & {
   className?: string;
   sizing?: "fill" | "content";
 };
-export function SelectTrigger({ className, sizing = "fill", render, ...props }: SelectTriggerProps) {
+export function SelectTrigger({
+  className,
+  sizing = "fill",
+  render,
+  ...props
+}: SelectTriggerProps) {
   return (
     <BaseSelect.Trigger
       {...props}

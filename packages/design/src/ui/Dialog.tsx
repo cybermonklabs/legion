@@ -128,7 +128,8 @@ export function AlertDialogTrigger<Payload = unknown>({
 
 export type DialogPlacement = "center" | "left" | "right" | "bottom";
 const PLACEMENTS: Record<DialogPlacement, string> = {
-  center: "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] max-w-md -translate-x-1/2 -translate-y-1/2",
+  center:
+    "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] max-w-md -translate-x-1/2 -translate-y-1/2",
   left: "inset-y-0 left-0 w-full max-w-md rounded-none",
   right: "inset-y-0 right-0 w-full max-w-md rounded-none",
   bottom: "inset-x-0 bottom-0 rounded-b-none",
