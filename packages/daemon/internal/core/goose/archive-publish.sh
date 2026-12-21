@@ -61,6 +61,24 @@ done <<< "$sources"
 patch=$PWD/$goose_project/perennial.patch
 git -C "$packages/perennial" apply "$patch"
 
+# Perennial's private proof objects record generated binder names. Elaborate each
+# of its source files serially so a rebuild can check the whole archive digest.
+# Set this on the Perennial package: Lake does not inherit the root's Lean options.
+python3 - "$packages/perennial/lakefile.toml" <<'PY'
+from pathlib import Path
+import sys
+import tomllib
+
+path = Path(sys.argv[1])
+source = path.read_text()
+config = tomllib.loads(source)
+section = "\n[leanOptions]\n"
+if "moreLeanArgs" in config or "Elab" in config.get("leanOptions", {}) or source.count(section) != 1:
+    raise SystemExit("Perennial's Lean configuration changed; update the serial archive build")
+source = 'moreLeanArgs = ["-j1"]\n' + source.replace(section, section + "Elab.async = false\n")
+path.write_text(source)
+PY
+
 export GOENV=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0
 export GOROOT="$work/go" GOCACHE="$work/go-cache" GOMODCACHE="$work/go-modules"
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
@@ -115,10 +133,7 @@ if [[ $mode == verify ]]; then
     exit 1
   fi
   if [[ $sha == "$expected" ]]; then exit 0; fi
-  if [[ $(jq -r --arg p "$platform" '.archives[$p].reproducibility' "$goose_lock") == inputs ]]; then
-    echo "$platform Lean archive bytes differ; the locked build inputs match"
-    exit 0
-  fi
+  # Do not accept the input hash alone: it cannot detect changed archive members.
   echo "$platform rebuild digest differs from archive.lock: expected $expected, got $sha" >&2
   exit 1
 fi
