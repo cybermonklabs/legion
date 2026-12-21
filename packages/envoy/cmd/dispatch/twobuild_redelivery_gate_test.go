@@ -384,16 +384,37 @@ func (w *twoImages) requireQuiet(t *testing.T, from, to time.Time, why string) {
 	}
 }
 
-// requireResumed fails the test unless sender sent a sweep request within bound after reset, and
-// answers it.
+// requireResumed waits until reset plus bound for a sweep request of sender that started at or
+// after reset, fails the test when none came, and answers the first.
 func (w *twoImages) requireResumed(t *testing.T, sender string, reset time.Time, bound time.Duration) gitHubRequest {
 	t.Helper()
 	first, ok := w.github.firstFrom(sender, reset)
+	for !ok && time.Now().Before(reset.Add(bound)) {
+		time.Sleep(100 * time.Millisecond)
+		first, ok = w.github.firstFrom(sender, reset)
+	}
 	if !ok || first.start.After(reset.Add(bound)) {
 		t.Fatalf("%s did not resume within %s of the reset %s: first request after it %v", sender, bound, reset.UTC().Format(time.RFC3339Nano), first)
 	}
 	t.Logf("%s resumed at %s, %s after the reset %s", sender, first.start.UTC().Format(time.RFC3339Nano), first.start.Sub(reset), reset.UTC().Format(time.RFC3339Nano))
 	return first
+}
+
+// startEarlierThenCurrent starts the earlier image and waits for its sweeps, then this release's
+// Dispatch and the listener, and waits for the listener's sweeps: the earlier image has swept
+// before the release, so the duty_passes row of its period exists, as a production row of its
+// 108-second period has for months. Under the test hooks its period is 0.9 s, which no fence row
+// names until a pass of that period has run. It answers this release's Dispatch, and the time the
+// listener first swept, from which the earlier image sends nothing.
+func (w *twoImages) startEarlierThenCurrent(t *testing.T) (*dispatchProcess, *dispatchProcess, time.Time) {
+	t.Helper()
+	earlier := w.startEarlier(t)
+	w.waitSweeps(t, "earlier", 3, time.Time{})
+	current := w.startCurrent(t, "this release's Dispatch")
+	w.startListener(t)
+	w.waitSweeps(t, "listener", 3, time.Time{})
+	first, _ := w.github.firstFrom("listener", time.Time{})
+	return earlier, current, first.start
 }
 
 // The names the rows read the gate, the lease and the fence by, written out so the rows build at
@@ -570,8 +591,8 @@ func TestTwoImagesReleaseTheListenerWaitsOutTheEarlierLimitAndTheEarlierSweepSto
 	}
 }
 
-// The rollback, at a SIGTERM: this release's Dispatch and listener sweep, the earlier image rolls
-// in beside them and sends nothing, the listener meets GitHub's 429 with a reset 90 s on, and this
+// The rollback, at a SIGTERM: the earlier image swept before the release and sends nothing beside
+// this release's Dispatch and listener, the listener meets GitHub's 429 with a reset 90 s on, and this
 // release's Dispatch is stopped right after it. Its hand-back closes the gate, carries the
 // listener's hold and lowers the fence: no sweep sends anything before the reset, the listener
 // sends nothing once the gate closed, and the earlier image resumes after the reset.
@@ -579,13 +600,9 @@ func TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit(t *
 	t.Parallel()
 	w := newTwoImages(t)
 	dispatchSlots.reserve(t, 2)
-	current := w.startCurrent(t, "this release's Dispatch")
-	w.startListener(t)
-	w.waitSweeps(t, "listener", 3, time.Time{})
-	beside := time.Now()
-	w.startEarlier(t)
+	_, current, listening := w.startEarlierThenCurrent(t)
 	time.Sleep(5 * time.Second)
-	if swept := w.github.within("earlier", beside, time.Now()); len(swept) > 0 {
+	if swept := w.github.within("earlier", listening, time.Now()); len(swept) > 0 {
 		t.Errorf("the earlier image swept beside this release's Dispatch:\n%v", swept)
 	}
 	limit := w.github.arm("listener", false, 90)
@@ -600,8 +617,8 @@ func TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit(t *
 	current.WaitExit(t, "SIGTERM")
 }
 
-// The rollback after a SIGKILL, in this order: this release's Dispatch and listener sweep, the
-// earlier image beside them sends nothing, a listener request is in flight when this release's
+// The rollback after a SIGKILL, in this order: the earlier image swept before the release and sends
+// nothing beside this release's Dispatch and listener, a listener request is in flight when this release's
 // Dispatch is killed, and GitHub answers that request 429 with a reset ten minutes on. The
 // earlier image takes the free lease but stays stopped, its passes fenced, well past the gate's
 // end, until `envoy-dispatch redelivery-handoff` runs; then it waits out the listener's limit and
@@ -610,11 +627,11 @@ func TestTwoImagesRollbackAfterASIGKILLTheEarlierImageStaysStoppedUntilTheHandof
 	t.Parallel()
 	w := newTwoImages(t)
 	dispatchSlots.reserve(t, 2)
-	current := w.startCurrent(t, "this release's Dispatch")
-	w.startListener(t)
-	w.waitSweeps(t, "listener", 3, time.Time{})
-	earlier := w.startEarlier(t)
+	earlier, current, listening := w.startEarlierThenCurrent(t)
 	time.Sleep(5 * time.Second)
+	if swept := w.github.within("earlier", listening, time.Now()); len(swept) > 0 {
+		t.Errorf("the earlier image swept beside this release's Dispatch:\n%v", swept)
+	}
 	inFlight := w.github.arm("listener", true, 600)
 	waitFor(t, inFlight.arrived, time.Minute, "a listener request in flight")
 	gate := w.gate(t)
@@ -717,10 +734,7 @@ func TestTwoImagesARequestAtTheGatesBoundEndsBeforeAnyEarlierPass(t *testing.T) 
 	t.Parallel()
 	w := newTwoImages(t)
 	dispatchSlots.reserve(t, 2)
-	current := w.startCurrent(t, "this release's Dispatch")
-	w.startListener(t)
-	w.waitSweeps(t, "listener", 3, time.Time{})
-	w.startEarlier(t)
+	_, current, _ := w.startEarlierThenCurrent(t)
 	time.Sleep(5 * time.Second)
 	gate := w.gate(t)
 	killed := time.Now()
