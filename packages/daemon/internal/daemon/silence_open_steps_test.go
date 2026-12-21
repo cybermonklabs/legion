@@ -32,6 +32,7 @@ const silenceProbeWaitSlot = "implementer-2"
 func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 	t.Parallel()
 	const silenceBound = time.Second // The deadline loop arms wall timers using this duration.
+	const repairSecret = "repair-step-session-secret"
 	const waitSecret = "waiting-step-session-secret"
 	const waitingOn = "the remote check"
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -56,8 +57,8 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 	// task. Do not seed an owed entry: admission would then resend it independently of silence.
 	silent.GivenEntry = 1
 	waiting.GivenEntry, waiting.ServedEntry = 1, 1
-	hash := sha256.Sum256([]byte(waitSecret))
-	waiting.CapabilityHash = hash[:]
+	repairHash, waitHash := sha256.Sum256([]byte(repairSecret)), sha256.Sum256([]byte(waitSecret))
+	silent.CapabilityHash, waiting.CapabilityHash = repairHash[:], waitHash[:]
 	seedSilenceOpenSteps(t, r, issue, silent, waiting)
 	architect := r.token(issue, claim.RoleArchitect)
 	r.envoy.hold(architect)
@@ -179,6 +180,14 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 
 	justBeforeWake := wakeAt.Add(-time.Second)
 	r.clock.advanceTo(justBeforeWake)
+	// The clock jump does not wake a wall timer. A report from the repair turn wakes the
+	// daemon through its claim-event hook without changing the waiting claim or deadline.
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: silent.Token, SessionID: silent.Session, Secret: repairSecret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()},
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("report activity of the repaired agent: HTTP %d: %s", status, body)
+	}
 	r.eventually("the waiting step's deadline to be judged just before its named wake", func() bool {
 		return openStepSilenceDeadlines(t, r, issue)[waiting.Token].After(justBeforeWake)
 	})
