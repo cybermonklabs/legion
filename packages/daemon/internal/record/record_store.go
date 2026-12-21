@@ -338,6 +338,8 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	PutTaskPullRequestAbsorption(ctx context.Context, tx pgx.Tx, receipt TaskPullRequestAbsorption) error
+	TaskPullRequestAbsorption(ctx context.Context, tx pgx.Tx, issue string, generation uint64, repo string, number int, headSHA string) (*TaskPullRequestAbsorption, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or

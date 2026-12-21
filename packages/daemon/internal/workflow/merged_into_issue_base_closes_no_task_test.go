@@ -43,8 +43,14 @@ type mergeCase struct {
 
 var (
 	noCloses   = []record.TaskPullRequestsClose{}
-	closesOf42 = []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
+	closesOf42 = closesOf42Through(42, "merge-42")
+	closesBy50 = closesOf42Through(50, "merge-50")
 )
+
+func closesOf42Through(carrier int, head string) []record.TaskPullRequestsClose {
+	return []record.TaskPullRequestsClose{{Generation: 1, Candidates: []int{45, 46}, Comment: "Merged in #42.",
+		AbsorbedBy: &record.TaskMergeSource{Repo: "sjawhar/legion", MergeNumber: 42, CarrierNumber: carrier, CarrierSHA: head}}}
+}
 
 // mergedIntoBase is mergesAfterTwo with LEGION-300 recorded as c says, after the merge of a's own
 // #42 into c.base. A record that does not hold #42 merged with MergedIntoIssueBase c.stacked fails
@@ -179,6 +185,7 @@ func TestACloseAfterAMergeIntoAnotherIssuesBranchIsACloseWithoutAMerge(t *testin
 	t.Run("after the merge into the issue's own base", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := mergedIntoBase(t, mergeCase{base: "main", otherPull: true})
+		absorbClose(t, pool, closeOf(45, 2), *closesOf42[0].AbsorbedBy)
 		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
 		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
 	})
@@ -214,10 +221,10 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 		atClose      bool
 		want         []record.TaskPullRequestsClose
 	}{
-		{name: "carried into main", base: otherIssueBranch, carry: "main", want: closesOf42},
-		{name: "carrier recorded before the stacked merge", base: otherIssueBranch, carriedFirst: true, want: closesOf42},
-		{name: "issue done before its stacked merge, carrier recorded before it", base: otherIssueBranch, carriedFirst: true, doneFirst: true, want: closesOf42},
-		{name: "carrier recorded with no event, found at the close", base: otherIssueBranch, atClose: true, want: closesOf42},
+		{name: "carried into main", base: otherIssueBranch, carry: "main", want: closesBy50},
+		{name: "carrier recorded before the stacked merge", base: otherIssueBranch, carriedFirst: true, want: closesBy50},
+		{name: "issue done before its stacked merge, carrier recorded before it", base: otherIssueBranch, carriedFirst: true, doneFirst: true, want: closesBy50},
+		{name: "carrier recorded with no event, found at the close", base: otherIssueBranch, atClose: true, want: closesBy50},
 		{name: "stranded on another issue's join branch", base: otherIssueBranch, carry: strandedOn, want: noCloses},
 		{name: "not carried yet", base: otherIssueBranch, want: noCloses},
 		{name: "control: into the issue's own base", base: "main", want: closesOf42},
@@ -249,6 +256,9 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.want) {
 				t.Fatalf("the rows that close pull requests after #42 merged into %s and #50 merged into %q = %+v, want %+v",
 					tc.base, tc.carry, closes, tc.want)
+			}
+			if len(tc.want) != 0 {
+				absorbClose(t, pool, closeOf(45, 3), *tc.want[0].AbsorbedBy)
 			}
 			mustTake(t, "the close of #45", apply("closed-45", closeOf(45, 3)))
 			if reflect.DeepEqual(tc.want, noCloses) {
@@ -290,9 +300,10 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 		}
 		mustTake(t, "the merge of #60 into main", apply("merged-60", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 60,
 			HeadSHA: "head-60", MergeSHA: "merge-60", Base: "main", MergedAt: linkedAt.Add(3 * time.Minute)}))
-		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, closesOf42) {
+		want := closesOf42Through(60, "merge-60")
+		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
 			t.Fatalf("the rows that close pull requests after #60 merged %s into main = %+v, want %+v: its walk down reaches #42 on %s",
-				deeper, closes, closesOf42, otherIssueBranch)
+				deeper, closes, want, otherIssueBranch)
 		}
 	})
 }

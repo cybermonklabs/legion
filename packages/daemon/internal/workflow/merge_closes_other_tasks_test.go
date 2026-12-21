@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,6 +43,16 @@ func closeOf(number, minutes int) intake.PullRequestClosed {
 		UpdatedAt: linkedAt.Add(time.Duration(minutes) * time.Minute)}
 }
 
+func absorbClose(t *testing.T, pool *pgxpool.Pool, closed intake.PullRequestClosed, source record.TaskMergeSource) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutTaskPullRequestAbsorption(t.Context(), tx, record.TaskPullRequestAbsorption{
+			Issue: "LEGION-208", Generation: 1, Repo: closed.Repo, Number: closed.Number, HeadSHA: closed.HeadSHA,
+			MergeRepo: source.Repo, MergeNumber: source.MergeNumber, CarrierNumber: source.CarrierNumber, CarrierSHA: source.CarrierSHA,
+		})
+	})
+}
+
 // toldNoClose fails the test where key's architect holds a notice of a close without a merge, or
 // the outbox holds a read of the branches of key's tasks, which decides such a close.
 func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
@@ -74,10 +85,12 @@ func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *test
 		t.Parallel()
 		pool, apply := mergesAfterTwo(t)
 		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
-		want := []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
+		want := closesOf42
 		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
 			t.Fatalf("premise: the rows that close pull requests after the merge of #42 = %+v, want %+v", closes, want)
 		}
+		absorbClose(t, pool, closeOf(45, 2), *want[0].AbsorbedBy)
+		absorbClose(t, pool, closeOf(46, 3), *want[0].AbsorbedBy)
 		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
 		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
 		mustTake(t, "Legion's close of #46", apply("closed-46", closeOf(46, 3)))
@@ -99,6 +112,18 @@ func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *test
 			if !strings.Contains(told[0].Reason, name) {
 				t.Fatalf("the notice of a person's close of #45 = %q, want it to name %s", told[0].Reason, name)
 			}
+		}
+	})
+	t.Run("a person's close of an unabsorbed head after the merge", func(t *testing.T) {
+		t.Parallel()
+		pool, apply := mergesAfterTwo(t)
+		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
+		closed := closeOf(45, 2)
+		absorbClose(t, pool, closed, *closesOf42[0].AbsorbedBy)
+		closed.HeadSHA = "new-unabsorbed-head"
+		mustTake(t, "the close of a new head after the merge", apply("closed-45", closed))
+		if told := noticesOf(t, pool, "LEGION-208", "pr-closed-others-open"); len(told) != 1 {
+			t.Fatalf("an old receipt suppressed notice of the unabsorbed head: %+v; want one notice", told)
 		}
 	})
 }

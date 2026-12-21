@@ -125,6 +125,7 @@ go_library(
         "store_root_asks.go",
         "store_slots.go",
         "submitted_reviews.go",
+        "task_pull_request_absorption.go",
         "task_retro.go",
         "todo_wake.go",
         "update_ask_key.go",

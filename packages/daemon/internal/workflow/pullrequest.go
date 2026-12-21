@@ -1177,7 +1177,7 @@ func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merg
 	if own == nil || own.Number != merged.Number || !e.sameRepository(own.Repo, merged.Repo) {
 		return nil
 	}
-	return e.queueOtherTaskCloses(ctx, tx, merged, issue)
+	return e.queueOtherTaskCloses(ctx, tx, merged, issue, merged)
 }
 
 // stackedMergeOfRun is the own pull request of the task that merges of issue
@@ -1213,28 +1213,32 @@ func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issu
 	if err != nil || own == nil {
 		return err
 	}
-	return e.queueOtherTaskCloses(ctx, tx, *own, issue)
+	return e.queueOtherTaskCloses(ctx, tx, *own, issue, *path.carrier)
 }
 
-// queueOtherTaskCloses queues one task_pull_requests_close row for the open pull requests of the
-// other tasks of merged's issue, merged being the own pull request of its task that merges, with
-// the comment `Merged in #<n>.`.
-func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
+// queueOtherTaskCloses sends same-repository task pull requests to the close executor.
+// The executor closes them only if their current GitHub head is in the carrier.
+func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue, carrier record.PullRequest) error {
+	if carrier.MergeSHA == "" || !e.sameRepository(merged.Repo, carrier.Repo) {
+		return nil
+	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
 	if err != nil {
 		return fmt.Errorf("read the pull requests of the tasks of %s: %w", merged.Issue, err)
 	}
 	var open []int
 	for _, pr := range prs {
-		if pr.State == record.PullRequestOpen && pr.Task != "" && (pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
+		if pr.State == record.PullRequestOpen && pr.Task != "" && pr.Number != merged.Number &&
+			pr.Number != carrier.Number && e.sameRepository(pr.Repo, merged.Repo) {
 			open = append(open, pr.Number)
 		}
 	}
 	if len(open) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation, Numbers: open,
-		Comment: fmt.Sprintf("Merged in #%d.", merged.Number)})
+	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation, Candidates: open,
+		AbsorbedBy: &record.TaskMergeSource{Repo: merged.Repo, MergeNumber: merged.Number, CarrierNumber: carrier.Number, CarrierSHA: carrier.MergeSHA},
+		Comment:    fmt.Sprintf("Merged in #%d.", merged.Number)})
 }
 
 // basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
@@ -1906,7 +1910,9 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
-	merging, err := e.closingMerge(ctx, tx, *pr)
+	closed := *pr
+	closed.HeadSHA = fact.HeadSHA
+	merging, err := e.closingMerge(ctx, tx, closed)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1919,30 +1925,23 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
-// closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
-// merge queued the close of closed, the pull request of another task of the plan
-// (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, belongs to the merging task itself, or that pull request has not merged. A
-// merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is the closing merge
-// only once a later merge carries it to a branch that is not another issue's
-// (stackedCheckPath.carrier), which queues the close (closeOtherTasksOnceCarried); before that, or
-// on a stranded path, it queues none.
+// A close belongs to a merge only if the executor proved that this exact head was absorbed.
 func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
-	if closed.Task == "" {
+	if closed.Task == "" || closed.HeadSHA == "" {
 		return nil, nil
 	}
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task ||
-		e.samePullRequest(*own, closed) {
+	issue, err := e.store.Issue(ctx, tx, closed.Issue)
+	if err != nil || issue == nil {
 		return nil, err
 	}
-	if own.MergedIntoIssueBase {
-		path, err := e.stackedMergePath(ctx, tx, own)
-		if err != nil || path.carrier == nil {
-			return nil, err
-		}
+	receipt, err := e.store.TaskPullRequestAbsorption(ctx, tx, issue.Key, issue.Generation, closed.Repo, closed.Number, closed.HeadSHA)
+	if err == nil && receipt == nil && closed.Repo != issue.GitHubRepo && e.sameRepository(closed.Repo, issue.GitHubRepo) {
+		receipt, err = e.store.TaskPullRequestAbsorption(ctx, tx, issue.Key, issue.Generation, issue.GitHubRepo, closed.Number, closed.HeadSHA)
 	}
-	return own, nil
+	if err != nil || receipt == nil {
+		return nil, err
+	}
+	return &record.PullRequest{Repo: receipt.MergeRepo, Number: receipt.MergeNumber}, nil
 }
 
 // closedAfterMerge applies the close of closed, the pull request of another task of issue's plan,

@@ -74,7 +74,7 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 		t.Fatalf("open the pull request of legion/ACME-1.e: %v", err)
 	}
 
-	closed, err := ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.", nil)
+	closed, err := ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.", nil, nil)
 	if err != nil || !closed {
 		t.Fatalf("ClosePullRequest of an open pull request = %v, %v; want it closed", closed, err)
 	}
@@ -89,7 +89,7 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 		t.Fatalf("the requests GitHub received = %q, want the test's open, then the read, the comment and the close, in that order: %q", got, wantCalls)
 	}
 
-	closed, err = ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.", nil)
+	closed, err = ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.", nil, nil)
 	if err != nil || closed {
 		t.Fatalf("ClosePullRequest of a closed pull request = %v, %v; want it left as it is", closed, err)
 	}
@@ -97,7 +97,7 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 		t.Fatalf("the comments GitHub received after a close made again = %q, want the one", got)
 	}
 
-	_, err = ClosePullRequest(ctx, widgets(api), repo, 9, "Merged in #2.", nil)
+	_, err = ClosePullRequest(ctx, widgets(api), repo, 9, "Merged in #2.", nil, nil)
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound {
 		t.Fatalf("ClosePullRequest of a pull request GitHub lacks = %v, want an error wrapping GitHub's 404", err)
@@ -117,7 +117,7 @@ func TestClosePullRequestRefusesACommentTheRulesMatch(t *testing.T) {
 	api, _, requests := commenting(t, g)
 	comment := "Merged in " + leakguardtest.RulesHost
 
-	_, err = ClosePullRequest(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), 1, comment, rules)
+	_, err = ClosePullRequest(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), 1, comment, rules, nil)
 
 	var refused *leakguard.Refusal
 	if !errors.As(err, &refused) {

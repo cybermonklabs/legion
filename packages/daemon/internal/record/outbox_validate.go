@@ -78,8 +78,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
 	case TaskPullRequestsClose:
-		if len(value.Numbers) == 0 || value.Comment == "" {
-			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
+		if value.Comment == "" {
+			return fmt.Errorf("a close of a task's pull requests requires the comment it writes on them")
+		}
+		if source := value.AbsorbedBy; source != nil {
+			if len(value.Numbers) != 0 || len(value.Candidates) == 0 || source.Repo == "" || source.MergeNumber <= 0 ||
+				source.CarrierNumber <= 0 || source.CarrierSHA == "" {
+				return fmt.Errorf("a merge close requires candidate pull requests, their merging repository and pull request, and a carrier pull request and commit")
+			}
+		} else if len(value.Numbers) == 0 || len(value.Candidates) != 0 {
+			return fmt.Errorf("a close after a task's removal requires the pull requests it closes")
 		}
 	case TaskCopyRemove:
 		if value.Task == "" {
