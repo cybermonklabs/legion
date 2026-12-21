@@ -452,7 +452,8 @@ func (e *Engine) recordUnmergedReasons(ctx context.Context, tx pgx.Tx, issue rec
 
 // unmergedHeadText is what an unmerged head's reason says (Close.Unmerged.reasonText).
 func unmergedHeadText(unmerged record.UnmergedHead) string {
-	return "task " + unmerged.Task + " passed at " + unmerged.Head + ", which no merged head holds: this change carries that head as its input, so its work is not lost"
+	return "task " + unmerged.Task + " passed at " + unmerged.Head + ", which no merged head holds: this change carries that head as its input, so its work is not lost. " +
+		"Merge that commit itself into the change: a cherry-pick or a rebase makes another commit, which does not count"
 }
 
 // changeDue says whether the next change of issue may start now (D7): never before the merge of

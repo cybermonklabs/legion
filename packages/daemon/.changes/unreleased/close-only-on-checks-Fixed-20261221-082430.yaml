@@ -2,7 +2,8 @@ kind: Fixed
 body: >-
   A merge puts the issue in verification. Legion closes the issue automatically only after every
   agreed check passes and a merge contains each task's passed commit. A missing commit goes
-  into the next change. A session cannot bypass verification with a status write. A controller
+  into the next change, whose merge must contain that commit itself; a later change does not read
+  it again. A session cannot bypass verification with a status write. A controller
   can pause and resume the wait without losing its checks. A person's manual close records no pass.
 time: 2026-12-21T08:24:30Z
 custom:

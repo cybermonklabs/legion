@@ -194,20 +194,24 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				return err
 			}
 			completions := firstImplementerCompletions(phases)
-			at := 0
+			// The plan comes in the database's collation and the rows in byte order, so they join by
+			// task id. The store puts each task's own pull request first among its rows.
+			own := make(map[string]*record.PullRequest, len(pulls))
+			for at := range pulls {
+				if _, seen := own[pulls[at].Task]; !seen {
+					own[pulls[at].Task] = &pulls[at]
+				}
+			}
 			for _, task := range plan.Tasks {
 				if task.PassedHead != "" {
 					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: task.PassedHead})
 				}
-				// Both lists are in task order. The store puts each task's own pull request first.
-				for at < len(pulls) && pulls[at].Task < task.Task {
-					at++
-				}
-				if at == len(pulls) || pulls[at].Task != task.Task || !record.IssueMerged(&pulls[at]) {
+				pr := own[task.Task]
+				if pr == nil || !record.IssueMerged(pr) {
 					continue
 				}
 				held := completions[task.Task]
-				if held == pulls[at].HeadSHA {
+				if held == pr.HeadSHA {
 					continue
 				}
 				if held != "" && held != task.PassedHead {
@@ -215,7 +219,7 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				}
 			}
 		}
-		carried, err := r.records.CarriedUnmergedHeads(ctx, tx, issue.Key)
+		carried, err := r.records.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
 		}
@@ -319,33 +323,35 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 }
 
 // readUnmergedHeads is each of heads' passed heads and held commits (closeHeadsOf) that no merged
-// head holds, in plan order: a head equal to a merged head is held, and so is one GitHub's compare
-// answers that a merged head holds (ghbranch.Holds), asked through the implement App of the issue's
-// repository as served now. A merged head is the head of a merged pull request, which holds every
-// commit the pull request carried, however it merged. Each head with no merged head is unmerged
-// with no call. A failed compare fails the read, so the outbox reads again on its backoff.
+// head holds, in plan order, each commit once, under the first task that names it: a head equal to
+// a merged head is held, and so is one GitHub's compare answers that a merged head holds
+// (ghbranch.Holds), asked through the implement App of the issue's repository as served now. A
+// merged head is the head of a merged pull request, which holds every commit the pull request
+// carried, however it merged. Each head with no merged head is unmerged with no call. A failed
+// compare fails the read, so the outbox reads again on its backoff.
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) ([]record.UnmergedHead, error) {
-	if len(heads.mergedHeads) == 0 {
-		return append([]record.UnmergedHead(nil), heads.candidates...), nil
-	}
 	var unmerged []record.UnmergedHead
+	judged := make(map[string]bool, len(heads.candidates))
+	if len(heads.mergedHeads) == 0 {
+		for _, candidate := range heads.candidates {
+			if !judged[candidate.Head] {
+				judged[candidate.Head] = true
+				unmerged = append(unmerged, candidate)
+			}
+		}
+		return unmerged, nil
+	}
 	var github githubrest.Client
 	var repository ghrepo.Repository
 	var reading context.Context
-	covered := make(map[string]bool, len(heads.candidates))
 	for _, candidate := range heads.candidates {
 		if !commitid.Valid(candidate.Head) {
 			return nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
-		if slices.Contains(heads.mergedHeads, candidate.Head) {
+		if judged[candidate.Head] || slices.Contains(heads.mergedHeads, candidate.Head) {
 			continue
 		}
-		if held, compared := covered[candidate.Head]; compared {
-			if !held {
-				unmerged = append(unmerged, candidate)
-			}
-			continue
-		}
+		judged[candidate.Head] = true
 		if reading == nil {
 			if r.tokens == nil {
 				return nil, errors.New("the outbox has no GitHub App token manager")
@@ -375,7 +381,6 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 				break
 			}
 		}
-		covered[candidate.Head] = held
 		if !held {
 			unmerged = append(unmerged, candidate)
 		}
