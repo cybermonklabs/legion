@@ -5,6 +5,7 @@ import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, seedTwelve, THREAD_SESSION } from "./inbox-threads";
+import { openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -44,22 +45,40 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await expect(drawerRows).toHaveCount(12);
 
     // The drawer's row has one filter trigger, and the panel it opens is portalled to the body.
-    await openFilterPanel(page, drawer);
-    await page.getByRole("button", { name: "Filter by type" }).click();
-    const options = page.getByRole("listbox", { name: "Type options" });
-    await options.getByRole("option", { name: /^Agent message, / }).click();
+    const panel = await openFilterPanel(page, drawer);
+    const field = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    await field.click();
+    const options = panel.getByRole("listbox", { name: "Type options" });
+    const agentMessage = options.getByRole("option", { name: /^Agent message, / });
+    await agentMessage.click();
+    await expect(agentMessage).toHaveAttribute("aria-selected", "true");
+    await expect(field.getByText("Agent message", { exact: true })).toBeVisible();
     await expect(drawerRows).toHaveCount(3);
     // The drawer's pick is its own: the address under it never moved.
     await expect(page).toHaveURL(/\/agents$/);
 
     await page.keyboard.press("Escape");
+    await expect(options).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
     await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
     await page.goto("/?type=comment,message");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    await expect(
-      page.getByRole("button", { name: "Remove Type: Agent message filter" })
-    ).toHaveCount(0);
+    const pageTypes = await openField(page, "type");
+    await expect(pageTypes.getByRole("option", { selected: true })).toHaveCount(2);
+    await expect(pageTypes.getByRole("option", { name: /^Comment, / })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await expect(pageTypes.getByRole("option", { name: /^Message, / })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await expect(pageTypes.getByRole("option", { name: /^Agent message, / })).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
   } finally {
     await alice.close();
   }

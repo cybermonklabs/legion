@@ -185,16 +185,28 @@ test("each of the five fields filters, bands and orders the list", async ({ page
       new Set(rows.filter((row) => String(row[field]) === chosen).map((row) => row.id))
     );
 
-    // Its search box narrows the values the popover lists.
-    const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
-    const search = page.getByRole("combobox", { name: searchLabel });
-    await search.fill(chosenName.slice(0, 3));
-    // The search narrows the rows in a render of its own, which a count would not wait for.
-    await expect(offeredOptions).not.toHaveCount(offered);
-    const matching = await offeredOptions.count();
-    expect(matching, `${field} search`).toBeGreaterThan(0);
-    expect(matching, `${field} search`).toBeLessThan(offered);
-    await search.fill("");
+    // Only project and assignee have open vocabularies. The fixed lists keep all their options
+    // visible and have no search box once the list is open.
+    if (field === "project" || field === "assignee") {
+      const searchLabel = field === "assignee" ? "Search people" : "Search project";
+      const search = page.getByRole("combobox", { exact: true, name: searchLabel });
+      await search.fill(chosenName.slice(0, 3));
+      await expect
+        .poll(
+          async () => {
+            const matching = await offeredOptions.count();
+            return matching > 0 && matching < offered;
+          },
+          { message: `${field} search should show some but not all options` }
+        )
+        .toBe(true);
+      await search.fill("");
+      await expect(offeredOptions).toHaveCount(offered);
+    } else {
+      const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+      await expect(panel.getByRole("combobox")).toHaveCount(0);
+      await expect(offeredOptions).toHaveCount(offered);
+    }
 
     // Off again, so the next field counts the whole list.
     await options.getByRole("option", { name: new RegExp(`^${chosenName},`) }).click();

@@ -37,6 +37,7 @@ import { focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
+import { useInlinePanelEscape } from "./usePanelDismiss";
 
 function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
@@ -481,22 +482,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   useLayoutEffect(() => {
     if (open && inline && focusOnOpen) focusKeys();
   }, [open]);
-  // Escape in an inline list closes the list alone, the focus back on its trigger, heard on the
-  // window's capture before the host panel's own Escape and stopped there (the panels design, 7).
-  useEffect(() => {
-    if (!open || !inline) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event)) return;
-      const target = event.target;
-      if (!(target instanceof Node) || inlineRef.current?.contains(target) !== true) return;
-      event.preventDefault();
-      event.stopPropagation();
-      triggerRef.current?.focus();
-      onOpenChange(false, "escape");
-    };
-    window.addEventListener("keydown", closeOnEscape, true);
-    return () => window.removeEventListener("keydown", closeOnEscape, true);
-  }, [inline, onOpenChange, open]);
+  useInlinePanelEscape(inlineRef, open && inline, () => {
+    triggerRef.current?.focus();
+    onOpenChange(false, "escape");
+  });
 
   // ArrowDown and ArrowUp, with Alt or without, open the closed list as a click does. A typed
   // character opens it with that character in the text box, and the caret after it. The key's

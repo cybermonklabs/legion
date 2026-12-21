@@ -42,6 +42,7 @@ import {
 import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { openFilterFields } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
@@ -340,8 +341,6 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("button", { name: "Remove Asks from Planner filter" });
-    await expect(chip).toHaveText("Asks from Planner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -351,11 +350,16 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       path: testInfo.outputPath(`inbox-agent-filter-${width}.png`),
     });
     // Clearing the agent keeps the filter the pill arrived with, and the row it was reading.
-    await chip.click();
-    await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
+    const panel = await openFilterFields(page);
+    const remove = panel.getByRole("button", { exact: true, name: "Remove agent filter" });
+    await expect(remove.getByText("Planner", { exact: true })).toBeVisible();
     await expect(
-      inbox.getByRole("button", { name: "Remove Asks from Planner filter" })
-    ).toHaveCount(0);
+      panel.getByRole("link", { exact: true, name: "Open live conversation with Planner" })
+    ).toBeVisible();
+    await remove.click();
+    await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
+    await expect(panel).toBeVisible();
+    await expect(remove).toHaveCount(0);
   } finally {
     await alice.close();
   }
