@@ -5,11 +5,12 @@ package store
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
-// plan_tasks.agent_wait_effect (coreAgentWaitVersion) and plan_tasks.start_fresh
-// (startFreshVersion), which this release's run and plan readers name. A test that reads the
-// daemon's state through internal/projection cannot be part of this package, since projection
-// imports internal/api, which imports this package, so such a test is store_test's, and it runs
-// under this package's TestMain.
+// plan_tasks.agent_wait_effect (coreAgentWaitVersion), plan_tasks.start_fresh (startFreshVersion),
+// and the phase's defect-backed failure mark (mainFailureDefectVersion), which this release's
+// run, plan and phase readers name.
+// A test that reads the daemon's state through internal/projection cannot be part of this package,
+// since projection imports internal/api, which imports this package. That test is store_test's,
+// and it runs under this package's TestMain.
 var (
 	EmptyStore     = emptyStore
 	MigrateThrough = migrateThrough
@@ -17,9 +18,10 @@ var (
 )
 
 const (
-	SavedStartPullVersion = savedStartPullVersion
-	CoreAgentWaitVersion  = coreAgentWaitVersion
-	StartFreshVersion     = startFreshVersion
+	SavedStartPullVersion    = savedStartPullVersion
+	CoreAgentWaitVersion     = coreAgentWaitVersion
+	StartFreshVersion        = startFreshVersion
+	MainFailureDefectVersion = mainFailureDefectVersion
 )
 
 const PullRequestDraftVersion = 20261212225005

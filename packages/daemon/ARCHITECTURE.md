@@ -107,7 +107,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
+  An input's pass of its own last step lets that start happen but does not make the input done.
+  In a task with no implementer, each testing or review step except acceptance records the input commits it read.
+  In a task with an implementer, those steps attest only that task's own work.
+  A failed attestation sends back only the work it names that has not reached its protected base.
+  For delivered work, the daemon keeps the failed verdict and report and records an issue defect instead.
+  If a step has already ended, its late failure of delivered work does not send the reporting task back either.
   A failure of an input already reworking the head the attester read does not restart the input.
   The worker of its last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
 

@@ -83,12 +83,9 @@
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
 //     pull request merged into another issue's branch or a join branch, which is no merge of the
-//     task's work (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records
-//     the merge);
-//     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
-//     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
-//     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
-//     or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of merged
+//     task's work (record.PullRequest.MergedIntoIssueBase); and PassedHeadOnMain, an on-main fact
+//     in the supplied state. The task's work is on main (onMain) if its own pull request merged
+//     to main (PullState merged, not PullMergedIntoIssueBase), or if PassedHeadOnMain. Every rule of merged
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
@@ -383,8 +380,15 @@
 //     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
 //     stored wait, the merge forward cleared, the row that writes close-wait.md and the first read
 //     of the checks). It opens no wait.
+//   - record_defect: Defect names the failed task whose work is on main (Task), the reporting
+//     step's Role, the commit it reported or the task's recorded head on main (Head), and the
+//     finding's text (Why). SourceTask, SourcePlace, SourceEntry and SourceAttempt identify the
+//     reporting step and join; NoRun marks a report with no run. The issue's next change carries
+//     the defect. If AllOnMain, the runner links it to the report identified by ReportKey.
+//     It opens, closes and moots nothing.
 //
-// Within one step the effects come in this order: closes; then a move's moots; then what it owes,
+// Within one step the effects come in this order: closes; then a failure's recorded defects; then a
+// move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
 // retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
@@ -543,13 +547,10 @@
 //     changes already returned T's inputs: current, Attests, T implements nothing, entry is the
 //     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that
 //     place, not completed, and its Decision is changes_requested at the Head r.Commit, which is
-//     named. The report goes to the worker of each returned input's last implementation step
-//     (rule 17). Where the input is still reworking the head the reviewer read, the report is
-//     attached to that rework by its head.
-//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's work
-//     is on main (onMain) and r would send T back (at testing or step a fail verdict; at reviewing a
-//     row that requested changes), whether or not Attests and whatever inputs it names: no step
-//     changes a task whose work is on main except to close it; and HANDOFF_NO_PULL_REQUEST where T
+//     named. A late report goes to workers of returned inputs whose work is not on main
+//     (rule 17). If an input is still reworking the head the reviewer read, the report is attached
+//     to that rework by its head and place.
+//     c. Current, one refusal comes first, 409 and unspent: HANDOFF_NO_PULL_REQUEST where T
 //     stands at implementing and its own pull request can change no more and does not hold
 //     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
 //     the reason and, for a merge, name the merged head and the route that works: after a merge into
@@ -557,7 +558,8 @@
 //     the implementer tells its architect, which stops the task with stop_task and gives a plan version
 //     with a new task in its place; and the issue stays in implementing, as the completion
 //     route refuses it before the fact. A completion with no pull request known yet is taken and
-//     held (rule 17) until a pull request at the commit it reports moves T on.
+//     held (rule 17) until a pull request at the commit it reports moves T on. A failure that names
+//     work already on main is no refusal: it stands (rule 17, "To take a failure of work on main").
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
 //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
 //     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
@@ -565,12 +567,8 @@
 //     none. Refusals, each 409 and unspent, in this order: FAILED_TASKS_UNEXPECTED (failed tasks
 //     named where the step attests none), FAILED_TASKS_NEED_FAILURE (a pass names failed tasks),
 //     FAILED_TASK_INVALID (a failed task is no distinct input), FAILED_TASKS_REQUIRED (a failure of
-//     several inputs names none), FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
-//     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
-//     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and every task it
-//     names is on main, a task that implements and is failed by its own tester or reviewer
-//     included, so no return can take that work back and the failure is main's; a late review is
-//     not refused);
+//     several inputs names none) and FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
+//     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head, unless the report
@@ -622,8 +620,10 @@
 //     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
 //     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
 //     request event moves it on;
-//     testing and step move on at pass and return at fail;
-//     reviewing settles the round (below);
+//     testing and step move on at pass; at fail they record defects of work on main and move on or
+//     return as described below;
+//     reviewing records defects of work on main, then moves on if all named work is on main,
+//     returns unmerged inputs directly if T is on main, or settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
 //     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
@@ -659,28 +659,38 @@
 // release owes a fresh entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
 // passed and its work on main, whoever put it there: such a task holds no task, and its needs read
-// it as done too), and T's work is on main (T stands as merged at its gate, also where the read of
-// its own head lacks an input or no read of it stands, so the move into its merge takes the merge
-// already made) or T's attestation is complete: T's own head is current (its pull request stands at
-// its JoinedHead, or at a head to which only merges of main lead from it, whatever they change, as
-// Forward answers; each pass, the owner's acceptance included, carries across a merge of main),
-// and an ancestry read of its JoinedHead stands for the inputs T needs now: JoinedInputs names it
-// under "head:" and T's id, and the inputs it compared, ReadCompared where ReadComparedKnown, are
-// T's join's inputs and the heads at which its inputs were attested by an attester that does not
-// read T, all ready; neither the inputs a pass carried nor a merge of the pull request proves it,
-// and a read answers only for the inputs it compared. T's needs are done, its join is current,
-// every attester of T and of each input they co-read covered its inputs, and, where T implements or
-// merges, T's join holds the head at which each input was attested by an attester that does not read
-// T (a task that does neither is not held to those heads: the first task that implements or merges
-// on each path from it to the merge is held to each of them, as an attester that does not read the
-// task reads none of the tasks that build on it; the heads its read compares stay as above). A
-// merge into another issue's branch is no merge to main. Before the gate is read, each task whose
-// attestation is complete is made done, and, where T's work is not on main, the ancestry read T's
-// attestation waits for is asked (read_attestations), once in a step, where no read of T's own
-// current head stands for the inputs it needs now: a head is read once for those inputs. No read of
-// a task on main is asked at its gate: no read can send merged work back.
+// it as done too), and either T's work is on main or T's attestation is complete. Work on main opens
+// the gate even if its ancestry read lacks an input or no read stands. The move takes an existing
+// merge only when T's own pull request merged to main and the close is not held.
+// For complete attestation, T's own pull request stands at its JoinedHead or at a head to which
+// only merges of main lead from it, as Forward answers. Each pass, including the owner's
+// acceptance, carries across merges of main. An ancestry read of JoinedHead must stand for the
+// inputs T needs now: JoinedInputs names it under "head:" and T's id, and the inputs it compared,
+// ReadCompared where ReadComparedKnown, are T's joined inputs and the heads at which its inputs
+// were attested by attesters that do not read T, all ready. Neither the inputs a pass carried nor
+// a pull request's merge proves that ancestry; a read answers only for the inputs it compared.
+// T's needs are done, its join is current, and every attester of T and of each input they co-read
+// covered its inputs. Coverage requires a pass at the input's passed head, or a failure there for
+// another input whose work is on main; a failure never covers the task it fails. Where T implements
+// or merges, its join holds the head at which each input was attested by an attester that does not
+// read T. A task that does neither is not held to those heads; the first task that implements or
+// merges on each path from it to the merge is held to them.
+// Before reading the gate, the step makes each task with complete attestation done. Where T's work
+// is not on main and no ancestry read stands for the inputs it needs now, the gate asks for
+// read_attestations once in the step. No ancestry read is asked at the gate for work on main.
+//
+// To take a failure of work on main: a failing attesting step names its failed inputs (implicitly
+// its sole input if unnamed). A failing step that attests nothing names T where the row would send
+// T back. For each named task on main, record_defect records the step's finding. If every named
+// task is on main, the failure holds no task. The row is marked MainFailureRecorded with its run's
+// entry (or MainFailureNoRun), T's JoinAttempt and r.Key as ReportKey. T moves on as at a pass,
+// but the run ends failed with no return. Otherwise the failure returns the remaining work as
+// described below. A report replaces any mark on the row it writes; a current report that is not
+// late also clears earlier marks for T without clearing their reports. The loader restores a mark
+// only from a stored defect linked to that report.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place
+// the inputs instead (below). A task whose work is on main never returns: where the inputs take
+// nothing back, its own defect is recorded and it moves on as above. Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
 // stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
 // with no step of the type implementation before it so runs again. A return to another place than
@@ -704,14 +714,15 @@
 //     instead: a passed input waits for verifying, a done or verifying one stays as it was, and
 //     the next change returns it where it still would.
 //
-// An input on main stays where it is; a failure naming only such inputs is refused before it is
-// taken (14c). A failure that failed no input returns as any failed step does (To return).
+// An input on main stays where it is. A current completion records its defect instead; a failure
+// naming only inputs on main does not enter this return path. A failure that failed no input
+// returns as any failed step does (To return).
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
-// row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
-// place a return goes to (0 for a return of the inputs), and Commit row's
-// Commit, or the Head of row's review Decision where T left reviewing on a decision.
+// row's Record) with Result passed for a successful move on or held pass and failed for a failed
+// run even when it moves on. ReturnedTo names the return place, or 0 for an input return.
+// Commit is the row's Commit, or the review Decision's Head when T leaves reviewing on a decision.
 // A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
 // agent instead of being entered where another task runs under either the same logical agent or the
 // same claim agent, or already waits for one; it never waits for another agent of the issue, and a
@@ -780,7 +791,8 @@
 // sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
+// failed or requested changes, but for a failure the row marks recorded, which holds no task,
+// or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
 // decided, or its join is no longer current, or where it waits for attestation before its first
 // join (no JoinedHead, and no run of its own at its first attesting place: a request for changes
@@ -796,17 +808,21 @@
 // task not yet started is not rejoined: its first start reads its inputs. While a task verifies, no
 // task is rejoined: a passed one, or a running one that waits for its attestation, waits for that
 // verifying ("verifying"), and an idle running one keeps its wait; the next change reads its
-// inputs. Any other task that waits
+// inputs. A task whose row at its own place is marked recorded for its run's entry and its
+// JoinAttempt is not rejoined for that row's failure (mayRejoinAttester), which sends no task back;
+// a join no longer current, and the last pass's rejoin of a task no read of which can be asked,
+// rejoin it whatever the row says, and such a rejoin keeps the marked row whole, so the recorded
+// failure's report stays.
+// Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
-// only on an approval of its pull request's head, or of a head from which only merges of main lead
-// to it as Forward answers, and on a person's approval only where the row holds a report (a Commit
-// or a Record), unless its work is on main: the wait of a task whose work is on main is not held for
-// its review. The review row is read as it is: this rule does not say how a review, a dismissal
-// or a request for changes on GitHub acts. The whole of this, from the first made done, is one pass,
-// and the attestations settle by repeating the pass until a pass emits no effect, makes no task
-// done and sets no task waiting for a verifying, at most one pass more than the tasks: a task one
-// pass's moves made finishable, rejoinable or releasable is settled in the same settle, so one more
-// settle with nothing between moves nothing.
+// only on an approval of its pull request's head or of a head from which only merges of main lead
+// to it as Forward answers. A person's approval also needs a report (a Commit or a Record).
+// This approval gate does not hold a task whose work is on main or whose current run has a
+// recorded failure that still names only work on main. The review row is read as it stands; this
+// rule does not decide what a GitHub review, dismissal or request for changes writes.
+// The attestations settle by repeating this pass until it emits no effect, makes no task done and
+// sets no task waiting for a verifying, at most one pass more than the tasks. A task one pass makes
+// finishable, rejoinable or releasable is settled in the same settle.
 //
 // A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
 // is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
@@ -962,17 +978,14 @@
 // nothing, no evidence of this entry and join attempt failed the input, and the input is passed at
 // a head the approval read (the head itself, the head T's join took for it, or a read of this entry
 // and attempt recorded at that pair) — and each input it reads is recorded passed, attested by the
-// row's handoff record. A request for changes returns nothing where T's own pull request merged to
-// main, a linked pull request's included: no step changes T except to close it. Otherwise a task
-// that implements its own work returns as any other; a step that attests
-// nothing returns; else a request for changes returns the work only once it names what failed:
-// evidence of this entry and attempt, read at the decision's head and of the input's passed head;
-// or, where the step attests one input alone and the decision's head is that input's work, that
-// input is recorded failed. Where every input it so fails is on main by its own pull request, the
-// failure is main's and nothing returns, no fail written. Else nothing returns: a completion that
-// fails several inputs and names none is refused
-// before the round (rule 14c), so the engine's ask that the reviewer name them, which only its
-// review event sends, is no rule of this step.
+// row's handoff record. A review-round rejection returns nothing where T's work is on main. If T
+// implements its own work or its step attests nothing, the rejection otherwise returns as any
+// failure does. For a step that attests inputs, the rejection requires evidence from the current
+// entry and join attempt matching the decision head and each failed input's passed head. If the
+// step attests just one input, the decision can instead prove it read that input's passed head
+// directly or through T's join. A rejection that fails only work already on main returns nothing
+// and writes no new failed evidence. A completion that fails several inputs without naming them is
+// refused before the round (rule 14c).
 // A rejection that returns nothing tells T's reviewer, by role_message to the reviewer's claim where
 // the issue's key is an issue key, once for each key (Told gains the mark either way; the key is the
 // issue, Generation, T, the entry of T's reviewer run, T's JoinAttempt, the pull request and the
@@ -980,7 +993,7 @@
 // head, or T's own, named "task T's pull request", at the row's decision's head):
 // "attestation-failure-on-main" where T's work is on main (the failure names T), or
 // where every input the rejection fails (its failed evidence where the row holds a decision, else the
-// one input it attests, the row holding a decision) is on main by its own pull request; and
+// one input it attests, the row holding a decision) is on main; and
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
 // its step attests inputs, and T's own row holds no decision.
 //

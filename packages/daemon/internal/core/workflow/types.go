@@ -193,9 +193,8 @@ type Task struct {
 	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
 	RetroHeldMovedBack bool
 
-	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
-	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
-	// with each task, and onMain is it or the task's own pull request's merge.
+	// PassedHeadOnMain is a fact about the task's last passed head, separate from its pull
+	// request's recorded merge.
 	PassedHeadOnMain bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
@@ -254,24 +253,29 @@ type Run struct {
 }
 
 type Row struct {
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Commit       string
-	Verdict      string
-	Summary      string
-	Record       string
-	Version      int64
-	Report       string
-	Session      string
-	Completed    core.Time
-	FailedTasks  []string
-	Decision     ReviewDecision
-	Rating       int64
-	Reason       string
-	ReviewedHead string
-	Reviews      []ReviewRead
+	Task                string
+	Place               int64
+	Role                string
+	Claim               string
+	Commit              string
+	Verdict             string
+	Summary             string
+	Record              string
+	Version             int64
+	Report              string
+	Session             string
+	Completed           core.Time
+	FailedTasks         []string
+	Decision            ReviewDecision
+	Rating              int64
+	Reason              string
+	ReviewedHead        string
+	Reviews             []ReviewRead
+	ReportKey           string
+	MainFailureRecorded bool
+	MainFailureEntry    int64
+	MainFailureAttempt  int64
+	MainFailureNoRun    bool
 }
 
 type Applied struct {
@@ -587,6 +591,27 @@ const EffectTakeMerge EffectKind = "take_merge"
 // carries that start. Step names the task, the place it left and that place's role.
 const EffectCarryDefects EffectKind = "carry_defects"
 
+// EffectRecordDefect records a failed step's finding about work already on main. The issue's next
+// change carries the defect because no return can take that work back.
+const EffectRecordDefect EffectKind = "record_defect"
+
+// Defect names the failed Task on main, the reporting Role and Head, and the finding's text (Why).
+// SourceTask, SourcePlace, SourceEntry and SourceAttempt identify the reporting step and its join;
+// NoRun marks a report with no run. AllOnMain links an all-on-main finding to its ReportKey.
+type Defect struct {
+	Task          string
+	Role          string
+	Head          string
+	Why           string
+	SourceTask    string
+	SourcePlace   int64
+	SourceEntry   int64
+	SourceAttempt int64
+	ReportKey     string
+	AllOnMain     bool
+	NoRun         bool
+}
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -614,6 +639,7 @@ type Effect struct {
 
 	Message Message
 	Forward ReadForward
+	Defect  Defect
 }
 
 // The results a move ends a run with, and the end of a run no move named.

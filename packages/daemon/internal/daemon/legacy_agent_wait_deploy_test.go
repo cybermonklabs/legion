@@ -27,9 +27,11 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Later
+// migrations that add columns the current fixture needs are applied in the same way out of stamp
+// order: start_fresh for the plan writer and main_failure_defect for the phase writer.
+// The deploy's Migrate skips those recorded migrations and applies the rest at or above the
+// conversion stamp, including the conversion if this release embeds it.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -44,8 +46,9 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		// The current record writer needs start_fresh to seed the pre-conversion rows.
-		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		if migration.Version >= legacyAgentWaitsMigration &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
+			migration.Version != mainFailureDefectMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -364,11 +364,11 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The ways back of the handoff report's, the plan roles' and the plan's migrations drop columns
-	// this release's read of a phases row names, so they run once the reads above are done; the
-	// earlier release's writes name neither those columns nor the plan's tables, so the store is the
-	// same as had they run first. The handoff report's runs first, as the newest of them; then plan
-	// roles': plan_roles has a foreign key to issue_plans, which rollBackOwnersPlans drops.
+	// These four rollbacks drop columns the current fixture reads from phases, so run them after
+	// those reads. The earlier release writes neither those columns nor the plan's tables. Drop
+	// the defect marker before the handoff report, in reverse migration order. Drop plan_roles
+	// before issue_plans, which it references.
+	r.exec(headerWayBack(t, mainFailureDefectMigration))
 	r.rollBackHandoffReport()
 	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
@@ -509,6 +509,9 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.exec(headerWayBack(r.t, handoffReportMigration))
 }
 
+// mainFailureDefectMigration adds the defect marker columns read and written by the phase store.
+const mainFailureDefectMigration = 20261223035104
+
 // rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
 // finish and before rollBackOwnersPlans drops issue_plans, which plan_roles references.
 // Deleting its migration row makes the roll forward recreate the table and column.
@@ -582,9 +585,10 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		return nil
 	}
 	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
+	mainFailureDefect := headerWayBack(r.t, mainFailureDefectMigration)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		if block == roles || block == handoffReport {
-			return nil // roles and the handoff report run after the current-record reads finish.
+		if block == roles || block == handoffReport || block == mainFailureDefect {
+			return nil // these run after the current-record reads finish.
 		}
 		return apply(block)
 	})
