@@ -208,20 +208,12 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // key's subject before it removes the one that message replaces (memstore.go:322-331,
 // filestore.go:5427-5485), so no read of the index finds the key without a message.
 //
-// Which copy of the stream answers is nats-server's: its leader, but also one of its members while
-// the stream has no leader, or a new member while a stream of one replica scales up
-// (jetstream_api.go:2100-2134). A member can have stored through and still lack a key the leader
-// holds: its older record expired or a snapshot it installed deleted it, and the record that
-// replaced it has not reached the member yet. So a page is taken only from the leader. Each
-// answer names the server its copy holds the stream's leader (`cluster.leader`,
-// jetstream_cluster.go:14075) and every other peer of the stream but the server answering
-// (:14068-14121), so the answering server is the leader exactly when it names a leader and no
-// other peer of that name. A member with no leader names none (:14075, 14081-14083); the
-// preferred member of a scale-up, which answers while another server leads
-// (jetstream_api.go:2112-2133), names that leader among the other peers; and a server that runs no
-// cluster names itself and no peer (jetstream_cluster.go:14013-14017). A page from any copy but
-// the leader, or from one whose last stored sequence is below through, is refused
-// (ErrKeyListBehind): the leader stored every write it acknowledged, through included, so it holds
+// Which copy of the stream answers is nats-server's, and each answer names enough to tell whether
+// its leader gave it (answeredByLeader). A member can have stored through and still lack a key the
+// leader holds: its older record expired or a snapshot it installed deleted it, and the record that
+// replaced it has not reached the member yet. So a page is taken only from the leader: a page from
+// any copy but the leader, or from one whose last stored sequence is below through, is refused
+// (ErrKeyListBehind). The leader stored every write it acknowledged, through included, so it holds
 // a message on every key that held a record at through, whether that record or a later one.
 //
 // A list of more than JSMaxSubjectDetails subjects, 100,000 (jetstream_api.go:494-495), comes in
@@ -420,22 +412,6 @@ func current(page subjectsPage, through uint64) error {
 	if page.State.LastSeq < through {
 		return fmt.Errorf("%w: the copy that answered has stored through sequence %d, the list was asked through %d",
 			ErrKeyListBehind, page.State.LastSeq, through)
-	}
-	return nil
-}
-
-// answeredByLeader refuses a STREAM.INFO answer from a copy of the stream that is not its leader,
-// by the cluster that copy names in it (cluster): one that names no leader, as a member of a stream
-// with no leader does, or one that names the leader among its other peers, as StoredKeys documents.
-// A server that runs no cluster names itself as the leader and no peer.
-func answeredByLeader(cluster *jetstream.ClusterInfo) error {
-	if cluster == nil || cluster.Leader == "" {
-		return errors.New("the copy that answered names no leader of the stream")
-	}
-	for _, peer := range cluster.Replicas {
-		if peer != nil && peer.Name == cluster.Leader {
-			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
-		}
 	}
 	return nil
 }
