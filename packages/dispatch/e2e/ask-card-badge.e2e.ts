@@ -96,7 +96,7 @@ function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderPart
   const top = issuePage
     ? "[data-ask-card-end]"
     : block
-      ? `${footer} [data-ask-byline]`
+      ? `${blockHeader} [data-ask-byline]`
       : "[data-ask-byline]";
   const provenance = issuePage ? "[data-ask-card-asked]" : top;
   const head = block ? `${footer} [data-ask-card-head]` : "[data-ask-card-head]";

@@ -54,7 +54,10 @@ test("triage 26: a native document block copies the asking session @phone", asyn
     await expect.poll(copied, { message: `Copy reference at ${width}` }).toEqual([reference]);
 
     const footer = block.locator(":scope > [data-dispatch-ask-footer]");
-    const asker = footer.getByRole("button", { exact: true, name: session.title });
+    const byline = header.locator(":scope > [data-ask-block-byline] > [data-ask-byline]");
+    await expect(byline).toHaveCount(1);
+    await expect(footer.getByRole("radio", { name: /Shared image/ })).toBeVisible();
+    const asker = byline.getByRole("button", { exact: true, name: session.title });
     await expect(asker).toHaveCount(1);
     await expect(asker).toBeVisible();
     await asker.click();

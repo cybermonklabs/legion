@@ -353,14 +353,22 @@ test.each([
       expect(pill?.textContent).toBe(label);
       expect(pill?.getAttribute("data-dispatch-ask-pill")).toBe(urgency);
       expect(card.header.getByText("Decision")).toBeDefined();
-      // The card, not the header, says who asked and when — once, not twice.
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+      const byline = card.section.querySelector<HTMLElement>(
+        "[data-ask-block-byline] [data-ask-byline]"
+      );
+      const question = card.section.querySelector("[data-proof-block-content]");
+      if (byline === null || question === null) {
+        throw new Error("the block is missing its byline or editor question");
+      }
+      expect(
+        byline.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      // The asker's button holds its name, its attribution follows, and its live link sits beside
-      // the button rather than inside it (`AskHeader` in the hosted card).
-      const asker = await within(hosted).findByRole("button", { name: "Architect for CORE-1" });
+      // The asker's name includes its attribution; its live link is outside the button.
+      const asker = await within(byline).findByRole("button", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
       const live = within(agent as HTMLElement).getByRole("link", {
@@ -368,7 +376,7 @@ test.each([
       });
       expect(asker.contains(live)).toBe(false);
       await waitFor(() =>
-        expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
+        expect(within(byline).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
@@ -1027,8 +1035,11 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
     node: askNode({ urgency: "high" }),
   });
   try {
-    const hosted = card.footer.getByRole("article", { name: "Urgency: High" });
-    const meta = (await within(hosted).findByText("asked")).parentElement as HTMLElement;
+    expect(card.footer.getByRole("article", { name: "Urgency: High" })).toBeDefined();
+    const asked = await card.header.findByText("asked");
+    const meta = asked.closest("[data-ask-byline]");
+    if (meta === null) throw new Error("the block is missing its byline");
+    expect(meta.querySelector("[data-ask-asker-name]")).toBeNull();
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
     expect(meta.textContent?.startsWith("asked")).toBe(true);
   } finally {
