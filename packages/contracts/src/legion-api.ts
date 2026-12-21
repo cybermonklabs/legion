@@ -1322,7 +1322,7 @@ const legionIssue = z.object({
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
    * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
    * not merged and its plan has no one task that merges (other than one task that no task needs,
-   * a plan stored before intake recorded needs), until its architect registers a version with one
+   * stored rows no writer of a plan stores), until its architect registers a version with one
    * such task. A caller whose contract (the one it states,
    * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
    * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`

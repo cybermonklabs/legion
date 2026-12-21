@@ -614,7 +614,7 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 
 // MergingTaskOf is the task of a plan of tasks whose work is the issue's that merges: the one task
 // no task needs (plan.Sinks), whatever the plan's count of tasks. Of a plan of more than one such
-// task, which intake refuses (plan.Supported) and a plan stored before intake recorded needs holds,
+// task, which intake refuses (plan.Supported) and only rows written past the plan's writers hold,
 // it is the one of them that stands at its merge, running, held or done there, where every other
 // one is done or left: its merge is under way or taken and nothing else of the plan will merge, so
 // the issue's merge is that task's, and a merged pull request of it moves the issue on. It is none

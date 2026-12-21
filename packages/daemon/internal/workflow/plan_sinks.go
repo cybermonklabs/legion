@@ -281,8 +281,8 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 
 // holdSinksAtBoot holds, at the daemon's boot, each issue of the project whose change has not
 // merged and whose plan in force at its generation has no one task that merges
-// (HoldForSinks), a parked one among them: a plan stored before intake recorded needs gives every
-// task of it none, and no load of such an issue may come first. Each issue so held logs its line,
+// (HoldForSinks), a parked one among them: no writer of a plan stores such rows, but nothing checks
+// stored rows again, and no load of such an issue may come first. Each issue so held logs its line,
 // so the boot counts them all.
 func (e *Engine) holdSinksAtBoot(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)

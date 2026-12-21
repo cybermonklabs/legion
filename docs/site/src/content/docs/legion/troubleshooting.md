@@ -2443,12 +2443,14 @@ These arrive as messages on the Dispatch issue:
   none.
 - **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
   plan-sinks`.** The issue's plan has more or fewer than one task that no task needs. Intake
-  refuses such a plan, but a plan stored before intake recorded needs gives every task none, and no
-  task of it would merge. Until the issue's change merges, the daemon holds it (at its boot,
-  when it loads the issue, and when a first step or a re-admission carries the plan) and steps none
-  of its work. It logs `workflow: a plan with other than one task that no task needs holds its
-  issue` once when the hold begins, naming the issue and the plan's version, and `workflow: a
-  completion of an issue held for its plan's tasks that no task needs is refused` once for each
+  refuses such a plan and no writer of a plan stores one, but nothing checks stored plan rows
+  again, so rows that hold one anyway (a fault, or rows written by hand) would run, and no task of
+  it would merge. This release takes an issue's merge only from the one such task. Until the
+  issue's change merges, the daemon holds it (at its boot, when it loads the issue, and when a
+  first step or a re-admission carries the plan) and steps none of its work. It logs `workflow:
+  this release holds an issue whose plan has other than one task that no task needs` once when the
+  hold begins, naming the issue and the plan's version, and `workflow: a completion of an issue
+  held for its plan's tasks that no task needs is refused` once for each
   refused completion. The architect is told once, in a `held` notice that names the version and
   the version that ends the hold: one that keeps every task with the steps and the needs Legion
   stored for it, which the notice lists, even where the plan's document names other needs, and

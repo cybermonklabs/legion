@@ -308,10 +308,11 @@ instance (s : State) : Decidable (MergeAhead s) :=
 
 /-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
 the delivery of an owe, of an issue whose merge is still ahead has one sink. Intake refuses a plan of more than one
-(`plan.Supported`, `plan/validate.go:831`); a plan stored before intake recorded needs, or carried from such a generation
-(`record.Store.CarryPlan`), holds its issue while its change has not merged and no one sink takes its merge, and the load
-refuses to give it (`record.SinksHold`, `corerun/workflowcore/load.go`; the boot, the first step and a re-admission's
-carry hold it too, `workflow/plan_sinks.go`). Its Go test is `TestTheLoaderRefusesAPlanOfTwoSinks`
+(`plan.Supported`, `plan/validate.go:831`), and no writer of a plan stores one; stored rows that hold one anyway, or
+their carry into a later generation (`record.Store.CarryPlan`), hold the issue while its change has not merged and no
+one sink takes its merge, and the load refuses to give it (`record.SinksHold`, `corerun/workflowcore/load.go`; the boot,
+the first step and a re-admission's carry hold it too, `workflow/plan_sinks.go`). Its Go test is
+`TestTheLoaderRefusesAPlanOfTwoSinks`
 (`corerun/workflowcore/merge_contract_test.go`). The loader gives such a plan only of an issue in verifying or at done, or
 one whose one sink at its merge takes the merge with every other sink done (LEGION, 2026-12-20), where no task runs at a
 place that is no merge, so the contract asks one sink only where the merge is ahead. The one exception is the delivery of

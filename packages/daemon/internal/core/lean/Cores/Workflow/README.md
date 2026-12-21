@@ -236,8 +236,8 @@ such row (`Migrated`, [LegacyWaits.lean](LegacyWaits.lean)).
 A plan the loader gives, for any event but the delivery of an owe, of an issue whose merge is still ahead has one sink
 (`OneSink`, [Progress.lean](Progress.lean)): of a state in which a task runs at a place of its line that is no merge
 (`MergeAhead`), exactly one task is needed by no task (`sinks`). Intake refuses a plan of more than one
-(`plan.Supported`, `plan/validate.go:831`), but a plan stored before intake recorded needs gives every task none, and
-`CarryPlan` copies such a plan into the next generation. The daemon holds such an issue while its change has not merged
+(`plan.Supported`, `plan/validate.go:831`), and no writer of a plan stores one, but nothing checks stored plan rows again,
+and `CarryPlan` copies them into the next generation. The daemon holds such an issue while its change has not merged
 and no one sink takes its merge (`record.HoldPlanSinks`, `record.ChangeUnmerged`, `record.MergingTaskOf`), at merging
 included: the load refuses it (`record.SinksHold`, `corerun/workflowcore/load.go`), and so do the boot, the first step and
 a re-admission's carry (`workflow/plan_sinks.go`), until its architect registers a version, which intake holds to one

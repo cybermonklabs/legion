@@ -5,8 +5,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // 20261220062702 plan-sinks-hold: an issue whose change has not merged and whose plan of its
 // generation has no one task that merges (other than one task that no task needs, and not one of
 // them at its merge with every other done) is held, at merging included, and the workflow core
-// steps none of its work. Intake refuses such a plan, but a plan stored before intake recorded needs
-// gives every task of it none, and a carry copies it into the next generation; no task of it merges,
+// steps none of its work. Intake refuses such a plan and no writer of a plan stores one, but nothing
+// checks stored rows again, and a carry copies them into the next generation; no task of it merges,
 // so its work would end done with no merge, or each such task passed with no merge to wait for. An
 // issue in verifying or at done is not held (record.SinksHold).
 // `GET /legion/v1/state` and the issue's record serve such an issue at `phase: held` with

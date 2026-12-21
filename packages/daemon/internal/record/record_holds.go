@@ -61,8 +61,9 @@ const HoldForChildren HoldReason = "children"
 // a plan merges, so its work would end done with no merge, or each such task passed with no merge to
 // wait for. At merging, such a plan has two such tasks at their merges, or one there while another
 // has work: the hold starts no merger, and a pull request of one of them that merges anyway moves
-// that task alone on (workflow's takeHeldTaskMerge). Intake refuses such a plan (plan.Supported); one
-// stored before intake recorded needs, or carried from such a generation (Store.CarryPlan), holds
+// that task alone on (workflow's takeHeldTaskMerge). Intake refuses such a plan (plan.Supported),
+// and no writer of a plan stores one, but nothing checks stored rows again: rows that hold one
+// anyway (a fault, or rows written past the writers), or a carry of them (Store.CarryPlan), hold
 // its issue at the daemon's boot, at the load of its state and at the carry, and the workflow core
 // steps none of its work. Its architect is told the plan's version and the version that ends the
 // hold (PlanSinksWords). A later version, which intake holds to one such task, ends the hold: the
@@ -118,10 +119,10 @@ func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
 // that keeps every task of stored with the steps and the needs its rows hold, which a later version
 // may not change for a task that started (plan.RunningChange) or finished (intake.FinishedTask),
 // and adds one task that needs every one of sinks, so that task alone is needed by no task. The
-// needs are the rows' own, never the plan document's: a plan stored before intake recorded needs
-// holds none, whatever its blocks say. The held notice to the architect carries it with what the
-// hold does to the agents' reports (PlanSinksNoticeWords), and the refusal of a completion with
-// what its worker does (PlanSinksHeldInstruction).
+// needs are the rows' own, never the plan document's, whatever its blocks say: an empty needs row
+// cannot tell a need that was never stored from none. The held notice to the architect carries it
+// with what the hold does to the agents' reports (PlanSinksNoticeWords), and the refusal of a
+// completion with what its worker does (PlanSinksHeldInstruction).
 func PlanSinksWords(issue string, stored *StoredPlan, sinks []string) string {
 	has := "no task that no task needs"
 	if len(sinks) > 0 {

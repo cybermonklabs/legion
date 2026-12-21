@@ -2,9 +2,10 @@ kind: Fixed
 body: |-
   An issue whose change has not merged, and whose plan of its generation has more or fewer than one
   task that no task needs, is now held instead of run (contract entry 20261220062702,
-  plan-sinks-hold). Intake refuses such a plan, but a plan stored before intake recorded needs gives
-  every task none, and no task of it merges: before this, such an issue ended done with no merge, or,
-  on a plan that attests, each such task stood passed with nothing left to move it. The daemon holds
+  plan-sinks-hold). Intake refuses such a plan and no writer of a plan stores one, but nothing
+  checked stored plan rows again, so rows that hold one anyway ran, and no task of it merges: before
+  this, such an issue ended done with no merge, or, on a plan that attests, each such task stood
+  passed with nothing left to move it. The daemon holds
   the issue at its boot, when it loads the issue's state and when it carries the plan into a new
   generation or a first step; the issue stands at `held` with `holdReason: plan-sinks`, the workflow
   core steps none of its work, a completion of it is refused `409 PLAN_SINKS_HELD` unspent, and its

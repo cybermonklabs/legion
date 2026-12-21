@@ -274,7 +274,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 }
 
 // A plan with two tasks that no task needs, a and b, each at its review step, which intake refuses
-// and a plan stored before intake recorded needs gives, is refused at the load of its issue with
+// and no writer of a plan stores, written to its rows directly, is refused at the load of its issue with
 // the hold's words naming its version (corerun.HeldSubject), and what the load wrote stands: the
 // issue held for the plan from reviewing (record.HoldPlanSinks), so the core steps no state of a
 // plan none of whose tasks merges (linesOf). With every task then done, and no merge of the issue
@@ -411,8 +411,8 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 // held subject with no error, the outbox finished the start row, and the owe stayed open, so a
 // later start of that task at that place, role and claim would be answered "already owed" and lost.
 //
-// The case owes the implementer's start on a plan of one task that no task needs, then stores a
-// second such task, as a plan stored before intake recorded needs holds, so no task of the plan
+// The case owes the implementer's start on a plan of one task that no task needs, then writes a
+// second such task to its rows directly, as no writer of a plan does, so no task of the plan
 // merges and the issue is held, and then delivers the owe. Controls: the owe is open before the
 // hold, and the hold refuses the issue's other events at the delivery (a report of it is refused
 // with the hold's own words).

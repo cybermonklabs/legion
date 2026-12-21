@@ -254,12 +254,16 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 				engine := returnEngine()
 				target := subTreeTarget(t, pool, engine, phase.Implementing)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+					tag, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 						select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
-						where issue = $1 and generation = $2 and task = 'a'`, target.Key, int64(target.Generation)); err != nil {
+						where issue = $1 and generation = $2 and task = 'a'`, target.Key, int64(target.Generation))
+					if err != nil {
 						return err
 					}
-					_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
+					if tag.RowsAffected() != 1 {
+						return fmt.Errorf("the seed of task z beside task a of %s wrote %d rows, want 1", target.Key, tag.RowsAffected())
+					}
+					_, err = tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
 						values ($1, $2, 'z', 1, 'implementer', 'implementation')`, target.Key, int64(target.Generation))
 					return err
 				})
