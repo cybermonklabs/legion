@@ -51,10 +51,10 @@ bazel --output_base="$cold/output" test "${bazel_args[@]}" --noremote_accept_cac
   --noremote_upload_local_results --nocache_test_results --announce_rc \
   --build_event_json_file="$out/bep.json" --test_output=all "$label" || status=$?
 finish=$(date +%s%N)
-elapsed_ms=$(((finish - start) / 1000000))
-printf 'cold_bazel_test_elapsed_ms=%s exit=%s\n' "$elapsed_ms" "$status" | tee "$out/time.txt"
+elapsed_ns=$((finish - start))
+printf 'cold_bazel_test_elapsed_ns=%s exit=%s\n' "$elapsed_ns" "$status" | tee "$out/time.txt"
 [[ $status == 0 ]]
-[[ $elapsed_ms -le 300000 ]]
+[[ $elapsed_ns -le 300000000000 ]]
 jq -es --arg label "$label" '
   [.[] | select(.id.testResult.label == $label)] as $results
   | [$results[] | select(.testResult.status != "PASSED" or .testResult.cachedLocally == true or .testResult.executionInfo.cachedRemotely == true)] as $invalid
@@ -65,7 +65,7 @@ paths=("$project/Legion/Code" "$project/Legion/GeneratedProof")
 bazel --output_base="$cold/output" run "${bazel_args[@]}" "//$project:update"
 git diff --exit-code -- "${paths[@]}"
 git diff --cached --exit-code -- "${paths[@]}"
-[[ -z $(git ls-files --others --exclude-standard -- "${paths[@]}") ]]
+[[ -z $(git ls-files --others -- "${paths[@]}") ]]
 printf '%s\n' 'bazel run update left both generated trees unchanged (including untracked files)' | tee "$out/update.txt"
 cat "$out/environment.txt" "$out/time.txt" "$out/update.txt" >> "$GITHUB_STEP_SUMMARY"
 if [[ $GOOSE_RECEIPT_MODE == cold ]]; then
