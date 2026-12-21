@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "explaintest_test.go",
         "scan_reads_test.go",
+        "verbose_buffers_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":explaintest"],

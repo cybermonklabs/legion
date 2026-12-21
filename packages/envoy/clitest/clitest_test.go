@@ -396,6 +396,30 @@ func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 	)
 }
 
+// The files a run writes its output to are in a directory of the test's own, so the test's end
+// removes one that a run never dropped, as a run stopped part way leaves it, and nothing is left
+// in the test process's temporary directory.
+func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
+	t.Parallel()
+	var left string
+	t.Run("a run that never drops its output file", func(t *testing.T) {
+		out, err := newHarness(t, testBinary(t), Case{}).newStreamFile()
+		if err != nil {
+			t.Fatalf("make a run's output file: %v", err)
+		}
+		left = out.file.Name()
+		// Closed, so a system that removes no open file can remove it, and not removed: removing
+		// it is drop's work, which such a run never reaches.
+		if err := out.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(left)
+		t.Fatalf("the output file %s of a run that never dropped it, once its test ended: %v, want it gone with the test's own directories", left, err)
+	}
+}
+
 // A Case that cannot be checked whole is refused before any run: one that lists nothing, one with
 // no recorder to count requests on, one whose Env points the binary at no address of the
 // recorder, one whose command's group is missing, one whose hidden command's group is in neither
