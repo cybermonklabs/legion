@@ -3592,6 +3592,78 @@ theorem good_settleStart {t : Core.Time} {p : StartPlace} (he : e.kind = EventSe
     Good s e (settleStart s t p).2 :=
   (Ok.endOverRuns (ok_initAt t (by rw [he]; decide)) (Or.inr he)).good
 
+/-! ### The `testing` event -/
+
+/-- Two properties each write of the testing decision keeps, together. -/
+theorem testingKeeps_and {K₁ K₂ : Stepping → Prop} {st : Stepping} {ti : Nat} (h₁ : TestingFrame.Keeps K₁ st ti)
+    (h₂ : TestingFrame.Keeps K₂ st ti) : TestingFrame.Keeps (fun q => K₁ q ∧ K₂ q) st ti where
+  emit q f hf h := ⟨h₁.emit q f hf h.1, h₂.emit q f hf h.2⟩
+  told q l h := ⟨h₁.told q l h.1, h₂.told q l h.2⟩
+  bounds q ws h := ⟨h₁.bounds q ws h.1, h₂.bounds q ws h.2⟩
+  evidence q row entry fails hq h := ⟨h₁.evidence q row entry fails hq h.1, h₂.evidence q row entry fails hq h.2⟩
+  movedAt q m h := ⟨h₁.movedAt q m h.1, h₂.movedAt q m h.2⟩
+  moveOn q c n w hq hS hw h := ⟨h₁.moveOn q c n w hq hS hw h.1, h₂.moveOn q c n w hq hS hw h.2⟩
+  returnWork q rt c reason n w hq hS hw hr hm h :=
+    ⟨h₁.returnWork q rt c reason n w hq hS hw hr hm h.1, h₂.returnWork q rt c reason n w hq hS hw hr hm h.2⟩
+
+/-- A task whose tester's report stands, on a task list whose every task has the line of an input task of its id,
+stands at a testing step of that input task's line: each place the testing decision moves it to is one the decision
+enters (`C5Frames.TestingEntry`). -/
+theorem testing_entry {s' : State} {l : List Task} {ti : Nat} (hl : C5Frames.LinesFrom s l)
+    (hS : (standingTester s' (l.getD ti default)).2.2 = true) {p : Int64} (hp : TestingPlace (l.getD ti default) p) :
+    C5Frames.TestingEntry s (l.getD ti default).id p := by
+  obtain ⟨hok, -, hph⟩ := TestingFrame.standingTester_ok hS
+  rcases C5Frames.linked_getD hl ti with ⟨hnil, -⟩ | ⟨t0, ht0, hid, hline, -, -⟩
+  · rw [stepAt_nil hnil] at hok
+    exact absurd hok (by decide)
+  have hst : stepAt t0 (l.getD ti default).«at» = stepAt (l.getD ti default) (l.getD ti default).«at» :=
+    Rows.stepAt_congr hline _
+  refine ⟨t0, ht0, hid, (l.getD ti default).«at», by rw [hst]; exact hok, by rw [hst]; exact hph, ?_⟩
+  rcases hp with hp | hp | hp | hp
+  · exact Or.inl hp
+  · exact Or.inr (Or.inl hp)
+  · exact Or.inr (Or.inr (Or.inl (hp.trans (returnTarget_congr hline.symm rfl))))
+  · exact Or.inr (Or.inr (Or.inr hp))
+
+/-- A task the `testing` event can hold for its attestation at `place`: one its decision enters at the place after
+(`C5Frames.TestingEntry`). -/
+def TestingSrc (s : State) (id : String) (place : Int64) : Prop := C5Frames.TestingEntry s id (place + 1)
+
+/-- What the `testing` event's steppings keep: `Ok`, who waits for attestation, and the ids. -/
+def TestingOk (s : State) (e : Event) (A : List Applied) (q : Stepping) : Prop :=
+  Ok s e A q ∧ C5Reach.Reached s (TestingSrc s) q
+
+/-- Each task's testing decision at the `testing` event keeps `TestingOk`: the task it moves is found by its id where
+it stands, and the event enters it at each place the decision moves it to. -/
+theorem testingOk_keeps {st : Stepping} {ti : Nat} (he : e.kind = EventTesting) (h : TestingOk s e A st) :
+    TestingFrame.Keeps (TestingOk s e A) st ti :=
+  testingKeeps_and
+    (ok_testingKeeps (A := A) (Or.inr he) fun hS hd =>
+      ⟨SettleFrame.taskIndex_nodup (by show (C5Reach.ids st.s.tasks).Nodup; rw [h.2.2 hd]; exact hd)
+        (TestingFrame.standing_lt hS), fun _ hp =>
+        Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl (testing_entry h.1.lines hS hp)⟩))))⟩)
+    (C5Reach.reached_keeps (src := TestingSrc s) fun hS _ => testing_entry h.1.lines hS (Or.inl rfl))
+
+/-- A stepping of the `testing` event that keeps `TestingOk` is settled only where the event moves each task it
+settles: a task waiting for its attestation waited so in the input, or the event's decision holds it. -/
+theorem testing_settleOK {st : Stepping} (he : e.kind = EventTesting) (h : TestingOk s e A st) :
+    SettleOK s e st := by
+  intro hd
+  refine ⟨by show (C5Reach.ids st.s.tasks).Nodup; rw [h.2.2 hd]; exact hd, fun ha hl T hT hs hw => ?_⟩
+  rcases h.2.1 T hT hs hw with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | hsrc
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr ⟨h.1.settings.1 ▸ ha, h.1.settings.2 ▸ hl,
+      t0, ht0, hid0, hs0, hw0, by rw [hat]⟩)⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl hsrc⟩))))
+
+/-- The `testing` event's effects: each task's testing decision, the settle of the attestations where a decision moved
+a task, and the drop of a wait's pending bound. -/
+theorem good_testing (he : e.kind = EventTesting) : Good s e (testingEvent s e.«at» e.testing).2 :=
+  TestingFrame.testingEvent_settles (TestingOk s e s.applied) (Ok s e s.applied) (fun out => Good s e out.2) s
+    e.«at» e.testing ⟨ok_initAt e.«at» (by rw [he]; decide), C5Reach.Waits.input, fun _ => rfl⟩
+    (fun _ _ h => testingOk_keeps he h)
+    (fun _ h => Ok.settleAttestations h.1 (testing_settleOK he h) (Or.inr (Or.inr he)))
+    (fun _ h => h.1) (fun _ _ h => ok_update h h.lines) (fun _ h => h.good)
+
 /-- A loop with an early return whose every pass returns nothing or `v` returns nothing or `v`. -/
 theorem forIn_none_or {α β γ : Type} (l : List α) (b0 : β) (v : γ)
     (f : α → Option γ × β → Id (ForInStep (Option γ × β)))
@@ -4050,7 +4122,10 @@ theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
           refine good_agentAvailable hp (fun hn => absurd hn (by simp)) fun _ _ _ _ hpt => ?_
           simp only [Option.any_some, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hpt
           exact Or.inr ⟨h6.1, h6.2, hpt.1, hpt.2⟩
-        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+        by_cases h10 : (e.kind == EventTesting) = true
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+          exact good_testing (beq_iff_eq.mp h10)
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
           exact good_nil
 
 /-! ## Keys -/
@@ -4162,7 +4237,7 @@ work point withdraw nothing. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
     e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨ e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨
-    e.kind = EventSettleStart
+    e.kind = EventSettleStart ∨ e.kind = EventTesting
 
 /--
 C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery or the work point of
@@ -4442,7 +4517,7 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
 theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.kind ≠ EventDelivered)
     (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable)
     (h7 : e.kind ≠ EventAwaitAgent) (h8 : e.kind ≠ EventSettle) (h9 : e.kind ≠ EventSettleStart)
-    (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
+    (h10 : e.kind ≠ EventTesting) (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
   have h6' : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
     rw [Bool.eq_false_iff]
     intro h
@@ -4450,7 +4525,7 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     exact h6 h
   simp only [step, beq_eq_false_iff_ne.mpr h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3,
     beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h7, beq_eq_false_iff_ne.mpr h8,
-    beq_eq_false_iff_ne.mpr h9, h6', Bool.false_eq_true, ↓reduceIte]
+    beq_eq_false_iff_ne.mpr h9, beq_eq_false_iff_ne.mpr h10, h6', Bool.false_eq_true, ↓reduceIte]
 
 /--
 C5 (c): a `Moot` comes only at a `Withdrawing` event. A step obligation's moot names a task owed
@@ -4481,9 +4556,11 @@ theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   by_cases h8 : e.kind = EventSettle
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8)))))
   by_cases h9 : e.kind = EventSettleStart
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h9)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h9))))))
+  by_cases h10 : e.kind = EventTesting
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h10))))))
   · exfalso
-    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h6] at hf
+    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h10 h6] at hf
     exact List.not_mem_nil hf
 
 /--
@@ -4493,7 +4570,7 @@ point of a held start closes only that start, `started`.
 theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   intro s e hk
   refine ⟨fun hs => step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     fun h => hs h.2, fun f hf hc => ?_⟩
   rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩
   · exact absurd (hk.symm.trans he) (by decide)
