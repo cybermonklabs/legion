@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -131,6 +132,36 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
 		}
 		s.RunningAgents = append(s.RunningAgents, occupant)
+	}
+	// A task that waits at its merge for its attestation or its join is in no running row
+	// (RunningColumn reads only a step that waits for nothing), yet a stale step of it that runs
+	// again in place holds its agent: the rerun's start remembers that agent, and an agent read free
+	// here would be given out a second time after a restart (CHECK's S3OnMain finding A2).
+	listed := len(s.RunningAgents)
+	for _, l := range lines {
+		at := rerunAt(l)
+		if at == 0 || rerunWait(l) || l.task.StepWait == record.StepWaitNone ||
+			slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool { return o.Task == l.task.Task }) {
+			continue
+		}
+		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) || s.Tasks[ti].State != workflow.TaskRunning && s.Tasks[ti].State != workflow.TaskHeld {
+			continue
+		}
+		line := s.Tasks[ti].Line[at-1]
+		claimed, err := claimAt(*issue, l, line)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: l.task.Task, Place: at, Agent: line.Agent,
+			ClaimAgent: cmp.Or(line.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])})
+	}
+	// The running column's order is the task id's bytes, then the place (RunningColumn), which the
+	// copy reads its running agents in; a waiting task's rerun keeps that order.
+	if len(s.RunningAgents) > listed {
+		slices.SortStableFunc(s.RunningAgents, func(x, y workflow.AgentOccupant) int {
+			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
+		})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
