@@ -37,6 +37,8 @@ const backfillAllHeads = `select repo, head_sha from pull_request_heads where st
 		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 	union
 	select repo, head_sha from pull_request_heads where state = 'merged' and coalesce(merged_at, event_at) >= $1
+	union
+	select repo, head_sha from ci_workflow_runs where event = 'merge_group'
 	order by 1, 2`
 
 // backfillOpenHeads are the current heads of the open pull requests, which --statuses-only reads.
