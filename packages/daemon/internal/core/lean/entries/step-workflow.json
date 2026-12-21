@@ -157,6 +157,11 @@
   },
   "theorems": [
     {
+      "name": "Workflow.incomplete_subtree_iff",
+      "module": "Cores.Workflow.ParentStatus",
+      "test": "TestIncompleteSubtreeAgreesWithLean"
+    },
+    {
       "name": "Workflow.parent_status_order",
       "module": "Cores.Workflow.ParentStatus",
       "test": "TestParentStatusAgreesWithLean"
@@ -8468,6 +8473,14 @@
     }
   ],
   "faults": [
+    {
+      "id": "parent-status-ignores-incomplete-subtree",
+      "kind": "lean",
+      "module": "Cores.Workflow.ParentStatus",
+      "refutes": "Workflow.incomplete_subtree_iff",
+      "witness": "Workflow.ParentStatusFaults.ignores_incomplete_subtree_refutes",
+      "test": "TestIncompleteSubtreeAgreesWithLean"
+    },
     {
       "id": "parent-status-done-with-open-descendant",
       "kind": "lean",

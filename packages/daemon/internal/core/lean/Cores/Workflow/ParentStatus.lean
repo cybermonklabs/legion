@@ -27,6 +27,20 @@ def decideParentStatus (ownTasksOpen graphKnown descendantsOpen checksPass alrea
   else if !checksPass then .wait_for_checks
   else .write_done
 
+/-- The direct child is open, or its Dispatch subtree holds more issues than are done. -/
+def incompleteSubtree (childDone : Bool) (subtreeDone subtreeTotal : Int) : Bool :=
+  !childDone || decide (subtreeDone < subtreeTotal)
+
+theorem incomplete_subtree_iff (childDone : Bool) (subtreeDone subtreeTotal : Int) :
+    incompleteSubtree childDone subtreeDone subtreeTotal = true ↔
+      childDone = false ∨ subtreeDone < subtreeTotal := by
+  cases childDone with
+  | false => exact ⟨fun _ => .inl rfl, fun _ => rfl⟩
+  | true =>
+    change decide (subtreeDone < subtreeTotal) = true ↔ true = false ∨ subtreeDone < subtreeTotal
+    exact ⟨fun h => .inr (of_decide_eq_true h),
+      fun h => h.elim (fun closed => Bool.noConfusion closed) decide_eq_true⟩
+
 /-- Each result has exactly the listed conditions, including when earlier decisions take priority. -/
 theorem parent_status_order (own graph descendants checks done : Bool) :
     let decision := decideParentStatus own graph descendants checks done
@@ -59,6 +73,16 @@ theorem parent_status_already_done (own graph descendants checks : Bool) :
     decideParentStatus own graph descendants checks true = .no_write := rfl
 
 namespace ParentStatusFaults
+
+def ignoresIncompleteSubtree (childDone : Bool) (_subtreeDone _subtreeTotal : Int) : Bool :=
+  !childDone
+
+theorem ignores_incomplete_subtree_refutes :
+    ¬ ∀ childDone subtreeDone subtreeTotal,
+      ignoresIncompleteSubtree childDone subtreeDone subtreeTotal = true ↔
+        childDone = false ∨ subtreeDone < subtreeTotal := by
+  intro rule
+  exact Bool.noConfusion ((rule true 1 2).mpr (.inr (by decide)))
 
 /-- Ignore an open descendant only when it would stop the write. -/
 def doneWithOpenDescendant (own graph descendants checks done : Bool) : ParentStatusDecision :=
@@ -96,5 +120,9 @@ end ParentStatusFaults
 #guard_msgs in #print axioms ParentStatusFaults.open_descendant_refutes
 /-- info: 'Workflow.ParentStatusFaults.unknown_graph_refutes' does not depend on any axioms -/
 #guard_msgs in #print axioms ParentStatusFaults.unknown_graph_refutes
+/-- info: 'Workflow.incomplete_subtree_iff' does not depend on any axioms -/
+#guard_msgs in #print axioms incomplete_subtree_iff
+/-- info: 'Workflow.ParentStatusFaults.ignores_incomplete_subtree_refutes' does not depend on any axioms -/
+#guard_msgs in #print axioms ParentStatusFaults.ignores_incomplete_subtree_refutes
 
 end Workflow

@@ -55,3 +55,44 @@ func TestParentStatusAgreesWithLean(t *testing.T) {
 		})
 	}
 }
+
+func TestIncompleteSubtreeAgreesWithLean(t *testing.T) {
+	copyIncomplete := func(t *testing.T, kind uint32, childDone bool, subtreeDone, subtreeTotal int) bool {
+		t.Helper()
+		var w leancodec.Writer
+		w.Bool(childDone)
+		w.Int64(int64(subtreeDone))
+		w.Int64(int64(subtreeTotal))
+		out, err := incompleteSubtreeCopy.RoundTrip(kind, w.Bytes())
+		if err != nil {
+			t.Fatalf("childDone=%t subtreeDone=%d subtreeTotal=%d: %v", childDone, subtreeDone, subtreeTotal, err)
+		}
+		r := leancodec.NewReader(out)
+		got := r.Bool()
+		if err := r.Done(); err != nil {
+			t.Fatalf("childDone=%t subtreeDone=%d subtreeTotal=%d: %v", childDone, subtreeDone, subtreeTotal, err)
+		}
+		return got
+	}
+	t.Run("ignores unfinished subtree", func(t *testing.T) {
+		got := copyIncomplete(t, 1, true, 1, 2)
+		want := workflow.IncompleteSubtree(true, 1, 2)
+		if got || !want {
+			t.Fatalf("done child with 1 of 2 subtree issues done: plant=%t, Go=%t; want false, true", got, want)
+		}
+		t.Log("done child with 1 of 2 subtree issues done: plant=false, Go=true")
+	})
+	t.Run("copy", func(t *testing.T) {
+		for _, childDone := range []bool{false, true} {
+			for subtreeDone := range 4 {
+				for subtreeTotal := range 4 {
+					got := copyIncomplete(t, 0, childDone, subtreeDone, subtreeTotal)
+					want := workflow.IncompleteSubtree(childDone, subtreeDone, subtreeTotal)
+					if got != want {
+						t.Errorf("childDone=%t subtreeDone=%d subtreeTotal=%d: Lean=%t, Go=%t", childDone, subtreeDone, subtreeTotal, got, want)
+					}
+				}
+			}
+		}
+	})
+}

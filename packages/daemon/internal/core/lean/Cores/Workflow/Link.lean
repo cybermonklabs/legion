@@ -71,6 +71,18 @@ def parentStatusBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
     | _ => none
   pure (encode (decide own graph descendants checks done).wireName)
 
+@[export cores_workflow_incomplete_subtree]
+def incompleteSubtreeBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (childDone, bs) ← Wire.get (α := Bool) b.data.toList
+  let (subtreeDone, bs) ← Wire.get (α := Int64) bs
+  let (subtreeTotal, bs) ← Wire.get (α := Int64) bs
+  guard bs.isEmpty
+  let incomplete ← match kind with
+    | 0 => some incompleteSubtree
+    | 1 => some ParentStatusFaults.ignoresIncompleteSubtree
+    | _ => none
+  pure (encode (incomplete childDone subtreeDone.toInt subtreeTotal.toInt))
+
 /-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
