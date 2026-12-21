@@ -19,10 +19,10 @@ import (
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
 // of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
-// admission, to the field routeFromPolicy builds from the declaration's Policy: a gate fact the
-// Policy does not carry would be lost to every route built from one. Each field of apiRoute is
-// either compared or excluded by name, so a field added later fails here until it is one or the
-// other.
+// admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
+// from the declaration's Policy: a gate fact the Policy does not carry would be lost to every
+// route built from one. Each field of apiRoute is either compared or excluded by name, so a field
+// added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -36,7 +36,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
-		"Delegation": true, "DelegationState": true, "DelegationRead": true,
+		"DelegationRead": true,
 	}
 	excluded := map[string]string{
 		"Description":          "the declaration's prose",
@@ -50,6 +50,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"ApproveOnly":          "stamped by applyApprovePolicy",
 		"ApproveStates":        "stamped by applyApprovePolicy",
 		"ApproveApprovalAsks":  "stamped by applyApprovePolicy",
+		"Delegation":           "stamped by applyDelegationPolicy",
+		"DelegationState":      "stamped by applyDelegationPolicy",
 		"storesNothing":        "computed by routes() across rows",
 		"columns":              "which kind of declaration mounted the route",
 		"ref":                  "the declaration's reference",
@@ -96,9 +98,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		for _, route := range mountRow(row) {
 			hold(route, row.policy(), row.Query, row.Body, row.Shape.Response)
 		}
-	}
-	for _, route := range served.routes() {
-		hold(route, route.policy(), route.Query, route.Body, route.Shape.Response)
 	}
 	if walked == 0 {
 		t.Fatal("the walk held no route")

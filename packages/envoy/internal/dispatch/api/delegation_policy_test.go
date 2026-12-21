@@ -215,7 +215,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
-			if !delegationAdmits(route) {
+			if !route.policy().admitsDelegation(route.Method) {
 				t.Fatalf("%s %s is refused to a delegated token; want it admitted", route.Method, route.Pattern)
 			}
 		}
