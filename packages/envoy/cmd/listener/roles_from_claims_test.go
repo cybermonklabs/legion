@@ -448,15 +448,17 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // DefaultSubPendingBytesLimit, 500,000 messages and 64 MiB), so nats.go drops none as a slow
 // consumer.
 //
-// The read under test, the Rewatch's watch on a connection of the row's own, waits on four things
+// The read under test, the Rewatch's watch on a connection of the row's own, waits on five things
 // in turn: the server's answer to the watch's create, which nats.go waits 5 s for (the JetStream
 // request wait, bus.KeyValue.WatchKeys); each release of the stand-in; the end of its scan,
-// nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
-// makes once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout).
-// Both limits run on the machine's clock, the second since no bus client owns the connection, and
-// no hold falls in front of either answer: the create has been answered before the watch installs
-// the read, and the stream read is sent only once the scan has ended. The row's waits name these
-// in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
+// nats.go's nil after the last record; its read of the bucket's stream, which the watcher makes
+// once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout); then
+// its read of the newest record of its keys from the stream's leader (kvwatch's settleFor,
+// bus.KeyValue.LastRevisionFromLeader), bounded the same. Those limits run on the machine's
+// clock, since no bus client owns the connection, and no hold falls in front of any of the three
+// answers: the create has been answered before the watch installs the read, and the two reads of
+// the stream are sent only once the scan has ended. The row's waits name these in turn.
+// The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
 // role watch arms it through a watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc). A
 // hold does not count toward that wait, since the watcher takes an entry as the scan's last from
 // the moment the stand-in returns, but a scan whose records stopped coming would time out, and the
@@ -700,7 +702,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	applies.releaseAll()
 	last := applies.holds[len(applies.holds)-1].entry
-	testwait.Until(t, fmt.Sprintf("the read of the new bucket, let go at entry %d, to complete: the end of its scan, nats.go's nil after its last record, then its read of the bucket's stream", last), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the read of the new bucket, let go at entry %d, to complete: the end of its scan, nats.go's nil after its last record, its read of the bucket's stream, then its read of the newest record of its keys from the stream's leader", last), func() (string, bool) {
 		report := registry.RoleClaimRepair()
 		return fmt.Sprintf("%d reads of the role bucket completed, %d of them before the Rewatch", report.Completed, completed), report.Completed > completed
 	})
