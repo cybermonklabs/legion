@@ -454,9 +454,6 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
-	if err := l.recordReviewRefusals(ctx, unit); err != nil {
-		return false, "", err
-	}
 	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", unit[len(unit)-1].Number, refusal.Reason))
 }
 
@@ -464,23 +461,23 @@ type reviewDecisionReader interface {
 	ReviewDecision(ctx context.Context, repo string, number int, head string) (string, error)
 }
 
-func (l *landing) recordReviewRefusals(ctx context.Context, unit []Member) error {
-	reader, ok := l.reads.(reviewDecisionReader)
+func (b *Bot) recordReviewRefusals(ctx context.Context, store LandStore, reads LandReads, repo string, action MergeAction, unmerged []MergeLayer, run int64) error {
+	reader, ok := reads.(reviewDecisionReader)
 	if !ok {
 		return nil
 	}
-	_, run := stagingPushPosition(l.s.Pushes)
-	for _, member := range unit {
-		decision, err := reader.ReviewDecision(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, member.Number, member.Head)
+	for _, layer := range unmerged {
+		decision, err := reader.ReviewDecision(githubrate.WithCaller(ctx, GitHubCaller), repo, layer.Number, layer.Head)
 		if err != nil {
-			l.b.log().WarnContext(ctx, "dispatch: merge bot: review decision after a refusal is unread", "repo", l.s.Repo, "number", member.Number, "err", err)
+			b.log().WarnContext(ctx, "dispatch: merge bot: review decision after a refusal is unread", "repo", repo, "number", layer.Number, "err", err)
 			continue
 		}
 		if decision != "REVIEW_REQUIRED" && decision != "CHANGES_REQUESTED" {
 			continue
 		}
-		left := stagingLeft(l.s, member, LeftRefused, run, decision)
-		if err := l.recordDeparture(ctx, left); err != nil {
+		left := StagingLeft{Repo: repo, Staging: action.Staging, Number: layer.Number, Head: layer.Head,
+			IssueKey: b.issueKeyOf(repo, layer.Number), Reason: LeftRefused, Run: run, Test: decision}
+		if err := store.RecordLandingDeparture(ctx, left); err != nil {
 			return err
 		}
 	}
@@ -508,7 +505,8 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, merges[i], commits, unmerged, reason); err != nil {
+		_, run := stagingPushPosition(l.s.Pushes)
+		if err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, merges[i], commits, unmerged, reason, run); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -545,7 +543,8 @@ func (l *landing) settle(ctx context.Context) (settlement, error) {
 	if err != nil {
 		return settlement{}, err
 	}
-	found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+	_, run := stagingPushPosition(l.s.Pushes)
+	found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, run, true)
 	if l.merged == nil {
 		l.merged = map[string]bool{}
 	}
@@ -561,7 +560,7 @@ func (l *landing) settle(ctx context.Context) (settlement, error) {
 // confirmed with the merges' commits where they chain from the commit the bot read before its post
 // (MergeAction.Main), as the bot's merge lands a unit, and otherwise records the merge as none of
 // the bot's, refused and with its failure posted, and so never confirmed.
-func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, merges []MergeAction, judge bool) (settlement, error) {
+func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, merges []MergeAction, run int64, judge bool) (settlement, error) {
 	found := settlement{merged: map[string]bool{}}
 	requests := map[string]StackMerge{}
 	for _, a := range merges {
@@ -623,9 +622,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if err := store.RefuseMerge(ctx, a.ID, failed); err != nil {
 				return settlement{}, err
 			}
-			found.failed, reason = failed, failed
+			a.Refused = failed
 		}
-		if err := failUnmerged(ctx, store, writes, repo, a, commits, unmerged, reason); err != nil {
+		if a.Refused != "" {
+			found.failed, reason = a.Refused, a.Refused
+		}
+		if err := b.failUnmerged(ctx, store, reads, writes, repo, a, commits, unmerged, reason, run); err != nil {
 			return settlement{}, err
 		}
 	}
@@ -651,13 +653,17 @@ func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeActio
 	return commits, unmerged, nil
 }
 
-// failUnmerged posts merge-bot failure on each head of unmerged, the layers of journal row a that
-// did not merge, and then records the failure posted, with commits, each layer's squash commit or
-// "" where it did not merge. Any holder of a write token of the bot's App could merge a head that
-// keeps a success the bot did not merge.
-func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction, commits []string, unmerged []MergeLayer, reason string) error {
+// failUnmerged revokes success on each head that did not merge. Where GitHub refused the unit,
+// it records the fresh review decision before marking the journal row settled. A restart can
+// then repeat an interrupted revocation and classification from the same refused row.
+func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, a MergeAction, commits []string, unmerged []MergeLayer, reason string, run int64) error {
 	for _, layer := range unmerged {
 		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason)); err != nil {
+			return err
+		}
+	}
+	if a.Refused != "" {
+		if err := b.recordReviewRefusals(ctx, store, reads, repo, a, unmerged, run); err != nil {
 			return err
 		}
 	}
@@ -766,7 +772,8 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 	if err != nil {
 		return err
 	}
-	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+	_, run := stagingPushPosition(l.s.Pushes)
+	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, run, false); err != nil {
 		return err
 	}
 	_, err = l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
@@ -808,7 +815,7 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 			return err
 		}
 		own := func(a MergeAction) bool { return inFlight && a.Staging == current.ID }
-		found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), false)
+		found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), 0, false)
 		if err != nil || found.waiting {
 			return err
 		}
