@@ -1433,6 +1433,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const threadReads = new Set([
     `${api}/comments/${data.threads.comment}`,
     `${issue}/messages/${data.threads.message}`,
+    `${issue}/messages/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1482,7 +1483,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         // This drawer opens over Agents, whose groups read the sessions' ask counts.
         if (path === `${api}/me/asks/by-session`) return true;
         if (threadReads.has(path)) return true;
-        return replyPaneReads.has(path) || askReads.has(path) || path === picture;
+        return [askRead(data.records.thread), issue, picture].includes(path) || askReads.has(path);
       }
       return false;
     }
