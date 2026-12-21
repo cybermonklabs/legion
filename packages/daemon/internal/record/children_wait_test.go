@@ -83,7 +83,8 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 	const parent, child = "LEGION-220", "LEGION-230"
 	const project, repo = "LEGION", "acme/widgets"
 	at := time.Unix(100, 0).UTC()
-	records := NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return at })
+	now := at
+	records := NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return now })
 	inTx(t, st, func(tx pgx.Tx) {
 		ancestor, dependent := issueFixture(parent), issueFixture(child)
 		ancestor.Parent, dependent.Parent, dependent.Tree = nil, ParentOf(parent), parent
@@ -128,6 +129,13 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 		readCycle(records, parent)
 		mirrorParent(3, DoneStatus)
 		readCycle(records, "")
+
+		now = at.Add(time.Second)
+		mirrorParent(4, "in_progress")
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
+			Issue: parent, Seq: 4, ReadAt: now, Known: true, Repo: repo, Reopened: []time.Time{now},
+		}}))
+		readCycle(records, parent)
 		ancestor.Status = DoneStatus
 		readCycle(NewStore(), "")
 	})

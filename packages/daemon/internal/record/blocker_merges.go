@@ -10,14 +10,12 @@ import (
 )
 
 // BlockerMerge is what one controller read saw of a blocker: one Dispatch read at the blocker's
-// sequence and the GitHub reads of its pull requests. It is evidence, not a decision. Known is
-// false when any read failed, and such a read proves nothing.
+// sequence and the GitHub reads of its pull requests. Only a complete read can prove a merge.
 type BlockerMerge struct {
 	Issue       string              `json:"-"`
 	ReadAt      time.Time           `json:"-"`
 	Seq         int64               `json:"seq"`
 	Known       bool                `json:"known"`
-	Done        bool                `json:"done"`
 	Repo        string              `json:"repo"`
 	Partner     string              `json:"partner,omitempty"`
 	LegionRun   bool                `json:"legionRun"`
@@ -268,6 +266,18 @@ func NewStoreWithBlockerMerges(project string, maxAge time.Duration, now func() 
 
 // BlockerMergesEnabled says whether the store reads and writes merge evidence and acceptances.
 func (s *Postgres) BlockerMergesEnabled() bool { return s.blockerMergeProject != "" }
+
+// BlockerMergeReadOrder puts never-read and least recently attempted keys first, even if their
+// evidence is too old to judge a merge. This lets the next tick use its budget on skipped keys.
+func (s *Postgres) BlockerMergeReadOrder(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select key from unnest($1::text[]) as keys(key)
+		left join blocker_merge_reads m on m.project = $2 and m.issue = key
+		order by m.read_at nulls first, key`, keys, s.blockerMergeProject)
+	if err != nil {
+		return nil, fmt.Errorf("order blocker merge reads: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
 
 // PutBlockerMergeReads keeps the newest observation of each blocker for the configured project.
 func (s *Postgres) PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error {

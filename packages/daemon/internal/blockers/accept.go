@@ -21,7 +21,8 @@ func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 
 // AcceptStartedMerges records what ended each started issue's link waits. A provisional done
 // acceptance protects the slot until a current read decides it or the evidence age bound
-// passes after the first observation of a reopen. The result says whether to judge again.
+// passes after an attempted read could not decide an observed reopen. It reports if a new
+// judgement is needed.
 func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts, now time.Time) (bool, error) {
 	if !store.BlockerMergesEnabled() {
 		return false, nil
@@ -63,11 +64,11 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 			switch {
 			case window:
 				merged = append(merged, key)
-			case blocker.Status == record.DoneStatus || merge != nil && merge.Done:
+			case blocker.Status == record.DoneStatus:
 				closedAgain = append(closedAgain, key)
 			case linked && merge.Known:
 				refuted = append(refuted, key)
-			case blocker.Status != "":
+			case blocker.Merge != nil:
 				unread = append(unread, key)
 			}
 		case window || blocker.confirmedMerge():

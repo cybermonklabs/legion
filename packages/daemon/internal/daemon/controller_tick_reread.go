@@ -41,11 +41,14 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 // todo it reads of a closed member past that member's record carries the source the turn read for
 // it (sourceTodoReadings).
 //
+// A successful evidence read can supply the newer issue snapshot even if GitHub does not answer.
+// Mirror it so admission and its display judge the same Dispatch status and links.
+//
 // A failed read never costs the turn: it is logged and the tick is applied with whatever was
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
 // waiting on a refused root claim gets.
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
-	reads, err := w.waitedOn(ctx)
+	reads, mergeOrder, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
 		return intake.ControllerTick{}
@@ -54,8 +57,34 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 		return intake.ControllerTick{}
 	}
 	readings := make(map[string]intake.DispatchIssue)
-	observed := w.sourceTodoReadings(ctx, w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings), readings)
-	return intake.ControllerTick{Observed: observed, BlockerMerges: w.readBlockerMerges(ctx, reads.MergeReads)}
+	observed := w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings)
+	var merges []record.BlockerMerge
+	if len(mergeOrder) != 0 {
+		byKey := make(map[string]int, len(observed))
+		for i := range observed {
+			byKey[observed[i].Key] = i
+		}
+		merges = w.readBlockerMerges(ctx, mergeOrder, reads.MergeReads, func(issue dispatch.Issue) {
+			i, present := byKey[issue.Key]
+			if present && observed[i].Seq >= issue.LastSeq {
+				return
+			}
+			status, ok := w.observedIssue(issue.Key, issue, readings)
+			if !ok {
+				return
+			}
+			if status.Status != "todo" {
+				delete(readings, issue.Key)
+			}
+			if present {
+				observed[i] = status
+			} else {
+				observed = append(observed, status)
+			}
+		})
+	}
+	observed = w.sourceTodoReadings(ctx, observed, readings)
+	return intake.ControllerTick{Observed: observed, BlockerMerges: merges}
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
@@ -64,9 +93,12 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 // children-first rule can hold (record.ChildrenFirstCandidates). It judges under the daemon's own
 // rule, and the clock it hands over decides nothing there; it is the runtime's own (clockNow), the
 // one every other judgement of this runtime reads.
-func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, err error) {
+func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, mergeOrder []string, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow(), w.blockerEvidence != nil)
+		if err == nil && len(reads.MergeReads) != 0 {
+			mergeOrder, err = w.recordStore.BlockerMergeReadOrder(ctx, tx, slices.Collect(maps.Keys(reads.MergeReads)))
+		}
 		return err
 	})
 	return
@@ -283,6 +315,10 @@ func (w *workflowRuntime) readBlocker(ctx context.Context, key string, readings 
 		w.log.Warn("the controller tick's re-read of a blocker failed", "issue", key, "error", err)
 		return intake.IssueStatus{}, false
 	}
+	return w.observedIssue(key, issue, readings)
+}
+
+func (w *workflowRuntime) observedIssue(key string, issue dispatch.Issue, readings map[string]intake.DispatchIssue) (intake.IssueStatus, bool) {
 	parent := ""
 	if issue.Parent != nil {
 		parent = *issue.Parent

@@ -220,29 +220,35 @@ func TestProvisionalAcceptanceLapsesWhenReadsStayUnread(t *testing.T) {
 	})
 
 	firstOpen := start.Add(3 * maxAge)
+	skipped := start.Add(maxAge)
 	reclosed := firstOpen.Add(maxAge / 2)
 	lastOpen := firstOpen.Add(2 * maxAge)
 	for _, pass := range []struct {
-		name   string
-		at     time.Time
-		seq    int64
-		status string
-		wait   bool
+		name    string
+		at      time.Time
+		seq     int64
+		status  string
+		skipped bool
+		wait    bool
 	}{
-		{"first observation, not the acceptance time", firstOpen, 2, "in_progress", false},
-		{"back to done resets the bound", reclosed, 3, record.DoneStatus, false},
-		{"another reopen starts a new bound", lastOpen, 4, "in_progress", false},
-		{"repeated failures do not restart the bound", lastOpen.Add(maxAge / 2), 4, "in_progress", false},
-		{"still held at the bound", lastOpen.Add(maxAge), 4, "in_progress", false},
-		{"past the bound gives back the slot", lastOpen.Add(maxAge + time.Second), 4, "in_progress", true},
+		{"first skipped tick", skipped, 2, "in_progress", true, false},
+		{"more than one age bound of skips", skipped.Add(maxAge + time.Second), 2, "in_progress", true, false},
+		{"first attempted read, not the acceptance time", firstOpen, 2, "in_progress", false, false},
+		{"back to done resets the bound", reclosed, 3, record.DoneStatus, false, false},
+		{"another reopen starts a new bound", lastOpen, 4, "in_progress", false, false},
+		{"repeated failures do not restart the bound", lastOpen.Add(maxAge / 2), 4, "in_progress", false, false},
+		{"still held at the bound", lastOpen.Add(maxAge), 4, "in_progress", false, false},
+		{"past the bound gives back the slot", lastOpen.Add(maxAge + time.Second), 4, "in_progress", false, true},
 	} {
 		t.Run(pass.name, func(t *testing.T) {
 			now = pass.at
 			inTx(t, pool, func(tx pgx.Tx) {
 				mirror(tx, pass.seq, pass.status)
-				check(records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
-					Issue: blocker, Seq: pass.seq, ReadAt: now, Done: pass.status == record.DoneStatus,
-				}}))
+				if !pass.skipped {
+					check(records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
+						Issue: blocker, Seq: pass.seq, ReadAt: now,
+					}}))
+				}
 				load := func() map[string]Row {
 					t.Helper()
 					rows, err := Load(ctx, tx, records, testProject, []string{dependent})

@@ -411,6 +411,8 @@ then one every `controller_wake_interval_seconds`, an hour by default.
 By default, a `blocked_by` link holds an issue until its blocker is `done`.
 Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
 With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
+The turn uses the newest Dispatch reading of the blocker's status and links even if a later GitHub read fails.
+It reads blockers it has never checked first, then those it checked least recently.
 Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
 The daemon counts only merges since the blocker last left `done`, or since the blocker was created if it never reopened.
 
@@ -430,7 +432,8 @@ With the setting on, a started issue keeps its slot after a reopen if the blocke
 This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
 The daemon checks the plan that was in force when the merge conditions held.
 If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
-If the reads keep failing, the wait returns after two controller wake intervals from the admission pass that first saw the blocker was no longer `done`.
+If the reads keep failing, the wait returns after two controller wake intervals from the first admission pass that saw the blocker open with an incomplete read.
+A turn that skips the blocker for lack of time does not start that interval or replace its previous read.
 The dependent gives back its slot under the usual started-issue rule.
 After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
 

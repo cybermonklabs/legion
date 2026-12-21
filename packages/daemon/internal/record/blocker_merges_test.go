@@ -228,8 +228,16 @@ func TestBlockerMergeStoreFencesReadsAndAcceptances(t *testing.T) {
 		mirror(3)
 		read(records, false, "merge")
 
-		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 4, ReadAt: now.Add(time.Second), Known: true}}))
-		now = now.Add(2 * time.Second)
+		now = now.Add(time.Second)
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 4, ReadAt: now}}))
+		ahead, err := records.DispatchIssuesOf(ctx, tx, []string{blocker})
+		must(t, err)
+		if len(ahead) != 1 || ahead[0].Seq != 3 || ahead[0].Merge == nil || ahead[0].Merge.Seq != 4 || ahead[0].Merge.Known {
+			t.Fatalf("want unread evidence at sequence 4 joined to the mirror at sequence 3: %+v", ahead)
+		}
+		now = now.Add(time.Second)
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 4, ReadAt: now, Known: true}}))
+		now = now.Add(time.Second)
 		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, ReadAt: now}}))
 		rows, err := records.DispatchIssuesOf(ctx, tx, []string{blocker})
 		must(t, err)

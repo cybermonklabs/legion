@@ -3,9 +3,9 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
@@ -20,26 +20,26 @@ import (
 
 const blockerMergeReadBudget = 2 * issueRead
 
-func (w *workflowRuntime) readBlockerMerges(ctx context.Context, blockers map[string][]string) []record.BlockerMerge {
-	if w.blockerEvidence == nil || len(blockers) == 0 {
+func (w *workflowRuntime) readBlockerMerges(ctx context.Context, keys []string, blockers map[string][]string, observe func(dispatch.Issue)) []record.BlockerMerge {
+	if len(keys) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, callerPullRequestReads), blockerMergeReadBudget)
 	defer cancel()
-	keys := slices.Sorted(maps.Keys(blockers))
+	deadline, _ := ctx.Deadline()
 	reads := make([]record.BlockerMerge, 0, len(keys))
 	for i, key := range keys {
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err == nil && !time.Now().Before(deadline) {
+			err = context.DeadlineExceeded
+		}
+		if err != nil {
 			w.log.Warn("stopped reading blocker merges", "unread_blockers", len(keys)-i, "error", err)
-			// A skipped read cannot leave an earlier confirmation in force.
-			at := w.clockNow()
-			for _, unread := range keys[i:] {
-				reads = append(reads, record.BlockerMerge{Issue: unread, ReadAt: at})
-			}
+			// Only an attempted read can replace the stored evidence or start an unread wait.
 			break
 		}
 		bounded, cancel := context.WithTimeout(ctx, issueRead)
-		read, err := w.readBlockerMerge(bounded, key, blockers[key])
+		read, err := w.readBlockerMerge(bounded, key, blockers[key], observe)
 		cancel()
 		if err != nil {
 			w.log.Warn("cannot confirm a blocker's merge", "blocker", key, "error", err)
@@ -49,14 +49,18 @@ func (w *workflowRuntime) readBlockerMerges(ctx context.Context, blockers map[st
 	return reads
 }
 
-func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, dependents []string) (record.BlockerMerge, error) {
+func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, dependents []string, observe func(dispatch.Issue)) (record.BlockerMerge, error) {
 	read := record.BlockerMerge{Issue: key, ReadAt: w.clockNow()}
 	evidence, err := w.blockerEvidence(ctx, key)
 	if err != nil {
 		return read, err
 	}
+	if evidence.Issue.Project == "" {
+		return read, fmt.Errorf("blocker evidence for %s names no project", key)
+	}
 	issue := evidence.Issue
-	read.Seq, read.Done, read.Repo = issue.LastSeq, issue.Status == record.DoneStatus, issue.ResolvedRepo
+	observe(issue)
+	read.Seq, read.Repo = issue.LastSeq, issue.ResolvedRepo
 	read.CreatedAt, read.Reopened, read.LegionRun = evidence.CreatedAt, evidence.ReopenedAt, issue.HandedOver
 	if !read.LegionRun {
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
