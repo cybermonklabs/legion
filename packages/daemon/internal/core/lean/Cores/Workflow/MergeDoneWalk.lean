@@ -1451,8 +1451,8 @@ theorem reviewing_of_round {s : State} {t : Task} {row : Row} {at' : Core.Time} 
     (hr : ¬ reviewRerun t = true) : (stepAt t t.«at»).2 = true ∧ (stepAt t t.«at»).1.phase ≠ Merging := by
   have hs := roundStands_of_outcome ho hd
   unfold roundStands at hs
-  simp only [Bool.or_eq_true, beq_iff_eq] at hs
-  rcases hs with hs | hs
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hs
+  rcases hs.2 with hs | hs
   · exact reviewing_step hs
   · exact absurd hs hr
 

@@ -779,7 +779,7 @@ merge. -/
 theorem roundStands_off {u : Task} (h : standing u = Implementing) : roundStands u = false := by
   have h1 : (Implementing == Reviewing) = false := by decide
   have h2 : (Implementing == Merging) = false := by decide
-  simp only [roundStands, reviewRerun, h, h1, h2, Bool.false_and, Bool.false_or]
+  simp only [roundStands, reviewRerun, h, h1, h2, Bool.false_and, Bool.false_or, Bool.and_false]
 
 /-- A task at implementing runs (or passed), so it is not held from its round's place: `roundHeld` is false. -/
 theorem roundHeld_off {u : Task} (h : standing u = Implementing) : roundHeld u = false := by

@@ -761,6 +761,11 @@
       "test": "TestLean_ReviewReturnControls/sibling_recovery_keeps_approval"
     },
     {
+      "name": "Workflow.Witnesses.Round.verification_holds_review",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/verification_holds_review"
+    },
+    {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
@@ -11402,6 +11407,15 @@
       "witness": "Workflow.Witnesses.Round.sibling_rebinding_refuted",
       "test": "TestLean_ReviewReturnControls/sibling_rebinding_refuted",
       "valid_test": "TestSiblingRecoveryAgreesWithLean"
+    },
+    {
+      "id": "review-settles-during-verification",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.verification_holds_review",
+      "witness": "Workflow.Witnesses.Round.verification_guard_plant_refuted",
+      "test": "TestLean_ReviewReturnControls/verification_guard_plant_refuted",
+      "valid_test": "TestVerificationHeldReviewAgreesWithLean"
     },
     {
       "id": "review-rerun-attests-at-merge",

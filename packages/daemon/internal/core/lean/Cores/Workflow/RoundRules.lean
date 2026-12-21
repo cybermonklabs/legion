@@ -230,9 +230,10 @@ theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : O
 is, 0 the issue's own and `i + 1` the one at index `i` of `Linked`. -/
 abbrev Judged := RoundOutcome × StuckCause × Nat
 
-/-- The task's round stands at its review step or at that step's rerun while the task is at the merge. -/
+/-- A review or its rerun stands only when it is not held for verification. -/
 def RoundStands (T : Task) : Prop :=
-  standing T = Reviewing ∨ standing T = Merging ∧ T.reruns.head? = some (rolePlace T Reviewer)
+  T.wait ≠ WaitVerifying ∧
+    (standing T = Reviewing ∨ standing T = Merging ∧ T.reruns.head? = some (rolePlace T Reviewer))
 
 instance (T : Task) : Decidable (RoundStands T) := by unfold RoundStands; infer_instance
 

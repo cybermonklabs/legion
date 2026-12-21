@@ -166,7 +166,7 @@ theorem stepAt_of_roundStands {T : Task} {b : Bool} (h : (roundStands T && b) = 
     (stepAt T T.«at»).2 = true := by
   unfold roundStands reviewRerun at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-  rcases h.1 with h | h
+  rcases h.1.2 with h | h
   · exact stepAt_ok_of_standing h (by decide) (by decide) (by decide) (by decide) (by decide)
   · exact stepAt_ok_of_standing h.1 (by decide) (by decide) (by decide) (by decide) (by decide)
 

@@ -9950,7 +9950,7 @@ theorem reviewRound_taken (hv : Valid s r) (ha : s.attests = true) :
     unfold rolePlace stepAt
     rw [hat, hline]
   have hst : roundStands ((takenSt s t r).s.tasks.getD (Case.index s r) default) = roundStands (Case.task s r) := by
-    simp only [roundStands, reviewRerun, hs, hrr, hrp]
+    simp only [roundStands, reviewRerun, hs, hrr, hrp, getD_wait_of_noTaskMoves hNT (Case.index s r)]
   unfold round reviewRound
   simp only [hs, hpr, hlinked, hw, hst]
 

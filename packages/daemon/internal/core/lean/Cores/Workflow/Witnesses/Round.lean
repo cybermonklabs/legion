@@ -413,11 +413,12 @@ theorem passed_merge_outside_loader_contract :
 def beforeMergeWithSavedVote : State :=
   let entryLine := [lineStep Planning Planner false false "", implementer, tester, reviewer,
     lineStep Retro Implementer false false "", merger]
+  let saved := { (default : ReviewDecision) with
+    state := DecisionApproved, head := "h2", review := 11, entry := 1 }
   { issue [task "a" entryLine 5] [run "a" 4 Reviewer 1, run "a" 5 Implementer 2] with
     pullRequest := { pull "h2" MergeStateClean with
       approval := { yes := true, head := "h2" }, resetWhy := "the head changed without a forward merge of main" },
-    rows := [{ reviewRow { (default : ReviewDecision) with state := DecisionApproved, head := "h2", review := 11,
-                                                         entry := 1 } with place := 4, commit := "", record := "" }] }
+    rows := [{ reviewRow saved with place := 4, commit := "", record := "" }] }
 
 def retroEnteringMerge : Event :=
   NewReport 400 { reportOf "retro" Implementer "a" 2 "" "retro" with
@@ -640,6 +641,47 @@ theorem expired_observation_plant_refuted : ¬ expiryNoticeOnly appliesExpiredOb
   unfold expiryNoticeOnly
   decide +kernel
 
+def verificationReview (wait : String) : State :=
+  let s := at_ 2 1 ""
+  { s with tasks := [{ task "a" line 2 with wait }],
+           rows := [{ reviewRow default with completed := 150, verdict := VerdictFail }] }
+
+def verificationMergeRead : Event :=
+  NewPullRequest 300 {
+    task := "a", tells := false, cause := CauseMergeState,
+    pullRequest := { pull "h2" MergeStateClean with mergeability := MergeabilityMergeable } }
+
+def tellsStuckReview (effects : List Effect) : Bool :=
+  effects.any fun f => f.kind == EffectNotice && f.notice.kind == NoticeReviewStuck && f.notice.task == "a"
+
+def VerificationHoldsReview (next : State → Event → State × List Effect) : Prop :=
+  let held := verificationReview WaitVerifying
+  next held verificationMergeRead = (held, []) ∧
+    tellsStuckReview (next (verificationReview WaitAttestation) verificationMergeRead).2 = true
+
+theorem verification_holds_review : VerificationHoldsReview step := by
+  unfold VerificationHoldsReview
+  decide +kernel
+
+/-- On this observation, ignore verification when deciding whether the review stands. -/
+def settlesVerifyingReview (s : State) (e : Event) : State × List Effect :=
+  let t := s.tasks.getD 0 default
+  if t.wait == WaitVerifying then
+    let out := step { s with tasks := putTask s.tasks 0 { t with wait := WaitAttestation } } e
+    ({ out.1 with tasks := putTask out.1.tasks 0 { out.1.tasks.getD 0 default with wait := t.wait } }, out.2)
+  else step s e
+
+theorem old_standing_guard_tells_stuck :
+    let s := verificationReview WaitVerifying
+    let t := s.tasks.getD 0 default
+    (standing t == Reviewing || reviewRerun t) = true ∧
+      tellsStuckReview (settlesVerifyingReview s verificationMergeRead).2 = true := by
+  decide +kernel
+
+theorem verification_guard_plant_refuted : ¬ VerificationHoldsReview settlesVerifyingReview := by
+  unfold VerificationHoldsReview
+  decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted
@@ -667,5 +709,8 @@ theorem expired_observation_plant_refuted : ¬ expiryNoticeOnly appliesExpiredOb
 #print axioms rerun_evidence_at_merge_refuted
 #print axioms sibling_recovery_keeps_approval
 #print axioms sibling_rebinding_refuted
+#print axioms verification_holds_review
+#print axioms old_standing_guard_tells_stuck
+#print axioms verification_guard_plant_refuted
 
 end Workflow.Witnesses.Round

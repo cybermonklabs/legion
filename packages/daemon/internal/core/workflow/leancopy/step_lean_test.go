@@ -5438,6 +5438,41 @@ func TestDeferredReviewExpiryOnlyNoticesAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestVerificationHeldReviewAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	pr := workflow.PullRequest{Task: "a", Repo: genRepo, Number: 42, Head: "h2", State: workflow.PullRequestOpen}
+	start := caseReviewing(workflow.ReviewDecision{}, pr, false)
+	row := &start.Rows[3]
+	row.Commit, row.Completed, row.Verdict = "h2", 150, workflow.VerdictFail
+	read := pr
+	read.MergeState, read.Mergeability = workflow.MergeStateClean, workflow.MergeabilityMergeable
+	events := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
+		Task: "a", Cause: workflow.CauseMergeState, PullRequest: read,
+	})}
+	for _, wait := range []string{workflow.WaitAttestation, workflow.WaitVerifying} {
+		t.Run(wait, func(t *testing.T) {
+			s := start
+			s.Tasks = slices.Clone(s.Tasks)
+			s.Tasks[0].Wait = wait
+			states, effects := goAnswers(s, events)
+			told := slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeReviewStuck && f.Notice.Task == "a"
+			})
+			if wait == workflow.WaitVerifying {
+				if len(effects[0]) != 0 || !reflect.DeepEqual(states[0], s) {
+					t.Fatalf("merge-state read settled a held review: state=%+v effects=%+v", states[0], effects[0])
+				}
+			} else if !told {
+				t.Fatalf("the unheld review did not tell the owner it was stuck: %+v", effects[0])
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+				t.Fatalf("compare verifying review: %v %v", d, err)
+			}
+		})
+	}
+}
+
 func TestSiblingRecoveryAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

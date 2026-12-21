@@ -509,6 +509,7 @@ var reviewReturnControls = [...]string{
 	"rerun_records_evidence_at_review", "rerun_evidence_at_merge_refuted",
 	"expiry_tells_without_settling", "expired_observation_plant_refuted",
 	"sibling_recovery_keeps_approval", "sibling_rebinding_refuted",
+	"verification_holds_review", "old_standing_guard_tells_stuck", "verification_guard_plant_refuted",
 }
 
 var reviewReturnProofs = func() *leanlink.Theorems {

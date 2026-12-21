@@ -1346,8 +1346,7 @@ theorem free_round {x : Stepping} {ti : Nat} {row : Row} {at' : Core.Time} (h : 
     apply ho
     apply reviewRound_default
     unfold roundStands
-    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne]
-    exact ⟨hA.not_reviewing, Bool.eq_false_iff.mpr hnr⟩
+    simp [hA.not_reviewing, Bool.eq_false_iff.mpr hnr]
   · exact hr
 
 theorem free_rejected {x : Stepping} {ti : Nat} {row : Row} {at' : Core.Time} (h : Stays id x)

@@ -263,9 +263,9 @@ merge and the first of its stale places is its review step's. -/
 def reviewRerun (t : Task) : Bool :=
   standing t == Merging && t.reruns.head? == some (rolePlace t Reviewer)
 
-/-- The round of `t` stands: at its review step, or since S3 at its review step's rerun at its merge. -/
+/-- Verification holds both an ordinary review and a review rerun at the merge. -/
 def roundStands (t : Task) : Bool :=
-  standing t == Reviewing || reviewRerun t
+  t.wait != WaitVerifying && (standing t == Reviewing || reviewRerun t)
 
 /-- Facts can still update the pull request of a task held at its review place. -/
 def roundHeld (t : Task) : Bool :=

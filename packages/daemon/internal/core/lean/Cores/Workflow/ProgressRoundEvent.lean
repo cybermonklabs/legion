@@ -1072,7 +1072,7 @@ theorem roundStands_standing {t : Task} (h : roundStands t = true) :
     standing t = Reviewing ∨ standing t = Merging := by
   unfold roundStands reviewRerun at h
   simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h
-  rcases h with h | ⟨h, -⟩
+  rcases h.2 with h | ⟨h, -⟩
   · exact Or.inl h
   · exact Or.inr h
 
@@ -1105,8 +1105,7 @@ theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (Stri
       intro hm hnr
       have h1 := hrs
       unfold roundStands at h1
-      rw [hnr, Bool.or_false, hm] at h1
-      exact absurd h1 (by decide)
+      simp [hnr, hm, Reviewing, Merging] at h1
     · exact hBs P Y ti row b a c n w (h.fr f) hiY (by rw [hYt]; exact hpass) (by rw [hYt]; exact hrs)
   unfold roundAfter
   dsimp only [Id.run]
