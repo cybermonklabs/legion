@@ -1353,6 +1353,15 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 // The host can start handling an already queued Send after the relay retires its reply
 // token on a pause, but before the oldest frame answers and lets the relay resend the Send.
 func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
+	testPausedRelayRecordsFirstHandlingOnARetiredToken(t, time.Minute)
+}
+
+func TestPausedRelayRecordsFirstHandlingBeyondNinetySeconds(t *testing.T) {
+	testPausedRelayRecordsFirstHandlingOnARetiredToken(t, 90*time.Second)
+}
+
+func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLeast time.Duration) {
+	t.Helper()
 	t.Parallel()
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	sessionID := "ses_retired_receipt_" + id.New()
@@ -1364,32 +1373,10 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, epoch))
 	blocker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	streamID, err := client.StreamID(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type send struct {
-		message string
-		item    contracts.Envelope
-		seq     uint64
-	}
-	storeSend := func(message string) send {
-		t.Helper()
-		item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: "Take this as my next turn."})
-		ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
-		if err != nil || ack.Duplicate || ack.Sequence == 0 {
-			t.Fatalf("store the Send: %+v, %v", ack, err)
-		}
-		if err := client.RecordDirectSendOrigin(ctx, bus.DirectSendAttempt{Session: sessionID, Message: message, Attempt: 1},
-			bus.DirectSendPublication{StreamID: streamID, Sequence: ack.Sequence, EventID: item.EventID, Epoch: epoch}); err != nil {
-			t.Fatalf("record the Send origin: %v", err)
-		}
-		return send{message: message, item: item, seq: ack.Sequence}
-	}
-	target := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
-	answered := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4b")
-	expired := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c")
-	answeredAfterPause := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4d")
+	target := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
+	answered := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4b")
+	expired := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c")
+	answeredAfterPause := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4d")
 	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 5)
 	requireFrames(t, frames, blocker, target.item, answered.item, expired.item, answeredAfterPause.item)
@@ -1416,7 +1403,7 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	backoff := relayPauseFirst
 	resume := retiredAt.Add(backoff)
 	fake.AwaitArmedAt(t, "the relay to retire the later frames on pause", resume)
-	for fake.Now().Sub(retiredAt) <= time.Minute {
+	for fake.Now().Sub(retiredAt) <= pauseAtLeast {
 		fake.Set(resume)
 		requireFrames(t, standIn.receive(t, 1), blocker)
 		expireReceiptWait(t, fake)
@@ -1477,7 +1464,8 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	if wrongAt, _, err := client.DirectSendReceivedAt(ctx, sessionID, target.message, 1, claimKey, tokenOf(frames[3])); err != nil || !wrongAt.IsZero() {
 		t.Fatalf("the Send at sequence %d accepted another frame's token from the same session: %v", target.seq, err)
 	}
-	for _, item := range []send{answered, expired, answeredAfterPause} {
+	streamID := frames[1].msg.Header.Get(relayHeaderStreamID)
+	for _, item := range []relayEnrolledSend{answered, expired, answeredAfterPause} {
 		subject := fmt.Sprintf("%shandled.%s.%s.1.%s.%d.%s", bus.DirectSendReceiptPrefix, sessionID, item.message, streamID, item.seq, item.item.EventID)
 		if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("Send at sequence %d should have no first handling record, got %v", item.seq, err)
@@ -1487,6 +1475,91 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	if err != nil || !againAt.Equal(at) {
 		t.Fatalf("another claim changed first handling for the Send at sequence %d: %v", target.seq, err)
 	}
+}
+
+type relayEnrolledSend struct {
+	message string
+	item    contracts.Envelope
+	seq     uint64
+}
+
+// storeEnrolledSend sets up the same stored publication and origin that the Send route writes.
+func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message string) relayEnrolledSend {
+	t.Helper()
+	ctx := testwait.Context(t)
+	client := rig.harness.client
+	streamID, err := client.StreamID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: "Take this as my next turn."})
+	ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+	if err != nil || ack.Duplicate || ack.Sequence == 0 {
+		t.Fatalf("store the Send: %+v, %v", ack, err)
+	}
+	if err := client.RecordDirectSendOrigin(ctx, bus.DirectSendAttempt{Session: sessionID, Message: message, Attempt: 1},
+		bus.DirectSendPublication{StreamID: streamID, Sequence: ack.Sequence, EventID: item.EventID, Epoch: epoch}); err != nil {
+		t.Fatalf("record the Send origin: %v", err)
+	}
+	return relayEnrolledSend{message: message, item: item, seq: ack.Sequence}
+}
+
+func TestReplacedRelayRecordsFirstHandlingForTheSameReceiver(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigUnownedOnFakeClock(t)
+	sessionID := "ses_replaced_receipt_" + id.New()
+	const receiver = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e"
+	const initialEpoch = receiver + ".09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const reconnectEpoch = receiver + ".4a9e7c2e-677f-4244-ac4d-077c607e7ecf"
+	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, initialEpoch))
+	send := rig.storeEnrolledSend(t, sessionID, initialEpoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4e")
+	rig.relays.setOwned(true)
+	original := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, send.item)
+	if original.msg.Header.Get(relayHeaderFirstHandling) != initialEpoch {
+		t.Fatal("the Send did not offer first handling for the original connection")
+	}
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	var run *relayRun
+	withHeldRelayFrame(t, rig, original, func(frame *relayFrame) { run = frame.run })
+
+	// The new run waits for run.done before reading the consumer. Hold that read so
+	// the old token is already off the delivery path and no replacement frame is out.
+	restarting, release := make(chan struct{}), make(chan struct{})
+	var held, released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	rig.deps.consumers.consumers.SetInfoFault(func(string) error {
+		select {
+		case <-run.done:
+			held.Do(func() { close(restarting) })
+			<-release
+		default:
+		}
+		return nil
+	})
+	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+	rig.subscribe(t, consumerRegistration(sessionID, reconnectEpoch))
+	testwait.Receive(t, "the replacement relay to reach its held consumer read", restarting)
+
+	standIn.reply(original, relayFirstHandlingPrefix+claimKey)
+	token := original.msg.Reply[strings.LastIndexByte(original.msg.Reply, '.')+1:]
+	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, claimKey, token)
+	cancel()
+	if err != nil || at.IsZero() || event != send.item.EventID {
+		t.Fatalf("first handling proof missing after the same receiver reconnected at sequence %d: event %q, error %v", send.seq, event, err)
+	}
+	letGo()
+	replacement := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{replacement}, send.item)
+	if replacement.msg.Reply == original.msg.Reply {
+		t.Fatal("the replacement run reused the original reply subject")
+	}
+	standIn.reply(replacement, relayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, send.seq)
 }
 
 func testPausedRelayProbeRewinds(t *testing.T, resume string) {
