@@ -85,14 +85,19 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
-import { AskAgent } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
   ASK_FORM_WORDS,
   ASK_LINE_WORDS,
 } from "./ask-body-words";
-import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import {
+  type AskPalette,
+  type AskTextRenderer,
+  authored,
+  ownPart,
+  type TextMarks,
+} from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -232,6 +237,20 @@ function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode
 
 const BYLINE_ISSUE_KEY = new RegExp(`^${issueKeyPattern}(?:[.,:;!?)]|$)`, "u");
 
+/** Keep issue keys intact before a cached name gains its author-text mark. */
+function bylineName(name: ReactNode): ReactNode {
+  if (typeof name !== "string" || !name.includes("-")) return name;
+  return Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
+    BYLINE_ISSUE_KEY.test(word) ? (
+      <span className="inline-block whitespace-pre" key={index}>
+        {word}
+      </span>
+    ) : (
+      word
+    )
+  );
+}
+
 /** The framed card's byline keeps its status cell the same size in every state. */
 function AskByline({
   agentNames,
@@ -270,17 +289,7 @@ function AskByline({
           data-ask-asker-name=""
           title={tooltips ? title : undefined}
         >
-          {typeof name === "string" && name.includes("-")
-            ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
-                BYLINE_ISSUE_KEY.test(word) ? (
-                  <span className="inline-block whitespace-pre" key={index}>
-                    {word}
-                  </span>
-                ) : (
-                  word
-                )
-              )
-            : name}
+          {name}
         </span>
       }
       onOpenChange={onOpenChange}
@@ -294,12 +303,12 @@ function AskByline({
       <AgentName
         actor={author}
         className="flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&>[role=img]]:order-1 [&>[role=img]]:self-center [&>a]:order-2 [&>a]:shrink-0 [&>a]:justify-center"
-        control={labelled}
+        control={(name) => labelled(bylineName(name))}
         inline
         kind="control"
       />
     ) : (
-      labelled(<AskAgent actor={author} agentNames={agentNames} inline marks={marks} />)
+      labelled(authored(marks, bylineName(text.label(author))))
     );
   return (
     <div
