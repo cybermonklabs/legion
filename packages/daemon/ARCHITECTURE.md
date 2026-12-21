@@ -125,6 +125,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Each pure core has an exact Lean copy in `internal/core/lean`, where its theorems are proved: a build with the tags `leancopy` and `cgo` links the copy into the core's Go tests, whose `TestStepAgreesWithLean` compares the Go step with it after each event, and production runs the Go step alone.
 
+- [The Goose proof project](internal/core/goose/README.md) proves that modeled Go functions agree with their Cores definitions under the stated premises.
+  Its check translates `internal/core`, `internal/core/daemon` and `internal/core/workflow` and uses a pinned archive of Lean, Perennial and the translation tools.
+  Proved rows stay proved unless a code owner approves a demotion; the check matches each listed proof to its statement and requires a row for every generated function.
+  The Cores definition modules used by Goose must build under both Lean 4.35.0 for the Cores project and Lean 4.37.0 for the Goose project.
+
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
