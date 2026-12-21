@@ -452,10 +452,10 @@ dispatch_events() {
   printf '%s\n' "$all"
 }
 # status_changes prints, from an event array on stdin, each event that moved the issue's status, as
-# {seq, at, status, actor}: an `issue.updated` or `issue.closed` whose payload's changed fields name
-# the status.
+# {seq, at, status, actor}: every `issue.closed`, which Dispatch appends for a move to done alone,
+# and each `issue.updated` whose payload's changed fields name the status.
 status_changes() {
-  jq -c '[.[] | select((.type == "issue.updated" or .type == "issue.closed") and ((.payload.changed // []) | index("status")))
+  jq -c '[.[] | select(.type == "issue.closed" or (.type == "issue.updated" and ((.payload.changed // []) | index("status"))))
     | {seq, at: .created_at, status: .payload.status, actor: .actor}]'
 }
 # daemon_actor is the session the project's daemon writes Dispatch as.
@@ -482,12 +482,15 @@ merges_of() {
   jq -c '[.tasks[] | .task as $task | .steps[] | select(.kind == "merge" and .result == "passed")
     | {task: $task, repo, pull_request, ended_at}]' <<<"$1"
 }
-# plan_refusal ISSUE prints every text in the architect's transcript of ISSUE that holds Legion's
-# refusal of a plan (`PLAN_REFUSED`, the code register_plan answers 409 with), one JSON string a
-# line, and nothing where it holds none: the refusal is answered to the architect's tool call alone,
-# and the daemon records nothing of it.
+# plan_refusal ISSUE prints every tool result in the architect's transcript of ISSUE that holds
+# Legion's refusal of a plan (`PLAN_REFUSED`, the code register_plan answers 409 with), one JSON
+# string a line, and nothing where it holds none: the refusal is answered to the architect's tool
+# call alone, and the daemon records nothing of it. Only tool results count: the session's own
+# entries carry the legion tool's description, which names the code too.
 plan_refusal() {
-  claim_session_text "$1" architect 2>/dev/null | jq -R -c 'fromjson? | .. | strings | select(test("PLAN_REFUSED"))' 2>/dev/null | sort -u || true
+  claim_session_text "$1" architect 2>/dev/null |
+    jq -R -c 'fromjson? | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
+    sort -u || true
 }
 # compare_holds BASE HEAD: on the smoke repository, HEAD holds BASE (GitHub's compare of BASE...HEAD
 # answers identical or ahead).
@@ -552,6 +555,14 @@ rest() {
 architect_sessions() {
   claims_list | jq -r --arg issue "$1" '.claims[] | select(.issue == $issue and .role == "architect" and (.session // "") != "") | .session' | sort -u
 }
+# architect_ready ISSUE waits for ISSUE's architect to be live, then checks its pane's endpoints
+# (wait_for_architect): the daemon first makes the issue's workspace, a clone of the smoke
+# repository, which a loaded host takes minutes to make, past wait_for_architect's own 300 s.
+architect_live_or_rest() { architect_is_live "$1" || rest; }
+architect_ready() {
+  until_true 1800 "the live architect of $1 to register" architect_live_or_rest "$1"
+  wait_for_architect "$1"
+}
 
 # ---- M, the issue of four tasks -------------------------------------------------------------------
 m_tasks() { record "$issue_m" | jq -c '[.tasks[]?.id] | sort'; }
@@ -561,7 +572,7 @@ m_plan_settled() { [ "$(m_tasks)" = '["checks","early","left","right"]' ] || [ -
 # gives them. A refused plan fails it with the refusal the architect was answered.
 m_plan_taken() {
   local steps refusal checks
-  wait_for_architect "$issue_m"
+  architect_ready "$issue_m"
   until_true 2700 "$issue_m's architect to have its plan of four tasks taken, or refused" m_plan_settled
   record "$issue_m" | keep m-plan-taken record.json >/dev/null
   if [ "$(m_tasks)" != '["checks","early","left","right"]' ]; then
@@ -690,7 +701,7 @@ left_backlog() { dispatch_get "issues/$1" | jq -e '.status != "backlog"' >/dev/n
 # the daemon, which writes a child's todo for release_children. C2 stays in backlog.
 p_child_started_by_architect() {
   local changes start sessions
-  wait_for_architect "$issue_p"
+  architect_ready "$issue_p"
   until_true 2700 "C1 to leave backlog" left_backlog "$issue_c1"
   changes=$(dispatch_events "$issue_c1" | keep p-child-started-by-architect c1-events.json | status_changes | keep p-child-started-by-architect c1-status-changes.json)
   start=$(jq -c '[.[] | select(.status != "backlog")] | first' <<<"$changes")
@@ -753,7 +764,8 @@ p_done_once() {
   changes=$(dispatch_events "$issue_p" | keep p-done-once events.json | status_changes | keep p-done-once status-changes.json)
   dones=$(jq -c --arg daemon "$(daemon_actor)" '[.[] | select(.status == "done" and .actor.id == $daemon)]' <<<"$changes")
   [ "$(jq length <<<"$dones")" = 1 ] || fail "the daemon wrote P done $(jq length <<<"$dones") times: $dones"
-  children_closed=$(for key in "$issue_c1" "$issue_c2"; do dispatch_events "$key" | status_changes | jq -c '[.[] | select(.status == "done")] | last | .at'; done | jq -s -c 'max')
+  children_closed=$(for key in "$issue_c1" "$issue_c2"; do dispatch_events "$key" | status_changes | jq -c '[.[] | select(.status == "done")] | last | .at'; done |
+    jq -s -c "$jq_time"' max_by(t)')
   jq -e --argjson closed "$children_closed" "$jq_time"' .[0].at | t > ($closed | t)' <<<"$dones" >/dev/null ||
     fail "the daemon wrote P done at $(jq -r '.[0].at' <<<"$dones"), before its last child closed at $children_closed"
   [ -z "$fence" ] || jq -e --argjson fence "$fence" --arg daemon "$(daemon_actor)" \
@@ -843,6 +855,11 @@ route_proof_human_gh
 require_proof_human
 note_github_route
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
+# The daemon's tmux server listens on a socket under the work directory, and a socket path holds at
+# most 107 bytes (sun_path): a deeper TMPDIR leaves the daemon unable to start its tmux server.
+tmux_socket="$work/tmux/tmux-$(id -u)/legion-$ptoken"
+[ "${#tmux_socket}" -le 107 ] ||
+  fail "the daemon's tmux socket $tmux_socket is ${#tmux_socket} bytes, past the 107 a socket path holds: run with a shorter TMPDIR"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
