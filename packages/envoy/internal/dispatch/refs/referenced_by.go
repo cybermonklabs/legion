@@ -273,13 +273,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who mod
 	if err != nil {
 		return nil, err
 	}
-	var footnoted []string
-	for _, candidate := range candidates {
-		if candidate.key.fromKind == BlockNodeKind {
-			footnoted = append(footnoted, candidate.key.fromID)
-		}
-	}
-	moved, err := readMovedBlocks(ctx, q, query.Issue, footnoted)
+	moved, err := readMovedBlocks(ctx, q, query.Issue, referencedByBlockKeys(candidates))
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +691,7 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 	for _, kind := range query.counted().sourceKinds {
 		drawnSourceKinds[kind] = true
 	}
-	var checkable []string
+	var checkable []inEdgeKey
 	for at, candidate := range candidates {
 		// A candidate of a kind the page does not draw, or of a source kind this build resolves
 		// no node of, is no row: it is checked as it stands, with no read.
@@ -706,7 +700,7 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 			continue
 		}
 		if candidate.key.fromKind == BlockNodeKind {
-			checkable = append(checkable, candidate.key.fromID)
+			checkable = append(checkable, candidate.key)
 		}
 	}
 	moved, err := readMovedBlocks(ctx, q, query.Issue, checkable)

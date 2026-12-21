@@ -26,20 +26,24 @@ func blockScopeOf(ids []string) blockScope {
 	return blockScope{alone: len(ids) == 1}
 }
 
-// readMovedBlocks is, of the blocks ids of issue's list, each that a row of document_blocks holds
-// under a document whose ref_key its node id does not name, with that ref_key: a block of a
-// document that moved keeps its node id, which names the document's old ref_key. Only such a block
-// can be answered otherwise by a read of some of the list's blocks than by the whole read, which
-// reads them all: a block whose document's ref_key is its node id's prefix is answered by any read
-// that names it (blockNodesAddressed).
+// readMovedBlocks is, of the blocks of issue's list that the keys blocks name, each that a row of
+// document_blocks holds under a document whose ref_key its node id does not name, with that
+// ref_key: a block of a document that moved keeps its node id, which names the document's old
+// ref_key. Only such a block can be answered otherwise by a read of some of the list's blocks than
+// by the whole read, which reads them all: a block whose document's ref_key is its node id's prefix
+// is answered by any read that names it (blockNodesAddressed).
 //
 // It is planned with its values, under QueryExecModeDescribeExec, as the walk's checks are: the
 // plan a connection keeps for the statement from its sixth execution reads the array as one of
 // unknown length, and on a preview seeded to production's links the first page then took about
 // 150 ms more, from 106 to 110 ms under the plans made with the values to 244 to 270 ms.
-func readMovedBlocks(ctx context.Context, q store.Queryer, issue string, ids []string) (map[string][]string, error) {
-	if len(ids) == 0 {
+func readMovedBlocks(ctx context.Context, q store.Queryer, issue string, blocks []inEdgeKey) (map[string][]string, error) {
+	if len(blocks) == 0 {
 		return nil, nil
+	}
+	ids := make([]string, len(blocks))
+	for index, key := range blocks {
+		ids[index] = key.fromID
 	}
 	rows, err := q.Query(ctx, movedBlocksStatement, pgx.QueryExecModeDescribeExec, ids)
 	if err != nil {
@@ -100,9 +104,9 @@ func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, issue
 		}
 	}
 	scope := &blockScope{alone: len(named) == 1}
-	for refKey := range refKeys {
-		if slices.ContainsFunc(named, func(id string) bool { document, _, _ := strings.Cut(id, "#"); return document == refKey }) {
-			scope.documents = append(scope.documents, refKey)
+	for _, document := range blockDocuments(named) {
+		if refKeys[document] {
+			scope.documents = append(scope.documents, document)
 		}
 	}
 	slices.Sort(scope.documents)
