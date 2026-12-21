@@ -153,7 +153,7 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 }
 
 // storedUnlikeAbsentIndex is the partial index of the store's rows a loader reads: the rows that
-// answer otherwise than a node the store holds no row of (migration 20261221052945).
+// answer otherwise than a node the store holds no row of (migration 20261221080856).
 const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
 
 // Each loader the graph's reads name their nodes with, but the block loader's, reads the store's

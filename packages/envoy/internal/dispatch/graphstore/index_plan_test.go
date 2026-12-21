@@ -1542,7 +1542,7 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
 // the read of the rows of a list of nodes other than blocks that answer otherwise than a node the
 // store holds no row of, which each node loader of refs but the block loader reads for its list
-// (20261221052945, refs' visibleStoredRows).
+// (20261221080856, refs' visibleStoredRows).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
