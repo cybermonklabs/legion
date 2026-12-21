@@ -4603,9 +4603,10 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // launch a request raised that the pacing lets through goes by launchAfter (revive).
 //
 // cause is why the process the claim still records is let go, which the let-go records with
-// what that process ended (letGo, recordEnd); noEnd for a launch that lets none go.
+// what that process ended (letGo, recordEnd); noEnd for a launch that lets none go. It is the
+// machine's own launch (launchAutomatic).
 func (m *Machine) launch(ctx context.Context, cause string) error {
-	return m.launchAfter(ctx, false, false, false, nil, cause)
+	return m.launchAfter(ctx, false, false, false, nil, cause, launchFrom{})
 }
 
 // launchAfter is launch, whose first try waits the backoff when charged: the launch follows a
@@ -4680,8 +4681,11 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // waitOutLaunchFailures). Every launch reaches it — a death's relaunch,
 // a retry the workflow made of a failed claim, a rule's resume, the boot's spawn — so no road
 // around the budget's own failure launches such a claim inside that hour.
-func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+//
+// from is where the launch came from (launchFrom), which every try of it carries to the launch
+// gate (admitTry), the retries this launch arms among them.
+func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, from launchFrom) error {
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, from, nil)
 }
 
 // launchGated is launchAfter with gate, a check made after the launch's own checks above and
@@ -4690,8 +4694,10 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 // keeps the gate. The one gate is a waiting reviewer's read of its pull request
 // (reviewPullRequestWaits).
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	gate func(context.Context) (bool, error)) error {
-	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
+	from launchFrom, gate func(context.Context) (bool, error)) error {
+	again := func(ctx context.Context) error {
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, from, gate)
+	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -4699,7 +4705,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		return err
 	}
 	if until, full := m.launchFailuresFull(); full {
-		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt, from)
 	}
 	if gate != nil {
 		if waits, err := gate(ctx); waits || err != nil {
@@ -4707,7 +4713,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
-		return m.launchNow(ctx, charged, exempt, requested, cause)
+		return m.launchNow(ctx, charged, exempt, requested, cause, from)
 	}, again)
 }
 
@@ -4843,7 +4849,7 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 // that try's start (askPod, podStartDue, launchTries). A parked try of a launch of the
 // stale-plugin lane keeps the refresh credit that launch was admitted on through the park
 // (heldTryWake, laneLaunchOwed).
-func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string, from launchFrom) error {
 	// The intent is read before it is committed rather than taken, because committing takes it
 	// off the machine (commitPluginRelaunch, takePluginRelaunch) and the retry a failed write
 	// arms must put that same one back where it runs. Reading it without taking it is what the
@@ -4870,7 +4876,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause)}, nil)
+		stopFirst: stopsFirst(cause), from: from}, nil)
 }
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
@@ -4881,12 +4887,14 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 // gate reads (requested); whether the launch retries a wait for its pod's update round that is
 // logged already, which a charged failure ends (startWaitsForPodRound, waiting); whether the
 // process the launch let go still runs, nothing else having asked it to stop, so the first try
-// that reaches its start stops it there (stopsFirst, stopFirst); and whether a try of it waited
+// that reaches its start stops it there (stopsFirst, stopFirst); whether a try of it waited
 // for its issue's first recorded pull request, which each retry asks the record before it takes a
-// wake of the pacing (review, reviewPullRequestWaits).
+// wake of the pacing (review, reviewPullRequestWaits); and where the launch came from, which the
+// launch gate weighs (from, admitTry).
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
+	from                                                   launchFrom
 }
 
 // ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
@@ -5142,10 +5150,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {
-			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
+			return m.startWaitsForStore(starting, err, l.charged, l.exempt, l.from)
 		}
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
+			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting, l.from)
 		}
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
@@ -5163,7 +5171,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		// launch: a try that fills it is the last, and the launch waits out the hour
 		// (waitOutLaunchFailures). The process this launch let go is stopped already, above.
 		if until, full := m.launchFailuresFull(); full {
-			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
+			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt, l.from))
 		}
 		l.charged = true
 		// A charged failure ends whatever wait this launch retried: a refusal on the next try is
@@ -5314,7 +5322,7 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 		if l.review {
 			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
 		}
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, l.from, gate)
 	})
 }
 
@@ -5453,13 +5461,13 @@ const (
 // credit goes back as the decision ends (laneLaunchOwed). The store's error is a far side's text:
 // the line, the claim and the notices carry it as the claim keeps one (storetext.FarSideError,
 // logFarSideError).
-func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, exempt bool) error {
+func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, exempt bool, from launchFrom) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
 	m.logFarSideError(ctx, slog.LevelError, "supervise: the session store could not answer this start; trying it again every minute, charging nothing",
 		err, "generation", m.claim.Generation, "retry", sessionStoreRetry)
 	m.tellStoreFault(cause)
 	m.relaunchLater(sessionStoreRetry, WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
 	})
 	return errors.Join(err, m.persist(ctx))
 }
@@ -5490,13 +5498,13 @@ const podRoundWaitLine = "supervise: this start waits for its pod's update round
 // and Claim.AwaitsPodSince report): that is what the daemon's update round opens over and
 // replaces the pod through, where no claim records a process in it. Without it no round would
 // come, and this wait would never end. The write below publishes it, before the retry is due.
-func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
+func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool, from launchFrom) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
 	if !waiting {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
 	m.relaunchLater(podRoundRetry, WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
 	})
 	m.podRoundWaiting = true
 	prior := m.awaitsPod
@@ -6384,7 +6392,7 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	}
 	relaunching()
 	if outside {
-		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
+		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside, launchFrom{})
 	}
 	return m.relaunchDeath(func() error {
 		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)

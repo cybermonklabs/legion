@@ -24,19 +24,48 @@ func TryFactsOf(c Claim) TryFacts {
 	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow}
 }
 
+// launchOrigin is where a launch came from, which the launch gate weighs (admitTry).
+type launchOrigin uint8
+
+const (
+	// launchAutomatic is the machine's own launch, the zero value: the boot's relaunch of a launch
+	// the previous daemon left, the rebuild's, a death's or a failure's relaunch, the admission at
+	// a reopened tree's open epoch, and the controller keeper's spawn.
+	launchAutomatic launchOrigin = iota
+	// launchStarted is a workflow start's: the spawn or retry an outbox start row asked
+	// (RequestSpawn.StartRow, RequestRetry.StartRow).
+	launchStarted
+	// launchAsked is one a person, the controller or an agent asked: the operator's spawn, an
+	// asked retry, a fresh session, and a retry no start row asked (the architect's retry of its
+	// reviewer, the controller keeper's).
+	launchAsked
+)
+
+// launchFrom is where a launch came from (origin) and, for a workflow start's, the outbox start
+// row it serves (startRow). Every try of the launch carries it (launchTry.from), the retries the
+// launch arms among them, so a retry is weighed as the launch it retries.
+type launchFrom struct {
+	origin   launchOrigin
+	startRow int64
+}
+
 // admitTry is the launch gate: every try of every launch passes it right before it starts its
 // process (launchTries, start), after the try's write, its backoff, the project's pause, its issue
 // pod's gate or that gate's grant, and the stop of the process it replaces. It reads the claim's
 // row once (Store.AdmitTry, on the claim-write bound) and lets the try start only where:
 //
 //   - the row is still launching at the try's generation: an end the store holds since the try was
-//     written, a stop during a pod-grant wait among them, leaves the row queued;
-//   - the launch is not of a workflow start (Claim.Start) whose start row (Claim.LastStartRow) a
-//     stop has ended (Claim.StoppedStartRow, as the row or memory holds it): a person's retry, a
-//     fresh session and an operator's spawn carry no start and are fenced by nothing, so a person
-//     can always start again what a stop ended (dispatch://INFRA-956 R3);
-//   - the claim's issue is in the workflow (Deps.LeftWorkflow over the status its record holds),
-//     or the claim holds a task of work its issue still holds (pendingWorkHolds).
+//     written, a stop during a pod-grant wait among them, leaves the row queued. Every origin is
+//     held to this;
+//   - the try is not of a workflow start (launchStarted) whose own start row (launchFrom.startRow)
+//     is no newer than the newest start an end ended (Claim.StoppedStartRow, as the row or memory
+//     holds it). A launch a person, the controller or an agent asked, and the machine's own, are
+//     fenced by nothing, whatever start the claim still holds (Claim.Start), so a person can always
+//     start again what a stop ended (dispatch://INFRA-956 R3);
+//   - for every origin but an asked one, the claim's issue is in the workflow (Deps.LeftWorkflow
+//     over the status its record holds), or the claim holds a task of work its issue still holds
+//     (pendingWorkHolds). A launch a person asked is not refused for where its issue stands: an
+//     operator's retry of a done issue's architect brings it back to be told what waits for it.
 //
 // A try it refuses starts nothing and ends the claim's session (ended), queued: a fenced start
 // answers ErrStartStopped, which its outbox row finishes without acting on, and an issue that
@@ -60,13 +89,13 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and the claim's session ends",
 			"generation", m.claim.Generation, "stored", facts.State, "storedGeneration", facts.Generation)
 		return false, m.ended(starting, daemonEnd, stopOwed)
-	case m.claim.Start != (StartWork{}) && fence > 0 && m.claim.LastStartRow <= fence:
+	case l.from.origin == launchStarted && l.from.startRow <= fence:
 		m.log.Info("supervise: a stop ended the start row this launch serves; the try starts nothing and the claim's session ends",
-			"generation", m.claim.Generation, "startRow", m.claim.LastStartRow, "stoppedStartRow", fence)
+			"generation", m.claim.Generation, "startRow", l.from.startRow, "stoppedStartRow", fence)
 		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
-			m.claim.LastStartRow, m.claim.Token, fence, ErrStartStopped)
+			l.from.startRow, m.claim.Token, fence, ErrStartStopped)
 		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
-	case facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
+	case l.from.origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
 		holds, err := m.pendingWorkHolds(starting)
 		if err != nil {
 			return false, m.tryUnread(starting, l, "supervise: the read of whether the task the claim holds is still its work failed, where its issue left the workflow; the try starts nothing", err)

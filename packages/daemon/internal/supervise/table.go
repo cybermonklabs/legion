@@ -577,6 +577,10 @@ type RequestSpawn struct {
 	// the machine's lock before it launches (StartWork); the zero value is judged by nothing. An
 	// Unfinished spawn carries none.
 	Start StartWork
+	// StartRow is the outbox start row that asks this spawn (internal/daemon's outbox), 0 for every
+	// other spawn. A launch it raises is that workflow start's, which the stop's fence holds by this
+	// row (launchStarted, admitTry): a stop that ended a start no older than it ends this one.
+	StartRow int64
 	// Readmission is the person's re-admission whose start spawns the claim
 	// (record.SuperviseRequest.Readmission), the zero value for every other spawn: the claim takes
 	// it once it is admitted (takeReadmission), so a later attempt of the same start, which retries
@@ -815,6 +819,10 @@ type RequestRetry struct {
 	OneAttemptLeft bool
 	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
 	Start StartWork
+	// StartRow is the outbox start row that asks this retry, as RequestSpawn.StartRow; 0 for the
+	// retries no start row asks (the architect's retry of its reviewer, the controller keeper's),
+	// whose launch is an asked one (launchAsked).
+	StartRow int64
 }
 
 // RequestAskedRetry is a caller relaunching an agent through the API: the retry RequestRetry
@@ -3537,6 +3545,10 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // which did not answer left unmade answers the store's failure, and the machine makes it again at
 // the probe interval as the decision ends (handle, endBootRelaunch): no outbox row retries it, as
 // one retries a workflow start's spawn.
+//
+// The launch it raises is the workflow start's where an outbox start row asked it
+// (RequestSpawn.StartRow), a person's where the operator's API did (RequestSpawn.Exempt), and the
+// machine's own otherwise: the boot's relaunch, the controller keeper's spawn (launchFrom).
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
 	if !spawn.Unfinished {
@@ -3550,7 +3562,15 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	var from launchFrom
+	switch {
+	case spawn.Unfinished:
+	case spawn.StartRow > 0:
+		from = launchFrom{origin: launchStarted, startRow: spawn.StartRow}
+	case spawn.Exempt:
+		from = launchFrom{origin: launchAsked}
+	}
+	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", from, m.takingReadmission(spawn.Readmission))
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3776,10 +3796,17 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 // live machine.
 func retry(m *Machine, ctx context.Context, ev Event) error {
 	// The workflow's retry names the work it brings the claim back for, judged before anything of
-	// the claim changes; the operator's names none.
+	// the claim changes; the operator's names none. The launch it raises is the workflow start's
+	// where an outbox start row asked it (RequestRetry.StartRow), and a person's, the controller's
+	// or an agent's otherwise: an asked retry, the architect's retry of its reviewer, the
+	// controller keeper's retry of its claim (launchFrom).
 	var start StartWork
+	from := launchFrom{origin: launchAsked}
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
+		if r.StartRow > 0 {
+			from = launchFrom{origin: launchStarted, startRow: r.StartRow}
+		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -3807,7 +3834,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	// behind and the record below is cleared; the line is written once the admission lands, so a
 	// refused admission writes none. lastRefusal is the provider's words for the newest refused turn.
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), nil, start, newSession, func() {
+	return m.revive(ctx, "retry", exemptWake(ev), nil, start, newSession, from, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)

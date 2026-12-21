@@ -214,10 +214,10 @@ var FailureCauses = []FailureCause{
 // place is the place the caller already took for this relaunch in the wake pacing, as launchAfter
 // takes it, and nil for every caller but the boot's replay of a recorded death
 // (RecordedDeath.Place). The retry of a refused relaunch passes nil: it is raised anew, so it
-// takes a place afresh.
+// takes a place afresh. It is the machine's own launch (launchAutomatic).
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
 	if !Charges(o) {
-		return m.launchAfter(ctx, false, false, false, place, ending)
+		return m.launchAfter(ctx, false, false, false, place, ending, launchFrom{})
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
@@ -242,9 +242,9 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	// charge with it. A write the store would not take is owed and logged where it fails, and the
 	// launch goes on under it, as died's write of the decision does.
 	if charging && Charges(o) && m.awaitingRecord.empty() {
-		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
+		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending, launchFrom{}))
 	}
-	return m.launchAfter(ctx, true, false, false, place, ending)
+	return m.launchAfter(ctx, true, false, false, place, ending, launchFrom{})
 }
 
 // chargeRelaunch counts o, an outcome the policy charges (Charges), against the launch budget,
@@ -421,7 +421,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 // it arrives (endSession), and a stop or a close, whose let-go takes the retry with it
 // (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
 // no process meets the window again, which the store keeps.
-func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool, from launchFrom) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
@@ -433,7 +433,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd, from)
 	})
 	m.relaunch.until = until
 	m.awaitRecord(after)

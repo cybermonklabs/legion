@@ -145,7 +145,11 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // runs a start's row again then, the end of a decision of the boot's relaunch arms that relaunch
 // at the window's end (endBootRelaunch), and a launch the machine makes for itself waits for it
 // (admitForOpenRun). A person's request answers the wait.
-func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+//
+// from is where the launch the revive raises came from (launchFrom), which the launch gate weighs
+// at each of its tries (admitTry).
+func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string,
+	from launchFrom, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -216,7 +220,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, true, place, noEnd)
+	return m.launchAfter(ctx, false, exempt, true, place, noEnd, from)
 }
 
 // SessionOfAnotherAgent is whether the claim's session is the session of another agent than agent,
@@ -539,7 +543,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
 	admitted := false
 	m.claim.State = StateQueued
-	err := m.revive(ctx, "relaunch", false, nil, start, "", func() {
+	err := m.revive(ctx, "relaunch", false, nil, start, "", launchFrom{}, func() {
 		admitted = true
 		m.claim.State = StateLaunching
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""

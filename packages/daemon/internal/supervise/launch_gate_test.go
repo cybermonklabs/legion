@@ -25,7 +25,7 @@ func TestAStopAfterItsStartWasRecordedLeavesTheStartUnlaunched(t *testing.T) {
 	}
 	h.must(operatorStop)
 
-	err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
+	err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, StartRow: 7})
 	h.wantStarts(testToken, 0)
 	if !errors.Is(err, ErrStartStopped) {
 		t.Fatalf("the spawn of start row 7 after the stop answered %v, want ErrStartStopped", err)

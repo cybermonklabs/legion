@@ -4014,10 +4014,11 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // the hour of the claim's failed launches over once for each claim (supervise's takeReadmission):
 // the next attempt of the same row hands the same re-admission and
 // resets nothing. The retry carries the phase and run the row was queued for (work,
-// supervise.StartWork), which the machine judges again under its lock.
-func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
+// supervise.StartWork), which the machine judges again under its lock, and the row itself
+// (supervise.RequestRetry.StartRow), by which the launch gate fences the launch a stop ended.
+func startRetry(token claim.Token, row int64, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
-		Readmission: readmissionOf(payload), Start: work}
+		Readmission: readmissionOf(payload), Start: work, StartRow: row}
 }
 
 // readmissionOf is the person's re-admission a start row names (record.SuperviseRequest.Readmission)
@@ -4696,10 +4697,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			if payload.FreshSession || (current.Session != "" && !payload.RuleResume) {
-				if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+				if err := machine.Handle(ctx, startRetry(token, row.ID, payload, work)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
-			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, StartRow: row.ID, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateLaunching:
@@ -4716,7 +4717,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
-			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+			if err := machine.Handle(ctx, startRetry(token, row.ID, payload, work)); err != nil {
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
 			readmission := readmissionOf(payload)
@@ -4740,7 +4741,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// (supervise.RequestRetry.OneAttemptLeft). A check start never asks for a new session
 			// (workflow's startLook); the resets a person or the controller makes, which give the
 			// whole budget, are the API's retry and fresh session (supervise.RequestAskedRetry).
-			again := startRetry(token, payload, work)
+			again := startRetry(token, row.ID, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
