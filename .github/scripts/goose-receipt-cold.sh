@@ -31,7 +31,7 @@ unshare --user --map-root-user true
 bash .github/actions/setup-bazel/sandbox-rc.sh >> "$HOME/.bazelrc"
 
 cold=$(mktemp -d "$RUNNER_TEMP/goose-cold.XXXXXX")
-[[ ! -e "$cold/output" && ! -e "$cold/repository-cache" ]]
+[[ ! -e "$cold/user" && ! -e "$cold/output" && ! -e "$cold/repository-cache" ]]
 commit=$(git rev-parse HEAD)
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]
@@ -39,15 +39,17 @@ commit=$(git rev-parse HEAD)
   printf 'source_sha=%s\n' "$commit"
   printf 'mode=%s\n' "$GOOSE_RECEIPT_MODE"
   printf 'runner=%s arch=%s kernel=%s image=%s image_version=%s\n' "$PRETTY_NAME" "$RUNNER_ARCH" "$(uname -sr)" "${ImageOS-}" "${ImageVersion-}"
+  printf 'output_user_root=%s (absent before test)\n' "$cold/user"
   printf 'output_base=%s (absent before test)\n' "$cold/output"
   printf 'repository_cache=%s (absent before test)\n' "$cold/repository-cache"
   printf '%s\n' 'remote_cache=off disk_cache=off cached_test_results=off'
 } | tee "$out/environment.txt"
 
+bazel_startup=(--output_user_root="$cold/user" --output_base="$cold/output")
 bazel_args=(--config=ci "--repository_cache=$cold/repository-cache" --remote_cache= --disk_cache=)
 start=$(date +%s%N)
 status=0
-bazel --output_base="$cold/output" test "${bazel_args[@]}" --noremote_accept_cached \
+bazel "${bazel_startup[@]}" test "${bazel_args[@]}" --noremote_accept_cached \
   --noremote_upload_local_results --nocache_test_results --announce_rc \
   --build_event_json_file="$out/bep.json" --test_output=all "$label" || status=$?
 finish=$(date +%s%N)
@@ -62,14 +64,14 @@ jq -es --arg label "$label" '
 ' "$out/bep.json"
 
 paths=("$project/Legion/Code" "$project/Legion/GeneratedProof")
-bazel --output_base="$cold/output" run "${bazel_args[@]}" "//$project:update"
+bazel "${bazel_startup[@]}" run "${bazel_args[@]}" "//$project:update"
 git diff --exit-code -- "${paths[@]}"
 git diff --cached --exit-code -- "${paths[@]}"
 [[ -z $(git ls-files --others -- "${paths[@]}") ]]
 printf '%s\n' 'bazel run update left both generated trees unchanged (including untracked files)' | tee "$out/update.txt"
 cat "$out/environment.txt" "$out/time.txt" "$out/update.txt" >> "$GITHUB_STEP_SUMMARY"
 if [[ $GOOSE_RECEIPT_MODE == cold ]]; then
-  bazel --output_base="$cold/output" test "${bazel_args[@]}" \
+  bazel "${bazel_startup[@]}" test "${bazel_args[@]}" \
     --noremote_accept_cached --noremote_upload_local_results --nocache_test_results \
     --build_event_json_file="$out/ci-checks-bep.json" //:gazelle_test //.github/scripts:ci_route_test
 fi
