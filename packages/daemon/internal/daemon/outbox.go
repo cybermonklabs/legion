@@ -4774,6 +4774,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"issue", issue.Key, "role", payload.Role, "error", brought)
 			return nil
 		}
+		var unavailable *runtime.RoleUnavailable
+		if errors.As(brought, &unavailable) && machine.Claim().State == supervise.StateFailed {
+			// A new plan can owe a new start; re-running this row cannot supply the role or model.
+			return nil
+		}
 		if brought != nil {
 			return brought
 		}

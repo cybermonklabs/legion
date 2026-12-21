@@ -5255,7 +5255,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		var unavailable *runtime.RoleUnavailable
 		if errors.As(err, &unavailable) {
-			return errors.Join(err, m.stopPrevious(starting), m.fail(ctx, CauseLaunchRefused, unavailable.Reason))
+			stopErr := m.stopPrevious(starting)
+			return errors.Join(err, stopErr, m.fail(ctx, CauseLaunchRefused, unavailable.Reason))
 		}
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
