@@ -29,6 +29,7 @@
           "rank": "b",
           "labels": [],
           "parent": "ACME-7",
+          "ancestor_in_backlog": false,
           "blocked_by": [],
           "needs": [],
           "advances": [],

@@ -704,7 +704,9 @@ const advancesColumnsAt = 8
 // comparison's fixture cannot reach: no issue of it states a relation, and no request here asks
 // for the move, which this function requires, so a row carrying either would be a fixture or a
 // request that outgrew the oracle rather than a silent pass. The resolved priority and its source
-// are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove.
+// are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove. The row's last
+// column, ancestor_in_backlog, is main's to answer neither: no request here asks for it
+// (listingBacklogUnrequested), so it must be null.
 func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
@@ -714,7 +716,10 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
 		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
+	if ancestor := values[len(values)-1]; ancestor != nil {
+		t.Fatalf("a listed row of a request that asked for no ancestor_in_backlog answered %v, want none", ancestor)
+	}
+	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:len(values)-1])
 }
 
 // issueListPage runs a paged listing statement and returns the rows of its page and the count it

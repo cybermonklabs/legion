@@ -13,6 +13,7 @@
       "rank": "X",
       "labels": [],
       "parent": null,
+      "ancestor_in_backlog": false,
       "blocked_by": [],
       "needs": [],
       "advances": [],
