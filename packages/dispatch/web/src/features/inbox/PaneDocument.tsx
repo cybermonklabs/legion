@@ -53,6 +53,7 @@ import {
   liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
+  useDecisionAnswered,
 } from "../doc/ProofDocument";
 import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
@@ -94,7 +95,6 @@ import {
   visibleBox,
 } from "./pane-geometry";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { PLACED_TEST_HOOK } from "./placed-test-hook";
 
 /**
  * How long the reads an item's early stage draws from - a thread's own read, or a decision's
@@ -1331,14 +1331,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     if (opensAt === undefined) fallenOutside.current = true;
     else if (opensAt !== null) placeInView(opensAt, { block: "start" });
   }, [fallsBack, fellBack, hasThread, host, item, scroller, writes]);
-  useLayoutEffect(() => {
-    if (!placed || fallsBack) return;
-    host.setAttribute(PLACED_TEST_HOOK, item);
-    return () => {
-      host.removeAttribute(PLACED_TEST_HOOK);
-    };
-  }, [fallsBack, host, item, placed]);
   const onPlaced = useFooterOnPlaced(footers, item);
+  const decisionAnswered = useDecisionAnswered(artifactId, onAskAnswered);
 
   const underBlock = placed && !fallsBack;
   // A footer its block holds stands there from the commit that selects its decision again.
@@ -1464,7 +1458,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         detached={false}
         facts={decisionBlock.facts}
         inBody={false}
-        onAnswered={onAskAnswered}
+        onAnswered={decisionAnswered}
         owner={decision.owner}
         sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
       />

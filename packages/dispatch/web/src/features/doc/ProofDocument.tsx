@@ -171,6 +171,29 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
+/**
+ * What a decision block's footer calls once the server has recorded an answer written in it,
+ * whoever draws the footer. The answer itself goes through the shared ask card; the document's own
+ * reads (text, blocks, versions) refresh once it lands, since the server's ask node now holds the
+ * outcome the block shows and the answer writes one version, which changes only the block's
+ * server-owned attributes when the answer is that version's whole change (the server's
+ * changesAskAttributesAlone: text a person was editing in the browser can settle into the same
+ * version), and a host that selected the question hears of its answer too.
+ */
+export function useDecisionAnswered(
+  artifactId: string,
+  onAskAnswered: AskAnswered | undefined
+): AskAnswered {
+  const queryClient = useQueryClient();
+  return useCallback<AskAnswered>(
+    (askId) => {
+      void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
+      onAskAnswered?.(askId);
+    },
+    [queryClient, artifactId, onAskAnswered]
+  );
+}
+
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
  * offers to rebuild, content this build of Dispatch cannot read yet, which the page reads again on
@@ -767,19 +790,7 @@ export function ProofDocument({
   const requestNamedVersion = useCallback(() => {
     setIsNameDialogOpen(true);
   }, []);
-  // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
-  // versions) refresh once it lands, since the server's ask node now holds the outcome the block
-  // shows and the answer writes one version, which changes only the block's server-owned
-  // attributes when the answer is that version's whole change (the server's
-  // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
-  // version), and a host that selected the question hears of its answer too.
-  const blockAnswered = useCallback<AskAnswered>(
-    (askId) => {
-      void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-      onAskAnswered?.(askId);
-    },
-    [queryClient, artifact.id, onAskAnswered]
-  );
+  const blockAnswered = useDecisionAnswered(artifact.id, onAskAnswered);
   const openBlockAsks = useMemo(
     () =>
       blockAsks
