@@ -67,7 +67,7 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 					}
 				}
 				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, store.NoReaderDelivered)
-			case noticeToIssue:
+			case noticeToIssue, noticeToAlert:
 				if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 					if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 						_, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID)
@@ -79,7 +79,7 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 				if err := r.keepIssueDecision(ctx, row.Issue, cmp.Or(tree.root.Key, row.Issue), payload, key); err != nil {
 					return err
 				}
-				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: written on its issue")
+				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, noticeFallbackOutcome(how))
 			default:
 				return nil
 			}

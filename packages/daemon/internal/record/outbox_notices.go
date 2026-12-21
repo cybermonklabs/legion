@@ -57,11 +57,11 @@ type Notice struct {
 	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
 	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
 	// so the daemon's notice executor publishes the notice only when the architect the issue's
-	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
-	// copy is judged the same way.
+	// notices reach is another claim (the daemon's deliverNotice).
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
-	// Resends counts the times the notice was queued again after the listener could not forward
-	// it to its architect's session (the daemon's rehold), which stops at a cap.
+	// Resends is how many times an older daemon queued the notice again (ResendOf). The daemon
+	// decides nothing on it; the field is here so the strict decode (DecodeOutboxPayload,
+	// DisallowUnknownFields) takes a copy that carries it.
 	Resends int `json:"resends,omitempty"`
 	// PacedAt is the moment the daemon's wake pacing let out a catch-up it held to its turn: the
 	// catch-up the outbox writes in place of a launch when a start row finds an architect already
@@ -109,7 +109,8 @@ type Notice struct {
 	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
-	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
+	// ResendOf is the outbox row a copy copies, a copy an older daemon queued; this daemon queues
+	// none. The copy is published under that row's
 	// dedupe key (OutboxKey), so the listener's role lane drops a copy that
 	// reaches the holder the original reached within its delivery caches
 	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
@@ -373,8 +374,8 @@ func (p ProjectPause) validate(kind NoticeKind) error {
 // the trimmer measured.
 //
 // It is a shape of this package rather than the wire's because it is a durable payload: an
-// outbox row's JSON is read back by a daemon of a later release (the re-hold's decode, Notice's
-// own), so the shape a row carries must be one this package owns and can keep.
+// outbox row's JSON is read back by a daemon of a later release (DecodeOutboxPayload), so the
+// shape a row carries must be one this package owns and can keep.
 type VolumeNearFull struct {
 	PodUID              string          `json:"podUid"`
 	Trimmer             string          `json:"trimmer"`
@@ -681,8 +682,7 @@ type SilentIssue struct {
 // catch-up. It stays the row's, as Generation and Launch do: the delivery composes the notice's
 // reason again from the tree it reads and puts this sentence in front of it unchanged
 // (workflow.CatchUpReason), since what ended before the launch is no part of the tree a later
-// read restates. It goes out with the publish, so a re-held copy, which carries only what the
-// publish carried (Published), keeps it for its own delivery.
+// read restates. It goes out with the publish.
 type CatchUp struct {
 	Generation uint64 `json:"generation"`
 	Launch     uint64 `json:"launch"`
@@ -783,7 +783,8 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
+// a copy an older daemon queued (ResendOf) goes under the key of the row it copies, and without
+// ResendOf. The account of
 // the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
 // row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
 // wakeRan writes it to the log instead).

@@ -4448,9 +4448,9 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 // retrying for ever. The code is not PARENT_CONTENDED, so dispatch.PermanentRefusal calls the
 // refusal permanent, and both Dispatch kinds take that reading (permanentRefusal): each row is
 // finished with its architect's notice written in the finish's own transaction. Its architect
-// stopped with the tree, so the notices instead try their issue and each sends one alert. The
-// closed issue refuses the fallback posts too: only the notice rows keep the failed writes,
-// without queuing another refusal notice.
+// stopped with the tree, so its notices try their issue and each sends one alert.
+// Dispatch refuses both fallback posts for good, so the notices end without another
+// attempt or another refusal notice.
 func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4550,15 +4550,14 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	// refusalNotice is one of the notices the refusals wrote, by row id, so that the two can be
 	// told apart from the rows left behind later.
 	type refusalNotice struct {
-		id      int64
-		issue   string
-		tries   int
-		lastErr string
-		notice  record.Notice
+		id     int64
+		issue  string
+		tries  int
+		notice record.Notice
 	}
 	refusalNotices := func() []refusalNotice {
 		t.Helper()
-		rows, err := pool.Query(ctx, "select id, issue, attempts, last_error, payload from outbox where kind = $1 order by id", string(record.OutboxKindNotice))
+		rows, err := pool.Query(ctx, "select id, issue, attempts, payload from outbox where kind = $1 order by id", string(record.OutboxKindNotice))
 		if err != nil {
 			t.Fatalf("read the notice rows: %v", err)
 		}
@@ -4567,7 +4566,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		for rows.Next() {
 			var row refusalNotice
 			var payload []byte
-			if err := rows.Scan(&row.id, &row.issue, &row.tries, &row.lastErr, &payload); err != nil {
+			if err := rows.Scan(&row.id, &row.issue, &row.tries, &payload); err != nil {
 				t.Fatalf("read the notice rows: %v", err)
 			}
 			if err := json.Unmarshal(payload, &row.notice); err != nil {
@@ -4669,10 +4668,26 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	if left := dispatchRows(); len(left) != 0 {
 		t.Errorf("the refused fallbacks queued Dispatch rows %+v, want none", left)
 	}
-	if left := refusalNotices(); len(left) != 2 || left[0].id != written[0].id || left[1].id != written[1].id ||
-		left[0].tries != 1 || left[1].tries != 1 ||
-		!strings.Contains(left[0].lastErr, refusal.Error()) || !strings.Contains(left[1].lastErr, refusal.Error()) {
-		t.Errorf("notice rows after their refused issue posts = %+v, want only the original notice rows, each holding its first refusal", left)
+	if left := outboxRows(t, pool); left != 0 {
+		t.Fatalf("outbox rows after the two permanent fallback refusals = %d, want none", left)
+	}
+	lines := loggedLines(t, logs.String(), "outbox notice issue post refused for good; no further post")
+	if len(lines) != 2 {
+		t.Fatalf("permanent fallback refusal lines = %v, want one per notice", lines)
+	}
+	for _, row := range written {
+		if !slices.ContainsFunc(lines, func(line map[string]any) bool {
+			return rowOf(line) == row.id && line["issue"] == row.issue && line["code"] == refusal.Code
+		}) {
+			t.Errorf("no refusal line for notice %d on %s with code %s", row.id, row.issue, refusal.Code)
+		}
+	}
+	now = now.Add(2 * time.Minute)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox after the refused posts ended: %v", err)
+	}
+	if attempts, _ := alerts.state(); len(client.messages) != 3 || len(client.statuses) != 1 || attempts != 2 {
+		t.Fatalf("on retry: %d posts, %d status writes, %d alerts; want the same 3, 1, 2", len(client.messages), len(client.statuses), attempts)
 	}
 }
 

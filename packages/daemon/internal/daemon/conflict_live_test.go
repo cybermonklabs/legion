@@ -76,10 +76,13 @@ type conflictLive struct {
 // bootLogged boots the daemon as liveIssueProof.boot does, with the daemon's own log also kept in
 // memory as it is written (recordingLog, as sub_architect_live_test.go keeps it), since the steps
 // read what the daemon decided of a conflicting head from the lines it logs for it. The listener
-// stand-in refuses a publish to a role no session holds, as the real listener does
-// (noticeListener's refuseUnheldRoles), and records each such refusal (refusalsOn): a held message
-// waits until a session holds its role (the daemon's deliverHeld), and the holder the stand-in
-// names is the session liveIssueProof.register registered.
+// stand-in refuses a publish that asks it to keep nothing on the role topic of a role no session
+// holds, as the real listener does (noticeListener's refuseUnheldRoles), and records each such
+// refusal (refusalsOn). Every publish of the notice core asks the listener to keep the message
+// (the daemon's publishKeptNotice), so the stand-in refuses none of them, and a step that expects
+// no refusal holds that no publish of the daemon's to a role of the issue nobody holds asked to
+// keep nothing.
+// The holder the stand-in names is the session liveIssueProof.register registered.
 func (r *conflictLive) bootLogged() {
 	r.t.Helper()
 	r.rt.InPod = true
@@ -150,11 +153,10 @@ func (r *conflictLive) heardOn(issue string) map[claim.Role]int {
 }
 
 // refusalsOn is how many publishes the listener has refused on the role topic of each of issue's
-// roles, the architect's among them (noticeListener's refusedOn). The listener refuses a publish to
-// a role no session holds (bootLogged), so each is a message the daemon tried to send to a role
-// nobody holds, and a step that says a topic took nothing expects no refusal on it either: a role
-// message the listener refuses ends undelivered, as does a notice to an architect whose claim
-// ended (the outbox's roleMessage and noticeAnswered), and neither is ever counted as heard.
+// roles, the architect's among them (noticeListener's refusedOn). The listener refuses a publish
+// that asks it to keep nothing on a role no session holds (bootLogged), so each is a message the
+// daemon tried to send to a role nobody holds, and a step that says a topic took nothing expects
+// no refusal on it either: a refused publish is never counted as heard (heardOn).
 func (r *conflictLive) refusalsOn(issue string) map[claim.Role]int {
 	refused := map[claim.Role]int{}
 	for _, role := range claim.Roles {

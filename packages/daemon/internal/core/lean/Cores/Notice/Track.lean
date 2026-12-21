@@ -18,6 +18,7 @@ def evolve (l : Limits) (s : State) (e : Event) (x : Notice) : Option Notice × 
   | .result n a o _ => if n = x.id ∧ x.attempts = a then onResult l (clocked s e) x o else (some x, [])
   | .expired n t _ => if n = x.id then expire l (clocked s e) x t else (some x, [])
   | .taken n _ _ => if n = x.id then takeCopy l (clocked s e) x else (some x, [])
+  | .withdrawUnsent n _ => if n = x.id then (none, []) else (some x, [])
   | _ => (some x, [])
 
 theorem keeps_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : Keeps x (evolve l s e x) := by
@@ -31,6 +32,9 @@ theorem keeps_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : Keeps x
     · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
   · split
     · exact ⟨fun y hy => by simp [takeCopy] at hy, by simp [takeCopy]⟩
+    · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
+  · split
+    · exact ⟨fun y hy => by simp at hy, by simp⟩
     · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
   · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
 
@@ -158,7 +162,7 @@ theorem sweepEffects_named_none {f : Notice → Option Notice × List Effect} {x
 
 theorem mid_unique (l : Limits) (s : State) (e : Event) (hu : Unique s) : Unique (mid l s e).1 := by
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, hf, hm⟩ | ⟨n, a, o, tm, x, rfl, hf, -, hm⟩ |
-      ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+      ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨n, x, -, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
       rw [hm]
   · exact nodup_append_new hu hf (fun y hy => (keeps_publish l _ _).1 y hy |>.1)
   · exact (update_nodup hu (fun y hy =>
@@ -184,15 +188,6 @@ theorem runOf_unique (l : Limits) (s : State) (evs : List Event) (hu : Unique s)
 
 /-- `IdsUnique`: one notice of each id in every state of every run. -/
 theorem idsUnique : IdsUnique step := fun l evs => runOf_unique l State.init evs List.nodup_nil
-
-theorem evolve_of_not_result {l : Limits} {s : State} {e : Event} {x : Notice}
-    (he : ∀ n a o tm, e ≠ .result n a o tm) (hd : ∀ n t tm, e ≠ .expired n t tm)
-    (ht : ∀ n t tm, e ≠ .taken n t tm) : evolve l s e x = (some x, []) := by
-  cases e with
-  | result n a o tm => exact absurd rfl (he n a o tm)
-  | expired n t tm => exact absurd rfl (hd n t tm)
-  | taken n t tm => exact absurd rfl (ht n t tm)
-  | _ => rfl
 
 /-- The event's own change to held notice `x`. -/
 theorem mid_held {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu : Unique s)
@@ -329,11 +324,22 @@ theorem mid_held {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu 
         have hev : evolve l s (.taken m t' tm) x = (some x, []) := by simp [evolve, hmx]
         rw [hev]
         exact ⟨(find_update_ne (Ne.symm hmn) hoid).trans hx, by simp, by simp⟩
+  | withdrawUnsent m tm =>
+    change (find n (update m none s.notices) = (evolve l s (.withdrawUnsent m tm) x).1) ∧
+      (∀ g ∈ (evolve l s (.withdrawUnsent m tm) x).2, g ∈ ([] : List Effect)) ∧ _
+    by_cases hmn : m = n
+    · rw [hmn]
+      rw [show evolve l s (.withdrawUnsent n tm) x = (none, []) by simp [evolve, hxn]]
+      exact ⟨find_update_of_unique (o := none) hu hx (by simp), by simp, by simp [mid, Rules.apply]⟩
+    · have hmx : m ≠ x.id := fun h => hmn (h.trans hxn)
+      rw [show evolve l s (.withdrawUnsent m tm) x = (some x, []) by simp [evolve, hmx]]
+      exact ⟨(find_update_ne (o := none) (Ne.symm hmn) (by simp)).trans hx, by simp,
+        by simp [mid, Rules.apply]⟩
   | holder t h tm =>
     refine ⟨?_, by simp [evolve], fun g hg hgn => Or.inr ?_⟩
     · show find n (setHolder (clocked s _) t h).notices = _
       rw [setHolder_notices]; exact hx
-    · obtain ⟨-, z, -, -, rfl⟩ := mem_holderStarts (show g ∈ holderStarts s.notices t h from hg)
+    · obtain ⟨-, z, -, -, -, rfl⟩ := mem_holderStarts (show g ∈ holderStarts s.notices t h from hg)
       exact ⟨t, by simp only [Effect.id] at hgn; rw [hgn]⟩
   | tick tm => exact ⟨hx, by simp [evolve], by simp [mid, Rules.apply]⟩
 

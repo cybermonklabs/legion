@@ -15,8 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A role message cannot use the session another claim holds. The running claim that
@@ -128,52 +132,92 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 	}
 }
 
-// A claim's forget of a session another claim holds opens the claim's role topic, since a claim
-// recording no session holds what it records, and the Envoy listener still names that session as
-// the role's holder while the other claim's process lives under it (as after a rollback). So the
-// forget waits until the listener no longer does (supervise's mayForget, review round 16 of
-// #4220): while it names the session the forget is refused and the claim's role messages are not
-// published, and the gate writes its Warn once while two rows of the claim take turns; once the
-// role has no holder the forget goes on, the message is published to the claim's own role, and
-// the gate's Warn record of the claim is gone.
-//
-// The controls (the pull request records the runs): today's forget, mayForget admitting every
-// clear, is admitted while the listener names ses_942 and the role message is published to the
-// role whose holder is ses_942, the process of the claim that holds that session; the gate keyed
-// by row writes its Warn twice.
+// A processless claim must not forget a session another claim holds while the listener still
+// names that session for its role. Starting with a queued claim lets the notice core try to
+// publish, so the test observes the session gate rather than the issue fallback for a suspended
+// claim. Bypassing mayForget opens the gate to the shared session; warning by row instead of
+// by claim logs twice when two kinds of row take turns.
 func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	contained := mustClaimToken(t, "LEGION-942", claim.RoleImplementer)
-	const shared = "ses_942"
-	listener := &fakeRoleListener{holders: map[string]string{string(contained): shared}}
+	ctx := t.Context()
+	const issue = "LEGION-942"
+	contained := mustClaimToken(t, issue, claim.RoleImplementer)
+	const shared, fresh = "ses_942", "ses_fresh"
+	listener := &holderPublisher{}
+	listener.holds(string(contained), shared)
+	listener.holdBy(func() string {
+		session, _, _ := listener.RoleHolder(ctx, string(contained))
+		return session
+	})
 	var logs syncBuffer
-	sup, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, roleHolder: listener.RoleHolder, log: slog.New(slog.NewJSONHandler(&logs, nil))},
-		[]supervise.Claim{{Token: contained, Tree: "LEGION-942", Issue: "LEGION-942", Role: claim.RoleImplementer, Session: shared, State: supervise.StateSuspended}},
+	sup, _, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, roleHolder: listener.RoleHolder, log: slog.New(slog.NewJSONHandler(&logs, nil))},
+		[]supervise.Claim{{Token: contained, Tree: issue, Issue: issue, Role: claim.RoleImplementer, Session: shared, State: supervise.StateQueued}},
 		shared)
+	runner.notices = listener
+	rt := sup.deps.Runtime.(*fake.Runtime)
+	at := runner.now()
+	runner.now = func() time.Time { return at }
+	runner.coreNow = runner.now
 	m, ok := sup.Machine(contained)
 	if !ok {
 		t.Fatalf("no machine for %s", contained)
 	}
-	message := func(id int64) {
+	recorded := rolePublisherIssue(issue)
+	recorded.Phase, recorded.Status = phase.Implementing, "in_progress"
+	putOutboxIssue(t, runner.pool, runner.records, recorded)
+	trees := runner.trees.(*store.Store)
+	tables, err := trees.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the pod records: %v", err)
+	}
+	runner.engine = workflow.New(runner.records, workflow.Config{Project: "LEGION", Pods: tables}, runner.log, workflowtest.Core)
+	recordClaim := func() {
 		t.Helper()
-		row := mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now())
-		row.ID = id
-		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("execute role message %d: %v", id, err)
+		if err := trees.PutClaim(ctx, m.Claim()); err != nil {
+			t.Fatalf("record the claim for the workflow's wake: %v", err)
+		}
+	}
+	recordClaim()
+	// A second ordinary role message would wait behind the first instead of reaching the gate.
+	rows := []record.OutboxRow{
+		leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.RoleMessage{
+			Role: string(contained), Body: "CI settled at head",
+		}, runner.now())),
+		leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.CapPrompt{
+			Role: claim.RoleImplementer, Claim: contained, Body: "Read the results before you continue.",
+		}, runner.now())),
+	}
+	executeWaiting := func(row record.OutboxRow) {
+		t.Helper()
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute row %d (%s) = %v, want a wait for the role's take", row.ID, row.Kind, err)
 		}
 	}
 
-	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator})
-	for _, id := range []int64{90, 91, 90, 91} {
-		message(id)
+	forget := supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator}
+	forgot := m.Handle(ctx, forget)
+	for range 2 {
+		for _, row := range rows {
+			executeWaiting(row)
+		}
 	}
-	if got := publisher.topics(); forgot == nil || len(got) != 0 {
-		t.Fatalf("while the listener names %s as the holder of %s's role, the forget = %v and the outbox published to %v: a forget admitted then sends the role's messages to the process under %s, which another claim holds",
-			shared, contained, forgot, got, shared)
+	if attempts, sent := listener.snapshot(); attempts != 0 || !errors.Is(forgot, supervise.ErrForgetWaitsForRole) {
+		t.Fatalf("while %s holds the role, forget = %v, listener got %d publishes (%+v); want a refusal and no publish", shared, forgot, attempts, sent)
 	}
 	if !strings.Contains(forgot.Error(), "legion claims suspend") {
 		t.Fatalf("the refused forget = %v, want it to name the suspend that stops the process under %s", forgot, shared)
+	}
+	if c := m.Claim(); c.State != supervise.StateQueued || c.Session != shared || c.Locator != nil {
+		t.Fatalf("after the refused forget and notice attempts: state %s, session %q, locator %v; want the same processless claim", c.State, c.Session, c.Locator)
+	}
+	if starts := startRequestsOf(t, runner.pool, issue); len(starts) != 0 {
+		t.Fatalf("while the claim records the shared session, queued starts = %+v, want none", starts)
+	}
+	if _, _, woke, err := trees.OpenPodResume(ctx, "legion", issue, contained); err != nil || woke {
+		t.Fatalf("while the claim records the shared session, pod resume = %t, %v; want none", woke, err)
+	}
+	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
+		t.Fatalf("while the claim records the shared session: %d spawns, %d resumes; want neither", spawns, resumes)
 	}
 	const warned = "outbox: not publishing to a claim that records a session it does not hold"
 	if n := strings.Count(logs.String(), warned); n != 1 {
@@ -181,12 +225,57 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	}
 
 	listener.free(string(contained))
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(ctx, forget); err != nil {
 		t.Fatalf("the forget once the listener names no holder of the role = %v, want it admitted", err)
 	}
-	message(92)
-	if got, want := publisher.topics(), []string{notify.RoleTopicPrefix + string(contained)}; !slices.Equal(got, want) {
-		t.Fatalf("published to %v once the forget went on, want %v", got, want)
+	if got := m.Claim().Session; got != "" {
+		t.Fatalf("after the forget the claim records session %q, want none", got)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(contained, fake.NewConn())
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: contained}); err != nil {
+		t.Fatalf("spawn the implementer's fresh session: %v", err)
+	}
+	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
+		t.Fatalf("launch after the forget: %d spawns, %d resumes; want one fresh spawn and no resume", spawns, resumes)
+	}
+	generation := m.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: contained, Generation: generation},
+		supervise.RequestRegister{Claim: contained, Generation: generation, Session: fresh, SessionFile: "/sessions/" + fresh + ".jsonl"},
+		supervise.RequestReady{Claim: contained, Generation: generation, Session: fresh},
+	} {
+		if err := m.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T for the fresh session: %v", ev, err)
+		}
+	}
+	if c := m.Claim(); c.State != supervise.StateReady || c.Session != fresh {
+		t.Fatalf("the replacement claim is %s on %q, want ready on %s", c.State, c.Session, fresh)
+	}
+	recordClaim()
+	listener.holds(string(contained), fresh)
+	for i, row := range rows {
+		executeWaiting(row)
+		attempts, delivered := listener.snapshot()
+		if attempts != i+1 || len(delivered) != i+1 {
+			t.Fatalf("row %d after the fresh session claimed the role: %d attempts, publishes %+v, want %d", row.ID, attempts, delivered, i+1)
+		}
+		p := delivered[i]
+		if p.topic != notify.RoleTopicPrefix+string(contained) || p.holder != fresh || p.key != record.OutboxKey(row.ID) {
+			t.Fatalf("row %d was published as %+v, want the fresh holder of %s and the row's key", row.ID, p, contained)
+		}
+		takePublishedNotice(t, runner, p, runner.now())
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("settle row %d after the fresh session's take: %v", row.ID, err)
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish row %d after its take: %v", row.ID, err)
+		}
+	}
+	if _, delivered := listener.snapshot(); len(delivered) != len(rows) {
+		t.Fatalf("got %+v after settlement, want one publish per row", delivered)
+	}
+	if n := outboxRows(t, runner.pool); n != 0 {
+		t.Fatalf("after both takes %d outbox rows remain, want none", n)
 	}
 	if _, still := runner.unheldWarned.Load(contained); still {
 		t.Fatalf("the gate still records a Warn for %s after its hold passed", contained)

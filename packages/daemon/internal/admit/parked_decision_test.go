@@ -76,8 +76,8 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 }
 
-// A person's answer on an ask of a parked tree goes to the controller, once however often its
-// event is replayed; a session's reply sends nothing and is logged, on the agent's turn and under
+// A person's answer on an ask of a parked tree is kept and sent as a parked-decision notice, once
+// however often its event is replayed; a session's reply sends nothing and is logged, on the agent's turn and under
 // a closed ask alike, a reply that leaves the turn with the human sends nothing, and an answer to
 // an approval ask (the gate relays that decision) sends nothing.
 func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
@@ -113,7 +113,7 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
 		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
+	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree is kept and sent as a parked-decision notice"`); n != 1 ||
 		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
 		t.Fatalf("log %q; want the relay logged once with its decision, ref and actor", logged.String())
 	}
@@ -153,8 +153,8 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 	}
 }
 
-// A person's reply on an ask of a parked child goes to the controller on the child's issue, naming
-// the tree's root.
+// A person's reply on an ask of a parked child is sent as a parked-decision notice on the child's
+// issue, naming the tree's root.
 func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -174,8 +174,8 @@ func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 	}
 }
 
-// On a running tree its architect hears every answer and reply, so nothing goes to the controller,
-// and a session's reply there is no parked tree's to log.
+// On a running tree its architect hears every answer and reply, so nothing is relayed, and a
+// session's reply there is no parked tree's to log.
 func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

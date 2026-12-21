@@ -22,8 +22,8 @@ import (
 // unapplied until its own envelope comes; an answer delivered as a session's and stored as the
 // person's is the person's answer, and the converse is a session's close; and a changes request
 // delivered as a person's with one reason and stored as a session's with another closes the step,
-// as a changes request on the approved version does whoever made it, and the root's architect is
-// told the stored reason and maker.
+// as a changes request on the approved version does whoever made it, and Envoy stores the notice
+// with the stored reason and maker for the root's architect.
 //
 // The roots' gate seeds run at boot, while the fake shows each document with no review, and from
 // then on the fake holds every read of the gated roots' documents.
@@ -45,9 +45,11 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.notices.holds(string(architect), "ses_architect")
+	// Envoy's holder lookup alone does not make an architect eligible for a notice.
+	r.architectClaim(changes)
 	r.boot()
 	r.waitSeeded(record.OutboxKindGateSeed, gated...)
+	r.notices.holds(string(architect), r.registerArchitect(changes).session)
 	for _, key := range gated {
 		r.board.holdDocument("spec-" + key)
 	}
@@ -194,7 +196,7 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 			t.Fatalf("design gate closed lines of %s = %v, want one", changes, lines)
 		}
 		var told map[string]any
-		testwait.Eventually(t, "the root architect's design-changes-requested notice", func() bool {
+		testwait.Eventually(t, "Envoy to store the design-changes-requested notice for the root architect", func() bool {
 			for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
 				var payload map[string]any
 				if err := json.Unmarshal([]byte(published.Payload), &payload); err == nil && payload["kind"] == "design-changes-requested" {

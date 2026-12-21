@@ -1862,13 +1862,10 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 	}
 }
 
-// A published notice of every kind the validation takes is still a payload NewOutboxRow accepts,
-// so every kind can be re-held. The daemon builds a re-held copy out of the payload the publish
-// carried — the listener's report decoded back into a notice (the daemon's exceptionNotice,
-// reholdNotice), with the two paced moments put back by hand on the one path that keeps them
-// (noticeAnswered) — and validates that copy before queueing it, so a field Published drops that
-// the kind's own validation requires makes every re-hold of that kind refused and its architect
-// never told, with nothing else to say so.
+// A published notice of every kind the validation takes is still a payload NewOutboxRow accepts.
+// The publish is the architect's copy of the notice (the daemon's architectNoticeJob publishes
+// Published's payload), so a field Published drops that the kind's own validation requires is one
+// its architect is never told, with nothing else to say so.
 //
 // The table holds one notice of each kind, and the coverage assertion holds it against the
 // validation's own list (validNoticeKinds), in both directions, so a kind added to that list
@@ -1887,17 +1884,12 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	// spec decisions and the three basis notices the person who acted and the reference, and no
 	// other kind carries any of those.
 	// The pacing's account is a catch-up's alone (Notice.PacedAt, WithPacingOf), so that row alone
-	// carries it, every field of it set; the re-hold's restore of it below is a no-op on the rest,
-	// as it is in the daemon.
+	// carries it, every field of it set; the restore of it below is a no-op on the rest.
 	//
 	// A field every row leaves at zero is compared zero to zero, and proves nothing of the field:
 	// the comparison below would pass on a publish that dropped it. So the pull-request-missing row carries
 	// a Resends of 1, since any non-zero value puts the field in the comparison, and it stays
-	// there rather than beside the three set aside. The daemon reads this count off the published
-	// payload and nowhere else: it is what stops the
-	// re-holds at the cap, and what picks the next copy's delay (the daemon's reholdNotice,
-	// notice_exceptions.go). A Published that zeroed it would re-hold every architect notice for
-	// ever, and every check above would stay green.
+	// there rather than beside the three set aside.
 	//
 	// The worker-died row carries the failure record the two notices of a claim's failure name
 	// (NoticeFailure), for the same reason: the held row is kept for the escalation, which
@@ -2053,22 +2045,20 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 				t.Fatalf("the notice the daemon writes is refused before any publish: %v", err)
 			}
 			published, _ := notice.Published(41)
-			// The copy the re-hold builds is this payload, with the pacing's account put back at the
-			// site that builds it (WithPacingOf); what Published dropped of the kind's own fields is
-			// not put back anywhere, so the copy is refused for want of it.
+			// Published's payload with the pacing's account put back (WithPacingOf) is still a
+			// payload NewOutboxRow accepts: what Published dropped of the kind's own fields is not
+			// put back anywhere, so the payload is refused for want of it.
 			copied := published.WithPacingOf(notice)
 			if _, err := NewOutboxRow("LEGION-208", copied, paced); err != nil {
-				t.Fatalf("the re-held copy of a published %s notice is refused, so its architect is never told: %v", notice.Kind, err)
+				t.Fatalf("the published %s notice, its pacing put back, is refused, so its architect is never told a field its kind requires: %v", notice.Kind, err)
 			}
 
 			// Valid is not the same as unchanged. The validation refuses only a field a kind
 			// requires and does not hold — a catch-up without its account of the tree — so a
 			// publish that moved a field rather than dropping it would pass every check above
-			// and leave the re-held copy carrying something its architect was never owed. The
-			// comparison below runs over the wire form the re-hold reads the copy back from,
-			// decoded the way the daemon's exceptionNotice decodes the listener's report, with
-			// unknown fields refused, so a field the publish renames or invents is caught here
-			// too.
+			// and carry something its architect was never owed. The
+			// comparison below runs over the wire form, decoded with unknown fields refused, so a
+			// field the publish renames or invents is caught here too.
 			wire, err := json.Marshal(published)
 			if err != nil {
 				t.Fatalf("the published %s notice does not marshal, so no listener could carry it: %v", notice.Kind, err)
@@ -2077,14 +2067,14 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			decoder := json.NewDecoder(strings.NewReader(string(wire)))
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(&back); err != nil {
-				t.Fatalf("the published %s notice does not read back as a notice, so no re-hold of it can be built: %v", notice.Kind, err)
+				t.Fatalf("the published %s notice does not read back as a notice with unknown fields refused: %v", notice.Kind, err)
 			}
 			// Set aside are the publish's own changes, the daemon's own bookkeeping of the row,
 			// and nothing else: everything a kind carries is the architect's and must cross the
 			// publish untouched. The pacing's account is set aside on the side the daemon wrote
 			// alone, so a publish that let any of it through fails here. Resends is bookkeeping too
-			// and is not among them, because the re-hold reads it back off the publish: the
-			// pull-request-missing row above carries one, so the publish is held to carrying it on.
+			// and is not among them: the pull-request-missing row above carries one, so the publish
+			// is held to carrying it on.
 			want := notice.WithPacingOf(Notice{})
 			want.ResendOf, back.ResendOf = 0, 0
 			if !reflect.DeepEqual(back, want) {
@@ -2094,7 +2084,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 				// just marshalled these very fields.
 				gotWire, _ := json.Marshal(back)
 				wantWire, _ := json.Marshal(want)
-				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote means the re-held copy is not the one its architect was owed", notice.Kind, gotWire, wantWire)
+				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote is not the one its architect was owed", notice.Kind, gotWire, wantWire)
 			}
 		})
 	}

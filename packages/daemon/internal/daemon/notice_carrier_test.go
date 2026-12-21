@@ -47,6 +47,69 @@ func (d *refusingNoticeBoard) OutageEnd(_ context.Context, _ string, item, _ int
 	return nil
 }
 
+type issueOnlyNoticeBoard struct {
+	refusingNoticeBoard
+	projectCalls int
+}
+
+func (d *issueOnlyNoticeBoard) MessageBodiesSince(ctx context.Context, issue string, since time.Time) ([]string, error) {
+	if !claim.IsIssueKey(issue) {
+		d.projectCalls++
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}
+	}
+	return d.postingDispatch.MessageBodiesSince(ctx, issue, since)
+}
+
+func (d *issueOnlyNoticeBoard) PostMessage(ctx context.Context, issue, body, key string) error {
+	if !claim.IsIssueKey(issue) {
+		d.projectCalls++
+		return &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}
+	}
+	return d.postingDispatch.PostMessage(ctx, issue, body, key)
+}
+
+func TestAProjectControllerNoticeEndsOnItsAlertWithoutAnIssuePost(t *testing.T) {
+	t.Parallel()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	clock := time.Now().UTC()
+	now := func() time.Time { return clock }
+	board := &issueOnlyNoticeBoard{}
+	topic := &pubsubStandin{}
+	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION",
+		log: quietLogger(), notices: &holderPublisher{}, dispatch: board, alerts: alertRouteTo(t, &bytes.Buffer{}, topic),
+		now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	const issue = "LEGION-1"
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION", record.ControllerNotice{
+		Kind: record.ProjectPausedNotice, Pause: &record.ProjectPause{ID: 1,
+			By: record.PauseActor{Kind: record.PauseByOperator}, At: clock, Reason: "Maintenance pause."},
+	}, clock))
+	projectRow := noticeRowID(t, pool)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ControllerNotice{
+		Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect, Reason: "An issue needs attention.",
+	}, clock))
+	for range 3 {
+		runNoticeRuntime(t, runner)
+		clock = clock.Add(time.Minute)
+	}
+	if board.postsTo(issue) != 1 {
+		t.Fatalf("posts to %s = %d, want one for the issue-level notice", issue, board.postsTo(issue))
+	}
+	if board.projectCalls != 0 || len(board.joins) != 0 || len(board.ends) != 0 || outboxRows(t, pool) != 0 {
+		t.Fatalf("project-key Dispatch calls %d, outage joins %+v, ends %v, rows left %d; want none",
+			board.projectCalls, board.joins, board.ends, outboxRows(t, pool))
+	}
+	_, alerts := topic.state()
+	projectAlerts := 0
+	for _, alert := range alerts {
+		if alert["once_id"] == fmt.Sprintf("legion/LEGION/outbox/%d", projectRow) && strings.Contains(alert["instructions"], "Maintenance pause.") {
+			projectAlerts++
+		}
+	}
+	if projectAlerts != 1 || len(alerts) != 2 {
+		t.Fatalf("alerts %+v, want one for the project row %d and one for the issue notice", alerts, projectRow)
+	}
+}
+
 func TestTheNoticeCoreCarriesEachEffectUntilItIsAnswered(t *testing.T) {
 	t.Parallel()
 	t.Run("issue_and_alert_share_an_outage", testNoticeCarriersRetry)
@@ -126,17 +189,25 @@ func testNoticeControllerPublishRetries(t *testing.T) {
 	listener.holdBy(func() string { return "ses_controller" })
 	clock := time.Now().UTC().Truncate(time.Millisecond)
 	now := func() time.Time { return clock }
+	board := &refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}
 	runner := &outbox{pool: pool, records: records, notices: listener, project: "legion", dispatchProject: "LEGION", log: quietLogger(),
-		now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		now: now, coreNow: now, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{
 		Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect, Reason: "A direct controller report."}, clock))
 	id := noticeRowID(t, pool)
 	runNoticeRuntime(t, runner)
-	if _, delivered := listener.snapshot(); listener.failed != 1 || len(delivered) != 0 || outboxRows(t, pool) != 1 {
-		t.Fatalf("the controller refused the first publish: delivered %+v, rows %d; want an owed retry", delivered, outboxRows(t, pool))
+	if _, delivered := listener.snapshot(); listener.failed != 1 || len(delivered) != 0 {
+		t.Fatalf("the controller refused the first publish: delivered %+v; want an owed retry", delivered)
+	}
+	if _, owed := outboxRowOf(t, pool, id); !owed {
+		t.Fatalf("notice %d disappeared after the publish refusal", id)
 	}
 	clock = clock.Add(time.Minute)
 	runNoticeRuntime(t, runner)
+	runNoticeRuntime(t, runner) // Carry the outage end without taking the stored notice.
+	if len(board.joins) != 1 || board.joins[0].Kind != "notice-publish" || len(board.ends) != 1 || board.ends[0] != board.joins[0].Item {
+		t.Fatalf("outage joins %+v, ends %v; want one publication contribution ended on recovery", board.joins, board.ends)
+	}
 	if _, delivered := listener.snapshot(); len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || outboxRows(t, pool) != 1 {
 		t.Fatalf("the retry published %+v and left %d rows; want one stored on the controller's role and still awaiting take", delivered, outboxRows(t, pool))
 	}
@@ -209,7 +280,7 @@ func TestAnActiveWorkflowAndNoticeFailureShareOneProjectOutage(t *testing.T) {
 	}
 	carrier := func(failed bool) {
 		write(func(ctx context.Context, tx pgx.Tx) error {
-			return runner.carryNoticeOutage(ctx, tx, row.Issue, row.ID, notice.IssueCarrier, "Dispatch could not take the post", failed)
+			return runner.carryNoticeOutage(ctx, tx, row.Issue, row.ID, string(notice.IssueCarrier), "Dispatch could not take the post", failed)
 		})
 	}
 	workflow("join", 11, &record.ObligationRef{Kind: "step", Subject: "LEGION-1/default/reviewer", Episode: 3})

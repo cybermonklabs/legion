@@ -46,7 +46,6 @@ go_library(
         "volume_notices.go",
         "wake.go",
         "wake_take.go",
-        "workspace_no_reader_notice.go",
         "workspace_release.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store",

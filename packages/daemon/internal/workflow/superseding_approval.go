@@ -58,12 +58,13 @@ type Supersession struct {
 // again at that notice's delivery), the notice of an opened step (tellOpened at a registration,
 // tellArtifactOpening at an artifact fact), the resume of a root a person answered (resumeTask),
 // the decisions and the approval kept for an architect's start or catch-up (KeptDecisionsTask,
-// again at each send and each delivery; the kept approval through StepApprovalStands), the
-// controller's relay of a decision nobody in its tree hears (the
-// daemon's parkDecision, and again at a relayed changes request's publish, its controllerNotice;
-// and the relay of a person's approval whose handover a later change of the root's status refused,
-// Engine.refuseHandover) and the news of an approved version at each send of the task that carries
-// it (StepApprovalStands, which the daemon's itemStands asks); the clear of a generation asks it
+// again at each send and each delivery; the kept approval through StepApprovalStands), the relay
+// of a decision nobody in its tree hears (the relay of a person's approval whose handover a later
+// change of the root's status refused, Engine.refuseHandover, and again at a relayed changes
+// request's publish, the daemon's controllerNotice), the outbox's keep of the decision of a notice
+// no architect took (the daemon's keepIssueDecision) and the news of an approved version at each
+// send of the task that carries it (StepApprovalStands, which the daemon's itemStands asks); the
+// clear of a generation asks it
 // too, before it deletes the gates of the issues it clears, of each decision kept on them and
 // each changes request the outbox holds on them (Engine.ClearGeneration). It holds the guards
 // that choose which of the two rules is asked of a decision, listed below, and the rule for an
@@ -201,9 +202,10 @@ func RefSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record
 // NoticeSuperseded is RefSuperseded of the decision of kind a queued notice carries on issue, a
 // design decision's notice or the parked-decision relay of one read as the Notice it is: its
 // reference, its version, Dispatch's mark of the review (record.Notice.Review) and the document
-// reviewed (record.Notice.Artifact). Readers ask through it at the daemon's relay (parkDecision),
-// delivery and publish (stillOwed) and at the clear of a generation (Engine.ClearGeneration),
-// so each asks the same question of the same notice.
+// reviewed (record.Notice.Artifact). Readers ask through it at the daemon's keep of a decision
+// whose notice no architect took (keepIssueDecision), delivery and publish (stillOwed) and at the
+// clear of a generation (Engine.ClearGeneration), so each asks the same question of the same
+// notice.
 func NoticeSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record.DesignStep,
 	issue string, notice record.Notice, kind record.DecisionKind) *Supersession {
 	return RefSuperseded(gates, steps, issue, notice.Ref, Decision{Kind: kind,

@@ -94,36 +94,52 @@ type WaitingStart struct {
 	Since  time.Time
 }
 
-// RoleRunKey identifies one claim's run of an issue as the issue's record stands: the claim with its
-// token, and the role's supervise rows of that claim (rows that name it, or name none where it is
-// the role's own claim) the outbox's generation fence lets act (Issue.GenerationOf), a start at the
-// generation a start of the role serves and every other row at the issue's own generation. The
-// two differ for a tree root's architect after the root's next change, whose starts serve the
-// tree's run and whose stops serve the root's own generation. RunKey is its one constructor, so no
-// reader picks a generation the fence does not hold the row to.
+// RoleRunKey identifies a claim and the role whose unnamed starts and other supervise rows are
+// read beside it. A start that names the claim may have a different role, so the key keeps the
+// issue's generation facts for the start's own role (Issue.GenerationOf).
 type RoleRunKey struct {
-	token  claim.Token
-	issue  string
-	role   claim.Role
-	starts uint64
-	others uint64
+	token          claim.Token
+	issue          string
+	tree           string
+	role           claim.Role
+	generation     uint64
+	treeGeneration uint64
 }
 
 // RunKey is the key of the run of the claim token, of role, of issue, as issue's record stands.
 func RunKey(token claim.Token, issue Issue, role claim.Role) RoleRunKey {
-	return RoleRunKey{token: token, issue: issue.Key, role: role, starts: issue.GenerationOf("start", role), others: issue.Generation}
+	return RoleRunKey{token: token, issue: issue.Key, tree: issue.Tree, role: role,
+		generation: issue.Generation, treeGeneration: issue.TreeGeneration}
+}
+
+func (k *RoleRunKey) startGeneration(role claim.Role) uint64 {
+	issue := Issue{Key: k.issue, Tree: k.tree, Generation: k.generation, TreeGeneration: k.treeGeneration}
+	return issue.GenerationOf("start", role)
 }
 
 // Token is the claim token whose run the key reads.
 func (k RoleRunKey) Token() claim.Token { return k.token }
 
-// RoleRun is what the store holds of one claim's run of an issue (RoleRunKey): the queued
-// supervise rows of that claim of the role (rows that name it, or name none where it is the role's
-// own claim), oldest first (finishing deletes a row, so each is one the outbox has not run), and
-// the claim with the key's token, nil when this daemon has none.
+// RoleRun holds the queued supervise rows that match the claim's keys, in row order, and the
+// durable claim itself, nil when this daemon has none.
 type RoleRun struct {
 	Queued []QueuedSupervise
 	Claim  *RoleClaim
+}
+
+// StartsWork reports whether the request is a start that can bring work. A start for news alone
+// needs an existing holder and does not count as work of the holder's current entry.
+func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
+
+// HasQueuedWorkStart reports whether a start that brings work is still queued, even if the
+// durable claim does not yet exist.
+func (r RoleRun) HasQueuedWorkStart() bool {
+	for i := range r.Queued {
+		if r.Queued[i].Request.StartsWork() {
+			return true
+		}
+	}
+	return false
 }
 
 // QueuedSupervise is one queued supervise row: its id, which orders it against the others and

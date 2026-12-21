@@ -11,10 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// RoleRun reads one claim's run of issue as the store holds it (RunKey): the claim with token, and
-// the queued supervise rows of that claim of role (rows that name it, or name none where it is the
-// role's own claim). RoleRuns owns the query shape, so the one-claim caller and a state-report batch
-// share it.
+// RoleRun reads one claim and its queued supervise rows. RoleRuns shares the read with
+// callers that batch claims.
 func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error) {
 	runs, err := s.RoleRuns(ctx, tx, []RoleRunKey{RunKey(token, issue, role)})
 	if err != nil {
@@ -23,12 +21,9 @@ func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, is
 	return runs[token], nil
 }
 
-// roleRunIdentity is a candidate role run as an outbox supervise row names it: its issue, the
-// payload's role and generation exactly as Postgres renders them (`payload->>'role'`,
-// `payload->>'generation'`), whether the row is a start, and the claim the payload names, "" for a
-// row that names none and so stands for the role's own claim, so a row is matched before it is
-// decoded. A key names two: its starts at the generation a start of the role serves, and its other
-// rows at the issue's own generation (RoleRunKey).
+// roleRunIdentity finds candidates before decoding. Named starts leave role and generation
+// out of the index because the same claim can start different roles. Other rows are indexed by
+// the payload's role and generation as Postgres renders them.
 type roleRunIdentity struct {
 	issue      string
 	role       string
@@ -37,23 +32,18 @@ type roleRunIdentity struct {
 	named      claim.Token
 }
 
-// RoleRuns reads the queued supervise rows and the claims of keys in two bounded queries. The
-// outbox query reads the selected issues' supervise rows by the outbox_issue index with each
-// payload's role and generation as text, whether it is a start and the claim it names, each row's
-// age in the store's own clock (QueuedSupervise.Age) and whether a live lease holds the row at that
-// same now() (QueuedSupervise.Running), and decodes only the rows of keys' runs: a start at the
-// generation its key gives starts, every other row at the issue's own generation (RoleRunKey). A
-// row is a key's when it names the claim SuperviseClaimNamed names for the key's token: none where
-// that token is the role's own, else the token. A key it refuses fails the read. The project of
-// that rule is the project token of the issue's key (claim.ProjectToken of keyProject), which is
-// the project of every row a daemon runs (claim.KeyOfProject, dueRowsSQL), and the spelling
-// internal/store takes for a row's own claim (heldMessageForNoClaimThisPodAnswers in
-// store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded, so a
-// row that does not decode fails only a read of its own run. A token read under two roles, the
-// claim of an agent whose key names steps of two roles that run at one time, has one run holding
-// the queued rows of each of its keys, and a rule over one role's entry reads that role's rows of
-// it alone (workflow.OwedEntry): each key's rows are matched, where reading the token's first key
-// alone left the other role's rows unread.
+// RoleRuns reads the queued supervise rows and claims of keys in two queries. It keeps every
+// matching row in id order, including rows of multiple roles held by one claim. The outbox query
+// uses the outbox_issue index, with age and live lease state measured at the same now().
+//
+// A named start must match the exact claim and the current start generation of the decoded row's
+// role, even if the claim's slot has a different name. An unnamed start belongs to the role's own
+// claim. Other operations still match the requested role at the issue's generation, with the
+// claim spelled as SuperviseClaimNamed requires. The project comes from the issue key because
+// that is how the outbox scopes a daemon's rows (dueRowsSQL).
+//
+// The projected payload fields only select candidates, so an unrelated undecodable row does not
+// fail the read. A matching candidate must pass strict decoding.
 //
 // The rows are read first and the claims second, and that order is what makes the two answers
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
@@ -79,8 +69,9 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	tokens := make([]string, 0, len(keys))
 	issues := make([]string, 0, len(keys))
 	seenIssues := make(map[string]struct{}, len(keys))
-	candidates := make(map[roleRunIdentity]claim.Token, 2*len(keys))
-	for _, key := range keys {
+	candidates := make(map[roleRunIdentity]int, 3*len(keys))
+	for i := range keys {
+		key := &keys[i]
 		project, err := claim.ProjectToken(keyProject(key.issue))
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
@@ -89,8 +80,13 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
 		}
-		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.starts, 10), start: true, named: named}] = key.token
-		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.others, 10), named: named}] = key.token
+		if key.token != "" {
+			candidates[roleRunIdentity{issue: key.issue, start: true, named: key.token}] = i
+		}
+		if named == "" {
+			candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.startGeneration(key.role), 10), start: true}] = i
+		}
+		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.generation, 10), named: named}] = i
 		if _, seen := seenIssues[key.issue]; !seen {
 			seenIssues[key.issue] = struct{}{}
 			issues = append(issues, key.issue)
@@ -120,8 +116,17 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 		}
-		token, wanted := candidates[roleRunIdentity{issue: row.Issue, role: role, generation: generation, start: start, named: named}]
+		identity := roleRunIdentity{issue: row.Issue, start: start, named: named}
+		namedStart := start && named != ""
+		if !namedStart {
+			identity.role, identity.generation = role, generation
+		}
+		i, wanted := candidates[identity]
 		if !wanted {
+			continue
+		}
+		key := &keys[i]
+		if namedStart && generation != strconv.FormatUint(key.startGeneration(claim.Role(role)), 10) {
 			continue
 		}
 		decoded, err := DecodeOutboxPayload(row)
@@ -134,6 +139,11 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
+		if start && (request.Op != "start" || request.Claim != named ||
+			request.Generation != key.startGeneration(request.Role) || named == "" && request.Role != key.role) {
+			continue
+		}
+		token := key.token
 		run := runs[token]
 		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
 			Running: running, Age: age, QueuedAt: row.CreatedAt})

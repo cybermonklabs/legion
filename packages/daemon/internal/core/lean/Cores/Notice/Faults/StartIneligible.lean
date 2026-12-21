@@ -37,7 +37,7 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def before : State := after [ctlUp, role1 ⟨.startable, false⟩]
+def before : State := after [ctlUp, role1 ⟨.startable, false, false⟩]
 def raise : Event := .raise 1 r1 .plain 1
 
 theorem refutes : ¬ NoStartForIneligible step := by

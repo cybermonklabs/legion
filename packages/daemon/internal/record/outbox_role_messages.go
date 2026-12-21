@@ -227,28 +227,6 @@ func (p HookPrompt) Message(issue string) string {
 		p.Hook, issue, p.From, p.To, p.Prompt, p.Count, counts, pull)
 }
 
-// Undelivered is the paragraph of the message on the issue that names this prompt, which ended
-// undelivered for why (UndeliveredHookPrompts): written in the form of the message the hook's
-// firing posts (workflow's Engine.fireHook: "Legion hook <name> fired at <n> moves back: <from> to
-// <to>."), so the two read as a pair, then why it was not delivered and the words it carried, so a
-// person or the issue's architect can give them to the role another way.
-func (p HookPrompt) Undelivered(why string) string {
-	return fmt.Sprintf("Legion hook %s fired at %d moves back: %s to %s. Its prompt for that round was not delivered, because %s. The prompt told the %s: %q",
-		p.Hook, p.Count, p.From, p.To, why, p.Role, p.Prompt)
-}
-
-// Message is the message on issue that names these prompts: the data, and the body rendered from
-// it, which is an opening, each prompt's paragraph (HookPrompt.Undelivered) in the order they
-// ended, and a closing, a blank line between each. The body is rendered at each write, so the row
-// posts as any message posts, and a row whose data a rollback stripped posts the body it holds.
-func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
-	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This message names every prompt to the %s that ended undelivered in the hour after the first of them did.",
-		p.Role, issue, p.Role)
-	closing := fmt.Sprintf("No session of the %s received these words, and the daemon will not send them again.", p.Role)
-	body := opening + "\n\n" + strings.Join(p.Paragraphs, "\n\n") + "\n\n" + closing
-	return MessagePost{Body: body, HookPrompts: &p}
-}
-
 // UpdateAsk is an update round's ask to one role of the issue, on that role's own Envoy topic:
 // the daemon opened Round over Pod and will replace that pod, and Text is the whole ask, as the
 // sweep built it with supervise.UpdateTask from the round's recorded reasons and its recorded
@@ -262,10 +240,11 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 // opened for.
 //
 // The ask is best effort: the round ends at its bound whether or not the role reads it. So a
-// row whose role no live session holds finishes undelivered, and a row whose round the claim no
+// row that no session of its role takes is written on its issue with one alert (the daemon's
+// runRoleNotice), and a row whose round the claim no
 // longer records, or whose claim the daemon suspended after the row was queued, finishes without
 // a publish (the daemon's updateAsk). The daemon marks a claim asked only once its row's publish
-// reached a session, so an ask that finished undelivered is lost, not given, and the daemon's
+// reached a session, so an ask that no session took is lost, not given, and the daemon's
 // sweep writes the claim a new row of this kind at a later tick.
 type UpdateAsk struct {
 	Role claim.Role `json:"role"`

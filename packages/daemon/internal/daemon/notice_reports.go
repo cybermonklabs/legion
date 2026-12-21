@@ -46,7 +46,7 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 	if report.Kind != intake.NoticeReportTaken && report.Kind != intake.NoticeReportExpired {
 		return nil
 	}
-	id := noticeID(row)
+	id := record.NoticeID(row)
 	target := notice.RoleTarget(report.Role)
 	if claim.Token(report.Role) == claim.ControllerToken(r.project) {
 		target = notice.ControllerTarget
@@ -86,7 +86,7 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 		if coreHolds(run.State, ended) {
 			continue
 		}
-		row, ok := outboxRowOfNotice(ended)
+		row, ok := record.NoticeOutboxRow(ended)
 		if !ok {
 			return fmt.Errorf("invalid held notice ID %q", ended)
 		}

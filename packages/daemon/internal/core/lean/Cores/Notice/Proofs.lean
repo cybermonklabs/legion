@@ -53,13 +53,46 @@ theorem controller_only_when_due : ControllerOnlyWhenDue step :=
 
 theorem no_notice_dropped : NoNoticeDropped step := noNoticeDropped
 
+/-- Withdrawal removes the named notice without a delivery, start, fallback, take or answer.
+Every other notice settles as it would on an ordinary tick at the same time. -/
+theorem withdraw_unsent (l : Limits) (s : State) (n : Id) (tm : Time) (hu : Unique s) :
+    find n (step l s (.withdrawUnsent n tm)).1.notices = none ∧
+    (∀ g ∈ (step l s (.withdrawUnsent n tm)).2, g.id ≠ n) ∧
+    (∀ m, m ≠ n → find m (step l s (.withdrawUnsent n tm)).1.notices =
+      find m (step l s (.tick tm)).1.notices) ∧
+    (∀ x, ¬ ReachedBy (.withdrawUnsent n tm) x ∧ ¬ AnswerOf (.withdrawUnsent n tm) x) := by
+  have hn : find n (mid l s (.withdrawUnsent n tm)).1.notices = none := by
+    change find n (update n none s.notices) = none
+    cases hf : find n s.notices with
+    | none => rw [update_absent hf]; exact hf
+    | some x => exact find_update_of_unique hu hf (fun z hz => by cases hz)
+  refine ⟨find_sweep_none (keeps_settle_id l _) hn, ?_, ?_, fun _ => ⟨id, id⟩⟩
+  · intro g hg hgn
+    rw [step_snd, List.mem_append] at hg
+    rcases hg with hg | hg
+    · change g ∈ ([] : List Effect) at hg
+      simp at hg
+    · exact sweepEffects_named_none (fun w => (keeps_settle _ _ w).2) hn hg hgn
+  · intro m hmn
+    cases hf : find m s.notices with
+    | none =>
+      rw [(step_absent (l := l) (e := .withdrawUnsent n tm) hf (by intro t k at_ h; cases h)).1,
+        (step_absent (l := l) (e := .tick tm) hf (by intro t k at_ h; cases h)).1]
+    | some x =>
+      have hne : n ≠ x.id := fun h => hmn ((find_some hf).2.symm.trans h.symm)
+      rw [(step_held (l := l) (e := .withdrawUnsent n tm) hu hf).1,
+        (step_held (l := l) (e := .tick tm) hu hf).1]
+      have hs : canSend (mid l s (.withdrawUnsent n tm)).1 x = canSend (mid l s (.tick tm)).1 x :=
+        canSend_congr rfl rfl x
+      simp [evolve, hne, settle, mustMove, hs, mid_now, Event.time, moveOn]
+
 theorem upgrade_notice_never_to_controller : UpgradeNoticeNeverToController step :=
   upgradeNoticeNeverToController
 
 theorem no_start_for_ineligible : NoStartForIneligible step := by
-  refine ⟨fun l s e n t hg => ?_, fun l s e n r a kf hg => ?_⟩
-  · exact (Holder.startable_iff _).mp (step_effOk l s e _ hg)
-  · exact (Holder.takes_iff _).mp (step_effOk l s e _ hg)
+  refine ⟨fun l s e n t hg => ?_, fun _ _ _ _ _ _ _ hg => step_deliver_mode hg,
+    fun _ _ _ _ _ hu hg => step_start_mode hu hg⟩
+  exact (Holder.startable_iff _).mp (step_effOk l s e _ hg)
 
 theorem ids_unique : IdsUnique step := idsUnique
 
@@ -90,9 +123,13 @@ info: 'Notice.controller_only_when_due' depends on axioms: [propext, Classical.c
 -/
 #guard_msgs in #print axioms controller_only_when_due
 /--
-info: 'Notice.no_notice_dropped' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Notice.no_notice_dropped' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms no_notice_dropped
+/--
+info: 'Notice.withdraw_unsent' depends on axioms: [propext, Quot.sound]
+-/
+#guard_msgs in #print axioms withdraw_unsent
 /--
 info: 'Notice.upgrade_notice_never_to_controller' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -130,7 +167,7 @@ info: 'Notice.keep_in_grains' depends on axioms: [propext, Classical.choice, Quo
 -/
 #guard_msgs in #print axioms keep_in_grains
 /--
-info: 'Notice.controller_never_carries' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Notice.controller_never_carries' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms controller_never_carries
 /--

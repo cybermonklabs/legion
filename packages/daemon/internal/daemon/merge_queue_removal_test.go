@@ -1173,7 +1173,7 @@ func (r *dequeueRig) removalSent(t *testing.T, row int64) time.Time {
 	var sent int64
 	if err := r.pool.QueryRow(t.Context(), `select (n->>'Sent')::bigint
 		from core_obligation_tables, lateral jsonb_array_elements(state->'state'->'Notices') as n
-		where core = 'notice' and project = $1 and n->>'ID' = $2`, r.cfg.Project, noticeID(row)).Scan(&sent); err != nil {
+		where core = 'notice' and project = $1 and n->>'ID' = $2`, r.cfg.Project, record.NoticeID(row)).Scan(&sent); err != nil {
 		t.Fatalf("read the original send time of removal %d: %v", row, err)
 	}
 	return time.UnixMilli(sent)
@@ -1193,7 +1193,7 @@ func (r *dequeueRig) takeRemoval(t *testing.T, issue dequeueIssue, session strin
 		var storedTo string
 		if err := r.pool.QueryRow(t.Context(), `select coalesce(
 			(select state->'attempts'->($2::text)->>'stored_to' from core_obligation_tables where core = 'notice' and project = $1), '')`,
-			r.cfg.Project, noticeID(row)).Scan(&storedTo); err != nil {
+			r.cfg.Project, record.NoticeID(row)).Scan(&storedTo); err != nil {
 			t.Fatalf("read the session of stored removal %d: %v", row, err)
 		}
 		return storedTo == session
@@ -1245,7 +1245,7 @@ func (r *dequeueRig) requireRemovalFallback(t *testing.T, issue dequeueIssue, ro
 	}
 	_, alerts := r.alerts.state()
 	alerts = slices.DeleteFunc(alerts, func(a map[string]string) bool {
-		return !strings.HasSuffix(a["key"], "/"+noticeID(row))
+		return !strings.HasSuffix(a["key"], "/"+record.NoticeID(row))
 	})
 	if len(alerts) != 1 || !strings.Contains(alerts[0]["instructions"], text) {
 		t.Fatalf("alerts of removal %d = %v, want one with the removal's original text", row, alerts)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,10 +55,22 @@ type childArchitectRig struct {
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
-	published *outboxPublisher
+	published *holderPublisher
 	// dispatch is Dispatch as the runner reads and writes the child in it: the status a route's
 	// own write left (written) or the last status row the runner wrote.
 	dispatch *outboxDispatch
+}
+
+type childArchitectPost struct{ issue, body, key string }
+
+type childArchitectDispatch struct {
+	*outboxDispatch
+	posts []childArchitectPost
+}
+
+func (d *childArchitectDispatch) PostMessage(_ context.Context, issue, body, key string) error {
+	d.posts = append(d.posts, childArchitectPost{issue: issue, body: body, key: key})
+	return nil
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -111,7 +124,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.terminal)
-	published := &outboxPublisher{}
+	published := &holderPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
 	return &childArchitectRig{
 		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, sup: sup, rt: rt, published: published, dispatch: client,
@@ -233,12 +246,13 @@ func (r *childArchitectRig) boot(issue string, role claim.Role, session string) 
 	return machine
 }
 
-// noticesTo is every notice the outbox published to issue's architect topic, in order.
+// noticesTo is every notice the listener stored for a live holder of issue's architect topic.
 func (r *childArchitectRig) noticesTo(issue string) []record.Notice {
 	r.t.Helper()
 	topic := architectTopic(r.t, issue)
 	var notices []record.Notice
-	for _, published := range r.published.publishes() {
+	_, delivered := r.published.snapshot()
+	for _, published := range delivered {
 		if published.topic != topic {
 			continue
 		}
@@ -356,16 +370,16 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 // under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
 // architect above the child first, with the awaiting-children notice of the parent; the child's
 // start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
+// its pod, or it failed. A released claim still owns its role: Envoy keeps both notices
+// for that role before the architect registers again. The architect takes the original
+// copies after registration, so the daemon sends neither again nor through another role.
+// A failed claim holds no role, so both notices go to the root's architect instead.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
-	const parent = "LEGION-5"
+	const (
+		parent        = "LEGION-5"
+		parentSession = "ses-parent-architect"
+	)
 	for _, tc := range []struct {
 		name     string
 		state    supervise.ClaimState
@@ -383,33 +397,75 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			holdSlot(t, rig.pool, parent)
 			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
-				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
+				State: tc.state, SuspendedBy: tc.by, Session: parentSession, SessionFile: doorSessionFile(parentSession)}, "")
 			if err != nil {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}
 			if got := held.Claim(); got.State != tc.state || got.Released() != tc.released {
 				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
 			}
+			topic := architectTopic(t, tc.above)
+			if tc.released {
+				rig.published.setAbsent(topic)
+			}
+			board := &childArchitectDispatch{outboxDispatch: rig.dispatch}
+			rig.runner.dispatch = board
+			alerts := &pubsubStandin{}
+			rig.runner.alerts = alertRouteTo(t, &syncBuffer{}, alerts)
 
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
-			rig.drain()
-			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
-				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
-			}
-			// The backoff of each notice that woke the parent's pod runs out: the parent's own
-			// awaiting-children notice, and the child's start behind it.
-			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
-				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
+			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			var waitingID, startedID, endedID int64
+			if err := rig.pool.QueryRow(rig.ctx, `select
+				(select id from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = $2),
+				(select id from outbox where kind = 'notice' and issue = $3 and payload->>'kind' = $4),
+				(select id from outbox where kind = 'phase_ended' and issue = $1 and payload->>'role' = 'implementer'
+					and payload->>'from' = 'implementing' and payload->>'to' = 'awaiting_children')`,
+				parent, string(workflow.AwaitingChildrenNoticeKind), doorChild, string(want.Kind)).Scan(&waitingID, &startedID, &endedID); err != nil {
+				t.Fatalf("read the original rows for %s's wait, %s's start and the implementer's ended phase: %v", parent, doorChild, err)
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			waitingKey, startedKey := record.OutboxKey(waitingID), record.OutboxKey(startedID)
+			kept := rig.published.keptCopies()
+			attempts, delivered := rig.published.snapshot()
+			if tc.released {
+				if len(kept) != 2 || len(rig.noticesTo(parent)) != 0 {
+					t.Fatalf("before registration the listener kept %+v and stored %+v for %s's architect, want only two kept copies",
+						kept, rig.noticesTo(parent), parent)
+				}
+			} else if len(kept) != 0 {
+				t.Fatalf("the listener kept %+v, want both notices stored for the live architect of %s", kept, tc.above)
+			}
 			var started, waiting []record.Notice
-			for _, notice := range rig.noticesTo(tc.above) {
+			for _, published := range append(kept, delivered...) {
+				notice, ok := published.payload.(record.Notice)
+				if published.topic == controllerRoleTopic {
+					t.Fatalf("the controller was published %+v, want no relay", published)
+				}
+				if published.topic != topic {
+					if published.key == waitingKey || published.key == startedKey ||
+						ok && (notice.Kind == want.Kind || notice.Kind == workflow.AwaitingChildrenNoticeKind) {
+						t.Fatalf("published %+v, want both notices sent only to %s", published, topic)
+					}
+					continue
+				}
+				if !ok || !published.keep {
+					t.Fatalf("published %+v to %s, want a notice with a keep window", published, topic)
+				}
+				if tc.released && published.holder != "" {
+					t.Fatalf("published %+v to %s, want no holder before registration", published, topic)
+				}
 				if notice.Kind == want.Kind {
+					if published.key != startedKey {
+						t.Fatalf("the child's start used key %s, want its original key %s", published.key, startedKey)
+					}
 					started = append(started, notice)
 				} else {
+					if published.key != waitingKey {
+						t.Fatalf("the parent's wait used key %s, want its original key %s", published.key, waitingKey)
+					}
 					waiting = append(waiting, notice)
 				}
 			}
@@ -418,6 +474,68 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
 				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
+			}
+
+			var taking supervise.Claim
+			if tc.released {
+				launch := held.Claim()
+				if !supervise.Unregistered(launch.State) || launch.Generation != 2 || launch.Released() {
+					t.Fatalf("after the wake, %s's architect is %s at launch %d, want unregistered launch 2", parent, launch.State, launch.Generation)
+				}
+				rig.sup.deps.Conns.(*fake.Conns).Register(launch.Token, fake.NewConn())
+				comesUp(t, held, false)
+				taking = held.Claim()
+				if taking.State != supervise.StateRegistered || taking.Generation != launch.Generation || taking.Session != parentSession {
+					t.Fatalf("%s's architect registered as %+v, want launch %d on %s", parent, taking, launch.Generation, parentSession)
+				}
+				rig.published.holds(string(taking.Token), taking.Session)
+				rig.published.setAbsent()
+			}
+
+			// Retry the original rows before any take; registration alone must not republish them.
+			due, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where id in ($1, $2)`, waitingID, startedID)
+			if err != nil || due.RowsAffected() != 2 {
+				t.Fatalf("make both original notice rows due before their takes: %d rows, %v", due.RowsAffected(), err)
+			}
+			rig.drain()
+			for _, id := range []int64{waitingID, startedID} {
+				if _, queued := outboxRowOf(t, rig.pool, id); !queued {
+					t.Fatalf("notice row %d ended before a take", id)
+				}
+			}
+			if tc.released {
+				for _, published := range kept {
+					reportNoticeTakenBy(t, rig.runner, published, taking, rig.runner.now())
+				}
+				rig.drain()
+				for _, id := range []int64{waitingID, startedID} {
+					if _, queued := outboxRowOf(t, rig.pool, id); queued {
+						t.Fatalf("original notice row %d is still queued after its take", id)
+					}
+				}
+			}
+			if got, _ := rig.published.snapshot(); got != attempts {
+				t.Fatalf("retry and take changed publish attempts from %d to %d, want no duplicate notices", attempts, got)
+			}
+			for _, post := range board.posts {
+				for _, id := range []int64{waitingID, startedID} {
+					if post.key == messageKey(rig.runner.dispatchProject, id) || strings.Contains(post.body, record.MessageMarker(id)) {
+						t.Fatalf("architect notice row %d was posted on %s under %s, want no issue fallback", id, post.issue, post.key)
+					}
+				}
+			}
+			// The fixture has no parent implementer. Only that role's phase-ended message falls back.
+			if len(board.posts) != 1 {
+				t.Fatalf("Dispatch posts = %+v, want only the parent implementer's phase-ended fallback", board.posts)
+			}
+			if post := board.posts[0]; post.issue != parent || post.key != messageKey(rig.runner.dispatchProject, endedID) ||
+				!strings.HasSuffix(post.body, record.MessageMarker(endedID)) ||
+				!strings.Contains(post.body, "\n\n"+string(record.RoleMessageUndeliveredNotice)+": ") {
+				t.Fatalf("Dispatch post = %+v, want the role-message fallback for row %d on %s", post, endedID, parent)
+			}
+			alertKey := "legion/" + rig.runner.dispatchProject + "/" + record.NoticeID(endedID)
+			if attempts, messages := alerts.state(); attempts != 1 || len(messages) != 1 || messages[0]["key"] != alertKey {
+				t.Fatalf("alert attempts = %d, messages = %+v; want only the parent implementer's alert under %s", attempts, messages, alertKey)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {

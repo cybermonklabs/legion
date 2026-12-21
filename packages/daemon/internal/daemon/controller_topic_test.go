@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -19,6 +21,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -38,10 +42,9 @@ import (
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
-// registered controller session holds the controller's role live. Here the listener refuses the
-// controller's role topic twice first, as a stream outage answers: only the controller's row
-// retries, so the architect's topic is sent the worker-died once however long the controller's
-// topic keeps failing, and every try carries the one key the controller's subscriber dedupes on.
+// registered controller session holds its role live. The unavailable architect's notice goes
+// on its issue with one alert. The listener rejects the first two controller publishes; the
+// retry uses the same key and does not repeat the architect's fallback.
 // The controller's copy carries the failure record in place of the architect's reason, without
 // the row's routing.
 func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
@@ -49,7 +52,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	cfg := workflowConfigOn(t, workflowNATS(t), runOutDispatch)
+	var board runOutNoticeBoard
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		return runOutDispatch(t, project, &board)
+	})
 	cfg.EnvoyURL = server.URL
 	cfg.LaunchFailureLimit = 1
 	// No controller tick runs: the first is an hour after the runtime starts (controllerFirstWake,
@@ -65,7 +71,17 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// pass from the workflow runtime's owed-pass timer.
 	var passes *owedPassTimer
 	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
+	alerts := &pubsubStandin{}
+	o.noticeAlerts = alertRouteTo(t, &bytes.Buffer{}, alerts)
+	var sup *supervisor
+	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	supervisionReady := make(chan struct{})
+	o.supervising = func(s *supervisor, f func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup, apply = s, f
+		close(supervisionReady)
+	}
 	d := startDaemon(t, cfg, o)
+	<-supervisionReady
 
 	token, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -133,6 +149,18 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 	}
+	take := func(sent listenerPublish, role, session string) {
+		t.Helper()
+		if _, ok := record.NoticeRowOfKey(sent.DedupeKey); !ok || sent.Topic != notify.RoleTopicPrefix+role {
+			t.Fatalf("cannot take %+v as %s in %s", sent, role, session)
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Session: session,
+			Key: sent.DedupeKey, At: time.Now().UTC(), Report: "run-out-take/" + sent.DedupeKey}
+		result, err := apply(t.Context(), "envoy-report", report.Report, report)
+		if err != nil || result.Refusal != nil || result.Unspent {
+			t.Fatalf("take of %s by %s: %+v, %v", sent.DedupeKey, session, result, err)
+		}
+	}
 	rowsOf := func(issue string) int {
 		t.Helper()
 		var rows int
@@ -146,15 +174,43 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// claim is failed, and the workflow holds the issue.
 	held := cfg.Project + "-1"
 	runningTree(held, treelifecycle.AuthorityWorkflow)
+	heldArchitect, err := claim.NewToken(token, held, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const architectSession = "ses-run-out-architect"
+	if _, created, err := sup.Create(t.Context(), supervise.Claim{Token: heldArchitect, Project: token, Tree: held, Issue: held,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Session: architectSession}, ""); err != nil || !created {
+		t.Fatalf("supply a new working architect of %s: created %t, error %v", held, created, err)
+	}
+	listener.holds(string(heldArchitect), architectSession)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, Prompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the hold finished and its architect told twice", func() bool {
-		return rowsOf(held) == 0 && len(listener.acceptedOn(architectTopic(held))) == 2
+	testwait.Eventually(t, "Envoy to store both notices for the working architect", func() bool {
+		return len(listener.acceptedOn(architectTopic(held))) >= 2 || len(board.postsOn(held)) != 0
 	})
 	onArchitect := listener.acceptedOn(architectTopic(held))
-	if onArchitect[0].Message != "held on "+held || onArchitect[1].Message != "worker-died on "+held {
+	if len(onArchitect) != 2 || onArchitect[0].Message != "held on "+held || onArchitect[1].Message != "worker-died on "+held {
 		t.Fatalf("the architect's role topic took %+v, want held then worker-died, once each", onArchitect)
+	}
+	if onArchitect[0].DedupeKey == onArchitect[1].DedupeKey {
+		t.Fatalf("the two architect notices share key %q", onArchitect[0].DedupeKey)
+	}
+	for _, sent := range onArchitect {
+		take(sent, string(heldArchitect), architectSession)
+	}
+	testwait.Eventually(t, "the planner's notices to finish after their takes", func() bool {
+		return rowsOf(held) == 0
+	})
+	if len(board.postsOn(held)) != 0 {
+		t.Fatal("the live architect's notices also went to the issue")
+	}
+	for _, sent := range onArchitect {
+		id, _ := record.NoticeRowOfKey(sent.DedupeKey)
+		if alertsKeyed(alerts, id) != 0 {
+			t.Fatalf("the live architect's notice %s also sent an alert", sent.DedupeKey)
+		}
 	}
 	heldNotices := []string{"held on " + held, "worker-died on " + held}
 	if told, tried := named(listener.acceptedOn(controllerTopic), heldNotices...), named(listener.refusedOn(controllerTopic), heldNotices...); len(told) != 0 || len(tried) != 0 {
@@ -238,13 +294,30 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	testwait.Eventually(t, "Envoy to store the explicit controller report", func() bool {
+		return len(named(listener.acceptedOn(controllerTopic), died)) == 1
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
-	}
 	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
+	take(taken, string(claim.ControllerToken(token)), "ses-controller")
+	testwait.Eventually(t, "the controller's report and failed architect's fallback to finish", func() bool {
+		return rowsOf(failed) == 0
+	})
+	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 0 {
+		t.Fatalf("the failed architect received %+v, want no publish to its role", onArchitect)
+	}
+	posts := board.postsOn(failed)
+	if len(posts) != 1 || !strings.Contains(posts[0].body, "worker-died") || !strings.Contains(posts[0].body, "launch failures ran out") {
+		t.Fatalf("Dispatch posts on %s = %+v, want the failed architect's original notice once", failed, posts)
+	}
+	controllerID, _ := record.NoticeRowOfKey(taken.DedupeKey)
+	var fallbackID int64
+	if _, err := fmt.Sscanf(posts[0].key, "legion-"+cfg.Project+"-outbox-%d", &fallbackID); err != nil || fallbackID <= 0 ||
+		fallbackID == controllerID || !strings.Contains(posts[0].body, record.MessageMarker(fallbackID)) || alertsKeyed(alerts, fallbackID) != 1 {
+		t.Fatalf("the failed architect's fallback %+v does not have one issue message and one alert keyed to the same original row", posts[0])
+	}
+	if len(named(listener.acceptedOn(controllerTopic), died)) != 1 {
+		t.Fatal("the controller's retries generated another controller copy")
+	}
 	if len(refused) != 2 {
 		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
 	}
@@ -271,18 +344,32 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 }
 
-// runOutDispatch is workflowDispatch's board with one read more, for the run-out test alone: the
-// row of the issue whose tree architect that test fails (<project>-2, its failed), GET
-// /api/v2/issues/<key>?exclude=artifacts, which it answers as Dispatch's row of an issue no claim
-// names, in the shape dispatch.Client.IssueRow decodes (dispatch's issueResponse). The test runs
-// no admission pass over that tree, but a release of its claim that a pass queued anyway reads
-// this row first (the outbox's releaseClaim) and finds no claim to release (judgeClaim), so the
-// row ends. workflowDispatch's answer to the read has no body, which the client cannot decode, a
-// failure that is not permanent, so the row would retry until the test's wait for the tree's
-// rows ran out. Every other call of the daemon's fails the test, as workflowDispatch's do.
-func runOutDispatch(t *testing.T, project string) string {
+type runOutNoticePost struct{ issue, body, key string }
+
+type runOutNoticeBoard struct {
+	mu    sync.Mutex
+	posts []runOutNoticePost
+}
+
+func (b *runOutNoticeBoard) postsOn(issue string) []runOutNoticePost {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var posts []runOutNoticePost
+	for _, p := range b.posts {
+		if p.issue == issue {
+			posts = append(posts, p)
+		}
+	}
+	return posts
+}
+
+// runOutDispatch serves the failed architect's issue fallback and the project's
+// outage writes, in addition to the standard daemon boot and rank reads.
+func runOutDispatch(t *testing.T, project string, board *runOutNoticeBoard) string {
 	t.Helper()
 	failed := project + "-2"
+	held := project + "-1"
+	firstIssue, secondIssue := "/api/v1/issues/"+held, "/api/v1/issues/"+failed
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
@@ -299,6 +386,35 @@ func runOutDispatch(t *testing.T, project string) string {
 			}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", failed, err)
 			}
+		case r.Method == http.MethodGet && (r.URL.Path == firstIssue+"/events" || r.URL.Path == secondIssue+"/events"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && (r.URL.Path == firstIssue+"/messages" || r.URL.Path == secondIssue+"/messages"):
+			var body struct {
+				Body string `json:"body"`
+			}
+			key := r.Header.Get(dispatch.IdempotencyKeyHeader)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == "" || key == "" {
+				t.Errorf("invalid fallback post: %q, key %q: %v", body.Body, key, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			board.mu.Lock()
+			issue := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/messages")
+			board.posts = append(board.posts, runOutNoticePost{issue, body.Body, key})
+			board.mu.Unlock()
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/projects/"+project+"/legion-outages":
+			key := r.Header.Get(dispatch.IdempotencyKeyHeader)
+			if key == "" {
+				t.Errorf("the outage write has no idempotency key")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"issue": project + "-3"})
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 		}
@@ -318,12 +434,11 @@ func runOutDispatch(t *testing.T, project string) string {
 // refuseUnheld, which refuseUnheldRoles sets, is the real listener's answer to a publish that asks
 // it to keep nothing (keep: false, as notify.HTTPPublisher.Publish sends) on the role topic of a role
 // no live session holds: 404 unclaimed (writeRoleHolderError), which the outbox reads as
-// notify.ErrNoHolder. A held message waits on it (the daemon's deliverHeld); a role message
-// (roleMessage) and a notice to an architect whose claim ended (noticeAnswered) end undelivered.
+// notify.ErrNoHolder.
 // Each such publish is recorded among the refused (refusedOn), so a test sees what the daemon
 // tried to send to a role nobody holds. It is off by default, and such a publish is then taken as
-// one delivered to nobody: the rigs that leave it off do not mark the holder of every session they
-// register, so the refusal would hold back messages they wait for.
+// one delivered to nobody. Every publish of the notice core asks the listener to keep the message
+// (the daemon's publishKeptNotice), so refuseUnheld refuses none of them.
 type noticeListener struct {
 	mu      sync.Mutex
 	refuse  map[string]int

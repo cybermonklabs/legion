@@ -43,7 +43,7 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
     (ht : y.target = .controller) (m : Id) :
     (∀ z, (evolve l s e y).1 = some z → z.target = .controller) ∧
       ∀ a kf, Effect.escalate m a kf ∈ (evolve l s e y).2 → FailedBy e y := by
-  rcases evolve_cases l s e y with he | ⟨o, tm, rfl, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩
+  rcases evolve_cases l s e y with he | ⟨o, tm, rfl, he⟩ | ⟨tm, -, -, he⟩ | ⟨-, he⟩
   · rw [he]; exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), by simp⟩
   · rw [he]
     cases o with
@@ -197,7 +197,7 @@ theorem countP_escalates_settle (l : Limits) (σ : State) (x : Notice) (n : Id) 
 
 theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (n : Id) :
     (evolve l s e x).2.countP (Effect.escalates n) ≤ 1 := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;> rw [he]
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨-, he⟩ <;> rw [he]
   · simp
   · cases o with
     | stored => simp [onResult]

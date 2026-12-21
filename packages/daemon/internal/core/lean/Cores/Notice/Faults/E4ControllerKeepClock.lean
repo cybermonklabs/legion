@@ -64,7 +64,7 @@ theorem refutes : ¬ ExactlyOneOnExpiry step := by
     · have := List.mem_of_getElem? he
       simp [evs, ctlUp] at this
   have first : ∀ m', 1 ≤ m' → m' < 3 →
-      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' 1 := by
+      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ SilentEndAt step l evs m' 1 := by
     intro m' h1 h3
     obtain rfl | rfl : m' = 1 ∨ m' = 2 := by omega
     all_goals decide

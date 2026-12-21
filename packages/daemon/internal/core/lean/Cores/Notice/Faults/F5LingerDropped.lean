@@ -33,7 +33,7 @@ def rules : Rules :=
 def step : StepFn := rules.step
 
 def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1]
-def treeDone : Event := .holder r1 ⟨.running, false⟩ 2
+def treeDone : Event := .holder r1 ⟨.running, false, true⟩ 2
 
 /-- The notice `before` holds: published once to role 1, at 0, and that publish answered. -/
 def waiting : Notice := ⟨1, r1, .plain, 0, 1, 0, false⟩

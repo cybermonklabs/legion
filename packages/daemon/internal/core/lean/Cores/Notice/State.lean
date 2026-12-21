@@ -52,12 +52,21 @@ inductive Target where
   | controller
   deriving DecidableEq, Repr
 
-/-- `upgrade`: R42's upgrade exception, a held stale-plugin refresh or a pod notice; `plain`: every
-other notice. -/
+/-- A notice's kind and delivery mode. The wire uses a separate pair of tags for live-only
+notices; they keep the sender's original plain or upgrade kind. -/
 inductive Kind where
   | plain
   | upgrade
+  | livePlain
+  | liveUpgrade
   deriving DecidableEq, Repr
+
+-- Use the recursor so the executable predicates do not depend on equation-compiler proofs.
+def Kind.liveOnly (k : Kind) : Bool :=
+  Kind.casesOn (motive := fun _ => Bool) k false false true true
+
+def Kind.isUpgrade (k : Kind) : Bool :=
+  Kind.casesOn (motive := fun _ => Bool) k false true false true
 
 /-- The state of a role's holder, as the sessions core and admission report it.
 
@@ -82,10 +91,12 @@ inductive HolderState where
 structure Holder where
   state : HolderState
   eligible : Bool
+  /-- The role is already running and its project is not paused. -/
+  liveEligible : Bool
   deriving DecidableEq, Repr
 
 /-- What the core knows of a role it was told nothing of: no holder, not eligible. -/
-def Holder.absent : Holder := ⟨.none, false⟩
+def Holder.absent : Holder := ⟨.none, false, false⟩
 
 structure Notice where
   id : Id
@@ -175,7 +186,9 @@ inductive Outcome where
   means delivered"). Envoy sends it for a daemon's publish under its own session, and the daemon
   reads it on `notifications.legion.<P>.reports`, as it reads a dead letter. It is the one input
   that says a session took a notice. Today's listener sends no such receipt (`role_keep.go:1631`:
-  "no holder answers a receipt"); LEGION's NoticeCore lane adds it to Envoy. -/
+  "no holder answers a receipt"); LEGION's NoticeCore lane adds it to Envoy.
+- `withdrawUnsent`: the producer attests that a superseded checks-red notice could not have been
+  stored. It is neither an Envoy result nor a receipt. -/
 inductive Event where
   | raise (n : Id) (to : Target) (k : Kind) (at_ : Time)
   | result (n : Id) (attempt : Nat) (o : Outcome) (at_ : Time)
@@ -183,10 +196,16 @@ inductive Event where
   | tick (at_ : Time)
   | expired (n : Id) (t : Target) (at_ : Time)
   | taken (n : Id) (t : Target) (at_ : Time)
+  | withdrawUnsent (n : Id) (at_ : Time)
   deriving DecidableEq, Repr
 
 def Event.time : Event → Time
   | .raise _ _ _ t | .result _ _ _ t | .holder _ _ t | .tick t | .expired _ _ t | .taken _ _ t => t
+  | .withdrawUnsent _ t => t
+
+def Event.silentEndID : Event → Option Id
+  | .taken n _ _ | .withdrawUnsent n _ => some n
+  | _ => none
 
 /-- The core's outputs.
 

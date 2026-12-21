@@ -83,13 +83,25 @@ def Takes (h : Holder) : Prop := h.eligible = true ∧ (h.state = .running ∨ h
 
 instance (h : Holder) : Decidable (Takes h) := by unfold Takes; infer_instance
 
-/-- A notice of kind `k` may wait at target `t` in `s`: `t`'s holder takes it, and an upgrade
-notice never waits at the controller (R42: "the controller gets no copy"). -/
+def TakesLive (h : Holder) : Prop := h.liveEligible = true ∧ h.state = .running
+
+instance (h : Holder) : Decidable (TakesLive h) := by unfold TakesLive; infer_instance
+
+def TakesFor (k : Kind) (h : Holder) : Prop :=
+  if k.liveOnly then TakesLive h else Takes h
+
+instance (k : Kind) (h : Holder) : Decidable (TakesFor k h) := by
+  unfold TakesFor; split <;> infer_instance
+
+/-- A role may take an ordinary or live-only notice under its respective eligibility. The
+controller only takes ordinary plain notices. -/
 def MayWait (s : State) (t : Target) (k : Kind) : Prop :=
-  Takes (holderOf s t) ∧ ¬ (k = .upgrade ∧ t = .controller)
+  match t with
+  | .role _ => TakesFor k (holderOf s t)
+  | .controller => k = .plain ∧ Takes (holderOf s t)
 
 instance (s : State) (t : Target) (k : Kind) : Decidable (MayWait s t k) := by
-  unfold MayWait; infer_instance
+  cases t <;> unfold MayWait <;> infer_instance
 
 /-- Whether `f` publishes notice `n` to the controller, whatever keep it asks Envoy for. -/
 def Effect.escalates (n : Id) : Effect → Bool
@@ -186,6 +198,21 @@ instance (step : StepFn) (l : Limits) (evs : List Event) (m : Nat) (n : Id) :
     Decidable (ReachedAt step l evs m n) := by
   unfold ReachedAt; split <;> infer_instance
 
+/-- The named notice ended without a fallback: a take receipt or a proven-unsent withdrawal. -/
+def SilentEnd (e : Event) (x : Notice) : Prop := e.silentEndID = some x.id
+
+def SilentEndAt (step : StepFn) (l : Limits) (evs : List Event) (m : Nat) (n : Id) : Prop :=
+  match evs[m]?, heldAt step l evs m n with
+  | some e, some x => SilentEnd e x
+  | _, _ => False
+
+instance (e : Event) (x : Notice) : Decidable (SilentEnd e x) := by
+  unfold SilentEnd; infer_instance
+
+instance (step : StepFn) (l : Limits) (evs : List Event) (m : Nat) (n : Id) :
+    Decidable (SilentEndAt step l evs m n) := by
+  unfold SilentEndAt; split <;> infer_instance
+
 /-- At event `m` of the run, the target of notice `n` or the listener refused its current publish. -/
 def RefusedAt (step : StepFn) (l : Limits) (evs : List Event) (m : Nat) (n : Id) : Prop :=
   match evs[m]?, heldAt step l evs m n with
@@ -225,14 +252,28 @@ def AnswerAt (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Prop :=
 instance (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Decidable (AnswerAt evs q n a) := by
   unfold AnswerAt; split <;> infer_instance
 
-/-- Effect `g` of event `p`, where it is a publish (a delivery, or a publish to the controller), is
-answered at an event after `p` and at or before `j`. -/
-def AnsweredBy (evs : List Event) (p j : Nat) : Effect → Prop
-  | .deliver n _ a _ | .escalate n a _ => ∃ q, q < j + 1 ∧ p < q ∧ AnswerAt evs q n a
+def WithdrawnAt (evs : List Event) (q : Nat) (n : Id) : Prop :=
+  match evs[q]? with
+  | some (.withdrawUnsent m _) => m = n
+  | _ => False
+
+instance (evs : List Event) (q : Nat) (n : Id) : Decidable (WithdrawnAt evs q n) := by
+  unfold WithdrawnAt; split <;> infer_instance
+
+/-- A request to publish is settled by Envoy's answer to that attempt or by the producer's
+attestation that this notice could not have been stored. A withdrawal is not an `AnswerAt`. -/
+def PublishSettledAt (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Prop :=
+  AnswerAt evs q n a ∨ WithdrawnAt evs q n
+
+instance (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Decidable (PublishSettledAt evs q n a) := by
+  unfold PublishSettledAt; infer_instance
+
+def SettledBy (evs : List Event) (p j : Nat) : Effect → Prop
+  | .deliver n _ a _ | .escalate n a _ => ∃ q, q < j + 1 ∧ p < q ∧ PublishSettledAt evs q n a
   | _ => True
 
-instance (evs : List Event) (p j : Nat) (g : Effect) : Decidable (AnsweredBy evs p j g) := by
-  unfold AnsweredBy; split <;> infer_instance
+instance (evs : List Event) (p j : Nat) (g : Effect) : Decidable (SettledBy evs p j g) := by
+  unfold SettledBy; split <;> infer_instance
 
 /-- Event `j` of the run comes at or after event `p`, at or past `p`'s time plus `R`. -/
 def ApartBy (evs : List Event) (p j : Nat) (R : Time) : Prop :=
@@ -243,25 +284,21 @@ def ApartBy (evs : List Event) (p j : Nat) (R : Time) : Prop :=
 instance (evs : List Event) (p j : Nat) (R : Time) : Decidable (ApartBy evs p j R) := by
   unfold ApartBy; split <;> infer_instance
 
-/-- The executor's answer bound, a contract of the runner and the executor: every publish the step
-asks is answered within `R`. Each publish of the run, at event `p`, has Envoy's answer at an event
-after `p` and at or before every event at or past `p`'s time plus `R`. The runner owes a result
-even if the executor times out or a daemon restart loses the publish answer. -/
+/-- The executor must settle every publish request within `R`: after the request at `p` and by
+each event at or past `p`'s time plus `R`. Unless the producer withdraws a proven-unsent notice,
+the runner still owes a result if the executor times out or a daemon restart loses the answer. -/
 def AnswersWithin (step : StepFn) (l : Limits) (evs : List Event) (R : Time) : Prop :=
   ∀ p, p < evs.length → ∀ j, j < evs.length → ApartBy evs p j R →
-    ∀ g ∈ effectsAt step l evs p, AnsweredBy evs p j g
+    ∀ g ∈ effectsAt step l evs p, SettledBy evs p j g
 
 instance (step : StepFn) (l : Limits) (evs : List Event) (R : Time) :
     Decidable (AnswersWithin step l evs R) := by
   unfold AnswersWithin; infer_instance
 
-/-- How held notice `x` may leave the core at event `e` with effects `effs` (R14: "No path refuses
-a notice or drops it on its own"): Envoy's receipt tells that a session took it, or the step writes
-it on its issue with its alert (`MovesOn`). A publish answered 200 `holder` is no such end (LEGION
-for #10420, 2026-12-18 15:35Z). Restated from "a plain notice into the outage item, an upgrade
-notice on its issue with its alert": every notice now leaves onto its issue page. -/
+/-- A held notice ends only at a take receipt, a proven-unsent withdrawal, or an issue-page write
+with an alert. A stored or uncertain publish answer is neither a receipt nor a withdrawal. -/
 def Ends (x : Notice) (e : Event) (effs : List Effect) : Prop :=
-  ReachedBy e x ∨ MovesOn x.id effs
+  SilentEnd e x ∨ MovesOn x.id effs
 
 instance (x : Notice) (e : Event) (effs : List Effect) : Decidable (Ends x e effs) := by
   unfold Ends; infer_instance
@@ -286,10 +323,10 @@ def recipientOf (s : State) (e : Event) (n : Id) : Option Target :=
     | .raise m t _ _ => if m = n then some t else none
     | _ => none
 
-/-- `notice_reaches_someone`: each notice reaches a session of its recipient or is written on its
-issue with one alert. Where the recipient cannot take it, it moves at once. Where no session takes
-it within the bound (`Limits.bound`, Envoy's keep plus its longest expiry lag), the bound and the
-publish answer determine when it moves (`MovesOn`).
+/-- `notice_reaches_someone`: a notice that is still owed reaches a session of its recipient or
+is written on its issue with one alert. Where the recipient cannot take it, it moves at once. Where
+no session takes it within the bound (`Limits.bound`, Envoy's keep plus its longest expiry lag),
+the bound and the publish answer determine when it moves (`MovesOn`).
 
 1. Held only once sent: a notice the step leaves held is held as it was before, at the same target
    and publish, or the step sends that publish to that target.
@@ -308,16 +345,16 @@ publish answer determine when it moves (`MovesOn`).
    for", on the issue page): a raise whose recipient cannot take the notice after the step moves it
    onto its issue page in that step.
 5. At once, later, or at its answer: a held notice whose recipient cannot take it after a step is
-   taken in that step, or moved onto its issue page in it, or still awaits the answer to its
-   current publish, and then moves on at that answer. Restated from "taken or moved on in that
+   taken or withdrawn in that step, moved onto its issue page in it, or still awaits the answer to
+   its current publish and then moves on at that answer. Restated from "taken or moved on in that
    step", for the reason clause 3 gives.
 6. Within the bound and the executor's answer bound (LEGION, 2026-12-18 04:39Z: on Envoy's dead
    letter, and at Envoy's keep plus its longest expiry lag where no dead letter comes): in a run
-   whose runner time never goes back and whose every publish is answered within `R`
+   whose runner time never goes back and whose every publish request is settled within `R`
    (`AnswersWithin`), every event at or past a raise's time plus the bound at its recipient
    (`Limits.bound`: the keep plus the lag) plus `R` comes at or after an event at which a session
-   took the notice or the step moved it onto its issue page. Restated from "the raise's time plus
-   the keep", for two reasons: a notice waits for Envoy's dead letter until the keep plus the lag,
+   took the notice, the producer withdrew it, or the step moved it onto its issue page. Restated
+   from "the raise's time plus the keep", for two reasons: a notice waits for Envoy's dead letter until the keep plus the lag,
    so a step that moves it on at the keep is the two clocks LEGION's rule removes; and a notice
    whose publish has no answer stays put (#10368), so with no bound on the answer it could wait
    without end. The clause is weaker than the one it replaced on 2026-12-18: it holds only under the
@@ -325,8 +362,8 @@ publish answer determine when it moves (`MovesOn`).
    2026-12-18 08:25Z: the contract names what the old clause assumed silently).
 7. Within the bound from each publish to the controller: in such a run, every event at or past the
    time of a publish of the notice to the controller plus the bound plus `R` comes at or after an
-   event at which a session took it or the step moved it onto its issue page. Only a notice
-   addressed to the controller is published there (`ControllerNeverCarries`). Restated from "the
+   event at which a session took it, the producer withdrew it, or the step moved it onto its issue
+   page. Only a notice addressed to the controller is published there (`ControllerNeverCarries`). Restated from "the
    step wrote it into the outage item": a notice the controller does not take goes onto its issue
    page now (LEGION, 2026-12-19 00:52-00:59Z).
 
@@ -344,20 +381,20 @@ def NoticeReachesSomeone (step : StepFn) : Prop :=
   (∀ l s n t k tm, find n s.notices = none →
     ¬ MayWait (step l s (.raise n t k tm)).1 t k → MovesOn n (step l s (.raise n t k tm)).2) ∧
   (∀ l s e n x, find n s.notices = some x → ¬ MayWait (step l s e).1 x.target x.kind →
-    ReachedBy e x ∨ MovesOn n (step l s e).2 ∨
+    SilentEnd e x ∨ MovesOn n (step l s e).2 ∨
       ∃ y ∈ (step l s e).1.notices, y.id = n ∧ y.awaiting = true) ∧
   (∀ l evs R i n t k tm j ev, Monotone evs → AnswersWithin step l evs R →
     evs[i]? = some (.raise n t k tm) → heldAt step l evs i n = none → i ≤ j → evs[j]? = some ev →
     tm + l.bound t + R ≤ ev.time →
-    ∃ m, i ≤ m ∧ m ≤ j ∧ (ReachedAt step l evs m n ∨ MovesOn n (effectsAt step l evs m))) ∧
+    ∃ m, i ≤ m ∧ m ≤ j ∧ (SilentEndAt step l evs m n ∨ MovesOn n (effectsAt step l evs m))) ∧
   (∀ l evs R k n a kf ek j ev, Monotone evs → AnswersWithin step l evs R →
     Effect.escalate n a kf ∈ effectsAt step l evs k → evs[k]? = some ek → k ≤ j →
     evs[j]? = some ev →
     ek.time + l.bound .controller + R ≤ ev.time →
-    ∃ m, k ≤ m ∧ m ≤ j ∧ (ReachedAt step l evs m n ∨ MovesOn n (effectsAt step l evs m)))
+    ∃ m, k ≤ m ∧ m ≤ j ∧ (SilentEndAt step l evs m n ∨ MovesOn n (effectsAt step l evs m)))
 
 /-- `controller_only_when_due`: in a run whose time never goes back, the first move of a raised
-notice before any session takes it comes only when its recipient cannot take it, its current
+notice before its take or withdrawal comes only when its recipient cannot take it, its current
 publish is refused, Envoy reports a dead letter, or the time since its raise reaches the bound
 (`Limits.bound`). The keep alone is not the bound.
 
@@ -372,14 +409,14 @@ def ControllerOnlyWhenDue (step : StepFn) : Prop :=
   ∀ l evs i n t k tm m em, Monotone evs → evs[i]? = some (.raise n t k tm) →
     heldAt step l evs i n = none → i ≤ m → evs[m]? = some em →
     MovesOn n (effectsAt step l evs m) →
-    (∀ m', i ≤ m' → m' < m → ¬ MovesOn n (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' n) →
+    (∀ m', i ≤ m' → m' < m → ¬ MovesOn n (effectsAt step l evs m') ∧ ¬ SilentEndAt step l evs m' n) →
     ¬ MayWait (stateAt step l evs (m + 1)) t k ∨ RefusedAt step l evs m n ∨ ExpiredAt evs m n t ∨
       tm + l.bound t ≤ em.time
 
 /-- `no_notice_dropped`: the step does not discard a notice on its own.
 
-1. A step removes a held notice only as `Ends` allows: at Envoy's receipt that a session took it, or
-   with the effects that write it on its issue with its alert. A publish answered 200 `holder` keeps
+1. A step removes a held notice only as `Ends` allows: at a take receipt or a proven-unsent
+   withdrawal, or with the effects that write it on its issue with its alert. A 200 `holder` keeps
    it held: the notice reaches no one if the core drops it there and the holder loses the role
    before it acknowledges. Restated from "a plain notice into the outage item, an upgrade notice on
    its issue with its alert", as `Ends` is.
@@ -407,22 +444,24 @@ item takes only plain notices, no longer has a case: the core writes no outage i
 def UpgradeNoticeNeverToController (step : StepFn) : Prop :=
   (∀ l s e n a kf, Unique s → Effect.escalate n a kf ∈ (step l s e).2 →
     kindOf s e n = some .plain) ∧
-  (∀ l s e, (∀ x ∈ s.notices, x.kind = .upgrade → x.target ≠ .controller) →
-    ∀ y ∈ (step l s e).1.notices, y.kind = .upgrade → y.target ≠ .controller)
+  (∀ l s e, (∀ x ∈ s.notices, x.kind.isUpgrade = true → x.target ≠ .controller) →
+    ∀ y ∈ (step l s e).1.notices, y.kind.isUpgrade = true → y.target ≠ .controller)
 
 /-- `no_start_for_ineligible`: a notice starts no session for an ineligible issue.
 
 1. Every start the step asks is of a target whose holder, after the step, is eligible and one that
    Legion can start.
-2. Every delivery goes to a role whose holder, after the step, takes the notice.
-
-The eligibility bit is the one the composed step tells the core: the tree model's `Runnable` of the
-holder's issue (`Cores/Tree/State.lean`) with its project not paused. -/
+2. Every delivery goes to a role whose holder, after the step, takes that notice's delivery mode.
+   An ordinary notice requires workflow eligibility; a live-only notice requires a running role
+   in an unpaused project.
+3. No start is for a live-only notice. -/
 def NoStartForIneligible (step : StepFn) : Prop :=
   (∀ l s e n t, Effect.start n t ∈ (step l s e).2 →
     (holderOf (step l s e).1 t).eligible = true ∧ (holderOf (step l s e).1 t).state = .startable) ∧
   (∀ l s e n r a kf, Effect.deliver n r a kf ∈ (step l s e).2 →
-    Takes (holderOf (step l s e).1 (.role r)))
+    (∃ k, kindOf s e n = some k ∧ TakesFor k (holderOf (step l s e).1 (.role r)))) ∧
+  (∀ l s e n t, Unique s → Effect.start n t ∈ (step l s e).2 →
+    ∃ k, kindOf s e n = some k ∧ k.liveOnly = false)
 
 /-- Every state of every run holds one notice of each id (a producer's id names one notice). -/
 def IdsUnique (step : StepFn) : Prop := ∀ l evs, Unique (runOf step l State.init evs)
@@ -439,12 +478,12 @@ target, across a daemon restart between the publish and its answer too.
 1. A step that publishes a notice's current attempt leaves the notice awaiting that publish's answer.
 2. A notice that awaits an answer stays as it is, and the step publishes, moves or ends nothing of it
    (a start of its target aside), until the event that answers its current publish, or Envoy's
-   receipt that a session took its kept copy, which ends it with no effect and so sends no copy. -/
+   receipt that a session took its kept copy, or a withdrawal that attests no copy was stored. -/
 def NoMoveWhileAwaiting (step : StepFn) : Prop :=
   (∀ l s e n y, Unique s → find n (step l s e).1.notices = some y → Sends y (step l s e).2 →
     y.awaiting = true) ∧
   (∀ l s e n x, Unique s → find n s.notices = some x → x.awaiting = true → ¬ AnswerOf e x →
-    ¬ ReachedBy e x →
+    ¬ SilentEnd e x →
     find n (step l s e).1.notices = some x ∧ ∀ g ∈ (step l s e).2, g.id = n → ∃ t, g = .start n t)
 
 /-- At event `i` of the run, a producer raises notice `n`, whose id the core does not hold: a new
@@ -643,8 +682,8 @@ so no session can take it after the controller got it, and the two clocks become
 2026-12-18 07:39Z: R14's at-once move stays, as a named two-clock case; 08:25Z: the same rule at the
 controller, "with exactly-one for that stage"). In a run whose runner time never goes back, under
 Envoy's contract for the recipient's copy, take the first event at which the step moves a raised
-notice onto its issue page before any session took it. If a session of the recipient takes the
-notice at a later event, then that move was not at Envoy's dead letter, came before the raise's
+notice onto its issue page before a take or withdrawal ends it. If a session of the recipient takes
+the notice at a later event, then that move was not at Envoy's dead letter, came before the raise's
 time plus the bound (the keep plus the lag), and was the at-once move: after it the recipient no
 longer took the notice. So no session of the recipient takes the notice after a move on the dead
 letter or at the bound.
@@ -659,7 +698,7 @@ def ExactlyOneOnExpiry (step : StepFn) : Prop :=
   ∀ l evs i n t kd tm d k ek j, Monotone evs → evs[i]? = some (.raise n t kd tm) →
     heldAt step l evs i n = none → EnvoyKeeps step l evs i n t tm d → i ≤ k →
     evs[k]? = some ek → MovesOn n (effectsAt step l evs k) →
-    (∀ m', i ≤ m' → m' < k → ¬ MovesOn n (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' n) →
+    (∀ m', i ≤ m' → m' < k → ¬ MovesOn n (effectsAt step l evs m') ∧ ¬ SilentEndAt step l evs m' n) →
     k < j → TakeAt step l evs i j n t →
     ¬ ExpiredAt evs k n t ∧ ek.time < tm + l.bound t ∧ ¬ MayWait (stateAt step l evs (k + 1)) t kd
 

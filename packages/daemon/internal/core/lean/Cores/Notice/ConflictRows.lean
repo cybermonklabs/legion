@@ -68,10 +68,10 @@ def states : List HolderState :=
   [.running, .startable, .notStartable, .suspended, .notAdmitted, .none]
 
 /-- A project pause told while the notice waits: the controller running and not eligible. -/
-def ctlPaused : Event := .holder .controller ⟨.running, false⟩ 2
+def ctlPaused : Event := .holder .controller ⟨.running, false, false⟩ 2
 
 /-- A project pause told while the notice waits: role 1's session running and not eligible. -/
-def rolePaused : Event := .holder r1 ⟨.running, false⟩ 2
+def rolePaused : Event := .holder r1 ⟨.running, false, false⟩ 2
 
 /-- #9473's "live session" (`smLive`): the role's session takes the forward. Core input: Envoy's
 answer 200 `holder` to the publish to the running holder (`stored`: the stream stored it on the
@@ -168,10 +168,10 @@ notice waits at the role, its publish answered. The controller runs and gets not
 owner's answer of 2026-12-19 both went to the controller. -/
 theorem no_claim_to_issue :
     (∀ el ∈ [false, true],
-      lastEffects [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
-      waiting [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [] ∧
-      lastEffects (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = [.issue 1, .alert 1] ∧
-      waiting (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = []) := by
+      lastEffects [ctlUp, role1 ⟨.none, el, false⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
+      waiting [ctlUp, role1 ⟨.none, el, false⟩, .raise 1 r1 .plain 0] = [] ∧
+      lastEffects (answered ++ [.holder r1 ⟨.none, el, false⟩ 2]) = [.issue 1, .alert 1] ∧
+      waiting (answered ++ [.holder r1 ⟨.none, el, false⟩ 2]) = []) := by
   decide
 
 /--
@@ -206,10 +206,10 @@ nothing, since no agent carries a notice; before the owner's answer of 2026-12-1
 notice. -/
 theorem paused_to_issue :
     (∀ st ∈ states,
-      lastEffects [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
-      waiting [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [] ∧
-      lastEffects (answered ++ [.holder r1 ⟨st, false⟩ 2]) = [.issue 1, .alert 1] ∧
-      waiting (answered ++ [.holder r1 ⟨st, false⟩ 2]) = []) := by
+      lastEffects [ctlUp, role1 ⟨st, false, false⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
+      waiting [ctlUp, role1 ⟨st, false, false⟩, .raise 1 r1 .plain 0] = [] ∧
+      lastEffects (answered ++ [.holder r1 ⟨st, false, false⟩ 2]) = [.issue 1, .alert 1] ∧
+      waiting (answered ++ [.holder r1 ⟨st, false, false⟩ 2]) = []) := by
   decide
 
 /--
@@ -226,9 +226,9 @@ it to the controller; now the controller's state changes nothing.
 role. -/
 theorem paused_with_controller_to_issue :
     ∀ st ∈ states, ∀ ct ∈ states,
-      lastEffects [.holder .controller ⟨ct, false⟩ 0, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] =
+      lastEffects [.holder .controller ⟨ct, false, false⟩ 0, role1 ⟨st, false, false⟩, .raise 1 r1 .plain 0] =
         [.issue 1, .alert 1] ∧
-      waiting [.holder .controller ⟨ct, false⟩ 0, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [] := by
+      waiting [.holder .controller ⟨ct, false, false⟩ 0, role1 ⟨st, false, false⟩, .raise 1 r1 .plain 0] = [] := by
   decide
 
 /--

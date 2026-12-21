@@ -966,7 +966,7 @@ var keptRoleMessageRows = []keptRoleMessageRow{
 }
 
 // queueWaitingKeptRow queues payload's row on rootIssue as a row that has waited three attempts for
-// a session to hold its role (the daemon's publishKeptToRole).
+// a session to hold its role.
 func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) {
 	t.Helper()
 	row, err := record.NewOutboxRow(rootIssue, payload, time.Now())
@@ -980,8 +980,8 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 	}
 }
 
-// A kept role message's row waits for a session to hold its role until its hour ends (the daemon's
-// publishKeptToRole), and it holds the issue's pod for that wait, and cancels a release at its
+// A kept role message's row waits for a session of its role to take it (the daemon's
+// runRoleNotice), and it holds the issue's pod for that wait, and cancels a release at its
 // boundary, only while the claim it is for is one this pod answers: one that runs or is starting,
 // or one an idle release suspended, which the row's own first attempt wakes. With no open run of
 // its role, that claim is the role's own for a hook prompt and a phase-ended message, and

@@ -17,8 +17,9 @@ structure Dec (σ : State) (x : Notice) (p : Option Notice × List Effect) : Pro
   keeps : Keeps x p
   issue : (Effect.issue x.id ∈ p.2 ∨ Effect.alert x.id ∈ p.2) → p = (none, [.issue x.id, .alert x.id])
   escalate : ∀ a kf, Effect.escalate x.id a kf ∈ p.2 → x.kind = .plain ∧ x.target = .controller
-  deliver : ∀ r a kf, Effect.deliver x.id r a kf ∈ p.2 → x.target = .role r
-  start : ∀ t, Effect.start x.id t ∈ p.2 → x.target = t
+  deliver : ∀ r a kf, Effect.deliver x.id r a kf ∈ p.2 →
+    x.target = .role r ∧ TakesFor x.kind (holderOf σ (.role r))
+  start : ∀ t, Effect.start x.id t ∈ p.2 → x.target = t ∧ x.kind.liveOnly = false
   sent : ∀ y, p.1 = some y → (y.target = x.target ∧ y.attempts = x.attempts ∧ y.sent = x.sent) ∨ Sends y p.2
   ended : p.1 = none → MovesOn x.id p.2
 
@@ -44,15 +45,20 @@ theorem deliver_sendTo {l : Limits} {σ : State} {x : Notice} {m : Id} {r : Role
   unfold sendTo at h; split at h <;> simp_all
 
 theorem start_startFor {σ : State} {x : Notice} {m : Id} {t : Target}
-    (h : Effect.start m t ∈ startFor σ x) : x.target = t := by
-  unfold startFor at h; split at h <;> simp_all
+    (h : Effect.start m t ∈ startFor σ x) : x.target = t ∧ x.kind.liveOnly = false := by
+  unfold startFor at h
+  split at h
+  · rename_i hs
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hs
+    refine ⟨by simp_all, ?_⟩
+    exact hs.2
+  · simp at h
 
 theorem plain_of_canSend_controller {σ : State} {x : Notice} (h : canSend σ x = true)
     (ht : x.target = .controller) : x.kind = .plain := by
-  unfold canSend at h
-  cases hk : x.kind
-  · rfl
-  · simp [hk, ht] at h
+  have hw := (canSend_iff σ x).mp h
+  rw [ht] at hw
+  exact hw.1
 
 theorem dec_publish (l : Limits) (σ : State) (x : Notice) : Dec σ x (publish l σ x) := by
   cases h : canSend σ x
@@ -77,7 +83,10 @@ theorem dec_publish (l : Limits) (σ : State) (x : Notice) : Dec σ x (publish l
     · intro r a kf ha
       simp only [List.mem_append] at ha
       rcases ha with ha | ha
-      · exact deliver_sendTo (x := bump x) ha
+      · have ht : x.target = .role r := deliver_sendTo (x := bump x) ha
+        have hw := (canSend_iff σ x).mp h
+        rw [ht] at hw
+        exact ⟨ht, hw⟩
       · exact absurd ha (hf.2.2.2 r a kf)
     · intro t ha
       simp only [List.mem_append] at ha
@@ -124,7 +133,7 @@ theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     (∃ o tm, e = .result x.id x.attempts o tm ∧ evolve l s e x = onResult l (clocked s e) x o) ∨
     (∃ tm, e = .expired x.id x.target tm ∧ x.awaiting = false ∧
       evolve l s e x = moveOn l (clocked s e) x) ∨
-    (∃ t tm, e = .taken x.id t tm ∧ evolve l s e x = (none, [])) := by
+    (SilentEnd e x ∧ evolve l s e x = (none, [])) := by
   unfold evolve
   split
   · rename_i n a o tm
@@ -146,28 +155,29 @@ theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     split
     · rename_i h
       subst h
-      exact Or.inr (Or.inr (Or.inr ⟨t, tm, rfl, rfl⟩))
+      exact Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))
+    · exact Or.inl rfl
+  · rename_i n tm
+    split
+    · rename_i h
+      subst h
+      exact Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))
     · exact Or.inl rfl
   · exact Or.inl rfl
 
-theorem dec_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ ReachedBy e x) :
+theorem dec_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ SilentEnd e x) :
     Dec (clocked s e) x (evolve l s e x) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, -, he⟩ | ⟨t, tm, rfl, -⟩
+  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, -, he⟩ | ⟨he, -⟩
   · rw [he]
     refine ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
   · rw [he]
     exact dec_onResult l _ x o
   · rw [he]; exact dec_moveOn l _ x
-  · exact absurd rfl hr
+  · exact absurd he hr
 
-theorem evolve_reached {l : Limits} {s : State} {e : Event} {x : Notice} (hr : ReachedBy e x) :
+theorem evolve_silent_end {l : Limits} {s : State} {e : Event} {x : Notice} (h : SilentEnd e x) :
     evolve l s e x = (none, []) := by
-  unfold ReachedBy at hr
-  split at hr
-  · rename_i n t tm
-    subst hr
-    simp [evolve, takeCopy]
-  · exact hr.elim
+  cases e <;> simp_all [SilentEnd, Event.silentEndID, evolve, takeCopy]
 
 theorem MovesOn.mono {n : Id} {a b : List Effect} (h : MovesOn n a) (hsub : ∀ g ∈ a, g ∈ b) :
     MovesOn n b :=

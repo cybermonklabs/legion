@@ -50,3 +50,39 @@ func TestNoticeCarrierFailureRunsTheNormalSweep(t *testing.T) {
 		t.Errorf("sweep should end the waiting notice and advance the clock: %+v", got.State)
 	}
 }
+
+func TestAProvenUnsentWithdrawalLeavesTheOtherNoticeHeld(t *testing.T) {
+	t.Parallel()
+	const unsent = "checks-red"
+	const waiting = "waiting-for-take"
+	state, _ := notice.Step(defaultLimits, notice.State{}, role1(up))
+	state, _ = notice.Step(defaultLimits, state, raise(unsent, r1, notice.Plain, 0))
+	state, retry := notice.Step(defaultLimits, state, result(unsent, 1, failed, 1))
+	if want := effects(deliverLeft(unsent, r1.Role(), 2, 9)); !slices.Equal(retry, want) {
+		t.Fatalf("first publish failure requested %+v, want unstarted retry %+v", retry, want)
+	}
+	state, _ = notice.Step(defaultLimits, state, raise(waiting, r1, notice.Plain, 2))
+	state, _ = notice.Step(defaultLimits, state, result(waiting, 1, stored, 3))
+	wantHeld := []notice.Notice{
+		{ID: unsent, To: r1, Kind: notice.Plain, Attempts: 2, Awaiting: true},
+		{ID: waiting, To: r1, Kind: notice.Plain, Created: 2, Sent: 2, Attempts: 1},
+	}
+	if !slices.Equal(state.Notices, wantHeld) {
+		t.Fatalf("before withdrawal held %+v, want %+v", state.Notices, wantHeld)
+	}
+
+	control := notice.CarrierStep(defaultLimits, state,
+		notice.CarrierNoticeEvent(result(unsent, 2, refused(notice.RefusedMode), 4)))
+	if want := onIssuePage(unsent); !slices.Equal(control.Effects, want) || !slices.Equal(control.State.Notices, wantHeld[1:]) {
+		t.Fatalf("refusal control held %+v and emitted %+v; want only %q held and %+v", control.State.Notices, control.Effects, waiting, want)
+	}
+
+	withdraw := notice.Event{Kind: notice.EventKind("withdraw-unsent"), ID: unsent, At: 4}
+	got := notice.CarrierStep(defaultLimits, state, notice.CarrierNoticeEvent(withdraw))
+	if len(got.Effects) != 0 || got.Outage != (notice.OutageContribution{}) {
+		t.Errorf("withdrawal emitted effects %+v or contributed to outage %+v", got.Effects, got.Outage)
+	}
+	if !slices.Equal(got.State.Notices, wantHeld[1:]) {
+		t.Fatalf("withdraw-unsent held %+v, want only the unchanged %+v", got.State.Notices, wantHeld[1:])
+	}
+}

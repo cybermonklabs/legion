@@ -598,8 +598,8 @@ func createNotificationStream(t *testing.T, admin *nats.Conn) {
 // verifies it with the test's verifier and admits it under the daemon/-/* entry that lists its
 // account. The hub's monitoring endpoint reports the connection authorized as daemon/<account>, as
 // it does every connection it lists but its two static users', and the service has refused nothing
-// as no_credential. Under natsgrant.Daemon() the connection subscribes the role-lane exception
-// subject subscribeNoticeExceptions takes and receives the admin's publish on it, and a JetStream
+// as no_credential. Under natsgrant.Daemon() the connection subscribes a role-lane exception
+// subject and receives the admin's publish on it, and a JetStream
 // STREAM.INFO request on ENVOY_NOTIFICATIONS is answered on _INBOX, the reply subjects the grant
 // lets it subscribe (D7: no inbox prefix of its own). A refused subscription or publish fails the
 // test naming the subject, from the daemon's log (LogEvents) and the server's.

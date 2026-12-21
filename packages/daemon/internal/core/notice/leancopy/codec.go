@@ -55,6 +55,7 @@ type Notice struct {
 	Attempts int64
 	Sent     int64
 	Awaiting bool
+	LiveOnly bool
 }
 
 type RoleHolder struct {
@@ -78,6 +79,7 @@ type Event struct {
 	Attempt    int64
 	Outcome    notice.Outcome
 	Holder     Holder
+	LiveOnly   bool
 }
 
 type Effect struct {
@@ -98,7 +100,7 @@ func (n *Names) Target(t notice.Target) Target {
 
 func (n *Names) Notice(x notice.Notice) Notice {
 	return Notice{ID: n.Number(x.ID), To: n.Target(x.To), Kind: x.Kind, Created: int64(x.Created), Attempts: x.Attempts,
-		Sent: int64(x.Sent), Awaiting: x.Awaiting}
+		Sent: int64(x.Sent), Awaiting: x.Awaiting, LiveOnly: x.LiveOnly}
 }
 
 func (n *Names) State(s notice.State) State {
@@ -116,13 +118,15 @@ func (n *Names) Event(e notice.Event) Event {
 	w := Event{Kind: e.Kind, At: int64(e.At)}
 	switch e.Kind {
 	case notice.EventRaise:
-		w.ID, w.Target, w.NoticeKind = n.Number(e.ID), n.Target(e.Target), e.NoticeKind
+		w.ID, w.Target, w.NoticeKind, w.LiveOnly = n.Number(e.ID), n.Target(e.Target), e.NoticeKind, e.LiveOnly
 	case notice.EventResult:
 		w.ID, w.Attempt, w.Outcome = n.Number(e.ID), e.Attempt, e.Outcome
 	case notice.EventHolder:
 		w.Target, w.Holder = n.Target(e.Target), e.Holder
 	case notice.EventExpired, notice.EventTaken:
 		w.ID, w.Target = n.Number(e.ID), n.Target(e.Target)
+	case notice.EventWithdrawUnsent:
+		w.ID = n.Number(e.ID)
 	}
 	return w
 }
@@ -237,14 +241,19 @@ func (ts tags[T]) get(r *leancodec.Reader, what string) T {
 	return ts[i]
 }
 
+type noticeMode struct {
+	kind     notice.Kind
+	liveOnly bool
+}
+
 var (
-	kinds        = tags[notice.Kind]{notice.Plain, notice.Upgrade}
+	modes        = tags[noticeMode]{{notice.Plain, false}, {notice.Upgrade, false}, {notice.Plain, true}, {notice.Upgrade, true}}
 	holderStates = tags[notice.HolderState]{notice.Running, notice.Startable, notice.NotStartable, notice.Suspended,
 		notice.NotAdmitted, notice.HolderNone}
 	refusals   = tags[notice.Refusal]{notice.RefusedMode, notice.RefusedDenied, notice.RefusedMessage}
 	outcomes   = tags[notice.OutcomeKind]{notice.Stored, notice.Held, notice.Refused, notice.Failed}
 	eventKinds = tags[notice.EventKind]{notice.EventRaise, notice.EventResult, notice.EventHolder, notice.EventTick,
-		notice.EventExpired, notice.EventTaken}
+		notice.EventExpired, notice.EventTaken, notice.EventWithdrawUnsent}
 	effectKinds  = tags[notice.EffectKind]{notice.Deliver, notice.Start, notice.Escalate, notice.Issue, notice.Alert}
 	carrierKinds = tags[notice.Carrier]{notice.IssueCarrier, notice.AlertCarrier}
 )
@@ -298,20 +307,21 @@ func MarkTarget(p int64, t Target) Target {
 func PutHolder(w *leancodec.Writer, h Holder) {
 	holderStates.put(w, h.State)
 	w.Bool(h.Eligible)
+	w.Bool(h.LiveEligible)
 }
 
 func GetHolder(r *leancodec.Reader) Holder {
-	return Holder{State: holderStates.get(r, "holder state"), Eligible: r.Bool()}
+	return Holder{State: holderStates.get(r, "holder state"), Eligible: r.Bool(), LiveEligible: r.Bool()}
 }
 
 func MarkHolder(p int64, h Holder) Holder {
-	return Holder{State: h.State, Eligible: leancodec.MarkBool(p+2, h.Eligible)}
+	return Holder{State: h.State, Eligible: leancodec.MarkBool(p+2, h.Eligible), LiveEligible: leancodec.MarkBool(p+3, h.LiveEligible)}
 }
 
 func PutNotice(w *leancodec.Writer, x Notice) {
 	w.Nat(x.ID)
 	PutTarget(w, x.To)
-	kinds.put(w, x.Kind)
+	modes.put(w, noticeMode{x.Kind, x.LiveOnly})
 	w.Nat(x.Created)
 	w.Nat(x.Attempts)
 	w.Nat(x.Sent)
@@ -319,13 +329,14 @@ func PutNotice(w *leancodec.Writer, x Notice) {
 }
 
 func GetNotice(r *leancodec.Reader) Notice {
-	return Notice{ID: r.Nat(), To: GetTarget(r), Kind: kinds.get(r, "notice kind"), Created: r.Nat(), Attempts: r.Nat(),
-		Sent: r.Nat(), Awaiting: r.Bool()}
+	id, target, mode := r.Nat(), GetTarget(r), modes.get(r, "notice mode")
+	return Notice{ID: id, To: target, Kind: mode.kind, LiveOnly: mode.liveOnly, Created: r.Nat(),
+		Attempts: r.Nat(), Sent: r.Nat(), Awaiting: r.Bool()}
 }
 
 func MarkNotice(p int64, x Notice) Notice {
 	return Notice{ID: x.ID + p + 1, To: MarkTarget(p+2, x.To), Kind: x.Kind, Created: x.Created + p + 4,
-		Attempts: x.Attempts + p + 5, Sent: x.Sent + p + 6, Awaiting: leancodec.MarkBool(p+7, x.Awaiting)}
+		Attempts: x.Attempts + p + 5, Sent: x.Sent + p + 6, Awaiting: leancodec.MarkBool(p+7, x.Awaiting), LiveOnly: x.LiveOnly}
 }
 
 func putRoleHolder(w *leancodec.Writer, h RoleHolder) {
@@ -379,7 +390,7 @@ func PutEvent(w *leancodec.Writer, e Event) {
 	case notice.EventRaise:
 		w.Nat(e.ID)
 		PutTarget(w, e.Target)
-		kinds.put(w, e.NoticeKind)
+		modes.put(w, noticeMode{e.NoticeKind, e.LiveOnly})
 	case notice.EventResult:
 		w.Nat(e.ID)
 		w.Nat(e.Attempt)
@@ -390,6 +401,8 @@ func PutEvent(w *leancodec.Writer, e Event) {
 	case notice.EventExpired, notice.EventTaken:
 		w.Nat(e.ID)
 		PutTarget(w, e.Target)
+	case notice.EventWithdrawUnsent:
+		w.Nat(e.ID)
 	}
 	w.Nat(e.At)
 }
@@ -398,13 +411,17 @@ func GetEvent(r *leancodec.Reader) Event {
 	e := Event{Kind: eventKinds.get(r, "event kind")}
 	switch e.Kind {
 	case notice.EventRaise:
-		e.ID, e.Target, e.NoticeKind = r.Nat(), GetTarget(r), kinds.get(r, "notice kind")
+		e.ID, e.Target = r.Nat(), GetTarget(r)
+		mode := modes.get(r, "notice mode")
+		e.NoticeKind, e.LiveOnly = mode.kind, mode.liveOnly
 	case notice.EventResult:
 		e.ID, e.Attempt, e.Outcome = r.Nat(), r.Nat(), getOutcome(r)
 	case notice.EventHolder:
 		e.Target, e.Holder = GetTarget(r), GetHolder(r)
 	case notice.EventExpired, notice.EventTaken:
 		e.ID, e.Target = r.Nat(), GetTarget(r)
+	case notice.EventWithdrawUnsent:
+		e.ID = r.Nat()
 	}
 	e.At = r.Nat()
 	return e
@@ -422,6 +439,8 @@ func MarkEvent(p int64, e Event) Event {
 		e.At += p + 1
 	case notice.EventExpired, notice.EventTaken:
 		e.ID, e.Target, e.At = e.ID+p+1, MarkTarget(p+2, e.Target), e.At+p+3
+	case notice.EventWithdrawUnsent:
+		e.ID, e.At = e.ID+p+1, e.At+p+2
 	}
 	return e
 }

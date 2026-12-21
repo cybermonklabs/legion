@@ -23,8 +23,10 @@ const (
 	// root's next architect start, which names it (workflow.Engine.ParkedDecisionTask), and the
 	// controller is not told, since the tree already runs again.
 	RelayKept
-	// RelaySent is a person's decision on a parked tree: kept for the root's next start and relayed
-	// to the project's controller, which decides whether the tree runs again.
+	// RelaySent is a person's decision on a parked tree: kept for the root's next start and sent
+	// as a parked-decision notice, which the daemon delivers to the architect that owns the
+	// decision's issue, or writes on that issue with one alert when that architect cannot take it
+	// (the daemon's controllerNotice).
 	RelaySent
 	// RelayNoPerson is a decision on a parked tree that no person made — a session's, or the
 	// daemon's own — which is nobody's to relay.
@@ -73,7 +75,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // ParkedTree says whether root is a tree Legion is not running that a person parked: it lingers
 // past the close of its generation and its status has left the workflow (OutOfWorkflow). It is
 // the one predicate that says a person's decision on an ask of that tree is the parked-decision
-// relay's to send to the project's controller (RelayParkedDecision answers RelaySent for it,
+// relay's to send (RelayParkedDecision answers RelaySent for it,
 // workflow's dispatchAskReply and dispatchAskClosed), and so the one the answer loop reads to send
 // no second notice of its own for the same decision.
 // A lingering root someone has moved back into the workflow is no parked tree, and the relay
@@ -90,12 +92,13 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 // no reply asks this.
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
-// RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
-// both paths that find one follow: the workflow's answer, resolution or reply on an ask of a tree
-// nobody runs (workflow's ask_mirror.go), and the outbox's spec decision whose notice no architect
-// took (the daemon's parkDecision). issue is where in Dispatch the decision was made, root its
-// tree's root, and nobodyHears says the caller found nobody inside the tree to hear it. The rules,
-// in order:
+// RelayParkedDecision is the rule for a decision made where nobody in its tree hears it, which the
+// workflow follows for an answer, resolution or reply on an ask of a tree nobody runs (workflow's
+// ask_mirror.go) and for a parked root's approval that a later change of its status refused as its
+// handover (workflow's relayRefusedHandover). The outbox keeps a spec decision whose notice no
+// architect took without it, and tells the controller nothing (the daemon's keepIssueDecision).
+// issue is where in Dispatch the decision was made, root its tree's root, and nobodyHears says the
+// caller found nobody inside the tree to hear it. The rules, in order:
 //
 //   - A root that waits for its slot (WaitsForSlot) keeps a person's decision for the start its
 //     admission will queue, and the controller is told nothing: the tree already runs again.
@@ -115,9 +118,10 @@ func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 //     slot, and the one parked-decision controller notice that names it, the decision, where in
 //     Dispatch, who made it, and what spec says of it.
 //
-// spec is the notice that reported a spec decision (the daemon's parkDecision passes the one no
-// architect took), and the controller notice carries what it says as it says it: the version, a
-// changes request's reason, and Dispatch's mark of the review with the document reviewed
+// spec is the notice that reported the decision (workflow's relayRefusedHandover passes the
+// approval's version and why it queued nothing), and the controller notice carries what it says
+// as it says it: the version, a changes request's reason, and Dispatch's mark of the review with
+// the document reviewed
 // (Notice.Review, Notice.Artifact). A decision no notice reported, an ask's, passes the zero
 // Notice. The mark is the notice's own and never the time the decision is kept at, which is the
 // daemon's clock where the notice gave none (ParkedDecision.At), because the publish of a relayed
@@ -159,8 +163,8 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 // before any write and from the record alone: the outcome's first three rules, in their order
 // (WaitsForSlot, nobodyHears, ParkedTree, PersonActor). RelayKept and RelaySent are the two
 // outcomes that carry the decision somewhere — kept for the root's next architect start, and
-// kept and relayed to the controller — so they are what a reader asks for: the answer loop passes
-// a decision on itself when this answers neither (workflow.RelaysDecision).
+// kept and sent as a parked-decision notice — so they are what a reader asks for: the answer
+// loop passes a decision on itself when this answers neither (workflow.RelaysDecision).
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
 	steps []DesignStep) (RelayOutcome, error) {
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
@@ -276,8 +280,9 @@ type KeptDecisions struct {
 }
 
 // KeptToldSource is the processed-event source a catch-up marks, under the dedupe key its publish
-// went out on (Notice.Published, which a re-held copy shares with the row it copies, since one key
-// is one telling however many rows publish it), once that publish has told the architect what it
+// went out on (Notice.Published, which a copy an older daemon queued shares with the row it
+// copies, since one key is one telling however many rows publish it), once that publish has told
+// the architect what it
 // named — before it forgets those rows, in a transaction of its own. Only that mark says the
 // architect was told when the forget fails or the daemon dies before its commit: the row's next run
 // then forgets what it named rather than hand it over, and no drop of the root's queued catch-ups
@@ -287,12 +292,14 @@ type KeptDecisions struct {
 const KeptToldSource = "kept-told"
 
 // KeptApprovalWithheldSource is the processed-event source a catch-up marks under the dedupe key
-// its publish goes out on (Notice.Published, which a re-held copy shares with the row it copies),
+// its publish goes out on (Notice.Published, which a copy an older daemon queued shares with the
+// row it copies),
 // before that publish and in a transaction of its own, when the text of that publish leaves out
 // the kept approval its row claims because the told standing alone withholds it
 // (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
-// withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and each
-// re-held copy, writes the text again from the gates as they stand then, and the listener answers
+// withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and of
+// each copy an older daemon queued, writes the text again from the gates as they stand then, and
+// the listener answers
 // a repeat of a key from the forward it stored for the first attempt that reached it, so the text
 // the architect read can be any attempt's up to the telling, not only the one the daemon saw
 // answered. Written before each publish, the mark stands for every such attempt that withheld the
@@ -334,9 +341,9 @@ const (
 // SpecDecision is the decision a notice of kind reports when kind is one of the three a person's
 // spec decision writes (workflow's gate.go), and whether it is. Each of the three names its own
 // DecisionKind: the notice kinds and the decisions are two vocabularies, and nothing but this
-// mapping ties them. The notice executor relays those three to the controller when nobody in the
-// tree will hear them; every other kind is the machinery's, which a stopped tree needs nobody to
-// hear.
+// mapping ties them. The notice executor keeps those three for the root's next architect start
+// when no architect took their notice (the daemon's keepIssueDecision); every other kind is the
+// machinery's, which a stopped tree needs nobody to hear.
 func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
 	switch kind {
 	case "design-approved":

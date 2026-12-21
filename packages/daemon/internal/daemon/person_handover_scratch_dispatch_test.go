@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1412,12 +1414,11 @@ func (r *personHandoverRig) cleaned(key string) {
 //     60 s Dispatch shows it todo, the newest issue.updated of its log is the daemon's own write
 //     under legion-daemon:<project>, admission.waiting names it, no controller notice of kind
 //     triage names it, and the daemon logged the one queue, from source event;
-//  3. the same two writes as a session — the create, then the label — leave the root in triage and
-//     queue exactly one triage notice, the row the label's event produces, which is the anchor;
-//  4. on that root the person comments, then adds an unrelated label beside the legion label: it
-//     stays in triage, the edit's event queuing a second triage notice (the anchor), since the
-//     newest event that added the legion label is still the session's, and the comment between
-//     them is an event of another kind, which the setter reads past;
+//  3. the same two writes as a session — the create, then the label — leave the root in triage.
+//     The registered controller takes exactly one wake, the one from the label's event;
+//  4. on that root the person comments, then adds an unrelated label beside the legion label. The
+//     controller takes a second wake under a new key, and the root stays in triage because the
+//     newest event that added the legion label is still the session's, past the intervening comment;
 //  5. the root of step 2, which the daemon recorded, is moved back to triage by the person and then
 //     retitled by the person: no todo is written, the daemon's mirror of Dispatch standing at the
 //     retitle's own sequence, no handover row is queued, and the one queue of step 2 is all the log
@@ -1425,7 +1426,84 @@ func (r *personHandoverRig) cleaned(key string) {
 func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
+	listener := newNoticeListener()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	r.cfg.EnvoyURL = server.URL
+	project, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := string(claim.ControllerToken(project))
+	topic := notify.RoleTopicPrefix + role
+	const session = "ses-controller"
+	registerProjectControllerAs(t, r.cfg.PostgresDSN, project, session)
+	listener.holds(role, session)
+	applyReady := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	r.tune = func(o *overrides) {
+		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			applyReady <- apply
+		}
+	}
 	r.boot()
+	apply := testwait.Receive(t, "the running daemon's intake handler", applyReady)
+
+	triageWakes := func(key string) []listenerPublish {
+		var wakes []listenerPublish
+		for _, sent := range listener.acceptedOn(topic) {
+			if sent.Message == "triage on "+key {
+				wakes = append(wakes, sent)
+			}
+		}
+		return wakes
+	}
+	takeTriageWake := func(key string, count int, previous int64) int64 {
+		t.Helper()
+		wakes := testwait.Until(t, fmt.Sprintf("Envoy to store triage wake %d of %s", count, key), func() ([]listenerPublish, bool) {
+			wakes := triageWakes(key)
+			return wakes, len(wakes) >= count
+		})
+		if len(wakes) != count {
+			t.Fatalf("Envoy stored %d triage wakes of %s; want %d", len(wakes), key, count)
+		}
+		sent := wakes[count-1]
+		id, ok := record.ParseOutboxKey(sent.DedupeKey)
+		if !ok || id <= previous {
+			t.Fatalf("wake %d of %s has key %q; want a row key newer than row %d", count, key, sent.DedupeKey, previous)
+		}
+		var payload markedNotice
+		if err := json.Unmarshal([]byte(sent.Payload), &payload); err != nil {
+			t.Fatalf("decode triage wake %d of %s: %v", count, key, err)
+		}
+		if payload.Kind != record.TriageNotice || payload.Key != sent.DedupeKey {
+			t.Fatalf("wake %d of %s has kind %q and key %q; want triage and %s", count, key, payload.Kind, payload.Key, sent.DedupeKey)
+		}
+		// The listener's 200 stores the wake. The outbox must still owe it after that answer.
+		row := testwait.Until(t, "the outbox to settle Envoy's storage of "+sent.DedupeKey, func() (record.OutboxRow, bool) {
+			row, queued := outboxRowOf(t, r.pool, id)
+			return row, !queued || row.Attempts > 0
+		})
+		if row.Kind != record.OutboxKindControllerNotice || row.Issue != key {
+			t.Fatalf("after storage of %s the outbox has %+v; want the controller's pending wake for %s", sent.DedupeKey, row, key)
+		}
+		if pending := r.triageNotices(key); pending != 1 {
+			t.Fatalf("after storage of triage wake %d, %s has %d pending triage rows; want one", count, key, pending)
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Session: session,
+			Key: sent.DedupeKey, At: time.Now().UTC(), Report: "triage-take/" + sent.DedupeKey}
+		result, err := apply(t.Context(), "envoy", report.Report, report)
+		if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
+			t.Fatalf("the controller's take of %s = %+v, %v", sent.DedupeKey, result, err)
+		}
+		testwait.Eventually(t, "the take of "+sent.DedupeKey+" to finish its outbox row", func() bool {
+			_, queued := outboxRowOf(t, r.pool, id)
+			return !queued
+		})
+		if pending, stored := r.triageNotices(key), len(triageWakes(key)); pending != 0 || stored != count {
+			t.Fatalf("after take %d, %s has %d pending and %d stored triage wakes; want none pending and %d stored", count, key, pending, stored, count)
+		}
+		return id
+	}
 
 	// 1. The slot is taken: a session's label hands nothing over, and the person's todo admits it.
 	taker := r.create(asSession, "Occupant keeps the cap", map[string]any{"labels": []string{"legion"}})
@@ -1438,6 +1516,9 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	if notices := r.triageNotices(handed.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
 	}
+	if wakes := triageWakes(handed.Key); len(wakes) != 0 {
+		t.Fatalf("Envoy stored triage wakes for the person's handover of %s: %+v", handed.Key, wakes)
+	}
 	if lines := r.personHandoverLogLines(handed.Key, "listing") + r.personHandoverLogLines(handed.Key, "approval"); lines != 0 {
 		t.Fatalf("the daemon logged %d queues of %s from a source other than its label's event; its log:\n%s", lines, handed.Key, r.logs.String())
 	}
@@ -1445,27 +1526,23 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 
 	// 3. The same two writes as a session.
 	agentRoot := r.create(asSession, "Sibling an agent files", nil)
-	r.addLabel(agentRoot.Key, asSession, "legion")
-	testwait.Eventually(t, "the daemon to queue the triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 1
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 1 {
-		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want one", notices, agentRoot.Key)
-	}
+	sessionLabel := r.addLabel(agentRoot.Key, asSession, "legion")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool {
+		return e.Seq == sessionLabel.LastSeq && e.Actor == (scratchActor{Kind: "session", ID: scratchSession})
+	}))
+	firstWake := takeTriageWake(agentRoot.Key, 1, 0)
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a session's label on %s woke the controller once and queued no todo", agentRoot.Key)
+	t.Logf("the controller took wake row %d from the session's label on %s; no todo was queued", firstWake, agentRoot.Key)
 
 	// 4. A person's comment, then a person's unrelated label beside the session's.
 	r.comment(agentRoot.Key, "Looks like the docs need a pass first.")
-	r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
-	testwait.Eventually(t, "the daemon to queue the second triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 2
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 2 {
-		t.Fatalf("the daemon queued %d triage notices on %s once a person added an unrelated label; want two, one per labelled observation", notices, agentRoot.Key)
-	}
+	personEdit := r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool {
+		return e.Seq == personEdit.LastSeq && e.Actor == (scratchActor{Kind: "user", ID: "smoke"})
+	}))
+	secondWake := takeTriageWake(agentRoot.Key, 2, firstWake)
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: a triage wake again, no todo", agentRoot.Key)
+	t.Logf("after the person's comment and unrelated label on %s, the controller took wake row %d; no todo was queued", agentRoot.Key, secondWake)
 
 	// 5. The recorded root, moved back to triage by the person and retitled.
 	back := r.setStatus(handed.Key, "triage")

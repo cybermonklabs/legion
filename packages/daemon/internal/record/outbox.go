@@ -175,14 +175,7 @@ const (
 // daemon released that the answer loop does not answer for it (agent_message). It also runs the
 // two reads of GitHub that come before a message: the read before a merge-queue removal's message
 // (merge_queue_read), and the second read of a head a first read found conflicting, whose
-// confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
-// own because the board lane's architect notices are ordered among themselves and one of them
-// waits for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told
-// that its open children ended its phase, a role given the words a hook fired on a move back or
-// the cap's prompt, told that its pull request left the merge queue, asked to merge the base
-// forward or to hold while that merge runs, asked to get ready for the replacement of its pod, or
-// given a message that came for it while it was released must hear it while that is news, not
-// after whatever the architect that owns its issue is owed.
+// confirmation is what writes a merge forward's messages (conflict_confirm).
 // The claim lane runs the release of an issue's Dispatch claim (claim_release) on a lane of its
 // own, because that row may wait up to an hour on a holder that has not stopped, and an hour of
 // waiting on one issue's claim must delay no status write and no notice of that same issue, which
@@ -190,10 +183,8 @@ const (
 // The documents lane runs the reconcile of a tree's news of its approved design (design_changes),
 // which reads Dispatch for what changed between two versions of a gated document, on a lane of its
 // own: on the lifecycle lane that read would hold every start, stop and suspend of the tree's
-// root behind it, and on the board lane it would wait behind a notice that waits as long as its
-// architect holds no role, while the news it sends is owed to every holder of the tree. It also
-// runs the read of an issue's checks for the judge of its close (close_read), a read of Dispatch
-// that writes nothing there and must not wait behind such a notice either. The close read also
+// root behind it. It also runs the read of an issue's checks for the judge of its close
+// (close_read), a read of Dispatch that writes nothing there. The close read also
 // reads GitHub's merged pull request where the issue's merge snapshot is not complete
 // (Merge.Complete), and applies it as a fact. It also runs the read of whether a closed issue's
 // work merged (merge_read), which reads Dispatch and GitHub and applies what it read as a fact, as
@@ -282,26 +273,6 @@ func LaneKinds(lane OutboxLane) []OutboxKind {
 // than from a list of its own, which a new lane would leave short.
 func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
-}
-
-// roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
-// topic (WaitsForRole).
-var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
-	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
-}
-
-// WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
-// architect's notice, a controller's notice, the merger's message that its pull request left the
-// merge queue, a merge forward's message, a hook's words, the end of a phase, a review cap's
-// prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
-// other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
-// that run, a row whose message the listener refused for the message itself (messageRefused,
-// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
-// names every kind the lanes run with its answer, so a kind added to a lane fails it until
-// somebody decides which it is.
-func (k OutboxKind) WaitsForRole() bool {
-	return slices.Contains(roleWaitKinds, k)
 }
 
 // LaneKey names one lane of one issue.
@@ -622,16 +593,12 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (internal/daemon's noReaderArchitectSteps and noReaderControllerSteps). No earlier release
 // decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
 //
-// `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
-// that role handed it: the role's claim failed or was retired, or no session of it held the role
-// within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
-// architect is told once for each message on the issue that names such prompts, when the first of
-// them opens that message, so a role that is not coming makes one notice an hour, as it makes one
-// message. The reason names the role, the hook, why the prompt was not delivered, and when the
-// message that names every prompt of that hour posts, with the words, which the architect can give
-// to the role another way. No earlier release decodes it, so a rollback deletes its unsent rows
-// first (docs/kubernetes.md, "Rolling back the release that names undelivered hook prompts on the
-// issue").
+// `hook-prompt-undelivered` (HookPromptUndeliveredNotice) is a hook's prompt to a role of the
+// issue that ended with no session of that role handed it. No path queues it: the notice core
+// writes a hook prompt its role cannot take on its issue with one alert (internal/daemon's
+// runRoleNotice), and a row of it already in the outbox is still decoded. No earlier release
+// decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
+// release that names undelivered hook prompts on the issue").
 //
 // `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
 // private-name rules, refused in a way a retry meets again, so the row ended rather than retried
@@ -734,7 +701,8 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
 // a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
+// kept or taken disk (WorkspaceKeptNotice, WorkspaceTakenNotice: no path queues either for the
+// controller, and a row of either already in the outbox is still decoded), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator

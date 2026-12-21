@@ -19,10 +19,12 @@ import (
 // dispatch_message row holds an artifact.
 //
 // HookPrompts, when set, makes the message the one that names the undelivered hook prompts to one
-// role of the issue (UndeliveredHookPrompts), and Body is the text the daemon rendered from it at
-// its last write. A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so a rollback strips it first (docs/kubernetes.md, "Rolling back the
-// release that names undelivered hook prompts on the issue"); Body then posts as it stands.
+// role of the issue (UndeliveredHookPrompts), and Body is the text the daemon that queued the row
+// rendered from it, which the runner posts as it posts any message's body. No message of this
+// release sets HookPrompts: the field stays because the outbox decodes a payload strictly, so a row
+// an older daemon queued with it must still decode. A release before this field refuses a row that
+// carries it (DisallowUnknownFields), so a rollback strips it first (docs/kubernetes.md, "Rolling
+// back the release that names undelivered hook prompts on the issue"); Body then posts as it stands.
 type MessagePost struct {
 	Body        string                  `json:"body"`
 	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
@@ -30,10 +32,8 @@ type MessagePost struct {
 }
 
 // UndeliveredHookPrompts is what the message on an issue that names its undelivered hook prompts
-// to one role holds as data: the role, which is how that role's open message is found, and one
-// paragraph for each prompt it names (HookPrompt.Undelivered), in the order they ended. Message
-// renders the row's Body from it each time the row is written, so the row posts as any message
-// posts.
+// to one role holds as data: the role, and one paragraph for each prompt it names, in the order
+// they ended. The runner posts the row's Body, not this data (MessagePost.HookPrompts).
 type UndeliveredHookPrompts struct {
 	Role       claim.Role `json:"role"`
 	Paragraphs []string   `json:"paragraphs"`

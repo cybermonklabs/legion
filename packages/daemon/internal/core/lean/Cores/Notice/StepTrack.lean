@@ -24,7 +24,7 @@ def ExpiredBy (e : Event) (x : Notice) : Prop :=
   | _ => False
 
 /-- What a result event or a dead letter can do to held notice `x`. -/
-theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ ReachedBy e x) :
+theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ SilentEnd e x) :
     evolve l s e x = (some x, []) ∨
     ((∀ t h tm, e ≠ .holder t h tm) ∧
       ((AnswerOf e x ∧ evolve l s e x = (some (answered x), [])) ∨
@@ -39,7 +39,7 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
          evolve l s e x = (some (answered x), [])) ∨
        (AnswerOf e x ∧ mustMove l (clocked s e) (answered x) = true ∧
          evolve l s e x = moveOn l (clocked s e) x))) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, ha, he⟩ | ⟨t, tm, rfl, -⟩
+  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, ha, he⟩ | ⟨he, -⟩
   · exact Or.inl he
   · have hne := result_not_holder x.id x.attempts o tm
     have hans : AnswerOf (.result x.id x.attempts o tm) x := ⟨rfl, rfl⟩
@@ -55,20 +55,20 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
       · exact Or.inr ⟨hne,
           Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hans, hc, hb, by rw [he, hf]⟩))))⟩
   · exact Or.inr ⟨(fun _ _ _ h => by cases h), Or.inr (Or.inr (Or.inl ⟨⟨rfl, rfl⟩, ha, he⟩))⟩
-  · exact absurd rfl hr
+  · exact absurd he hr
 
 theorem bump_fields (x : Notice) :
     (bump x).id = x.id ∧ (bump x).target = x.target ∧ (bump x).sent = x.sent ∧ (bump x).kind = x.kind :=
   ⟨rfl, rfl, rfl, rfl⟩
 
-/-- One step on held notice `x`: taken, moved onto its issue page, or held at the same target under
+/-- One step on held notice `x`: taken, withdrawn, moved onto its issue page, or held at the same target under
 the same keep, whose bound has not ended or whose current publish awaits its answer. -/
 theorem step_track {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu : Unique s)
     (hx : find n s.notices = some x) :
-    ReachedBy e x ∨ MovesOn n (step l s e).2 ∨
+    SilentEnd e x ∨ MovesOn n (step l s e).2 ∨
       ∃ y, find n (step l s e).1.notices = some y ∧ y.target = x.target ∧ y.sent = x.sent ∧
         y.kind = x.kind ∧ (¬ y.sent + l.bound y.target ≤ max s.now e.time ∨ y.awaiting = true) := by
-  by_cases hr : ReachedBy e x
+  by_cases hr : SilentEnd e x
   · exact Or.inl hr
   right
   have hxn := (find_some hx).2

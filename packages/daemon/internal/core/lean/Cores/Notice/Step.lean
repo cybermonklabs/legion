@@ -33,10 +33,9 @@ answered (ProtocolModels' Quint model, #10368), so no move sends it on while its
 in flight to its recipient. The answer's step settles it at once.
 
 `moveOn` emits a Dispatch message on the notice's issue and one alert, and stops holding the notice.
-This does not publish it to an agent. A holder takes a notice when its
-issue is eligible and its session runs or Legion can start it (`Holder.takes`). A holder event that
-makes a recipient startable asks a start for each notice that waits at it. The core keeps no notice
-that waits for anything but a session to take it.
+Ordinary notices use workflow eligibility: a session runs or Legion can start one. Live-only
+notices use a separate report that a role already runs in an unpaused project. A holder that
+becomes startable can start only for ordinary notices.
 -/
 
 namespace Notice
@@ -49,10 +48,16 @@ def Holder.takes (h : Holder) : Bool :=
 /-- R14: an eligible holder that Legion can start. -/
 def Holder.startable (h : Holder) : Bool := h.eligible && h.state == .startable
 
-/-- The core may send `x` to its recipient: the recipient takes it, and an upgrade notice never goes
+/-- A publish needs the holder to take this notice's mode. Only an ordinary plain notice can go
 to the controller. -/
 def canSend (s : State) (x : Notice) : Bool :=
-  (holderOf s x.target).takes && !(x.kind == .upgrade && x.target == .controller)
+  match x.target with
+  | .controller =>
+    Kind.casesOn (motive := fun _ => Bool) x.kind true false false false &&
+      (holderOf s .controller).takes
+  | .role r =>
+    let h := holderOf s (.role r)
+    bif x.kind.liveOnly then h.liveEligible && (h.state == .running) else h.takes
 
 /-- The time Envoy is asked to keep `x`'s next publish: the time left of the keep from `x`'s first
 publish, its `sent` plus `Limits.keep` less the clock, floored to Envoy's grain (`Limits.floor`;
@@ -75,9 +80,9 @@ def sendTo (l : Limits) (s : State) (x : Notice) : List Effect :=
   | .role r => [.deliver x.id r x.attempts (keepLeft l s x)]
   | .controller => [.escalate x.id x.attempts (keepLeft l s x)]
 
-/-- A start of `x`'s recipient for `x`, where its holder is startable. -/
+/-- A start for an ordinary notice whose recipient is startable. -/
 def startFor (s : State) (x : Notice) : List Effect :=
-  if (holderOf s x.target).startable then [.start x.id x.target] else []
+  if (holderOf s x.target).startable && !x.kind.liveOnly then [.start x.id x.target] else []
 
 /-- `x`'s next publish, to the same recipient and under the same keep, awaiting its answer. -/
 def bump (x : Notice) : Notice := { x with attempts := x.attempts + 1, awaiting := true }
@@ -165,17 +170,18 @@ def sweepEffects (f : Notice → Option Notice × List Effect) (xs : List Notice
 def fresh (s : State) (n : Id) (t : Target) (k : Kind) : Notice :=
   ⟨n, t, k, s.now, 0, s.now, false⟩
 
-/-- The starts a holder event asks: one for each notice that waits at `t`, where `h` is startable. -/
+/-- The starts a holder event asks for ordinary notices at a startable target. -/
 def holderStarts (ns : List Notice) (t : Target) (h : Holder) : List Effect :=
   if (h.forTarget t).startable then
-    ns.filterMap fun x => if x.target = t then some (.start x.id t) else none
+    ns.filterMap fun x => if (x.target == t) && !x.kind.liveOnly then some (.start x.id t) else none
   else []
 
 /-- The event's own change. A raise of an id the core holds changes nothing; a new notice is
 created now, with no publish, and given to the raise rule. A result answers the notice's current
 publish only; any other result changes nothing. A dead letter goes to the expire rule of the notice
-it names, and a take receipt to its taken rule, if the core holds it. A holder event records the
-holder, and asks a start for each notice that waits at a target made startable. -/
+it names, and a take receipt to its taken rule, if the core holds it. A withdrawal with proof of
+no stored copy ends only its notice, regardless of whether that notice still awaits a result. A
+holder event asks a start for each ordinary notice that waits at a target made startable. -/
 def Rules.apply (R : Rules) (l : Limits) (s : State) : Event → State × List Effect
   | .raise n t k _ =>
     if (find n s.notices).isSome then (s, [])
@@ -199,6 +205,7 @@ def Rules.apply (R : Rules) (l : Limits) (s : State) : Event → State × List E
     match find n s.notices with
     | some x => ({ s with notices := update n (R.taken l s x).1 s.notices }, (R.taken l s x).2)
     | none => (s, [])
+  | .withdrawUnsent n _ => ({ s with notices := update n none s.notices }, [])
 
 /-- The state the event sees: the clock set to its runner time where that is later. -/
 def clocked (s : State) (e : Event) : State := { s with now := max s.now e.time }

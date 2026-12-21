@@ -44,7 +44,7 @@ theorem refutes : ¬ ControllerOnlyWhenDue step := by
   intro h
   have first : ∀ m', 2 ≤ m' → m' < 3 →
       ¬ MovesOn 1 (effectsAt step Limits.default evs m') ∧
-        ¬ ReachedAt step Limits.default evs m' 1 := by
+        ¬ SilentEndAt step Limits.default evs m' 1 := by
     intro m' h2 h3
     obtain rfl : m' = 2 := by omega
     decide

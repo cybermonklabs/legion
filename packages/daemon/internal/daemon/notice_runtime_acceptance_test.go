@@ -33,7 +33,7 @@ func checkNoticeStateRefusal(t *testing.T, duplicate bool, want string) {
 	runner, listener, row, _, arch := noticeRuntimeFixture(t, false)
 	row.LeaseToken = leaseOutboxRow(t, runner.pool, row.ID)
 	at := core.Time(runner.now().UnixMilli())
-	id := noticeID(row.ID)
+	id := record.NoticeID(row.ID)
 	item := notice.Notice{ID: id, To: notice.RoleTarget(string(arch)), Kind: notice.Plain, Created: at, Sent: at, Attempts: 1}
 	state := notice.State{Now: at, Notices: []notice.Notice{item}}
 	if duplicate {
@@ -138,7 +138,7 @@ func TestOnePauseReadGivesTheControllerAndTheRoleTheirEligibility(t *testing.T) 
 	if !writer.paused {
 		t.Fatal("the controller read never committed the pause in the second transaction")
 	}
-	if len(run.State.Notices) != 1 || run.State.Notices[0].ID != noticeID(row.ID) ||
+	if len(run.State.Notices) != 1 || run.State.Notices[0].ID != record.NoticeID(row.ID) ||
 		!run.State.Controller.Eligible || !holderOf(run.State, notice.RoleTarget(string(arch))).Eligible {
 		t.Fatalf("the two holders must see the same pre-pause snapshot: %+v", run.State)
 	}

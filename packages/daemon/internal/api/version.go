@@ -2540,8 +2540,7 @@ const DaemonAPIFirstFloor = 293
 // returns on the first it cannot decode, and its one caller is the state read, so one row fails
 // `GET /legion/v1/state` for the whole project until somebody deletes it — the chain
 // `store/migrations/20261109060737_drop_awaiting_slot_notice.up.sql` records as this
-// repository's own incident — and `releaseWaiting`, the other reader of that set, fails on it the
-// same way. No migration of an earlier release deletes these rows, so the rollback is an
+// repository's own incident. No migration of an earlier release deletes these rows, so the rollback is an
 // operator's: one statement with the daemon stopped, and a `runtime.kubernetes.volume_trim`
 // block taken out of `legion.yaml`, since an earlier loader refuses that key by name, both
 // written down where an operator reads them (docs/kubernetes.md, "Rolling back below the release

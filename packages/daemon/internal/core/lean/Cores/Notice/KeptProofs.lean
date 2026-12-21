@@ -128,7 +128,7 @@ theorem keepAsked_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {f : 
     {t : Target} {kf : Time} (hf : f ∈ (evolve l s e x).2) (h : f.keepAsked n t = some kf) :
     ∃ y, (evolve l s e x).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧
       GoodKeep l (clocked s e).now y kf := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t', tm, -, he⟩ <;>
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨-, he⟩ <;>
     rw [he] at hf ⊢
   · simp at hf
   · cases o with
@@ -265,7 +265,7 @@ theorem sameKeep_settle {l : Limits} {σ : State} {z y : Notice} (h : (settle l 
 
 theorem sameKeep_evolve {l : Limits} {s : State} {e : Event} {x y : Notice}
     (h : (evolve l s e x).1 = some y) : SameKeep x y := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;>
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨-, he⟩ <;>
     rw [he] at h
   · simp at h; subst h; exact sameKeep_refl _
   · cases o with

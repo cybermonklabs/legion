@@ -52,7 +52,7 @@ theorem mid_sentLe (l : Limits) (s : State) (e : Event) (h : SentLe s) :
   have hs : ∀ x ∈ s.notices, x.sent ≤ max s.now e.time :=
     fun x hx => Nat.le_trans (h x hx) (Nat.le_max_left _ _)
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, hf, -, hm⟩ |
-      ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨t, h', tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+      ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨n, x, -, hf, hm⟩ | ⟨t, h', tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
       rw [hm] <;> intro z hz
   · rcases List.mem_append.mp hz with hz | hz
     · exact hs z hz
@@ -108,7 +108,7 @@ theorem escOk_publish (l : Limits) (σ : State) (x : Notice) : EscOk x (publish 
     · exact absurd ha ((startFor_not σ _ _).2.2.1 a kf)
 
 theorem escOk_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : EscOk x (evolve l s e x) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;> rw [he]
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨-, he⟩ <;> rw [he]
   · intro a kf ha; simp at ha
   · cases o with
     | stored => intro a kf ha; simp [onResult] at ha

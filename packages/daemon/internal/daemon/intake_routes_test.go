@@ -122,12 +122,12 @@ func TestAReplayedNoticeReportSettlesTheOriginalNotice(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select id from outbox where project = $1 and issue = $2 and kind = 'notice'`, cfg.Project, issue).Scan(&id); err != nil {
 			return err
 		}
-		nid, key := noticeID(id), record.OutboxKey(id)
+		nid, key := record.NoticeID(id), record.OutboxKey(id)
 		target := notice.RoleTarget(string(token))
 		now := core.Time(at.UnixMilli())
 		// The old daemon stored this notice with Envoy but gave up applying its report. Leave
 		// its original row and the state a completed 200 actually persists.
-		state := noticeRun{State: notice.State{Now: now}, Raised: []string{nid}, Keys: map[string]string{nid: key}}
+		state := noticeRun{State: notice.State{Now: now}, NoticeRaises: record.NoticeRaises{Raised: []string{nid}}, Keys: map[string]string{nid: key}}
 		limits := (&outbox{}).noticeLimits()
 		applyNotice(limits, &state, notice.HolderEvent(target, notice.Holder{State: notice.Running, Eligible: true}, now))
 		applyNotice(limits, &state, notice.RaiseEvent(nid, target, notice.Plain, now))

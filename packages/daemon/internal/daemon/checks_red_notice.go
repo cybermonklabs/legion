@@ -35,8 +35,6 @@ func (r *outbox) checksRedFence(ctx context.Context, tx pgx.Tx, run *noticeRun, 
 	if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 		return true, false, err
 	}
-	// saveNoticeRun removes the ended carrier's metadata and effects with its outbox row.
-	run.State.Notices = slices.DeleteFunc(run.State.Notices, func(n notice.Notice) bool { return n.ID == id })
 	return true, true, nil
 }
 

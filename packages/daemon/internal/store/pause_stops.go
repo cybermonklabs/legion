@@ -284,19 +284,11 @@ const podReleaseEnded = `coalesce(greatest(
 // StoppedByAPause is the id of the pause whose stop of claim token is the claim's newest stop that
 // ended `stopped`, where that stop ended after issue's pod last went away (podReleaseEnded: its
 // newest recorded release, or a release whose teardown gave up on its record, at the moment it
-// gave up), whichever pause made it, and 0 otherwise. It is the stop heldMessageOwed reads
-// (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's debt, R4
-// of dispatch://INFRA-3759): a role message a pause held is owed to a role a pause stopped until
-// the role's session holds its topic, and a release recorded after the stop, or one whose teardown
-// gave up on its record after it, ends that debt.
+// gave up), whichever pause made it, and 0 otherwise.
 // A later stop of the claim that is still open, or that ended any other way, is passed over: a
 // cancelled stop stopped nothing, and what a taken-over or failed one signals, the claim's state or
-// a later pod release already says. It reads no ready, unlike StoppingPauseTx: a woken agent says
-// it is ready (supervise.SaidReady) before its plugin claims the role's Envoy topic, and the
-// message is still owed in that gap. It reads no end of a pause's hold of the pod either, unlike
-// StoppingPauseTx: heldMessageOwed lists every event that ends the debt, and a deletion of the pod
-// that records no release is none of them, so a message a pause held still reaches the role it
-// stopped. project is the project token, as pod_releases holds it.
+// a later pod release already says. It reads no ready and no end of a pause's hold of the pod,
+// unlike StoppingPauseTx. project is the project token, as pod_releases holds it.
 func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, token claim.Token) (int64, error) {
 	var pause int64
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -337,9 +329,8 @@ const heldPodDeleted = `coalesce((select max(h.ended_at) from project_pause_pod_
 // round's replacement of a pod no role uses records no release, and that end is its record that the
 // pod went. A ready after that stop is the agent of a launch since, such as the resume's, so something
 // later stopped that session: an idle release suspends the role (its outbox `suspend` row) before
-// its teardown records the release, and a wake taken in between is the release's. The held role
-// message's debt reads StoppedByAPause, through heldMessageOwed, not this. project is the project
-// token, as pod_releases holds it.
+// its teardown records the release, and a wake taken in between is the release's. project is the
+// project token, as pod_releases holds it.
 //
 // It is a read and takes no lock. A wake reads it through PodRecords.PauseOfWake, which first takes
 // the wake's ordering locks, in the order TakePodWake gives.

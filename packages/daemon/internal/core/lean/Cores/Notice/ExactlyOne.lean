@@ -48,7 +48,7 @@ open Notice Notice.Cases
 
 /-- The issue leaves the workflow, or the project is paused: the session runs, and it is not
 eligible. -/
-def ineligible : Holder := ⟨.running, false⟩
+def ineligible : Holder := ⟨.running, false, false⟩
 
 def evs : List Event :=
   [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .holder r1 ineligible 2,
@@ -83,7 +83,7 @@ take the notice; at event 6 Envoy's receipt tells that a session of role 1 took 
 theorem two_clock_case : EnvoyKeeps step l evs 2 1 r1 0 15 ∧
     MovesOn 1 (effectsAt step l evs 4) ∧
     (∀ m', 2 ≤ m' → m' < 4 →
-      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' 1) ∧
+      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ SilentEndAt step l evs m' 1) ∧
     ¬ ExpiredAt evs 4 1 r1 ∧ 2 < 0 + l.bound r1 ∧ ¬ MayWait (stateAt step l evs 5) r1 .plain ∧
     TakeAt step l evs 2 6 1 r1 := by
   refine ⟨keeps, by decide, fun m' h2 h4 => ?_, by decide, by decide, by decide,
@@ -150,7 +150,7 @@ notice; at event 5 Envoy's receipt tells that a controller session took its kept
 theorem controller_two_clock_case : EnvoyKeeps step l evsCtl 1 1 .controller 0 15 ∧
     MovesOn 1 (effectsAt step l evsCtl 3) ∧
     (∀ m', 1 ≤ m' → m' < 3 →
-      ¬ MovesOn 1 (effectsAt step l evsCtl m') ∧ ¬ ReachedAt step l evsCtl m' 1) ∧
+      ¬ MovesOn 1 (effectsAt step l evsCtl m') ∧ ¬ SilentEndAt step l evsCtl m' 1) ∧
     ¬ ExpiredAt evsCtl 3 1 .controller ∧ 2 < 0 + l.bound .controller ∧
     ¬ MayWait (stateAt step l evsCtl 4) .controller .plain ∧
     TakeAt step l evsCtl 1 5 1 .controller := by

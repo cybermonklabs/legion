@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -120,17 +119,9 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 //
 // Nothing else tells a merger of this removal: its pull request waits out of the queue with nobody
 // to enqueue it again or send the issue back, and a merger whose pod was released would learn of
-// it only when the release's backstop wakes it (backstop_minutes, an hour by default). So the row
-// is delivered as
-// deliverHeld delivers a held message: a released merger is woken, and the row waits until the
-// session of the merger's current launch holds the role. A copy stored for the session of an
-// earlier launch, whose stop has not reached the listener, would tell the merger of the new launch
-// nothing.
-//
-// Each attempt first finishes the row undelivered, with one log line naming why, once the issue
-// has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the design gate and the news the merger is owed, the wake and the
-// publish - is deliverHeld's.
+// it only when the release's backstop wakes it. The message waits for the session of the merger's
+// current launch: a copy stored for the session of an earlier launch, whose stop has not reached
+// the listener, would tell the merger of the new launch nothing.
 //
 // A merger the design gate holds may not know the gate closed, and woken by this message it could
 // enqueue the pull request again against the gate, which holds the merge; a merger woken before
@@ -163,7 +154,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if pr != nil {
 		repo = pr.Repo
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
+	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, repo), attributes: attributes,
 		delivered: "outbox merge-queue removal delivered to the merger", stale: left})
 }
@@ -184,7 +175,6 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // rule no longer holds, read after the core raised it: it must not be published again.
 type heldMessage struct {
 	issue               record.Issue
-	phase               phase.Phase
 	token               claim.Token
 	role                claim.Role
 	what                string
@@ -213,9 +203,20 @@ type heldMessage struct {
 // took (releaseReviewHold).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	var publishLaunch supervise.ClaimView
+	// Keeping the message can itself request the wake. The publish and the
+	// explicit start use one gate reading for this attempt.
+	var gateRead bool
+	var gateErr error
+	startHold := func(ctx context.Context) error {
+		if !gateRead {
+			gateErr = r.heldStartHold(ctx, m)
+			gateRead = true
+		}
+		return gateErr
+	}
 	return r.runRoleNotice(ctx, row, roleNotice{token: m.token, role: m.role, what: m.what, message: m.message, fields: m.attributes,
 		hold: func(ctx context.Context) error {
-			if err := r.heldMessageHold(ctx, row, m); err != nil {
+			if err := r.heldMessageHold(ctx, row, m, startHold); err != nil {
 				return err
 			}
 			// Envoy can store the frame before the HTTP response reaches us. A relaunch
@@ -223,7 +224,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			publishLaunch = r.supervisedClaim(m.token)
 			return nil
 		},
-		startHold: func(ctx context.Context) error { return r.heldStartHold(ctx, m) },
+		startHold: startHold,
 		acceptedLaunch: func(delivery notify.Delivery) uint64 {
 			if delivery.Holder == "" && m.creditUnnamedHolder || delivery.Holder != "" && publishLaunch.HoldsSession(delivery.Holder) {
 				return publishLaunch.Generation
@@ -252,7 +253,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 // with a replacement queued also passes that gate and then waits for the new launch to register.
 // Otherwise an existing launch must register and be at least the launch named by the row.
 // A review role's registered launch must also work at the recorded head (reviewerAtRecordedHead).
-func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m heldMessage) error {
+func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m heldMessage, startHold func(context.Context) error) error {
 	if m.stale != "" {
 		return wait.Errorf("%s is no longer owed (%s): it is not published, and is written on its issue at the core's bound", m.what, m.stale)
 	}
@@ -263,10 +264,10 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 		}
 	}
 	if held.Released() {
-		return r.heldStartHold(ctx, m)
+		return startHold(ctx)
 	}
 	if supervise.FailedOrRetired(held.State) {
-		if err := r.heldStartHold(ctx, m); err != nil {
+		if err := startHold(ctx); err != nil {
 			return err
 		}
 		return wait.Errorf("%s waits for a new %s launch to register: the previous launch is %s", m.what, m.role, held.State)

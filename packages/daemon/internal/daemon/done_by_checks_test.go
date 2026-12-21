@@ -1781,13 +1781,49 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
 		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
 	}
-	// Each branch row has run, so its notice stands in the outbox or has gone; the publisher's own
-	// lane is all this waits for, and a notice that never comes fails here rather than at the test
-	// binary's deadline (the tester's reading of c1 at dd516edc: 1,170 s).
-	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the delivery of every next-change-workspace notice of "+key, func() bool {
-		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
+	const workspaceNotice = "next-change-workspace"
+	var notices []listenerPublish
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "Envoy to store the next-change-workspace notice of "+key, func() bool {
+		notices = r.architectNotices(key, workspaceNotice)
+		return len(notices) != 0
 	})
-	notices := r.architectNotices(key, "next-change-workspace")
+	if len(notices) != 1 {
+		t.Fatalf("Envoy stored %d next-change-workspace notices for the architect of %s, want one: %+v", len(notices), key, notices)
+	}
+	sent := notices[0]
+	rowID, ok := record.NoticeRowOfKey(sent.DedupeKey)
+	if !ok {
+		t.Fatalf("the next-change-workspace publish has no outbox row key: %+v", sent)
+	}
+	// Wait for the publish attempt to return before taking the copy. Storage alone must leave
+	// the same row waiting; a daemon that spends the notice on the HTTP answer fails here.
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the stored notice "+sent.DedupeKey+" to wait for its receipt", func() bool {
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select lease_token = '' from outbox
+			where id = $1 and issue = $2 and kind = $3 and payload->>'kind' = $4`,
+			rowID, key, string(record.OutboxKindNotice), workspaceNotice).Scan(&waiting); err != nil {
+			t.Fatalf("the stored notice %s must still have its row before a take: %v", sent.DedupeKey, err)
+		}
+		return waiting
+	})
+
+	// The copy belongs to the resumed architect. Register its current launch before the fixture
+	// lets its session take the stored copy, and report only the key that Envoy accepted.
+	architect := r.worker(claim.RoleArchitect)
+	launch := lastLaunch(t, r.rt, architect.token)
+	if launch.BootToken != architect.bootToken {
+		r.relaunched(architect)
+	}
+	if got := r.d.claim(architect.token); got.Session != architect.session || got.Generation != launch.Generation {
+		t.Fatalf("the architect at launch %d is registered as %s at launch %d, want session %s", launch.Generation, got.Session, got.Generation, architect.session)
+	}
+	r.notices.holds(string(architect.token), architect.session)
+	r.takeNotice(sent, architect.token, architect.session)
+	t.Logf("the architect in registered session %s reported a take of the stored notice %s", architect.session, sent.DedupeKey)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the receipt to finish the next-change-workspace notice of "+key, func() bool {
+		return len(noticesOfKind(t, pool, key, workspaceNotice)) == 0
+	})
+	notices = r.architectNotices(key, workspaceNotice)
 	if len(notices) != 1 {
 		t.Fatalf("the owning architect of %s was told %d next-change-workspace notices of its one next change, want one: %+v", key, len(notices), notices)
 	}

@@ -194,7 +194,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // to settle, so this one names only what nobody claims. A child's names no decision: what
 // a person decided while nobody could hear it is kept for the tree (ParkedDecisionTask keys it by
 // tree) and stays the root architect's, so a child's catch-up carries no Decided and no Kept. The
-// notice goes through the outbox like any other, so it is held and re-held as they are.
+// notice goes through the outbox like any other.
 //
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
@@ -209,10 +209,10 @@ func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 // with now beside it as the moment the hold began (record.Notice.PacedAt, PacedFrom), and hold is
 // called with the row's id once the transaction commits, which is where the daemon joins the row
 // to its wake pacing's queue (Config.HoldCatchUp). The row keeps the moment of its own because a
-// failed attempt rewrites next_at to its backoff: the moment is what keeps a ready from pulling
-// the row forward before its turn (the daemon's releaseWaiting), and with the moment the hold
-// began it is the wait in the line that wake writes when it runs (the daemon's wakeRan). Neither
-// is written on a catch-up no pacing holds, which reports no wait, having had none.
+// failed attempt rewrites next_at to its backoff: the moment is how the state tells a row the
+// pacing still holds (the daemon's pacedCatchUps), and with the moment the hold began it is the
+// wait in the line that wake writes when it runs (the daemon's wakeRan). Neither is written on a
+// catch-up no pacing holds, which reports no wait, having had none.
 func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
 	relaunch string, now time.Time, hold func(id int64, issue string)) error {
 	tree, reason, err := TreeCatchUp(ctx, tx, records, steps, issue)

@@ -748,7 +748,6 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 
 			type text struct{ what, says string }
 			texts := []text{
-				{"the fresh agent's addressing", starts[1].Spec.Prompt.Addressing},
 				{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why},
 			}
 			wantPosts, wantAlerts := 2, 1

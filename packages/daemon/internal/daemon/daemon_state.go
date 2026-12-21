@@ -79,11 +79,10 @@ func publishClaimStates(st *store.Store, workflow *workflowRuntime, run string) 
 // in the state's own snapshot, with everything else the state reads, rather than from a second
 // transaction that could see another instant.
 //
-// The rows are the ones a ready would otherwise release and the pacing holds back (the outbox's
-// releaseWaiting reads the same set through the same WaitingNotices and leaves behind exactly the
-// rows whose reserved moment is still ahead of now): a row whose moment has come is a wake that
-// is running or about to, or one whose attempt failed and is waiting on a backoff of its own, and
-// neither is a wake the pacing holds. Each goes to the architect of its own issue, a root's or a
+// The rows are the ones the pacing holds back, those whose reserved moment is still ahead of now:
+// a row whose moment has come is a wake that is running or about to, or one whose attempt failed
+// and is waiting on a backoff of its own, and neither is a wake the pacing holds. Each goes to the
+// architect of its own issue, a root's or a
 // child's, whose token it is composed for exactly as the line that wake writes composes it (the
 // outbox's wakeRan), since the row names the issue and the kind alone. A project whose outbox
 // holds no such row allocates nothing.

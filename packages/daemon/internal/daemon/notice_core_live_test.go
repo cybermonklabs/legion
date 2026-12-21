@@ -519,7 +519,7 @@ func (p *noticeCoreLive) heldAcrossRetry(n liveNotice) {
 		if err := json.Unmarshal(state, &run); err != nil {
 			p.fails("held-state", "decode notice core state: %v", err)
 		}
-		x, held := heldNotice(run.State, noticeID(n.id))
+		x, held := heldNotice(run.State, record.NoticeID(n.id))
 		if err := p.st.Pool().QueryRow(p.t.Context(), `select attempts from outbox where id = $1`, n.id).Scan(&attempts); err != nil {
 			p.fails("held-row", "row %d must wait for an actual take, read attempts: %v", n.id, err)
 		}

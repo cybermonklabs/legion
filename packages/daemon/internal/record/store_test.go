@@ -2537,8 +2537,8 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 }
 
 // A lane finishing a catch-up and a transaction that locked the tree's decisions and then drops the
-// root's catch-ups (workflow.Adopt and spentKept, which lock them through UnclaimedKept before they
-// queue a catch-up) would take the same two locks in opposite orders if the drop locked the rows.
+// root's catch-ups (workflow.Adopt, which locks them through UnclaimedKept before it queues a
+// catch-up) would take the same two locks in opposite orders if the drop locked the rows.
 // The finish deletes its row and then sets the decisions it claimed back to unclaimed (the foreign
 // key's on delete set null), which waits on the decisions the other transaction locked; a drop that
 // locked every catch-up of the issue, the finishing one included, would wait on the finish, and
@@ -2620,8 +2620,8 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	}
 }
 
-// A re-hold queues a copy of a catch-up and moves the row's claims onto it (reholdNotice,
-// MoveKeptClaims) while a drop of the root's catch-ups runs, and a lane then claims that copy. The
+// A lane claims a copy of a catch-up that carries the row's claims (record.Notice.ResendOf,
+// MoveKeptClaims), which an earlier release queued, while a drop of the root's catch-ups runs. The
 // drop's claim check reads the outbox in a subquery, which its delete does not recheck against a
 // lease committed after the statement began, so a claim of a copy made after the drop's own reads
 // would leave the copy deleted and its lane publishing it from memory, beside the fresh catch-up
@@ -2648,7 +2648,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, catchUp))
 	})
 
-	// The re-hold's copy, queued in a transaction of its own and carrying the row's claims.
+	// A copy, queued in a transaction of its own and carrying the row's claims.
 	var copyID int64
 	inTx(t, st, func(tx pgx.Tx) {
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
@@ -2678,7 +2678,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	}()
 	// The claim must wait on the drop's advisory lock, not on the deleted row: the row wait alone is
 	// what a drop with no lock leaves, and it holds a claim back only while a row the delete took is
-	// still there. A copy the re-hold queues after that delete has no such row to wait on.
+	// still there.
 	testwait.Eventually(t, "the claim of the copy to wait on the drop's lock", func() bool {
 		select {
 		case err := <-claimed:
@@ -3359,6 +3359,82 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 			t.Fatalf("the keyed claim %s queues %+v, want only the start that names it", keyed.Token(), queued)
 		}
 	})
+}
+
+func TestRoleRunReadsOnlyTheNamedClaimsCurrentStarts(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const (
+		issueKey = "LEGION-208"
+		token    = claim.Token("legion-legion-legion-208-implementer-2")
+		other    = claim.Token("legion-legion-legion-208-implementer-3")
+		slot     = claim.Role("implementer-2")
+	)
+	issue := Issue{Key: issueKey, Tree: issueKey, Generation: 7, TreeGeneration: 3}
+	worker := SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleImplementer, Claim: token, Generation: 7}
+	architect := SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleArchitect, Claim: token, Generation: 3}
+	ownStop := SuperviseRequest{Op: "suspend", Tree: issueKey, Role: slot, Generation: 7}
+	inTx(t, st, func(tx pgx.Tx) {
+		otherStart := worker
+		otherStart.Claim = other
+		unnamed := worker
+		unnamed.Claim = ""
+		staleWorker := worker
+		staleWorker.Generation = 3
+		staleArchitect := architect
+		staleArchitect.Generation = 7
+		otherRoleStop := ownStop
+		otherRoleStop.Role, otherRoleStop.Claim = claim.RoleImplementer, token
+		for _, request := range []SuperviseRequest{
+			worker, otherStart, unnamed, staleWorker, staleArchitect, ownStop, otherRoleStop, architect,
+		} {
+			row, err := NewOutboxRow(issueKey, request, time.Now())
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+		// Both rows are undecodable. One names another claim; the other is stale for its role.
+		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+			('supervise', $1, jsonb_build_object('op', 'start', 'role', 'implementer', 'generation', 7, 'claim', $2::text), 0, now(), ''),
+			('supervise', $1, jsonb_build_object('op', 'start', 'role', 'architect', 'generation', 7, 'claim', $3::text), 0, now(), '')`,
+			issueKey, other, token)
+		must(t, err)
+	})
+
+	inTx(t, st, func(tx pgx.Tx) {
+		run, err := records.RoleRun(ctx, tx, token, issue, slot)
+		must(t, err)
+		got := make([]SuperviseRequest, 0, len(run.Queued))
+		for _, row := range run.Queued {
+			got = append(got, row.Request)
+		}
+		if want := []SuperviseRequest{worker, ownStop, architect}; !slices.Equal(got, want) {
+			t.Fatalf("queued requests = %+v, want %+v", got, want)
+		}
+
+		// The same malformed architect start must fail the read once it names the current run.
+		_, err = tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{generation}', '3')
+			where issue = $1 and kind = 'supervise' and payload->>'claim' = $2 and not (payload ? 'tree')`,
+			issueKey, token)
+		must(t, err)
+		if _, err := records.RoleRun(ctx, tx, token, issue, slot); err == nil || !strings.Contains(err.Error(), "supervise start requires tree") {
+			t.Fatalf("reading the named claim's current malformed start returned %v, want a decode error", err)
+		}
+	})
+}
+
+func TestRoleRunCountsOnlyQueuedWorkStarts(t *testing.T) {
+	run := RoleRun{Queued: []QueuedSupervise{
+		{Request: SuperviseRequest{Op: "start", News: true}},
+		{Request: SuperviseRequest{Op: "suspend"}},
+	}}
+	if run.HasQueuedWorkStart() {
+		t.Fatal("a news-only start and a suspend cannot bring work")
+	}
+	run.Queued = append(run.Queued, QueuedSupervise{Request: SuperviseRequest{Op: "start"}})
+	if !run.HasQueuedWorkStart() {
+		t.Fatal("the ordinary start must count even without a durable claim")
+	}
 }
 
 // Two claims hold the implementer's role of an issue holding a slot: the role's own and a keyed

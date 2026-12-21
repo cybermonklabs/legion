@@ -450,16 +450,11 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // withhold the role from it, so the daemon withholds its own messages. A topic of no claim this
 // daemon supervises, and every other topic, is published as made.
 func (r *outbox) publish(ctx context.Context, topic, message string, payload any, dedupeKey string) error {
-	_, err := r.publishTo(ctx, topic, message, payload, dedupeKey)
-	return err
-}
-
-// publishTo returns the session the listener stored an ordinary publish for, if it named one.
-func (r *outbox) publishTo(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
-		return "", err
+		return err
 	}
-	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	_, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	return err
 }
 
 func (r *outbox) publishKeptNotice(ctx context.Context, topic, message string, payload any, key string, keep time.Duration) (notify.Delivery, error) {
@@ -898,10 +893,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 // its notice beside the delete, as finish does. Unlike finish, a lost lease is returned rather
 // than ignored, so no terminal refusal line is logged for a row this worker did not remove. It
 // uses settling where dropsFence says follow deletes a hand-over's fence, and store.Transact
-// otherwise. Either transaction can take the fact serializer through follow's own writes (a
-// no-reader notice's end, refusedNoReaderEnd, does), and the fact lock refuses a connection not
-// counted in facts, so a plain finish with a follow counts in facts; one without counts in its
-// caller's class.
+// otherwise. Either transaction can take the fact serializer through follow's own writes, and the
+// fact lock refuses a connection not counted in facts, so a plain finish with a follow counts in
+// facts; one without counts in its caller's class.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		if follow != nil {
@@ -1081,7 +1075,10 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		delay = after
 	}
 	nextAt := now.Add(delay)
-	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
+	var operation noticeOperationFailure
+	if errors.As(cause, &operation) {
+		nextAt = operation.at.UTC()
+	} else if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
@@ -2970,7 +2967,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if supersededCatchUp && payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 		ended := job.ended
 		job.ended = func(ctx context.Context, how string, launch uint64) error {
-			if how == noticeToIssue {
+			if how == noticeToIssue || how == noticeToAlert {
 				// A later ready may already have sent its catch-up without the decisions
 				// this row still claimed. Hand those decisions to the current tree, only
 				// after the old wire notice can no longer take a receipt.
@@ -3247,7 +3244,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: noticeID(row.ID), Text: alertText(record.Notice(payload))}
+			Role: string(payload.Role), Key: record.NoticeID(row.ID), Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}
@@ -3269,8 +3266,8 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 			switch how {
 			case noticeController:
 				return r.noReaderNoticeEnded(ctx, row, n, store.NoReaderController, store.NoReaderDelivered)
-			case noticeToIssue:
-				return r.noReaderNoticeEnded(ctx, row, n, store.NoReaderController, "not delivered: written on its issue")
+			case noticeToIssue, noticeToAlert:
+				return r.noReaderNoticeEnded(ctx, row, n, store.NoReaderController, noticeFallbackOutcome(how))
 			default:
 				return nil
 			}

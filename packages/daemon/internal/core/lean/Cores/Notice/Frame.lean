@@ -15,7 +15,7 @@ theorem holderOf_step (l : Limits) (s : State) (e : Event) (t : Target) :
 
 theorem mayWait_congr {σ σ' : State} (h1 : σ.holders = σ'.holders)
     (h2 : σ.controller = σ'.controller) (t : Target) (k : Kind) : MayWait σ t k ↔ MayWait σ' t k := by
-  simp [MayWait, holderOf_congr h1 h2]
+  cases t <;> simp [MayWait, holderOf_congr h1 h2]
 
 theorem canSend_congr {σ σ' : State} (h1 : σ.holders = σ'.holders)
     (h2 : σ.controller = σ'.controller) (x : Notice) : canSend σ x = canSend σ' x := by
@@ -23,13 +23,17 @@ theorem canSend_congr {σ σ' : State} (h1 : σ.holders = σ'.holders)
 
 theorem mem_holderStarts {ns : List Notice} {t : Target} {h : Holder} {g : Effect}
     (hg : g ∈ holderStarts ns t h) :
-    (h.forTarget t).startable = true ∧ ∃ x ∈ ns, x.target = t ∧ g = .start x.id t := by
+    (h.forTarget t).startable = true ∧ ∃ x ∈ ns, x.target = t ∧ x.kind.liveOnly = false ∧
+      g = .start x.id t := by
   unfold holderStarts at hg
   split at hg
   · rename_i hs
     obtain ⟨x, hx, hxg⟩ := List.mem_filterMap.mp hg
     split at hxg
-    · simp at hxg; exact ⟨hs, x, hx, by assumption, hxg.symm⟩
+    · rename_i ht
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at ht
+      simp at hxg
+      exact ⟨hs, x, hx, ht.1, ht.2, hxg.symm⟩
     · simp at hxg
   · simp at hg
 
@@ -41,13 +45,13 @@ theorem step_effOk (l : Limits) (s : State) (e : Event) :
   rw [step_snd, List.mem_append] at hg
   rcases hg with hg | hg
   · rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, -, -, hm⟩ |
-        ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+        ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨n, x, -, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
         rw [hm] at hg ⊢
     · exact (effOk_congr rfl rfl g).mpr (effOk_publish l _ _ g hg)
     · exact (effOk_congr rfl rfl g).mpr (effOk_onResult l _ x o g hg)
     · exact (effOk_congr rfl rfl g).mpr (effOk_expire l _ x t' g hg)
     · simp at hg
-    · obtain ⟨hs, x, -, -, rfl⟩ := mem_holderStarts hg
+    · obtain ⟨hs, x, -, -, -, rfl⟩ := mem_holderStarts hg
       show (holderOf (setHolder (clocked s _) t h) t).startable = true
       rw [holderOf_setHolder_self]; exact hs
     · simp at hg

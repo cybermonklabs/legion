@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The Envoy consumer-name store accepts Legion's project-scoped notice-report consumer
+    (`legion-go-<project>-notice-reports`) for deployments using `consumer_names: fresh`.
+time: 2026-12-21T20:44:48Z
+custom:
+    Issue: INFRA-3570

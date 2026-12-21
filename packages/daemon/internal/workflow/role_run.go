@@ -146,7 +146,7 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 // whole time its design gate stays closed. An architect's would hold back the sweep's start of the
 // entry its row names while the news waits behind a turn of the architect's own.
 func startsWork(request record.SuperviseRequest) bool {
-	return request.Op == "start" && !request.News
+	return request.StartsWork()
 }
 
 // OwedEntry is whether a role is owed the work the entry its phases row names stands for: entry
@@ -211,10 +211,5 @@ func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 // with no claim at all (ArchitectStartPending). A start queued for news alone is not one: it
 // reaches no claim that does not exist, and it hands no entry's work to one that does.
 func queuedStart(run record.RoleRun) bool {
-	for _, queued := range run.Queued {
-		if startsWork(queued.Request) {
-			return true
-		}
-	}
-	return false
+	return run.HasQueuedWorkStart()
 }

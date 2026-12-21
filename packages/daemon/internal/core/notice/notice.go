@@ -103,6 +103,8 @@ const (
 type Holder struct {
 	State    HolderState
 	Eligible bool
+	// LiveEligible says the holder is running and the project is not paused.
+	LiveEligible bool
 }
 
 // Notice is one notice the core holds: published to its recipient and not yet taken there.
@@ -120,6 +122,8 @@ type Notice struct {
 	// that publish clears it. A notice that awaits an answer stays put: no rule moves it until that
 	// publish is answered, so no move happens while its copy may still be on its way.
 	Awaiting bool
+	// LiveOnly lets this notice reach a running role even outside the ordinary workflow.
+	LiveOnly bool
 }
 
 // RoleHolder is one role's holder as last told.
@@ -186,13 +190,15 @@ const (
 	EventExpired EventKind = "expired"
 	// EventTaken is Envoy's receipt that a session of Target took the copy of ID it kept.
 	EventTaken EventKind = "taken"
+	// EventWithdrawUnsent reports the producer's proof that no copy of ID could have been stored.
+	EventWithdrawUnsent EventKind = "withdraw-unsent"
 )
 
 // Event is one input of the core at runner time At; the fields of its Kind carry its payload.
 type Event struct {
 	Kind EventKind
 	At   core.Time
-	// ID is the notice of a raise, a result, a dead letter or a take receipt.
+	// ID is the notice of a raise, result, dead letter, take receipt or withdrawal.
 	ID string
 	// Target is a raise's recipient, whose holder a holder event tells, or the target whose kept
 	// copy a dead letter or a take receipt names.
@@ -205,6 +211,8 @@ type Event struct {
 	Outcome Outcome
 	// Holder is a holder event's.
 	Holder Holder
+	// LiveOnly is a raise's restriction to an already-running role.
+	LiveOnly bool
 }
 
 // RaiseEvent is a producer's raise of notice id to t, of kind k.
@@ -233,6 +241,12 @@ func ExpiredEvent(id string, t Target, at core.Time) Event {
 // TakenEvent is Envoy's receipt that a session of t took the copy of notice id it kept.
 func TakenEvent(id string, t Target, at core.Time) Event {
 	return Event{Kind: EventTaken, At: at, ID: id, Target: t}
+}
+
+// WithdrawUnsentEvent ends a superseded checks-red notice whose producer proved no copy could
+// have been stored. It is not a receipt or a transport result.
+func WithdrawUnsentEvent(id string, at core.Time) Event {
+	return Event{Kind: EventWithdrawUnsent, At: at, ID: id}
 }
 
 type EffectKind string

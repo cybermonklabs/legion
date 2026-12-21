@@ -20,28 +20,6 @@ func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 	return nil
 }
 
-// lockNoticeDrops serializes against the notice core's first and later raises. Initialize the
-// project's row even if its first raise has not committed yet, so the first drop cannot miss it.
-func lockNoticeDrops(ctx context.Context, tx pgx.Tx, issue string, ids []int64) error {
-	const projects = `select distinct project from outbox where
-		(id = any($1) or ($2 <> '' and issue = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'))
-		and kind in ('notice','controller_notice','role_message','phase_ended','hook_prompt','cap_prompt','update_ask','merge_forward','merge_queue_removal')`
-	if _, err := tx.Exec(ctx, `insert into core_obligation_tables(core, project, state)
-		select 'notice', project, '{}'::jsonb from (`+projects+`) p order by project
-		on conflict (core, project) do nothing`, ids, issue); err != nil {
-		return fmt.Errorf("initialize notice state before dropping rows: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `select 1 from core_obligation_tables where core = 'notice'
-		and project in (`+projects+`) order by project for share`, ids, issue); err != nil {
-		return fmt.Errorf("lock notice raises before dropping rows: %w", err)
-	}
-	return nil
-}
-
-const notNoticeRaised = `not exists (select 1 from core_obligation_tables core
-	where core.core = 'notice' and core.project = outbox.project
-	and core.state->'raised' ? ('outbox/' || outbox.id))`
-
 func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
 	// The claims of the issue's catch-ups are serialized with this drop by an advisory lock keyed
 	// by the issue, which a catch-up's claim takes too (ClaimRow). The claim check below is a

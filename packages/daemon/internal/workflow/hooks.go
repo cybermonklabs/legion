@@ -89,11 +89,11 @@ func hookCount(hook Hook, counts map[string]int) int {
 // for that name (plan.Overrides), including a hook's prompt, so the firing passes it over.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
-// the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
-// publishKeptToRole), holding no pod while the role has no claim (internal/store's
-// idleWaitingRow), then ends undelivered with a message on the issue that names the hook's
-// prompt (keptRoleMessageEnded); a firing that read the phase rows first would write a different
-// set of rows on an issue whose reviewer has not started, which is not what the hook names.
+// the notice core writes the outbox's row for it on the issue with one alert when the role cannot
+// take it (internal/daemon's runRoleNotice), holding no pod while the role has no claim
+// (internal/store's idleWaitingRow); a firing that read the phase rows first would write a
+// different set of rows on an issue whose reviewer has not started, which is not what the hook
+// names.
 //
 // The counts map is the task's own (recordPass) and is handed to each row as it stands: the outbox
 // row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that

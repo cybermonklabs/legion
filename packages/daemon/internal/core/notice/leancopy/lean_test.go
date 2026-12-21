@@ -15,7 +15,7 @@ var proofs = leanlink.NewTheorems(project, "Cores.Notice.Proofs",
 	"Notice.upgrade_notice_never_to_controller", "Notice.no_start_for_ineligible", "Notice.ids_unique",
 	"Notice.escalated_at_most_once", "Notice.exactly_one_on_expiry", "Notice.controller_never_carries",
 	"Notice.moved_on_once", "Notice.runner_keep_within", "Notice.no_escalation_after_take",
-	"Notice.no_move_while_awaiting", "Notice.kept_within_bound", "Notice.keep_in_grains")
+	"Notice.no_move_while_awaiting", "Notice.kept_within_bound", "Notice.keep_in_grains", "Notice.withdraw_unsent")
 
 func TestLean_notice_reaches_someone(t *testing.T) { proofs.Check(t, "Notice.notice_reaches_someone") }
 
@@ -24,6 +24,8 @@ func TestLean_controller_only_when_due(t *testing.T) {
 }
 
 func TestLean_no_notice_dropped(t *testing.T) { proofs.Check(t, "Notice.no_notice_dropped") }
+
+func TestLean_withdraw_unsent(t *testing.T) { proofs.Check(t, "Notice.withdraw_unsent") }
 
 func TestLean_upgrade_notice_never_to_controller(t *testing.T) {
 	proofs.Check(t, "Notice.upgrade_notice_never_to_controller")

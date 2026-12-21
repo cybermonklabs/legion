@@ -1,10 +1,11 @@
 //go:build e2e
 
 // The live proof of the listener's refusal of a message to one role (RIG.md): the daemon ends an
-// outbox row of each of the nine kinds that publish to a role (record.OutboxKind.WaitsForRole) at
-// the run the real Envoy listener refuses its message for the message itself, with the one ERROR
-// line finishRefused writes (messageRefusedLine) and no retry, and the outbox goes on delivering
-// after them. scripts/e2e/message-refused-rig.sh builds this driver and runs it on
+// outbox row of each of the nine kinds that publish to a role at
+// the run the real Envoy listener refuses its message for the message itself, with no retry: the
+// notice core reads the refusal as an answer the role cannot take (noticeOutcome), so it writes
+// the message on its issue with one alert (noticeOnIssue, noticeAlert), and the outbox goes on
+// delivering after them. scripts/e2e/message-refused-rig.sh builds this driver and runs it on
 // lib/live-rig.sh's run, on the driver's stand-in model (rigModelStandin), which a hosted runner
 // can run with no secret.
 //
@@ -22,14 +23,6 @@
 // to the listener's text of NATS's refusal. The front's record of every publish and the real
 // listener's answer to it (rigPublishes) is what the steps count, so a run whose publishes never
 // reach the listener, or reach it and are answered otherwise, cannot pass.
-//
-// A negative control runs on a copy of the head in which permanentRefusal does not call
-// messageRefused: each large row is then retried on its backoff, and the run fails at three named
-// assertions, while the small role message of the last step is still delivered:
-//
-//   - the-listener-answers-each-large-publish-413-once at 413-once;
-//   - each-large-row-leaves-the-outbox at row-left;
-//   - the-daemon-logs-each-refusal-once-at-error-and-no-failure at refusal-line.
 package daemon
 
 import (
@@ -97,7 +90,7 @@ const (
 	refusedRoundReasons = "the live proof of the listener's refusal opens this round so that an update ask has a round to ask about"
 )
 
-// Every old carrier meets a real listener refusal, writes once on the issue, and alerts once.
+// Every kind that publishes to a role meets a real listener refusal, writes once on the issue, and alerts once.
 // The small message proves an unrefused role publish still reaches the intended session.
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
@@ -450,7 +443,7 @@ func (p *refusalProof) fallbacks() {
 	for _, row := range p.rows {
 		var named, fired int
 		marker := record.MessageMarker(row.id)
-		onceID := "legion/" + p.cfg.Project + "/" + noticeID(row.id)
+		onceID := "legion/" + p.cfg.Project + "/" + record.NoticeID(row.id)
 		for _, post := range posts {
 			if strings.Contains(post, marker) && strings.Contains(post, "is written here") {
 				named++

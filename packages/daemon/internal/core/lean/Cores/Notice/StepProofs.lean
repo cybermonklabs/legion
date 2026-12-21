@@ -42,7 +42,7 @@ theorem clause_sent (l : Limits) (s : State) (e : Event) (n : Id) (y : Notice) (
     | some z =>
       rw [hz] at hy
       simp only [Option.bind_some] at hy
-      have hr : ¬ ReachedBy e x := fun hr => by rw [evolve_reached hr] at hz; simp at hz
+      have hr : ¬ SilentEnd e x := fun hr => by rw [evolve_silent_end hr] at hz; simp at hz
       have hde := dec_evolve l s e x hr
       have hds := dec_settle l (mid l s e).1 z
       have hyk := hds.keeps.1 y hy
@@ -105,7 +105,8 @@ theorem clause_published (l : Limits) (s : State) (n : Id) (t : Target) (k : Kin
   · apply hin
     apply List.mem_append_right
     have hs : (holderOf (clocked s (.raise n t k tm)) t).startable = true := (Holder.startable_iff _).mpr hh
-    simp [startFor, bump, fresh, Notice.target, hs]
+    have hk : k.liveOnly = false := hw.ordinary_of_startable (by rw [holderOf_post_clocked he]; exact hh.2)
+    simp [startFor, bump, fresh, Notice.target, hs, hk]
 
 /-- Clause 4: a raise whose recipient cannot take the notice moves it onto its issue page in that
 step. -/
@@ -131,9 +132,9 @@ theorem clause_raise_at_once (l : Limits) (s : State) (n : Id) (t : Target) (k :
 onto its issue page in it, or still awaits the answer to its current publish. -/
 theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : Notice)
     (hx : find n s.notices = some x) (hw : ¬ MayWait (step l s e).1 x.target x.kind) :
-    ReachedBy e x ∨ MovesOn n (step l s e).2 ∨
+    SilentEnd e x ∨ MovesOn n (step l s e).2 ∨
       ∃ y ∈ (step l s e).1.notices, y.id = n ∧ y.awaiting = true := by
-  by_cases hr : ReachedBy e x
+  by_cases hr : SilentEnd e x
   · exact Or.inl hr
   refine Or.inr ?_
   have hxn := (find_some hx).2
@@ -160,7 +161,7 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
     · right
       have hmm : mustMove l (mid l s e).1 z = false := by simp [mustMove, ha]
       exact ⟨z, step_notices_of_settle (hzm z hz) (by rw [settle_of_stay hmm]), hzi, ha⟩
-  rcases evolve_cases l s e x with hev | ⟨o, tm, rfl, hev⟩ | ⟨tm, rfl, -, hev⟩ | ⟨t, tm, rfl, -⟩
+  rcases evolve_cases l s e x with hev | ⟨o, tm, rfl, hev⟩ | ⟨tm, rfl, -, hev⟩ | ⟨he, -⟩
   · exact kept x (by rw [hev]) rfl rfl rfl
   · have he := result_not_holder x.id x.attempts o tm
     have fromEvolve : MovesOn x.id (evolve l s (.result x.id x.attempts o tm) x).2 →
@@ -178,7 +179,7 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
       · rw [canSend_clocked_mid he, hcm] at hc; cases hc
   · exact Or.inl ((moveOn_movesOn l s x).mono
       (fun g hg => step_effects_of_mid (hge g (by rw [hev]; exact hg))))
-  · exact absurd rfl hr
+  · exact absurd he hr
 
 /-! ## `no_notice_dropped` -/
 
@@ -189,7 +190,7 @@ theorem ends_of_movesOn {x : Notice} {e : Event} {effs : List Effect} (h : Moves
 theorem dropped_held (l : Limits) (s : State) (e : Event) (n : Id) (x : Notice)
     (hx : find n s.notices = some x) (hgone : find n (step l s e).1.notices = none) :
     Ends x e (step l s e).2 := by
-  by_cases hr : ReachedBy e x
+  by_cases hr : SilentEnd e x
   · exact Or.inl hr
   have hxn := (find_some hx).2
   have hde := dec_evolve l s e x hr

@@ -457,7 +457,7 @@ func TestCodecRoundTrip(t *testing.T) {
 			targets = append(targets, w.Target)
 			holders = append(holders, w.Holder)
 			effects = append(effects, names.Effects(effs)...)
-			if i%25 == 0 {
+			if i%25 == 0 || e.LiveOnly {
 				ws := names.State(next)
 				states = append(states, ws)
 				notices = append(notices, ws.Notices...)
@@ -498,6 +498,9 @@ func TestCarrierStepAgreesWithLean(t *testing.T) {
 		notice.CarrierNoticeEvent(notice.HolderEvent(r1, up, 2)),
 		notice.CarrierNoticeEvent(raise("waiting", r1, notice.Plain, 2)),
 		notice.CarrierNoticeEvent(result("waiting", 1, kept, 3)),
+		notice.CarrierNoticeEvent(raise("checks-red", r1, notice.Plain, 3)),
+		notice.CarrierNoticeEvent(result("checks-red", 1, failed, 4)),
+		notice.CarrierNoticeEvent(notice.WithdrawUnsentEvent("checks-red", 5)),
 		notice.CarrierFailedEvent("moved", notice.AlertCarrier, 17),
 		notice.CarrierFailedEvent("moved", notice.AlertCarrier, 4),
 	} {

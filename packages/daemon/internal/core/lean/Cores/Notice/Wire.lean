@@ -51,11 +51,15 @@ instance : Wire Kind where
   put
     | .plain, rest => putCount 0 rest
     | .upgrade, rest => putCount 1 rest
+    | .livePlain, rest => putCount 2 rest
+    | .liveUpgrade, rest => putCount 3 rest
   get bs := do
     let (tag, bs) ← getCount bs
     match tag with
     | 0 => pure (.plain, bs)
     | 1 => pure (.upgrade, bs)
+    | 2 => pure (.livePlain, bs)
+    | 3 => pure (.liveUpgrade, bs)
     | _ => none
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
@@ -80,11 +84,12 @@ instance : Wire HolderState where
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
 instance : Wire Holder where
-  put x rest := Wire.put x.state <| Wire.put x.eligible rest
+  put x rest := Wire.put x.state <| Wire.put x.eligible <| Wire.put x.liveEligible rest
   get bs := do
     let (state, bs) ← Wire.get bs
     let (eligible, bs) ← Wire.get bs
-    pure (⟨state, eligible⟩, bs)
+    let (liveEligible, bs) ← Wire.get bs
+    pure (⟨state, eligible, liveEligible⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Notice where
@@ -152,6 +157,7 @@ instance : Wire Event where
     | .tick at_, rest => putCount 3 (Wire.put at_ rest)
     | .expired n t at_, rest => putCount 4 (Wire.put n (Wire.put t (Wire.put at_ rest)))
     | .taken n t at_, rest => putCount 5 (Wire.put n (Wire.put t (Wire.put at_ rest)))
+    | .withdrawUnsent n at_, rest => putCount 6 (Wire.put n (Wire.put at_ rest))
   get bs := do
     let (tag, bs) ← getCount bs
     match tag with
@@ -185,6 +191,10 @@ instance : Wire Event where
       let (t, bs) ← Wire.get bs
       let (at_, bs) ← Wire.get bs
       pure (.taken n t at_, bs)
+    | 6 =>
+      let (n, bs) ← Wire.get bs
+      let (at_, bs) ← Wire.get bs
+      pure (.withdrawUnsent n at_, bs)
     | _ => none
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
@@ -261,7 +271,7 @@ instance : Mark HolderState := ⟨fun _ h => h⟩
 instance : Mark Refusal := ⟨fun _ r => r⟩
 
 instance : Mark Holder where
-  mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.eligible⟩
+  mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.eligible, Mark.mark (p + 3) x.liveEligible⟩
 
 instance : Mark Notice where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.to, Mark.mark (p + 3) x.kind,
@@ -287,6 +297,7 @@ instance : Mark Event where
     | .tick at_ => .tick (Mark.mark (p + 1) at_)
     | .expired n t at_ => .expired (Mark.mark (p + 1) n) (Mark.mark (p + 2) t) (Mark.mark (p + 3) at_)
     | .taken n t at_ => .taken (Mark.mark (p + 1) n) (Mark.mark (p + 2) t) (Mark.mark (p + 3) at_)
+    | .withdrawUnsent n at_ => .withdrawUnsent (Mark.mark (p + 1) n) (Mark.mark (p + 2) at_)
 
 instance : Mark Effect where
   mark p

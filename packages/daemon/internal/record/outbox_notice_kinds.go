@@ -409,8 +409,8 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // replacement found such work or could not be made. It names each commit and the working-copy
 // change, or that no read could be made and why, and it is sent once for each replacement. It is
 // the architect's because the work is gone with the pod and the architect is who can have it made
-// again. Where the owning architect will not hold its role again, it reaches the project's
-// controller instead, as WorkspaceKeptNotice does. No earlier release decodes it, so a rollback
+// again. Where the owning architect cannot take it, it is written on its issue with one alert (the
+// daemon's noticeOnIssue, noticeAlert). No earlier release decodes it, so a rollback
 // deletes its unsent rows with the workspace-kept ones (docs/kubernetes.md, "Rolling back the
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"

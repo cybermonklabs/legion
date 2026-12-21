@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -291,10 +293,17 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	if p.token != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+p.token)
 	}
+	var connected atomic.Bool
+	if notice {
+		// A dial failure cannot have stored this notice. Once HTTP has a
+		// connection, keep the uncertainty even if writing the request fails.
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+		httpRequest = httpRequest.WithContext(httptrace.WithClientTrace(httpRequest.Context(), trace))
+	}
 	response, err := p.client.Do(httpRequest)
 	if err != nil {
 		err = fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
-		if notice {
+		if notice && connected.Load() {
 			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
 		}
 		return Delivery{}, err

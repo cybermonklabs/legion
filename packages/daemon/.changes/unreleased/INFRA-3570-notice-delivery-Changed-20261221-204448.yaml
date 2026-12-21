@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    Legion sends role notices only to the intended role. An eligible role can start or resume
+    for a notice Envoy is holding. Legion confirms delivery only when the session takes the notice.
+    Design decisions on parked trees go to their architects, not the controller.
+
+    If the recipient cannot take a notice, Legion posts one message on the Dispatch issue and
+    sends one alert. If there is no issue page or Dispatch permanently refuses the post, Legion
+    sends the alert only and does not retry the post.
+
+    Failures to publish a notice, start its role, post on the issue or send its alert share the
+    project's outage item. A normal wait for the recipient does not add to the outage.
+time: 2026-12-21T20:44:48Z
+custom:
+    Issue: INFRA-3570

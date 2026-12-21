@@ -363,8 +363,8 @@ func laterSettlement(head string, generation int64, failing ...string) intake.Pu
 
 // A second settlement of the head that woke the implementer, applied before the woken session is
 // back, takes no second wake, and its CI message is addressed to the woken implementer: the wake's
-// task names only the first settlement. The outbox holds that message for the role until its
-// session holds its topic (internal/daemon's wokenMessageOwed).
+// task names only the first settlement. The outbox publishes that message with keep, so Envoy
+// holds it for the role's next session (internal/daemon's runRoleNotice).
 func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

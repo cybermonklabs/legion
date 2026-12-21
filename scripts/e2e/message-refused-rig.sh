@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The live proof that the daemon ends, at once and with one ERROR line, an outbox row of each of the
-# nine kinds that publish to a role when the Envoy listener refuses the message for the message
-# itself, on the rig the daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md). The
+# The live proof that the daemon ends, at once, an outbox row of each of the nine kinds that
+# publish to a role when the Envoy listener refuses the message for the message itself, and writes
+# the message on its issue with one alert, on the rig the daemon's live proofs run on
+# (packages/daemon/internal/daemon/RIG.md). The
 # rig is the whole daemon, booted by the function `legion start` calls over a real PostgreSQL; the
 # Envoy listener release production pins, built from its own commit; a real nats-server with the
 # grants production renders; and one root in merging with three real `legion worker-shim` panes
@@ -18,7 +19,7 @@
 #   2. each-kind-is-set-up-to-reach-its-publish-past-the-max-payload
 #   3. the-listener-answers-each-large-publish-413-once
 #   4. each-large-row-leaves-the-outbox
-#   5. the-daemon-logs-each-refusal-once-at-error-and-no-failure
+#   5. each-refused-notice-goes-on-its-issue-and-alerts-once
 #   6. a-small-role-message-reaches-the-mergers-session
 #
 # Around them, lib/live-rig.sh's checks: prerequisites, pinned-listener (the listener's build and
@@ -52,13 +53,6 @@
 # own, and writes nothing to the checkout's git. It needs no kube context, no tmux and no
 # container: the panes are child process groups of the driver.
 #
-# The negative control is a run on a copy of the head in which permanentRefusal
-# (packages/daemon/internal/daemon/outbox.go) does not call messageRefused: each large row is then
-# retried on its backoff, and the run fails at step 3, printing `FAIL
-# the-listener-answers-each-large-publish-413-once at 413-once`, at step 4, printing `FAIL
-# each-large-row-leaves-the-outbox at row-left`, and at step 5, printing `FAIL
-# the-daemon-logs-each-refusal-once-at-error-and-no-failure at refusal-line`, and ends `message
-# refused rig e2e: FAIL at proof after <n>s (evidence: <dir>)`.
 # This script takes no argument, and refuses one with exit 2.
 set -euo pipefail
 

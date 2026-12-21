@@ -20,9 +20,9 @@ open Notice
 
 def l : Limits := ⟨10, 5, 1⟩
 
-def up : Holder := ⟨.running, true⟩
-def startable : Holder := ⟨.startable, true⟩
-def held (st : HolderState) : Holder := ⟨st, true⟩
+def up : Holder := ⟨.running, true, false⟩
+def startable : Holder := ⟨.startable, true, false⟩
+def held (st : HolderState) : Holder := ⟨st, true, false⟩
 
 def r1 : Target := .role 1
 def ctlUp : Event := .holder .controller up 0
@@ -60,6 +60,20 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0] = [.deliver 1 1 1 
 example : lastEffects [ctlUp, role1 startable, .raise 1 r1 .plain 0] =
     [.deliver 1 1 1 10, .start 1 r1] := by decide
 
+/-- A running role outside the workflow takes only the live-only notice. -/
+example :
+    lastEffects [role1 ⟨.running, false, true⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
+    lastEffects [role1 ⟨.running, false, true⟩, .raise 1 r1 .livePlain 0] = [.deliver 1 1 1 10] := by
+  decide
+
+/-- A holder becoming startable starts only for the ordinary notice at the same role. -/
+example :
+    lastEffects [role1 ⟨.running, true, true⟩, .raise 1 r1 .plain 0, .raise 2 r1 .liveUpgrade 0,
+      .holder r1 startable 1] = [.start 1 r1] ∧
+    lastEffects [role1 startable, .raise 2 r1 .livePlain 0] = [.issue 2, .alert 2] ∧
+    lastEffects [role1 ⟨.running, false, false⟩, .raise 2 r1 .livePlain 0] = [.issue 2, .alert 2] := by
+  decide
+
 /-- A suspended, not admitted, not startable, absent, or ineligible recipient: the notice goes onto
 its issue page with one alert at once, and the controller gets nothing, though it runs (F1, F3, F4,
 F5, F6, R3). -/
@@ -68,7 +82,7 @@ example : lastEffects [ctlUp, role1 (held .suspended), .raise 1 r1 .plain 0] = [
     lastEffects [ctlUp, role1 (held .notStartable), .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
     lastEffects [ctlUp, role1 (held .none), .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
     lastEffects [ctlUp, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
-    lastEffects [ctlUp, role1 ⟨.running, false⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] := by
+    lastEffects [ctlUp, role1 ⟨.running, false, false⟩, .raise 1 r1 .plain 0] = [.issue 1, .alert 1] := by
   decide
 
 /-- A recipient that cannot take the notice, with no controller: the same, and the core holds
@@ -117,8 +131,8 @@ stops taking it, nothing moves it; the answer's step moves it on at once. -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 15] = [] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 15, .result 1 1 .held 16] =
       [.issue 1, .alert 1] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 ⟨.running, false⟩ 1] = [] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 ⟨.running, false⟩ 1,
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 ⟨.running, false, false⟩ 1] = [] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .holder r1 ⟨.running, false, false⟩ 1,
       .result 1 1 .held 2] = [.issue 1, .alert 1] := by
   decide
 
@@ -189,7 +203,7 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1,
       .holder r1 (held .suspended) 2] = [.issue 1, .alert 1] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1,
-      .holder r1 ⟨.running, false⟩ 2] = [.issue 1, .alert 1] ∧
+      .holder r1 ⟨.running, false, false⟩ 2] = [.issue 1, .alert 1] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1,
       .holder r1 (held .notStartable) 2] = [.issue 1, .alert 1] := by decide
 
@@ -197,5 +211,19 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 
 answered: onto its issue page at once. -/
 example : lastEffects [ctlUp, .raise 1 .controller .plain 0, .result 1 1 .held 1,
     .holder .controller (held .none) 2] = [.issue 1, .alert 1] := by decide
+
+/-- A proven-unsent notice can be withdrawn even when its failed publish left no time to retry. -/
+example :
+    let g : Limits := ⟨10, 5, 2⟩
+    let es := [role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 9]
+    let s := runOf step g State.init es
+    let withdrawn := step g s (.withdrawUnsent 1 10)
+    s.notices.map Notice.awaiting = [false] ∧ withdrawn.2 = [] ∧ withdrawn.1.notices = [] ∧
+    (step g withdrawn.1 (.tick 15)).2 = [] := by decide
+
+/-- A known-unsent withdrawal settles the pending request within the bound without an Envoy answer. -/
+example :
+    let es := [role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1, .withdrawUnsent 1 2, .tick 16]
+    AnswersWithin step l es 1 ∧ ¬ AnswerAt es 3 1 2 := by decide
 
 end Notice.Cases

@@ -593,9 +593,67 @@ var clockEdgeRows = []row{
 		held: []string{"1"}, checkHeld: true},
 }
 
+func liveOnlyRaise(id string, k notice.Kind, at core.Time) notice.Event {
+	e := raise(id, r1, k, at)
+	e.LiveOnly = true
+	return e
+}
+
+var liveOnlyRows = []row{
+	{
+		name: "live-only and ordinary notices use different eligibility for the same role",
+		events: []notice.Event{
+			role1(notice.Holder{State: notice.Running, Eligible: true, LiveEligible: true}),
+			raise("ordinary", r1, notice.Plain, 0), result("ordinary", 1, stored, 1),
+			liveOnlyRaise("live", notice.Plain, 1), result("live", 1, stored, 2),
+			notice.HolderEvent(r1, notice.Holder{State: notice.Running, LiveEligible: true}, 3),
+		},
+		want:      map[int][]notice.Effect{3: effects(deliver("live", "1", 1)), 5: onIssuePage("ordinary")},
+		held:      []string{"live"},
+		checkHeld: true,
+	},
+	{
+		name: "a holder becoming startable starts only for the ordinary notice",
+		events: []notice.Event{
+			role1(notice.Holder{State: notice.Running, Eligible: true, LiveEligible: true}),
+			raise("ordinary", r1, notice.Plain, 0), liveOnlyRaise("live", notice.Upgrade, 0),
+			notice.HolderEvent(r1, startable, 1), result("live", 1, failed, 2),
+		},
+		want: map[int][]notice.Effect{
+			2: effects(deliver("live", "1", 1)), 3: effects(start("ordinary", r1)), 4: onIssuePage("live"),
+		},
+		held:      []string{"ordinary"},
+		checkHeld: true,
+	},
+	caseRowHeld("a paused running role cannot receive a live-only raise",
+		[]notice.Event{role1(notice.Holder{State: notice.Running}), liveOnlyRaise("live", notice.Plain, 1)},
+		onIssuePage("live"), nil),
+	caseRowHeld("a startable role cannot receive or start for a live-only raise",
+		[]notice.Event{role1(startable), liveOnlyRaise("live", notice.Plain, 1)},
+		onIssuePage("live"), nil),
+}
+
+var withdrawalRows = []row{
+	caseRowHeld("a proven unsent retry is withdrawn without an effect",
+		[]notice.Event{role1(up), raise("checks-red", r1, notice.Plain, 0), result("checks-red", 1, failed, 1),
+			raise("waiting", r1, notice.Plain, 2), result("waiting", 1, stored, 3),
+			notice.WithdrawUnsentEvent("checks-red", 4)},
+		nil, []string{"waiting"}),
+	{
+		name:   "a proven unsent notice can be withdrawn with less than a grain left",
+		limits: grainLimits,
+		events: []notice.Event{
+			role1(up), raise("checks-red", r1, notice.Plain, 0), result("checks-red", 1, failed, 9),
+			notice.WithdrawUnsentEvent("checks-red", 10), tick(15),
+		},
+		want:      map[int][]notice.Effect{2: nil, 3: nil, 4: nil},
+		checkHeld: true,
+	},
+}
+
 // tableRows is every row of the table.
 func tableRows() []row {
-	return slices.Concat(plantRows, caseRows, expiryRows, conflictReplayRows, clockEdgeRows)
+	return slices.Concat(plantRows, caseRows, expiryRows, conflictReplayRows, clockEdgeRows, liveOnlyRows, withdrawalRows)
 }
 
 func (r row) check(t *testing.T) {

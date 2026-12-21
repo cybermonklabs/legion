@@ -44,6 +44,11 @@
       "test": "TestLean_no_notice_dropped"
     },
     {
+      "name": "Notice.withdraw_unsent",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_withdraw_unsent"
+    },
+    {
       "name": "Notice.upgrade_notice_never_to_controller",
       "module": "Cores.Notice.Proofs",
       "test": "TestLean_upgrade_notice_never_to_controller"

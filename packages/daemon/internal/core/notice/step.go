@@ -35,10 +35,13 @@ func holderOf(s State, t Target) Holder {
 	return Holder{}
 }
 
-// canSend says x may go to its recipient: the recipient takes it, and an upgrade notice never goes
-// to the controller.
+// canSend checks eligibility for x's delivery mode. Only ordinary plain notices go to the controller.
 func canSend(s State, x Notice) bool {
-	return holderOf(s, x.To).takes() && !(x.Kind == Upgrade && x.To.controller)
+	h := holderOf(s, x.To)
+	if x.LiveOnly {
+		return !x.To.controller && h.LiveEligible && h.State == Running
+	}
+	return h.takes() && !(x.Kind == Upgrade && x.To.controller)
 }
 
 // keepLeft is the time Envoy is asked to keep x's next publish: the time left of the keep from x's
@@ -66,9 +69,9 @@ func sendTo(l Limits, s State, x Notice) []Effect {
 	return []Effect{{Kind: Escalate, ID: x.ID, Attempt: x.Attempts, KeepFor: keepLeft(l, s, x)}}
 }
 
-// startFor is a start of x's recipient for x, where its holder is startable.
+// startFor asks for a start only for an ordinary notice whose holder is startable.
 func startFor(s State, x Notice) []Effect {
-	if holderOf(s, x.To).startable() {
+	if !x.LiveOnly && holderOf(s, x.To).startable() {
 		return []Effect{{Kind: Start, ID: x.ID, Target: x.To}}
 	}
 	return nil
@@ -186,19 +189,18 @@ func setHolder(s State, t Target, h Holder) State {
 }
 
 // fresh is the notice a raise creates: now, with no publish.
-func fresh(s State, id string, t Target, k Kind) Notice {
-	return Notice{ID: id, To: t, Kind: k, Created: s.Now, Sent: s.Now}
+func fresh(s State, e Event) Notice {
+	return Notice{ID: e.ID, To: e.Target, Kind: e.NoticeKind, Created: s.Now, Sent: s.Now, LiveOnly: e.LiveOnly}
 }
 
-// holderStarts asks a start for each notice that waits at t, in the order they are held, where the
-// new holder h is startable.
+// holderStarts starts for ordinary notices at a startable target, in the order they are held.
 func holderStarts(ns []Notice, t Target, h Holder) []Effect {
 	if !h.startable() {
 		return nil
 	}
 	var effects []Effect
 	for _, x := range ns {
-		if x.To == t {
+		if x.To == t && !x.LiveOnly {
 			effects = append(effects, Effect{Kind: Start, ID: x.ID, Target: t})
 		}
 	}
@@ -208,16 +210,16 @@ func holderStarts(ns []Notice, t Target, h Holder) []Effect {
 // apply is the event's own change. A raise of an id the core holds changes nothing; a new notice is
 // created now and published. A result answers the notice's current publish only; any other result
 // changes nothing. A dead letter goes to the expire rule of the notice it names, and a take receipt
-// ends the notice it names, as a session that took it does, wherever it waits; either changes
-// nothing where the core holds no such notice. A holder event records the holder and asks a start
-// for each notice that waits at a target made startable.
+// ends the notice it names, as a session that took it does. A producer's withdrawal also removes
+// its notice without an effect: no copy could have been stored, whether the core still awaits a
+// publish answer or has no time left to retry. A holder event only starts for ordinary notices.
 func apply(l Limits, s State, e Event) (State, []Effect) {
 	switch e.Kind {
 	case EventRaise:
 		if _, held := find(e.ID, s.Notices); held {
 			return s, nil
 		}
-		y, kept, effects := publish(l, s, fresh(s, e.ID, e.Target, e.NoticeKind))
+		y, kept, effects := publish(l, s, fresh(s, e))
 		if kept {
 			s.Notices = append(slices.Clone(s.Notices), y)
 		}
@@ -238,10 +240,8 @@ func apply(l Limits, s State, e Event) (State, []Effect) {
 		y, kept, effects := expire(l, s, x, e.Target)
 		s.Notices = update(e.ID, y, kept, s.Notices)
 		return s, effects
-	case EventTaken:
-		if _, held := find(e.ID, s.Notices); held {
-			s.Notices = update(e.ID, Notice{}, false, s.Notices)
-		}
+	case EventTaken, EventWithdrawUnsent:
+		s.Notices = update(e.ID, Notice{}, false, s.Notices)
 		return s, nil
 	case EventHolder:
 		h := e.Holder

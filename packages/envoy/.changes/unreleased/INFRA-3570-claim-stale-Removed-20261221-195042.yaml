@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Removed `sessiontiming.ClaimStale` and the generated `contracts.SessionClaimStale` it named: no
+  code reads either. The other `sessiontiming` timings are unchanged.
+time: 2026-12-21T19:50:42Z
+custom:
+  Issue: INFRA-3570

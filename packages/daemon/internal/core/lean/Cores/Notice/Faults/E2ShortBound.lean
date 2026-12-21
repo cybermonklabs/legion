@@ -46,7 +46,7 @@ dead letter, and before the raise's time plus the bound, 15. -/
 theorem refutes : ¬ ControllerOnlyWhenDue step := by
   intro h
   have first : ∀ m', 2 ≤ m' → m' < 4 →
-      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' 1 := by
+      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ SilentEndAt step l evs m' 1 := by
     intro m' h2 h4
     obtain rfl | rfl : m' = 2 ∨ m' = 3 := by omega
     all_goals decide
@@ -86,7 +86,7 @@ theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
     · have := List.mem_of_getElem? he
       simp [evs, ctlUp, role1] at this
   have first : ∀ m', 2 ≤ m' → m' < 4 →
-      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' 1 := by
+      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ SilentEndAt step l evs m' 1 := by
     intro m' h2 h4
     obtain rfl | rfl : m' = 2 ∨ m' = 3 := by omega
     all_goals decide

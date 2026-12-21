@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,9 +16,10 @@ const outageProjection = "outage-carriers"
 // projectOutage joins the workflow table's item and notice carrier failures before the outbox
 // calls Dispatch. Dispatch will not accept a join to a second item until the first has ended.
 type projectOutage struct {
-	Item     int64          `json:"item"`
-	Workflow int64          `json:"workflow"`
-	Carriers map[int64]bool `json:"carriers,omitempty"`
+	Item       int64          `json:"item"`
+	Workflow   int64          `json:"workflow"`
+	Carriers   map[int64]bool `json:"carriers,omitempty"`
+	LastEffect int64          `json:"last_effect,omitempty"`
 }
 
 type queueOutage func(context.Context, pgx.Tx, string, record.OutboxPayload) error
@@ -57,17 +59,20 @@ func CarryWorkflowOutage(ctx context.Context, tx pgx.Tx, issue string, write rec
 // change with the notice transition. A repeated failure adds nothing, and a recovery ends the
 // outage only when neither the workflow nor any notice carrier still needs it.
 func CarryNoticeOutage(ctx context.Context, tx pgx.Tx, project, issue string, row int64, carrier, reason string, failed bool, queue queueOutage) error {
-	// The row is the stable source ID. Reserve the upper namespace for the carrier's join and end
-	// operation keys so neither can alias a workflow effect or another carrier of this row.
-	const carrierNamespace = int64(1 << 62)
-	if row <= 0 || row >= carrierNamespace/4 {
+	// A carrier is identified by row and operation. The Dispatch write has a
+	// separate ID: a start can fail again after a previous recovery.
+	if row <= 0 || row > math.MaxInt64/4 {
 		return fmt.Errorf("outage carrier has an invalid notice row %d", row)
 	}
-	key := carrierNamespace + 4*row
+	key := 4 * row
 	switch carrier {
 	case "issue":
 	case "alert":
+		key++
+	case "publish":
 		key += 2
+	case "start":
+		key += 3
 	default:
 		return fmt.Errorf("unknown notice outage carrier %q", carrier)
 	}
@@ -80,21 +85,33 @@ func CarryNoticeOutage(ctx context.Context, tx pgx.Tx, project, issue string, ro
 	}
 	write := record.CoreOutage{Project: project}
 	if failed {
-		if state.Item == 0 {
-			state.Item = key
-		}
+		write.Action = "join"
 		if state.Carriers == nil {
 			state.Carriers = make(map[int64]bool)
 		}
 		state.Carriers[key] = true
-		write.Item, write.Effect, write.Action = state.Item, key, "join"
+		write.Item = state.Item
 		write.Obligation = &record.ObligationRef{Kind: "notice-" + carrier, Subject: issue, Episode: row}
 		write.LastError = reason
 	} else {
 		delete(state.Carriers, key)
 		if state.Workflow == 0 && len(state.Carriers) == 0 {
-			write.Item, write.Effect, write.Action = state.Item, key+1, "end"
+			write.Item, write.Action = state.Item, "end"
 			state.Item = 0
+		}
+	}
+	if write.Action != "" {
+		// The workflow core issues its own IDs in the lower half.
+		const noticeOutageNamespace = int64(1 << 62)
+		state.LastEffect = max(state.LastEffect, noticeOutageNamespace)
+		if state.LastEffect == math.MaxInt64 {
+			return fmt.Errorf("notice outage effect IDs exhausted for %s", project)
+		}
+		state.LastEffect++
+		write.Effect = state.LastEffect
+		if failed && state.Item == 0 {
+			state.Item = write.Effect
+			write.Item = state.Item
 		}
 	}
 	if err := saveProjectOutage(ctx, tx, project, state); err != nil {
