@@ -24,6 +24,7 @@ go_test(
     ],
     embed = [":siterecord"],
     deps = [
+        "//packages/envoy/internal/storesites",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",

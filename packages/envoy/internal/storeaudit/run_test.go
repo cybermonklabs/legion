@@ -195,6 +195,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		}
 		res.Starts = append(res.Starts, report)
 		res.Waited = append(res.Waited, namingLines(s.Output.String(), stores)...)
+		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
 	c.StopCallout(t)
 	// The answers to the last requests are on their way to the admin.
@@ -410,4 +411,13 @@ func githubStandIn(t *testing.T) string {
 	t.Helper()
 	key, _ := githubtest.Key(t)
 	return githubtest.NewWebhook(t, &key.PublicKey, appClientID, nil).URL()
+}
+
+// lastLines is the last n lines of out.
+func lastLines(out string, n int) string {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
