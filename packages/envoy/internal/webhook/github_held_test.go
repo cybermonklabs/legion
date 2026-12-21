@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -78,7 +79,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
 		publisher := &mockPublisher{}
-		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
 		if response.Code != http.StatusOK || len(recorder.heldCalls) != 1 || len(recorder.calls) != 0 {
 			t.Fatalf("status=%d held calls=%+v attributed calls=%+v, want 200 and one held call", response.Code, recorder.heldCalls, recorder.calls)
@@ -105,7 +106,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
 		publisher := &mockPublisher{}
-		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
 		if response.Code != http.StatusOK || len(recorder.heldCalls) != 1 {
 			t.Fatalf("status=%d held calls=%+v, want 200 and one held call", response.Code, recorder.heldCalls)
@@ -123,7 +124,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldErr: fmt.Errorf("store unavailable")}
 		publisher := &mockPublisher{}
-		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		// A finished Actions job of the default branch, which the envelope path would publish:
 		// nothing published shows the held write comes first and its failure ends the delivery.
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
@@ -138,7 +139,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	t.Run("a held write that fails after a record it changed", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held, heldErr: fmt.Errorf("store unavailable")}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
 		recordedLines := linesStarting(lines, "github recorded ")
 		if response.Code != http.StatusServiceUnavailable || len(recordedLines) != 1 || !strings.Contains(recordedLines[0], `number="7" held="true"`) {
@@ -156,7 +157,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
 		recorder := &mockRecorder{heldHeads: held, heldErr: refused}
 		publisher := &mockPublisher{}
-		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
 		if response.Code != http.StatusOK || len(publisher.published) == 0 {
 			t.Fatalf("status=%d published=%d, want 200 and the default-branch job's envelope past the refusing record", response.Code, len(publisher.published))
@@ -172,7 +173,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	t.Run("a completed check suite that names no pull request", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		suite := map[string]any{
 			"action": "completed",
 			"check_suite": map[string]any{
@@ -201,7 +202,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	t.Run("a tester run from an untrusted App", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("tester", "99", "feature/x", []any{}))
 		warnings := linesStarting(lines, "WARN github ci verdict ignored: untrusted publisher ")
 		if response.Code != http.StatusOK || len(recorder.heldCalls) != 0 || len(warnings) != 1 {
@@ -212,7 +213,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	t.Run("a requested check suite", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		suite := map[string]any{
 			"action": "requested",
 			"check_suite": map[string]any{
@@ -229,7 +230,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	t.Run("a commit status", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		status := map[string]any{
 			"sha": heldSHA, "state": "success", "context": "ci/x", "created_at": "2026-12-17T03:01:00Z",
 			"repository": heldRepository(),
@@ -242,7 +243,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	t.Run("a run that lists a pull request", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{heldHeads: held}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		listed := []any{map[string]any{"number": float64(7)}}
 		response, _ := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", listed))
 		if response.Code != http.StatusOK || len(recorder.calls) != 1 || len(recorder.heldCalls) != 0 {

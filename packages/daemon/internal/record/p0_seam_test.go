@@ -1,8 +1,9 @@
 package record
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // Issue.StartsNow and HoldersOf are the two functions the replay of cybermonklabs/legion#4771

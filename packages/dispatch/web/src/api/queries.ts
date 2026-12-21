@@ -21,6 +21,7 @@ import {
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
+import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -476,7 +477,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
 function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
-  if (client.isMutating(filters) === 0) {
+  if (!anyPendingMutation(client, filters)) {
     return Promise.resolve();
   }
   // Read only here: once a fetch reads its signal, query-core cancels it when the last observer
@@ -491,8 +492,10 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
     stop();
     settled.reject(signal.reason);
   };
-  const unsubscribe = client.getMutationCache().subscribe(() => {
-    if (client.isMutating(filters) === 0) {
+  // Told of each change of a board move on the project alone, which is every change that can
+  // leave none of them pending.
+  const unsubscribe = subscribeToPendingMutations(client, filters, () => {
+    if (!anyPendingMutation(client, filters)) {
       stop();
       settled.resolve();
     }

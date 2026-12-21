@@ -1,0 +1,5 @@
+name = "axioms"
+defaultTargets = ["Axioms"]
+
+[[lean_lib]]
+name = "Axioms"

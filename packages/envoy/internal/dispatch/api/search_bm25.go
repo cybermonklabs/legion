@@ -278,14 +278,14 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // the same read took 515 ms on each run.
 //
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
-// fails, and a list without its index may scan the whole table (cmd/dispatch/README.md gives the
-// measured cost in its paragraph "The search indexes are built after the boot's migrations."). The
-// read uses only valid indexes: each kind's body scan needs the index it reads
-// (searchBM25BodyScan), so its body list holds no item of a kind whose index that is missing; the
-// title list needs all three name indexes, and the newest list needs the btree index. While the
-// all-kind text index is missing, candidates are scored on their own kind's index, so scores across
-// kinds compare less well, and while the GIN index is missing, no kind's scan reads the rows a
-// condition meets first, and each kind's ordered scan answers alone, as it did before them
+// fails, and a list without its index may scan the whole table (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, gives the measured cost). The read uses
+// only valid indexes: each kind's body scan needs the index it reads (searchBM25BodyScan), so its
+// body list holds no item of a kind whose index that is missing; the title list needs all three
+// name indexes, and the newest list needs the btree index. While the all-kind text index is
+// missing, candidates are scored on their own kind's index, so scores across kinds compare less
+// well, and while the GIN index is missing, no kind's scan reads the rows a condition meets first,
+// and each kind's ordered scan answers alone, as it did before them
 // (TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan reads that read). A read the built
 // indexes answer nothing of is "", and readBM25 runs no query. names says whether read binds the
 // optional name-query argument, which the grouping's title select names wherever any scan runs. It
@@ -384,9 +384,9 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // or its owner afterwards (the code-rule analyzer searchlabel holds the Go code to that, and
 // TestNoMigrationOrScriptMovesASearchItemToAnotherProject the migrations and scripts), so it drops
 // no row the owner tests keep (TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout,
-// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout); the README's keyword search
-// section holds why pg_textsearch 1.5.1 makes this matter for the read, and the production
-// measurements of the read and of the count.
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout);
+// docs/site/src/content/docs/dispatch/server/search.md holds why pg_textsearch 1.5.1 makes this
+// matter for the read, and the production measurements of the read and of the count.
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"
 }
@@ -446,12 +446,11 @@ func (p searchBM25Path) String() string {
 }
 
 // searchBM25WideShare is the least share of search_items a search's projects must hold for the
-// wide path. On production on 2026-12-17 (dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt)
-// the wide read of INFRA (46.5% of 1.02 million items) took 0.59 to 0.68 s against the narrow
-// read's 1.47 to 2.82 s; of LINUX (22.4%) the two tied, 1.29 to 1.78 s against 1.45 to 1.65 s; and
-// of BET (13.4%), OSSV (9.2%) and AHXV6 (4.4%) the narrow read took as long or less, AHXV6's wide
-// read 5.6 to 17.6 s. A tie reads narrow, whose rows are the read's before the wide path.
-const searchBM25WideShare = 0.30
+// wide path. On production the wide read was faster than the narrow one, and as exact, for
+// projects of 9.2% of the items and more, and several times slower for one of 4.4%; no project
+// between was measured, and 8% keeps a margin above 4.4%.
+// docs/site/src/content/docs/dispatch/server/search.md holds the measurement.
+const searchBM25WideShare = 0.08
 
 // searchBM25ProjectShares is the share of search_items each of the projects $1 names holds, read
 // from the statistics Postgres keeps of search_items.project_key (pg_stats' most common values and
@@ -472,7 +471,7 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
 // from their text (searchBM25BodyScan): pg_textsearch 1.5.1 can drop a term from the index's score
 // of a query of several words after a segment merge, and the score of the text reads every term.
 // 20 is the decision of dispatch://INFRA-8556/comment/9ba0feaa-9b9d-450e-bab9-ff3890b18977;
-// cmd/dispatch/README.md's keyword search section holds the measurement and what a repack of
+// docs/site/src/content/docs/dispatch/server/search.md holds the measurement and what a repack of
 // search_items changes.
 const searchBM25RescoreDepth = 20
 
@@ -569,8 +568,8 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 // condition_<kind>, which the read's WITH holds, and scan the two branches of the read's union that
 // take ordered's place. pg_textsearch 1.5.1 tests a query's condition on the rows a scan hands back,
 // after the scan, and drives the scan deeper until enough pass, so a condition few rows meet made a
-// kind's ordered scan walk most of the kind's postings of the query's words (cmd/dispatch/README.md
-// holds the measurement).
+// kind's ordered scan walk most of the kind's postings of the query's words (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds the measurement).
 //
 // The CTE is kind's rows that pass every test ordered makes of a row, the any-word test with the
 // project label (anyWord) and filters (searchBM25Filters: the owner and access tests, the status,
@@ -625,13 +624,13 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // (searchBM25ConditionWordsQuery), to one past limit, of every kind, project and reader. Every
 // kind's condition-first rows read theirs from it by ctid (searchBM25CandidatesOf), so the condition
 // is read through the GIN index once (TestTheKindsReadTheConditionOnce); a first form whose kinds
-// each read it ran a phrase's heap recheck once a kind (cmd/dispatch/README.md's keyword search
-// section holds that form's measurement).
+// each read it ran a phrase's heap recheck once a kind (the Search page holds that form's
+// measurement).
 //
 // Its count is the read's cost gate (searchBM25ConditionGate). The words' candidates bound every
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
-// past limit however many rows hold the words; cmd/dispatch/README.md holds the gate's time on
+// past limit however many rows hold the words; the Search page holds the gate's time on
 // production. A condition that negates (`!`) has no such bound (searchBM25ConditionBounded), and
 // for it the function is never called.
 //
@@ -680,7 +679,7 @@ var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval
 // while its estimate of 64 bytes a heap page fits work_mem, so 16 MB keeps about 262,000 pages
 // exact; search_items had 155,902 (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt).
 // The bitmap itself takes about 12 MiB at that size and about 36 MiB at most, and the function's
-// result about 4.7 MB at 100,001 rows (cmd/dispatch/README.md).
+// result about 4.7 MB at 100,001 rows (the Search page).
 const searchConditionWordsFunction = "search_condition_words"
 
 // searchBM25ConditionWordsQuery is the tsquery of the words of the query's condition, bound at
@@ -1249,13 +1248,19 @@ const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^
 // searchWebsearchText adds write none, and where its tsquery differs from the AND of each of its
 // words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word is
 // a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or
-// an em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
-// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
-// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words, and
-// only the quote tells `"search_items"`, the phrase search items, from `search_items`. Its columns
-// are searchEngine's: the text BM25 ranks by, the conditions, the operator forms the tsquery holds,
-// and the tsquery's nodes (numnode), which runSearch reads for a query of no lexeme rather than
-// parse the query in a statement of its own.
+// an em space is inside a word to it), and between its operator marks ( ) ! & | <, where it splits
+// a word into words side by side that phraseto_tsquery would read as a phrase: `v72(b)` and `f(x)`
+// are plain words, as they are to Postgres, and `f(-x)` still excludes x. websearch_to_tsquery
+// splits a word at a colon too (`foo:bar` is 'foo' & 'bar'), which this check does not follow, so a
+// colon word, a URL with its scheme among them, still reads as an operator, as it did before: a
+// split at the colon must come with a rewrite that quotes a URL as one word on both sides of this
+// comparison, or it would turn a URL into a phrase operator in place of plain words. A word alone
+// that Postgres reads as a phrase of its parts - a hyphenated word, an issue key, a date, a
+// snake_case or dotted name - is the same in both, so `search_items fill` and `INFRA-8556 bm25`
+// are plain words, which match any of their words, and only the quote tells `"search_items"`, the
+// phrase search items, from `search_items`. Its columns are searchEngine's: the text BM25 ranks by,
+// the conditions, the operator forms the tsquery holds, and the tsquery's nodes (numnode), which
+// runSearch reads for a query of no lexeme rather than parse the query in a statement of its own.
 //
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
@@ -1283,7 +1288,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        numnode(q.full)
   from (select w.full, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
-                    from regexp_split_to_table($1, '[ \t\n\r\f\v]+') with ordinality as t(word, at)
+                    from regexp_split_to_table($1, '[ \t\n\r\f\v()!&|<]+') with ordinality as t(word, at)
                     cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
@@ -1490,19 +1495,26 @@ func (p searchParameters) bm25Count() string {
 
 // searchBM25PathFor is the path the read of parameters takes (searchBM25Path), engine being its
 // query's reading: wide where the search's projects are its one strong narrowing and they are every
-// project or hold searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx),
-// and narrow otherwise. The wide scan of a kind walks every kind's postings of the query's words,
+// project or, counting only those its caller can read (searchParameters.readableProjects), hold
+// searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx), and narrow
+// otherwise. The wide scan of a kind walks every kind's postings of the query's words,
 // and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back, so its cost follows
-// how many of them every narrowing passes, of which the share reads only the projects'. So a search
-// that names an author, an issue status or a date window (searchParameters.filtered), or whose
-// query writes a condition (engine.conditions, an operator query's), reads narrow, and so does a
-// restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees (searchBM25OwnerFilter). A project of 4.4% of the items
-// read wide several times slower than narrow on production (searchBM25WideShare holds the
-// measurement); a narrowing other than the project, which no measurement took apart, holds
-// back the rows the scan hands back as that project's test does. While the index over every kind is
-// missing, every search reads narrow: each kind's scan then reads its own index on either path
-// (searchBM25BodyScan), and the path the read names (searchStep.Path) is the one it took.
+// how many of them every narrowing passes, of which the share reads only the projects'. So these
+// read narrow whatever the share:
+//   - a search that names an author, an issue status or a date window (searchParameters.filtered):
+//     the filter keeps few of the rows the scan hands back;
+//   - a search whose query writes a condition (engine.conditions, an operator query's): the same;
+//   - a restricted member's search of every project: its label names every project while the owner
+//     tests keep only the few that member sees (searchBM25OwnerFilter);
+//   - a search of projects the caller can read none of (searchParameters.readableProjects): no row
+//     passes the access tests, so every kind's wide scan would walk its words' postings to the end;
+//   - every search while the index over every kind is missing: each kind's scan then reads its own
+//     index on either path (searchBM25BodyScan), and the path the read names (searchStep.Path) is
+//     the one it took.
+//
+// docs/site/src/content/docs/dispatch/server/search.md holds the measurement the share rests on; a
+// narrowing other than the project, which no measurement took apart, holds back the rows the scan
+// hands back as that project's test does.
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
 	switch {
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
@@ -1513,9 +1525,9 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParamete
 		}
 		return searchBM25Wide, nil
 	}
-	projects := []string{parameters.project}
-	if parameters.projectScope() == searchSeveralProjects {
-		projects = parameters.projectArgument().([]string)
+	projects := parameters.readableProjects()
+	if len(projects) == 0 {
+		return searchBM25Narrow, nil
 	}
 	var share float64
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {

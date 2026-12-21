@@ -71,13 +71,36 @@ const evaluatedEvents: Record<string, true> = {
   push: true,
 };
 
+/** The id of the GitHub App that GitHub Actions runs as, the same on every repository (the
+ *  server's `contracts.GithubActionsAppID`). */
+const GITHUB_ACTIONS_APP_ID = 15368;
+
+function checkKey(checkRun: CheckRun, workflow: WorkflowRun | undefined): string {
+  if (workflow !== undefined) {
+    return JSON.stringify(["workflow", checkRun.name, workflow.name, workflow.event]);
+  }
+  const appId = checkRun.app?.id ?? null;
+  // The server's `contracts.GithubSuiteCanHold` tests a suite's App the same way: one that names no
+  // App may be GitHub Actions'.
+  const mayBeGitHubActions = appId === null || appId === GITHUB_ACTIONS_APP_ID;
+  if (checkRun.check_suite && mayBeGitHubActions) {
+    return JSON.stringify(["suite", checkRun.name, checkRun.check_suite.id]);
+  }
+  return JSON.stringify(["app", checkRun.name, appId]);
+}
+
 /**
  * The check runs GitHub's merge reads: for each check, only its newest run (the highest id). A
  * check is its name, workflow name and triggering event when its check suite is a workflow run's,
  * as `gh pr checks` keys it, so a run a newer run of the same event replaced no longer counts
  * while a failed run of one event still blocks beside a passing run of another; a workflow run's
- * check of an event GitHub does not evaluate is dropped; any other check run (an external App's)
- * is its name and App.
+ * check of an event GitHub does not evaluate is dropped. A run of GitHub Actions, or of no named
+ * App, whose suite the workflow listing lacks is its name and suite: with its workflow unknown,
+ * nothing says two such suites are one workflow's runs, so a newer success of one workflow hides
+ * no failure of another. The cost falls the other way: while the listing lacks them, an older run
+ * that a newer run of its own workflow replaced still counts, and so does a run of an event GitHub
+ * does not evaluate, so either can show a failure or a wait GitHub does not count. Any other check
+ * run (an external App's, or a run that names no suite) is its name and App.
  */
 function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): CheckRun[] {
   const workflowBySuite = new Map(workflowRuns.map((run) => [run.check_suite_id, run]));
@@ -87,11 +110,7 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
       ? workflowBySuite.get(checkRun.check_suite.id)
       : undefined;
     if (workflow !== undefined && evaluatedEvents[workflow.event] !== true) continue;
-    const key = JSON.stringify(
-      workflow === undefined
-        ? ["app", checkRun.name, checkRun.app?.id ?? null]
-        : ["workflow", checkRun.name, workflow.name, workflow.event]
-    );
+    const key = checkKey(checkRun, workflow);
     const kept = newest.get(key);
     if (kept === undefined || checkRun.id > kept.id) newest.set(key, checkRun);
   }
@@ -150,7 +169,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     queryFn: async () => {
       const repositoryPath = `repos/${address?.owner}/${address?.name}`;
       // Check runs first: a workflow run exists before its check runs, so every suite in the
-      // check-run list is in the workflow-run list read after it.
+      // check-run list is in the workflow-run list read after it, unless GitHub's listing lags or
+      // is cut short (`newestCheckRuns` keys such a run without its workflow).
       const allCheckRuns = await readEveryPage<CheckRun>(
         `${repositoryPath}/commits/${headSHA}/check-runs`,
         "check_runs"

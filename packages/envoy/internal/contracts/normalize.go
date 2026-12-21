@@ -227,6 +227,9 @@ type CIObservation struct {
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
+	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
+	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
+	StartedAt string
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both check runs and suites
@@ -395,6 +398,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		obs.CheckName = stringValue(object["name"])
 		obs.URL = stringValue(object["html_url"])
 		obs.ObservedAt = cmp.Or(stringValue(object["completed_at"]), stringValue(object["started_at"]))
+		obs.StartedAt = stringValue(object["started_at"])
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
 		if listed, ok := object["pull_requests"].([]any); ok {
@@ -416,6 +420,7 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	obs.Conclusion = truncateWithEllipsis(obs.Conclusion, maxEnvelopeTextRunes)
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.ObservedAt = truncateWithEllipsis(obs.ObservedAt, maxEnvelopeTextRunes)
+	obs.StartedAt = truncateWithEllipsis(obs.StartedAt, maxEnvelopeTextRunes)
 	return obs, true
 }
 

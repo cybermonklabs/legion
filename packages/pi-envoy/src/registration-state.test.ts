@@ -1322,6 +1322,20 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
     expect(notices[0]?.level).toBe("warning");
   });
 
+  test("closed role notices are reported across equivalent role spellings", async () => {
+    const harness = createHarness();
+    const { state, control, notices } = harness;
+    await harness.hold("alpha", "ses_a");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "_.alpha");
+    state.endUnwantedRole("ses_b", null, ["ses_b"]);
+    control.open = "ses_a";
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      handle.noteNoticesClosed("alpha");
+    });
+    expect(notices[0]?.message).toContain("role alpha is held again");
+  });
+
   test("nothing is reported while the plugin's subjects are still open", async () => {
     const harness = createHarness();
     const { state, notices } = harness;
@@ -1750,6 +1764,48 @@ describe("claimRole", () => {
       return handle.settleEndedHolds(undefined);
     });
     expect(handBacks).toEqual([]);
+  });
+
+  test("a claim clears an ended hold of the same role in its other spelling", async () => {
+    const { state, control, handBacks } = createHarness();
+    control.open = "ses_a";
+    state.recordClaimAfterDeadline(ALPHA, "ses_a");
+    state.recordClaimAfterDeadline(`${ROLE_TOPIC_PREFIX}PRIV.alpha`, "ses_a");
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.claimRole("_.alpha");
+    });
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.settleEndedHolds(undefined);
+    });
+    expect(handBacks).toEqual([`${ROLE_TOPIC_PREFIX}PRIV.alpha@ses_a`]);
+  });
+
+  test("an alias reclaim forgets an abandoned hand-back before registration retries it", async () => {
+    const harness = createHarness();
+    const { state, control, handBacks } = harness;
+    await harness.hold("alpha", "ses_a");
+    control.unsubscribe = async () => {
+      throw new Error("hand-back failed");
+    };
+    await harness.hold("beta", "ses_a");
+    control.unsubscribe = async () => {};
+    await harness.hold("_.alpha", "ses_a");
+    await state.refreshRegistration(registrationFor("ses_a"));
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.settleEndedHolds(undefined);
+    });
+    expect(handBacks).toEqual([`${ALPHA}@ses_a`, `${BETA}@ses_a`]);
+  });
+
+  test("an alias claim records the role spelling kept by the active hold", async () => {
+    const harness = createHarness();
+    await harness.hold("alpha", "ses_a");
+    await harness.hold("_.alpha", "ses_a");
+    harness.state.endUnwantedRole("ses_a", harness.roleEntries.at(-1)?.role, ["ses_a"]);
+    expect(harness.state.heldRole()).toBe("alpha");
   });
 
   test("a task that named no session cannot claim", async () => {

@@ -1,0 +1,22 @@
+on: [pull_request, merge_group]
+jobs:
+  base:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo base
+  merge-only:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo merge-only
+  after:
+    needs: [merge-only]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo after
+  always-after:
+    needs: [merge-only]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo always-after
