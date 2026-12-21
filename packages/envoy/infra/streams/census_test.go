@@ -626,6 +626,55 @@ func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
 	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
 }
 
+// The session listener's retention durable, made as a listener's start makes it
+// (bus.RetentionDurableConfig, named bus.RetentionDurable), survives the census on a notification
+// stream that runs interest retention, with the events only it keeps: two events stored on a
+// subject no other consumer covers are still stored, and still pending on the durable, after the
+// census, which changes nothing. Control: a census whose declared consumers leave that shape out
+// removes the durable, naming it, as every census did before DeclaredConsumers listed it. It fails
+// when the declared set lacks the shape, or when a listener's start builds the durable on another.
+func TestStreamsCensusKeepsTheRetentionDurable(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	for _, name := range []string{bus.ListenerDurable("hub"), c.listenerFresh, sessionConsumer} {
+		require.NoError(t, c.js.DeleteConsumer(bus.Stream, name))
+	}
+	retention := bus.RetentionDurableConfig()
+	_, err := c.js.AddConsumer(bus.Stream, &retention)
+	require.NoError(t, err)
+	info, err := c.js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	interest := info.Config
+	interest.Retention = natsgo.InterestPolicy
+	_, err = c.js.UpdateStream(&interest)
+	require.NoError(t, err)
+	for range 2 {
+		_, err := c.js.Publish("notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated", []byte("event"))
+		require.NoError(t, err)
+	}
+	before, err := c.js.ConsumerInfo(bus.Stream, bus.RetentionDurable)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), before.NumPending, "the retention durable keeps neither event")
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
+	c.requireConsumerKept(t, bus.Stream, before)
+	after, err := c.js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	require.Equal(t, natsgo.InterestPolicy, after.Config.Retention)
+	require.Equal(t, uint64(2), after.State.Msgs, "the stream dropped the events the retention durable keeps")
+
+	in := c.input()
+	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool { return shape.Name == bus.RetentionDurable })
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	requireFinding(t, report.Failures, bus.Stream, bus.RetentionDurable, "matches no declared consumer")
+	require.NotContains(t, c.consumers(t, bus.Stream), bus.RetentionDurable, "control: a census without the shape kept the retention durable")
+}
+
 // pullWithAFloor makes name a pull durable of the notification stream with explicit
 // acknowledgement and the one filter, stores three events on subject, which filter admits, and
 // acknowledges the first, so the durable holds an ack floor, and returns its info.

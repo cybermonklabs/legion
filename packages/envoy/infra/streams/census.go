@@ -106,15 +106,18 @@ type ConsumerSet struct {
 // (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement under the filters
 // the deployment's Job chooses; ClickHouse's durable (bus.ClickHouseDurable), in the shape a
 // listener's start creates it (bus.ClickHouseDurableConfig), a pull consumer with explicit
-// acknowledgement over the build's ClickHouse filters; each proof-frontier durable
-// (natsgrant.ProofFrontierProject), a pull consumer with explicit acknowledgement and its
+// acknowledgement over the build's ClickHouse filters; this build's retention durable
+// (bus.RetentionDurable), in the shape a session listener's start creates it
+// (bus.RetentionDurableConfig), a pull consumer nothing reads that keeps every message its filters
+// cover until the stream's MaxAge once the stream runs interest retention; each proof-frontier
+// durable (natsgrant.ProofFrontierProject), a pull consumer with explicit acknowledgement and its
 // project's one filter (natsgrant.ProofFrontierFilter); the topology table's declared consumers,
 // including Dispatch's CI revisions pull durable; the intake's two route durables on its
 // delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
-// or any listener machine's edge prefix. A
-// push consumer under any of the OSS Verify, ClickHouse or proof-frontier names takes no shape: a
-// deliver subject is its creator's choosing, so it is removed.
+// or any listener machine's edge prefix. A push consumer under any of the OSS Verify, ClickHouse,
+// retention or proof-frontier names takes no shape: a deliver subject is its creator's choosing,
+// so it is removed.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -139,10 +142,11 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 			Push: true, DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
 		})
 	}
-	clickHouse := bus.ClickHouseDurableConfig()
+	clickHouse, retention := bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
 	shapes = append(shapes,
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: clickHouse.Durable, FilterSubjects: filterSubjects(clickHouse), AckPolicy: clickHouse.AckPolicy},
+		ConsumerShape{Stream: bus.Stream, Name: retention.Durable, FilterSubjects: filterSubjects(retention), AckPolicy: retention.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Family: proofFrontierFilter, AckPolicy: nats.AckExplicitPolicy},
 	)
 	for _, store := range topology.Declared() {
