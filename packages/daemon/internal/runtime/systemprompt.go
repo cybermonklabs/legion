@@ -112,6 +112,10 @@ func composePrompt(parts *PromptParts, recordArms bool) (string, []promptArmSpan
 	}
 	for _, instruction := range parts.VariantInstructions {
 		if instruction.Path == "" {
+			if recordArms && instruction.LiveTrial {
+				// A recorded arm with no file deliberately supplies no passage.
+				spans = append(spans, promptArmSpan{instruction.Experiment, instruction.Arm, offset - 2, offset - 2})
+			}
 			continue
 		}
 		if err := appendFile(instruction.Path); err != nil {

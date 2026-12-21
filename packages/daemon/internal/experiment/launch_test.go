@@ -169,10 +169,13 @@ func TestOnlyEnrolledLiveTrialLaunchesEmitArmSpans(t *testing.T) {
 	for _, tc := range []struct {
 		name, declaration, drawMode, drawUnit string
 		carried, wantManifest                 bool
+		noInstructionFile                     bool
 		refusal                               string
 	}{
 		{name: "opted-in issue draw", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", wantManifest: true},
 		{name: "arbitrary hash draw", declaration: "mode: hash", drawMode: "hash", drawUnit: "issue"},
+		{name: "opted-in arm without an instruction file", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", noInstructionFile: true, wantManifest: true},
+		{name: "ordinary hash arm without an instruction file", declaration: "mode: hash", drawMode: "hash", drawUnit: "issue", noInstructionFile: true},
 		{name: "explicitly disabled", declaration: "mode: hash, live_trial: false", drawMode: "hash", drawUnit: "issue"},
 		{name: "shipment", declaration: "mode: on, on_variant: treatment", drawMode: "on", drawUnit: "issue"},
 		{name: "shipment cannot opt in", declaration: "mode: on, on_variant: treatment, live_trial: true", refusal: "live_trial"},
@@ -228,9 +231,13 @@ nats_urls: [nats://127.0.0.1:4222]
 				}
 			}
 			drawnAt := declared[1].StartsAt
+			selected, wantPrompt := "treatment", "\n\nWorker.\n\n"+baseline+"\n\n"+text
+			if tc.noInstructionFile {
+				selected, wantPrompt = "control", "\n\nWorker.\n\n"+baseline
+			}
 			recorded := map[string][]record.Assignment{issue: {
 				{Experiment: "baseline", Variant: "shipped", Mode: "on", Unit: "issue", DrawnAt: &drawnAt},
-				{Experiment: "prompt-trial", Variant: "treatment", Mode: tc.drawMode, Unit: tc.drawUnit, DrawnAt: &drawnAt, Carried: tc.carried},
+				{Experiment: "prompt-trial", Variant: selected, Mode: tc.drawMode, Unit: tc.drawUnit, DrawnAt: &drawnAt, Carried: tc.carried},
 			}}
 			arms := ForLaunch(declared, stateDir).Arms(recorded, tree, issue, claim.RoleImplementer)
 			prompt, manifest, err := runtime.ComposeLaunchPrompt(&runtime.SpawnSpec{
@@ -240,8 +247,8 @@ nats_urls: [nats://127.0.0.1:4222]
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "\n\nWorker.\n\n" + baseline + "\n\n" + text; prompt != want {
-				t.Fatalf("prompt = %q, want the shipped and assigned instructions: %q", prompt, want)
+			if prompt != wantPrompt {
+				t.Fatalf("prompt = %q, want %q", prompt, wantPrompt)
 			}
 			if !tc.wantManifest {
 				if manifest != "" {
@@ -259,9 +266,16 @@ nats_urls: [nats://127.0.0.1:4222]
 				t.Fatalf("reading enrolled launch's manifest: %v", err)
 			}
 			spans := envelope.Spans
-			if len(spans) != 1 || spans[0].Experiment != "prompt-trial" || spans[0].Arm != "treatment" ||
-				spans[0].Start != len("\n\nWorker.\n\n"+baseline+"\n\n") || spans[0].End != len(prompt) {
-				t.Fatalf("manifest = %s, want the prompt-trial treatment's byte span in %q", manifest, prompt)
+			if len(spans) != 1 || spans[0].Experiment != "prompt-trial" || spans[0].Arm != selected {
+				t.Fatalf("manifest = %s, want exactly one prompt-trial span for %q", manifest, selected)
+			}
+			span := spans[0]
+			if tc.noInstructionFile {
+				if span.Start != span.End || span.Start < 0 || span.End > len(prompt) {
+					t.Fatalf("manifest = %s, want a zero-length byte span within %q", manifest, prompt)
+				}
+			} else if span.Start != len("\n\nWorker.\n\n"+baseline+"\n\n") || span.End != len(prompt) {
+				t.Fatalf("manifest = %s, want the treatment's byte span in %q", manifest, prompt)
 			}
 		})
 	}

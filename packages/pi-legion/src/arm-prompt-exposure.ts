@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { prompt as ompPrompt } from "@oh-my-pi/pi-utils";
 
-import * as host from "@oh-my-pi/pi-coding-agent";
 const manifestSuffix = ".arms.json";
 
 export const systemPromptArmsVariable = "LEGION_SYSTEM_PROMPT_ARMS_FILE";
@@ -105,9 +104,7 @@ const registries = globalThis as typeof globalThis & {
   [lineageKey]?: WeakMap<object, TrialPromptLineage>;
 };
 
-export function liveTrialRoster() {
-  const roster = host.AgentRegistry?.global();
-  if (!roster) return undefined;
+export function trialLineageFor(roster: object): TrialPromptLineage {
   registries[lineageKey] ??= new WeakMap();
   const lineages = registries[lineageKey];
   let lineage = lineages.get(roster);
@@ -115,7 +112,7 @@ export function liveTrialRoster() {
     lineage = new TrialPromptLineage();
     lineages.set(roster, lineage);
   }
-  return { roster, lineage };
+  return lineage;
 }
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
@@ -200,7 +197,7 @@ export function readLaunchTrialPrompt(
       typeof end !== "number" ||
       !Number.isSafeInteger(end) ||
       start < 0 ||
-      end <= start ||
+      end < start ||
       end > promptBytes.length
     ) {
       throw new Error("invalid system prompt arm span");
@@ -208,7 +205,7 @@ export function readLaunchTrialPrompt(
     const text = ompPrompt.format(promptBytes.toString("utf8", start, end), {
       renderPhase: "post-render",
     });
-    if (text !== "" && prompt.includes(text)) {
+    if (start === end || (text !== "" && prompt.includes(text))) {
       records.push({
         v: 1,
         live: {

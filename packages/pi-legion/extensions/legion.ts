@@ -66,14 +66,15 @@ import {
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
+import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
   armPromptExposure,
-  liveTrialRoster,
   readLaunchTrialPrompt,
   type RecordArmPrompt,
   systemPromptArmsVariable,
+  trialLineageFor,
 } from "../src/arm-prompt-exposure";
 import {
   type CapabilityBudgets,
@@ -905,7 +906,8 @@ export default function legionExtension(pi: PiApi): void {
             recordArmPrompt = armPromptExposure(trial, launch.sessionID, (type, data) =>
               pi.appendEntry(type, data)
             );
-            liveTrialRoster()?.lineage.register(launch.sessionID, trial);
+            const roster = host.AgentRegistry?.global();
+            if (roster) trialLineageFor(roster).register(launch.sessionID, trial);
             trialRootID = launch.sessionID;
           }
         } catch {
@@ -987,17 +989,18 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_agent_start", async (event, context) => {
     pendingChildTrial = undefined;
     if (context.agent?.kind !== "sub") return undefined;
-    const live = liveTrialRoster();
-    if (!live) return undefined;
+    const roster = host.AgentRegistry?.global();
+    if (!roster) return undefined;
+    const lineage = trialLineageFor(roster);
     const sessionID = context.sessionManager.getSessionId();
-    const answer = live.lineage.child(sessionID, live.roster.list());
+    const answer = lineage.child(sessionID, roster.list());
     if (!answer) {
       return priorPreparedChildSession === sessionID && event.systemPrompt
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
     }
     if (answer.kind === "unverified" || !event.systemPrompt) {
-      const rootSessionId = live.lineage.soleRootSessionID();
+      const rootSessionId = lineage.soleRootSessionID();
       pendingChildTrial = {
         sessionID,
         key: `${sessionID}:unverified:${rootSessionId ?? ""}`,
@@ -1019,7 +1022,7 @@ export default function legionExtension(pi: PiApi): void {
     const records = answer.trial.arms;
     const additions = records
       .map(({ live }) => live.intendedText)
-      .filter((text) => !event.systemPrompt?.some((block) => block.includes(text)));
+      .filter((text) => text !== "" && !event.systemPrompt?.some((block) => block.includes(text)));
     const rootSessionId = answer.rootSessionID;
     pendingChildTrial = {
       sessionID,
@@ -1082,7 +1085,8 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
-    if (trialRootID !== undefined) liveTrialRoster()?.lineage.forget(trialRootID);
+    const roster = host.AgentRegistry?.global();
+    if (trialRootID !== undefined && roster) trialLineageFor(roster).forget(trialRootID);
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
     // fails says nothing and exits nothing (R24 of dispatch://INFRA-3589). The controller's claim
     // does the same.
@@ -1176,7 +1180,8 @@ export default function legionExtension(pi: PiApi): void {
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
     if (await checkSubagentSession(context)) return;
     if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
-      liveTrialRoster()?.lineage.forget(trialRootID);
+      const roster = host.AgentRegistry?.global();
+      if (roster) trialLineageFor(roster).forget(trialRootID);
       trialRootID = undefined;
       recordArmPrompt = undefined;
     }

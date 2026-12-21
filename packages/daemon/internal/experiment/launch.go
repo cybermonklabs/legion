@@ -121,13 +121,18 @@ func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string
 				continue
 			}
 			arms.Variants = append(arms.Variants, arm(experiment, variant))
-			if variant.InstructionsPath != "" {
+			liveTrial := experiment.LiveTrial && experiment.Mode == config.ExperimentHash && experiment.Unit == config.ExperimentIssue &&
+				drawn.Mode == string(config.ExperimentHash) && drawn.Unit == string(config.ExperimentIssue) && !drawn.Carried
+			if variant.InstructionsPath != "" || liveTrial {
+				var path string
+				if variant.InstructionsPath != "" {
+					path = config.VariantInstructionsFile(l.stateDir, experiment.Name, variant)
+				}
 				arms.Instructions = append(arms.Instructions, runtime.VariantInstruction{
 					Experiment: experiment.Name,
 					Arm:        variant.Name,
-					Path:       config.VariantInstructionsFile(l.stateDir, experiment.Name, variant),
-					LiveTrial: experiment.LiveTrial && experiment.Mode == config.ExperimentHash && experiment.Unit == config.ExperimentIssue &&
-						drawn.Mode == string(config.ExperimentHash) && drawn.Unit == string(config.ExperimentIssue) && !drawn.Carried,
+					Path:       path,
+					LiveTrial:  liveTrial,
 				})
 			}
 		}

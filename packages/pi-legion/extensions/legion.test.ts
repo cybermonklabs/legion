@@ -1370,6 +1370,7 @@ describe("live arm launch", () => {
   test.each([
     ["current", "current", "Read the current passage.", true],
     ["rewrite", "rewrite", "Read the rewritten passage.", true],
+    ["fileless rewrite", "rewrite", "", true],
     ["unverified ancestry", "rewrite", "Read the rewritten passage.", false],
   ] as const)(
     "prepares and journals the Task child for %s",
@@ -1449,7 +1450,7 @@ describe("live arm launch", () => {
           ? {
               systemPrompt: [
                 "Task child instructions.",
-                passage,
+                ...(passage ? [passage] : []),
                 "Live instruction trial claim is active.",
               ],
               replaceSystemPromptPrefix: true,
