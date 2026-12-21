@@ -220,9 +220,6 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		if got, read := r.rt.IssuePod(m); !read || got != pod {
 			t.Errorf("day %d: %s's pod = %q (read %t), want the original running pod %q", day, m, got, read, pod)
 		}
-		if got := outboxWrites(t, pool, m, record.OutboxKindIssueRelease); got != 0 {
-			t.Errorf("day %d: release requested for %s's pod: %d rows", day, m, got)
-		}
 		var open int
 		if err := pool.QueryRow(ctx, `select count(*) from core_live_obligations where issue = $1`, m).Scan(&open); err != nil {
 			t.Fatal(err)
@@ -261,10 +258,16 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		if t.Failed() {
 			return
 		}
-		testwait.Eventually(t, fmt.Sprintf("the day %d unowned pass to record %s held in verifying", day, m), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("the day %d unowned pass to decide %s", day, m), func() bool {
+			if outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 {
+				return true
+			}
 			hold := r.d.state().Issues[m].PodHold
 			return hold != nil && hold.Reason == "verifying" && !hold.At.Before(at)
 		})
+		if got := outboxWrites(t, pool, m, record.OutboxKindIssueRelease); got != 0 {
+			t.Fatalf("day %d: release requested for %s's pod: %d rows", day, m, got)
+		}
 		t.Logf("day %d: %s status, held row, pod %q, launches, notices and obligations read", day, m, pod)
 
 		if day == 1 {

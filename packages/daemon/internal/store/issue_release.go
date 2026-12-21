@@ -516,15 +516,14 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
-// It cancels the release — the pod stays and the claims it suspended are resumed — when the run
-// it released has moved on, when the issue has left the workflow or its tree lingers and no open
-// production check or retro after a close uses its pod (a close's business, not a release's), when
-// the tree's cleanup is reserved, which deletes the Sandbox this release would, or when the pod went
-// on working after the mark: a claim started, resumed or holding a process now. A wake of a role
-// this release has recorded as `released`, and the start that wake queued, are not such work: the
-// teardown runs to its end, and the start waits for it (releaseOvertaken). It waits while the
-// release's own workspace check or one of its role stops is unfinished, or a stored claim of the
-// issue may still hold a process. outOfWorkflow is the workflow's rule for a status that takes an
+// Before teardown commits, it cancels the release and resumes the claims it suspended when
+// the issue starts verifying, the run has moved on, the issue has left the workflow or its tree
+// lingers and no production check or retro uses its pod, or the tree's cleanup is reserved.
+// It also cancels when the pod went on working after the mark: a claim started, resumed or
+// holding a process now. Waking a role that this release recorded as `released` is not such
+// work. Its start waits for the teardown to finish (releaseOvertaken). The release waits for
+// its own workspace check or role stops to finish, or while a stored claim may still hold a
+// process. outOfWorkflow is the workflow's rule for a status that takes an
 // issue out of it (record.OutOfWorkflow), which the store does not restate; the gate itself is the
 // one every other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to
 // the issue's own linger, which this read missed, and to a pod an open production check or a retro
@@ -543,9 +542,6 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // drop the wakes the record already counted. A release whose teardown the runtime was authorized
 // to carry out (ReleaseDecision.Committed, CommitIssueRelease) is answered ReleaseActs for the same
 // reason: the runtime may have taken the pod before a later step of it failed.
-//
-// A merge can start verification after the idle pass marked the release. Re-read the issue's
-// phase before authorizing teardown, but finish a teardown that has already committed.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }

@@ -207,10 +207,12 @@ const (
 	// starts a turn or a process again, the pod is replaced, or a person confirms that its
 	// workspace may go (pods.IdleDecline.Confirmed).
 	IdleHoldWorkspaceNoReader
-	IdleHoldVerifying
 	// IdleHoldUnownedWorkspaceNoReader: IdleHoldWorkspaceNoReader for a pod with no live claim
 	// (NoRoleDiskHold), where the act deletes the disk.
 	IdleHoldUnownedWorkspaceNoReader
+
+	// IdleHoldVerifying keeps an issue's pod while its close awaits verification, even with no live claim.
+	IdleHoldVerifying
 )
 
 var idleHoldNames = map[IdleHold]string{
@@ -341,6 +343,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     outside verifying is no look of the change the issue works now — the issue runs again
 //     (record.RunsAgain), or works its next change while the check stays open — and it holds
 //     nothing of that change's pod, which the conditions below decide;
+//
+//   - the issue is not verifying (IdleHoldVerifying). Between looks, or when the project runs
+//     no production check, a merged issue still keeps its pod while it verifies;
 //
 //   - the pod is not a root's that waits on an answer a person has not given. A root whose answer
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
@@ -838,6 +843,9 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     claim row of the issue (view.QuietSince, compared as IdleRelease compares it)
 //     (IdleHoldUnownedNotIdle);
 //
+//   - the issue is not verifying (IdleHoldVerifying). The pod stays even though no live claim
+//     owns it;
+//
 //   - no decline of the issue's idle release says the disk of this pod holds work that no branch
 //     or tag on origin holds (pods.IdleDecline.HoldsUnpushedWork): the last read that could read
 //     the workspace found such work, the pod is the one that read was made in, and no claim of
@@ -859,11 +867,9 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     dispatch://INFRA-3759), so a pod this rule would otherwise release is kept, and the hold
 //     says what kept it (IdleHoldPaused).
 //
-// The quiet conjunct comes before the last three, where the idle rule's comes last but for its
-// decline, so that a pass records a hold only for a pod that has already stood past the period: a
-// pod inside it is simply not this rule's yet, while every other hold names something true of a
-// pod that has stood past it. The pause's comes last, since a pause keeps only a pod this rule
-// would release.
+// The quiet conjunct comes before the verifying, disk and pause holds, so a pass records those
+// holds only for a pod that has stood past the idle period. The pause hold comes last, after
+// the rule has found no other reason to keep the pod.
 //
 // The decision names no roles. There is no live claim to suspend, so the release this answers
 // changes no claim at all: it takes the Sandbox, the pod and the disk, and every path that starts

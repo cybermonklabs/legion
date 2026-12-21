@@ -205,8 +205,9 @@ func (e *Engine) waitingSeedQueued(ctx context.Context, tx pgx.Tx, issue record.
 // an hour by default, with the first tick a minute after the runtime starts. The same tick is the
 // backstop of every event that judges a merged issue's close (D15): verifying issues and eligible
 // open next changes have their checks read again and are judged (judgeEachOnChecks). The read
-// also reads their children from Dispatch. The tick still tells the controller when a requested
-// merge cannot be read (tellEachMergeUnread).
+// also reads their children from Dispatch. The tick tells the architect about other terms that
+// hold the close (tellEachStanding) and the controller when a requested merge cannot be read
+// (tellEachMergeUnread).
 // The workflow's other part of the tick, which the engine runs before this,
 // records each todo reading whose source proves it a closed member's stale todo (keepStaleTodo).
 //
