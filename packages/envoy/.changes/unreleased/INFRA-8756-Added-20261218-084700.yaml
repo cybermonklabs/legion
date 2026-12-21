@@ -15,7 +15,7 @@ body: |-
   without them sends the input and schema of before. What a rewrite keeps still holds: a rewrite
   that breaks a rule fails with that rule's sentence first, and a reply to instructions names the
   rules it kept against them (`kept`, `record_facts` among them), which the applied edit records.
-  The edit's `reason` holds the instructions. Migration `20261218003627_ask_rewrite_instructions`
+  The edit's `reason` holds the instructions. Migration `20261221022104_ask_rewrite_instructions`
   adds the nullable `ask_rewrites.instructions`, which each run this release starts resets. During
   the two-build window, or after a rollback, a run that the release before starts writes the row
   without naming the column, so it keeps the earlier run's instructions, and this release reads
