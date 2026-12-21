@@ -267,6 +267,17 @@ type identifierWToBFixture struct {
 	AsksBySession []map[string]any
 	WaitingCount  *int64
 	Project       string
+	// RoleRoutes is, by answer name, the role route the case's setup gave an issue before that
+	// answer's request, with the role's claim when the request was sent, which WB-1's kept-role and
+	// pending-role patterns are built from.
+	RoleRoutes map[string]identifierWToBRoleRoute
+}
+
+// identifierWToBRoleRoute is an issue whose route the case's setup set to role:<Role>, and the
+// claim of the role the case held when its request was sent: wtobRoleUnclaimed where it seeded
+// none, wtobRoleClaimed where it seeded one, held by the session Holder.
+type identifierWToBRoleRoute struct {
+	Issue, Role, Claim, Holder string
 }
 
 // identifierWToBObservationCase is an R4 observation as the registry chooses entries by.

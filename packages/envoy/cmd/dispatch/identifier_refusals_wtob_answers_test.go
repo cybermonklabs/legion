@@ -977,6 +977,9 @@ const (
 	wtobRolePattern
 	wtobFreshUnknownPattern
 	wtobOwnRemovalPattern
+	wtobKeptRolePattern
+	wtobPendingRolePattern
+	wtobRoutedAttemptedPattern
 
 	wtobV1Patterns wtobPatterns = 0
 	// wtobCensus10Patterns is every census-10 pattern, which the list extends to WB-1 and to the
@@ -986,6 +989,10 @@ const (
 	// wtobWB4cHeaderPatterns is the routed session alone, which the list extends to WB-4c's private
 	// header on a fresh keyed 204 without the preference.
 	wtobWB4cHeaderPatterns = wtobRoutedPattern
+	// wtobWB1Patterns are the census-10 patterns and list v3's, which only WB-1 admits: the kept
+	// role and the pending role (wtobKeptRole, wtobPendingRole), and a routed session then an
+	// attempted one.
+	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern
 )
 
 func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
@@ -1081,6 +1088,18 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 			continue
 		}
 		want.EventIDs = append(want.EventIDs, ev.id)
+		if r, ok := c.Fixture.RoleRoutes[c.Answer]; ok && ev.notify && ev.issueKey == r.Issue {
+			switch r.Claim {
+			case wtobRoleUnclaimed:
+				add(expectedRecipientItem{Kind: "role", ID: r.Role, State: "will_keep"})
+			case wtobRoleClaimed:
+				if !wtobRoleAttempted(d, r.Role) {
+					add(expectedRecipientItem{Kind: "role", ID: r.Role, State: "pending", SessionID: &r.Holder})
+				}
+			default:
+				return want, "", fmt.Errorf("the case's claim of role %s is %q, a state the contract does not cover", r.Role, r.Claim)
+			}
+		}
 		for _, session := range wtobRoutedSessions(ev) {
 			gap, err := wtobGapRoute(c, ev, session)
 			if err != nil {
@@ -1238,6 +1257,50 @@ func wtobAttemptedRole(c *identifierWToBCase, want expectedWriteRecipients) bool
 		a.State == "failed" && !a.Kept && a.Attempt == 1 && a.Delivery == "aside"
 }
 
+// The claim states of identifierWToBRoleRoute.
+const (
+	wtobRoleUnclaimed = "unclaimed"
+	wtobRoleClaimed   = "claimed"
+)
+
+// wtobKeptRole is the kept-role pattern: the window's events take the route role:<name> that the
+// case's setup gave their issue, a role the case held no claim of when it sent the request, so B's
+// outbox will keep each copy for the role's next holder (forwardOf's keptFor,
+// outbox/write_recipients.go:121-122 at B). It is one role item, state will_keep, with no session
+// and no attempt.
+func wtobKeptRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	r, ok := c.Fixture.RoleRoutes[c.Answer]
+	if !ok || r.Claim != wtobRoleUnclaimed || !want.Known || len(want.Items) != 1 || len(want.EventIDs) == 0 {
+		return false
+	}
+	item := want.Items[0]
+	return item.Kind == "role" && item.ID == r.Role && item.State == "will_keep" && item.SessionID == nil && len(item.Attempts) == 0
+}
+
+// wtobPendingRole is the pending-role pattern: the window's events take the route role:<name> that
+// the case's setup gave their issue, a role whose claim the case seeded, and the window wrote no
+// attempt of the role, so B's outbox holds each copy for the holder it names (forwardOf's err,
+// outbox/write_recipients.go:117-126 at B). It is one role item, state pending, naming the seeded
+// holder, with no attempt.
+func wtobPendingRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	r, ok := c.Fixture.RoleRoutes[c.Answer]
+	if !ok || r.Claim != wtobRoleClaimed || r.Holder == "" || !want.Known || len(want.Items) != 1 || len(want.EventIDs) == 0 {
+		return false
+	}
+	item := want.Items[0]
+	return item.Kind == "role" && item.ID == r.Role && item.State == "pending" && item.SessionID != nil && *item.SessionID == r.Holder && len(item.Attempts) == 0
+}
+
+// wtobRoleAttempted reports whether d's window wrote a delivery attempt of role.
+func wtobRoleAttempted(d *identifierRequestEffectDelta, role string) bool {
+	for _, table := range []string{"comment_deliveries", "message_deliveries"} {
+		if slices.ContainsFunc(wtobAddedRows(d, table), func(row map[string]any) bool { return row["target"] == "role:"+role }) {
+			return true
+		}
+	}
+	return false
+}
+
 // wtobOwnRemoval reports whether want is the own-removal pattern: on WB-12b's kept 204, no item and
 // the one subscription.removed event the removal published, which B's window appended.
 func wtobOwnRemoval(c *identifierWToBCase, want expectedWriteRecipients) bool {
@@ -1296,6 +1359,12 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 		return "attempted session", nil
 	case admits.has(wtobRolePattern) && wtobAttemptedRole(c, want):
 		return "attempted role", nil
+	case admits.has(wtobKeptRolePattern) && wtobKeptRole(c, want):
+		return "kept role", nil
+	case admits.has(wtobPendingRolePattern) && wtobPendingRole(c, want):
+		return "pending role", nil
+	case admits.has(wtobRoutedAttemptedPattern) && len(items) == 2 && wtobRoutedItem(items[0]) && wtobAttemptedItem(items[1]):
+		return "routed session then attempted session", nil
 	case admits.has(wtobRoutedPersonPattern) && len(items) == 2 && wtobRoutedItem(items[0]) && wtobPersonItem(items[1]):
 		return "routed session and person inbox", nil
 	case admits.has(wtobPersonPattern) && every(items, wtobPersonItem),
@@ -1447,7 +1516,7 @@ func wtobWB1Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if wHas || !bHas {
 		return nil
 	}
-	want, pattern, err := wtobContractWant(c, wtobCensus10Patterns)
+	want, pattern, err := wtobContractWant(c, wtobWB1Patterns)
 	wtobWriteReads("WB-1", c, want, out)
 	if errors.Is(err, errWtobGap) {
 		return nil
