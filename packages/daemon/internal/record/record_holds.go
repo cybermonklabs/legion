@@ -18,10 +18,10 @@ import (
 // an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
-// Since is read from issue_holds, which each of the engine's four moves into held writes
-// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task, a
-// parent's hold before its retro and the move of a task that leaves the issue held for another
-// task's hold. PutStanding never writes it: a hold that began before the release that keeps the time,
+// Since is read from issue_holds, which each of the engine's three moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, a parent's hold before its
+// retro and the move of a task that leaves the issue held for another task's hold. PutStanding
+// never writes it: a hold that began before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
 // hold's, and the read takes none where the copy names no origin (issueColumns).
@@ -82,7 +82,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
 //     merge (workflow's pullRequestOpened).
 //
-// A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
+// A held task stands in its own hold (TaskStanding). A left task stands in done. A done
 // task stands in done too, except the done task whose line holds the merge while its issue's close
 // waits. It is the one rule of where a task stands: the workflow's scope of one task
 // (workflow's TaskScope.standing), the held tasks of a plan (HeldTasks) and the completion route's
@@ -274,8 +274,8 @@ type ChildrenWait struct {
 // store's read of the row writes the wait it reads here (scanIssue), the move into
 // awaiting_children sets it (the workflow's awaitChildren), a child a later admission pass finds
 // open under the waiting parent keeps it with the children added (KeepWaitChildren), and the
-// return out of awaiting_children (goBack), the owner's stop by its architect (the workflow's
-// taskStopped), a re-admission (admit's readmit), an adoption (the workflow's moveIntoTree), a
+// return out of awaiting_children (goBack), a re-admission (admit's readmit), an adoption (the
+// workflow's moveIntoTree), a
 // leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the

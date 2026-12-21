@@ -20,5 +20,5 @@ Your steps are step 1 below and the architect's step 7. The steps of "In every r
 - **Each part is a `plan_task` block** of the issue's plan, with its own `steps`. Its `parent` names your task's block.
 - **Needs that Legion can run.** A part can need the other parts of your task. It can also need a top-level task that does not wait for yours. Your task must not be a part of that task. A part needs neither your own task nor a part of another task.
 - **A need that keeps the merge.** A need of a top-level task keeps its merge when that task says `merges="true"` or another task already needs it. A top-level task that no task needs merges by itself, so a need of yours would stop that merge.
-- **When parts can change.** Legion takes a change of your parts only while your task is at its parts or stopped. `read_record` shows its state.
+- **When parts can change.** Legion takes a change of your parts only while your task is at its parts. `read_record` shows its state.
 - **Two `legion` operations:** `read_record`, and `ready_for_update` to answer an update round. Legion refuses a sub-owner each other operation that the text above names.

@@ -17,7 +17,7 @@ import (
 // the branch its row holds already, else the first name the generation has not given, in this
 // order: the issue's own branch (claim.IssueBranch), then each give of the task's slug
 // (claim.TaskBranchOfGive over plan.TaskSlug), legion/<issue>.<slug> first. GitHub keeps a branch
-// and its commits after the task that held it was stopped and a later version removed it, so a
+// and its commits after a later version removed the task that held it, so a
 // name is given where the generation gave it (plan_branches, which neither DeleteTasks nor
 // DeletePlan deletes) and where another task of the generation holds it (BranchOf): a task that a
 // release before this one started works on the issue's own branch with no branch on its row, so
@@ -29,8 +29,8 @@ import (
 // holds this task alone and the generation gave each name it gave to the one task of a plan of one
 // (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
 // issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
+// of the task before it, which goes on on the issue's branch and its pull request, as that task
+// did. Once the generation gave a name to a task of a plan of several, no name is given twice in
 // it, whatever its plan holds later.
 //
 // Every generation from the issue's newest next change on (issues.newest_next_change, the
@@ -180,9 +180,8 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 // whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
 // running task holds no unknown origin, so the hold of one is from its place. The table refuses a
 // hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
-// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
-// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
-// does not hold are refused, naming it.
+// that hold stands at the place of the task's retro or merge, never at no act. Any other reason, a
+// task that is not running or held, and a task the plan does not hold are refused, naming it.
 func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
 	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
 	if task.zero() {
@@ -236,9 +235,9 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 // attempt of that join: the task's last attempt and one more, written in the same statement, so
 // each write of the wait names a join of its own. The task_branch row that makes the join carries
 // the attempt and the end of the join names it again (record.TaskBranch, intake.TaskJoined), so
-// the row and the end of a join that a stop and a later start of the task replaced are told from
-// the ones of the join that follows. Every move and every stop of the task ends the wait and keeps
-// the attempt (MoveTask, StopTask); SetStepWait with StepWaitNone ends it where the join ends. A
+// the row and the end of a join that a later start of the task replaced are told from the ones of
+// the join that follows. Every move of the task ends the wait and keeps the attempt (MoveTask);
+// SetStepWait with StepWaitNone ends it where the join ends. A
 // task that is not running and a task the plan does not hold are refused, naming it.
 func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
 	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
@@ -287,8 +286,8 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 // the plan of issue at generation kept for after the wait of that step for its join or its agent
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
 // the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
-// start after the wait raises the entry and tells the task that start would have. Every move and
-// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
+// start after the wait raises the entry and tells the task that start would have. Every move of
+// the task clears it (MoveTask), and a carry that carries its run copies it
 // (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
 // hold is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
@@ -311,9 +310,9 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 
 // KeepStartAtNoAct writes reason and r as what the next start of task of the plan of issue at
 // generation names (PlanTask.WaitedStart.StartReason and Readmission), where the task waits at no
-// act: a restart waiting for unfinished needs keeps its reason, and a person's todo on a held root
-// keeps that re-admission for a stopped task waiting for its first step or its needs (workflow's
-// waitAtNoAct). Admission or a need's completion makes that start on a later fact (workflow's
+// act: a retry whose first step has not started keeps its reason and the re-admission of a
+// person's todo it carries (workflow's waitAtNoAct). Admission or a need's completion makes that
+// start on a later fact (workflow's
 // startReady), which reads both before the task's arrival clears them (MoveTask). It writes both
 // whatever they hold, the empty reason and a nil r included; workflow's waitAtNoAct calls it only
 // where one of them holds something. A task that is not waiting at no act, or that the plan does

@@ -193,10 +193,10 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 
 // MarkHoldBegan records at as when key's hold began (Hold.Since), the time the slots reading
 // dates a held holder by. It is the one writer of issue_holds, and its callers are the engine's
-// four moves of an issue into held from a phase that is not held (workflow's holdBegan): a failed
-// claim's hold (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
-// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
-// (arrive), each in the transaction that writes the hold. A later hold of the same issue replaces
+// three moves of an issue into held from a phase that is not held (workflow's holdBegan): a failed
+// claim's hold (claimFailed), a parent's hold before its retro (holdBeforeRetro) and the move of a
+// task that leaves the issue held for another task's hold (arrive), each in the transaction that
+// writes the hold. A later hold of the same issue replaces
 // the time, so the row always dates the hold the issue stands in, and a hold's end deletes nothing,
 // since an issue that is not held never reads the row (issueColumns). The row goes with its issue
 // (issue_holds' foreign key), and a key with no record has no row to hold and fails the write.

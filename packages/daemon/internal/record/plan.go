@@ -265,14 +265,14 @@ type ReturnCounts struct {
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
 // StepWait and StepWaitSince describe a start waiting for its join or its agent.
-// JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
+// JoinAttempt fences the result of that join. A move ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
 // JoinReported and JoinReturnTo are what the task keeps of the reports of the steps that run
 // together at its place (ReportJoinedStep, RetractJoinedReport, store migration
 // 20261203095600_join_reports): the place of each step of that join whose report the join has taken,
 // nil for none, and the earliest step a failed report of it named as the one the task returns to,
-// 0 for none; a move and a stop of the task clear both.
+// 0 for none; a move of the task clears both.
 type PlanTask struct {
 	// ID is the task's stored identity, populated by store reads, not by plan writers.
 	ID          TaskID
@@ -1578,9 +1578,9 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // DeleteTasks deletes each of tasks from the plan of issue at generation, with its steps: what a
-// later version that removes a task writes. Only a waiting or a stopped task is removed, since a
-// later version changes nothing that runs or ran; a name that is neither, or that the plan does not
-// hold, is refused, naming it.
+// later version that removes a task writes. Only a waiting task is removed, since a later version
+// changes nothing that runs or ran; a name that is not one, or that the plan does not hold, is
+// refused, naming it.
 //
 // It also gives back the carry of each open reported defect the generation carries for a removed
 // task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so

@@ -2417,8 +2417,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // (Result.Unspent) and writes nothing. The route names one registration by the issue, the
 // generation, the document and the version, and no id decides whether a give is one already taken
 // (ApplyFact runs the handlers for every PlanGiven, factApplies): the workflow decides it against
-// the store, so a version refused while its task ran is judged again when the owner gives it after
-// stop_task, and so is a version a first step passed over since it was taken. The id is still
+// the store, so a version it refused is judged again against the store when the owner gives it
+// again, and so is a version a first step passed over since it was taken. The id is still
 // marked, and a refusal still left unspent, for a release before, which decides by the id alone.
 //
 // Held is the plan in force at Generation as the route read it before the fact (HeldPlan). A
@@ -3332,9 +3332,9 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 // GroupClause is the one text of a group: the sentence that names the variant of the experiment
 // issue was drawn into (group, the issue's row of the experiment that sets how it is done),
 // whose issues run the project's default steps, the one group of this release that sets how an
-// issue is done (workflow's takesNoPlan). The refusals of register_plan and stop_task
-// (PlanNotTaken, TaskNotStopped) and the plan-not-taken notice of the issue's first step each
-// call it, and no other text states a group.
+// issue is done (workflow's takesNoPlan). The refusal of register_plan (PlanNotTaken) and the
+// plan-not-taken notice of the issue's first step each call it, and no other text states a
+// group.
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
 }

@@ -137,7 +137,7 @@ type Claim struct {
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
-	// name a stopped task's agent ran under to a new agent — and this is the one record of which of
+	// name a replaced task's agent ran under to a new agent — and this is the one record of which of
 	// them the session is. The admission of the decision that brings the claim back for a step's
 	// agent (revive), the decision that begins or takes the session for that agent, records it, and
 	// a forget for any other cause keeps it: the claim then relaunches in a new session the same

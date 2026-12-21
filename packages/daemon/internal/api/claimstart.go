@@ -99,8 +99,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 //
 //   - an issue held for that worker's own role (a running step of the role held at the phase the
 //     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
-//     plan defines, or the step a stop of its task ended there, record.Store.StoppedStep:
-//     worksPhase) is
+//     plan defines: worksPhase) is
 //     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
 //     it was held from comes back, and its role is started on it. The retry names the held task
 //     the retried claim is of, if any (heldTaskOfClaim), whatever the plan's count of tasks, at
@@ -205,7 +204,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-// worksPhase checks the recorded running step, not a phase inferred from a stopped task.
+// worksPhase checks the recorded running step of role at the phase recorded stands at.
 func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role claim.Role) (bool, error) {
 	return recorded != nil && recorded.RunsAt(record.StandsAt(*recorded), role), nil
 }

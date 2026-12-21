@@ -519,14 +519,12 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // the stall itself (at_work). None of them is the daemon holding work it means to start, which
 // is what a wait by design is.
 //
-// The two holds an owner's plan makes do not silence either: a parent held before its retro for
-// the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
-// stands on an issue that has had its start and stands in held, which lineHolds.waitsByDesign
-// reads as stopped before it reads any word, so their rows here are never what decides, and
-// false says the same as that rule. A held parent is then judged as a parent
-// that waits in accepting for its children is judged, and each issue beneath it by its own word;
-// a stopped task waits for its owner's next version of the plan or for a person, the tree's own
-// work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
+// The hold an owner's plan makes does not silence either: a parent held before its retro for the
+// issues beneath it (children_before_retro). It stands on an issue that has had its start and
+// stands in held, which lineHolds.waitsByDesign reads as stopped before it reads any word, so its
+// row here is never what decides, and false says the same as that rule. A held parent is then
+// judged as a parent that waits in accepting for its children is judged, and each issue beneath
+// it by its own word (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
@@ -960,10 +958,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // steps are read at the phase it was held from (record.RunningOf). It ends by telling the
 // controller to read the tree and decide. An issue standing at admitted runs no step
 // (record.RunningOf), so it is told as a phase no role works, and an issue standing at accepting
-// names the architect, whose step the owner's acceptance is. A stopped task's step is no running
-// step, and a member held for its stopped task names the role of the step the stop ended all the
-// same, after the roles of its running steps where none of them is that role: stopped holds that
-// role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
+// names the architect, whose step the owner's acceptance is.
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and

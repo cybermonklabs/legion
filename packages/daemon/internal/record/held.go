@@ -88,7 +88,7 @@ const (
 	// so the issues that read this word are in accepting, retro or merging with no live binding.
 	// Their sign-off, retro and merge run on no slot. An issue held from one of those phases can
 	// also keep no slot, but its hold stops its work, so it does not read this word: a parent held
-	// for its children reads children_before_retro, a stopped task reads task_stopped, and any
+	// for its children reads children_before_retro, and any
 	// other hold falls to unclassified (HeldReasonOf states why at the clause). Of the issues
 	// that read at_work, one whose tree runs is served no `why` (projection's atWorkInSlotlessPhase),
 	// so `why` serves this word's sentence only to a member in accepting, retro or merging with
@@ -143,8 +143,8 @@ func HeldBefore(word, other HeldReason) bool {
 // outbox_notices.go, so the state's admission.held and the controller's tick notice carry one shape
 // rather than two that could drift.
 //
-// heldBy is absent where no issue holds the one that waits — a root whose label is off, an issue
-// whose task was stopped, or an issue none of the other words is true of — so the field carries
+// heldBy is absent where no issue holds the one that waits — a root whose label is off, or an
+// issue none of the other words is true of — so the field carries
 // omitempty and this row gets no MarshalJSON writing an empty array for it. That is the one way
 // the row differs from BlockedIssue, whose MarshalJSON writes [] for blockedBy because every row
 // of that list names at least one blocker and a reader of it would have to answer for a null.
