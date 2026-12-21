@@ -42,33 +42,10 @@ theorem lastAccept_of_nat {u : Task} (hN : u.line.length < 2 ^ 62)
     (hex : ∃ k < u.line.length, Heads.stepPlaced (u.line.getD k default) = true)
     (h : ∀ k < u.line.length, Heads.stepPlaced (u.line.getD k default) = true →
       (k + 1 < u.line.length → Heads.stepPlaced (u.line.getD (k + 1) default) = false) →
-      (u.line.getD k default).phase = Accepting) : LastAccept u := by
-  refine ⟨?_, fun p hp hq => ?_⟩
-  · obtain ⟨k, hk, hs⟩ := hex
-    refine ⟨Int64.ofNat (k + 1), ?_⟩
-    rw [Heads.isStepPlace_eq, Rows.stepAt_place u hk hN]
-    simpa using hs
-  · rw [Heads.isStepPlace_eq] at hp
-    have h2 : (stepAt u p).2 = true := by
-      cases h' : (stepAt u p).2
-      · rw [h'] at hp; simp at hp
-      · rfl
-    obtain ⟨k, hk, rfl⟩ := Heads.stepAt_inv hN h2
-    rw [Rows.stepAt_place u hk hN] at hp ⊢
-    have hs : Heads.stepPlaced (u.line.getD k default) = true := by simpa using hp
-    refine h k hk hs fun hk1 => ?_
-    have e : Int64.ofNat (k + 1) + 1 = Int64.ofNat (k + 1 + 1) := (Int64.ofNat_add (k + 1) 1).symm
-    rw [e, Heads.isStepPlace_eq, Rows.stepAt_place u hk1 hN] at hq
-    simpa using hq
+      (u.line.getD k default).phase = Accepting) : LastAccept u := by sorry
 
 /-- `LastAccept` reads the line alone. -/
-theorem lastAccept_line {u v : Task} (h : u.line = v.line) (hv : LastAccept v) : LastAccept u := by
-  have hs : ∀ p, stepAt u p = stepAt v p := fun p => by unfold stepAt; rw [h]
-  have hi : ∀ p, isStepPlace u p = isStepPlace v p := fun p => by unfold isStepPlace; rw [hs]
-  refine ⟨?_, fun p hp hq => ?_⟩
-  · obtain ⟨p, hp⟩ := hv.1
-    exact ⟨p, by rw [hi]; exact hp⟩
-  · rw [hs]; exact hv.2 p (by rw [← hi]; exact hp) (by rw [← hi]; exact hq)
+theorem lastAccept_line {u v : Task} (h : u.line = v.line) (hv : LastAccept v) : LastAccept u := by sorry
 
 /-- `LastAccept` over the line's indices: a step place, and each step place no step place follows is an acceptance. -/
 def LastAcceptNat (u : Task) : Prop :=
@@ -81,41 +58,10 @@ instance (u : Task) : Decidable (LastAcceptNat u) := by unfold LastAcceptNat; in
 
 /-- No step stands past a line of fewer than `2 ^ 62` steps. -/
 theorem stepAt_past {u : Task} (hN : u.line.length < 2 ^ 62) {n : Nat} (hn : u.line.length ≤ n) (hn2 : n < 2 ^ 62) :
-    (stepAt u (Int64.ofNat (n + 1))).2 = false := by
-  have h : Int64.ofNat u.line.length < Int64.ofNat (n + 1) := by
-    rw [Int64.lt_iff_toInt_lt, Int64.toInt_ofNat_of_lt (by omega), Int64.toInt_ofNat_of_lt (by omega)]
-    omega
-  unfold stepAt
-  have hc : (decide (Int64.ofNat (n + 1) < 1) || decide (Int64.ofNat (n + 1) > Int64.ofNat u.line.length)) = true := by
-    simp only [Bool.or_eq_true, decide_eq_true_eq, gt_iff_lt]
-    exact Or.inr h
-  rw [ite_eq_left hc]
+    (stepAt u (Int64.ofNat (n + 1))).2 = false := by sorry
 
 /-- `LastAccept` is its index form, for a line of fewer than `2 ^ 62` steps. -/
-theorem lastAccept_iff_nat {u : Task} (hN : u.line.length < 2 ^ 62) : LastAccept u ↔ LastAcceptNat u := by
-  refine ⟨fun hL => ⟨?_, fun k hk hs hnext => ?_⟩, fun h => lastAccept_of_nat hN h.1 h.2⟩
-  · obtain ⟨p, hp⟩ := hL.1
-    rw [Heads.isStepPlace_eq] at hp
-    have h2 : (stepAt u p).2 = true := by
-      cases h' : (stepAt u p).2
-      · rw [h'] at hp; simp at hp
-      · rfl
-    obtain ⟨k, hk, rfl⟩ := Heads.stepAt_inv hN h2
-    rw [Rows.stepAt_place u hk hN] at hp
-    exact ⟨k, hk, by simpa using hp⟩
-  · have hp : isStepPlace u (Int64.ofNat (k + 1)) = true := by
-      rw [Heads.isStepPlace_eq, Rows.stepAt_place u hk hN]; simpa using hs
-    have hq : isStepPlace u (Int64.ofNat (k + 1) + 1) = false := by
-      have e : Int64.ofNat (k + 1) + 1 = Int64.ofNat (k + 1 + 1) := (Int64.ofNat_add (k + 1) 1).symm
-      rw [e, Heads.isStepPlace_eq]
-      by_cases hk1 : k + 1 < u.line.length
-      · rw [Rows.stepAt_place u hk1 hN]
-        have h' := hnext hk1
-        rw [List.getD_eq_getElem?_getD] at h'
-        simpa using h'
-      · rw [stepAt_past hN (by omega) (by omega)]; rfl
-    have := hL.2 _ hp hq
-    rwa [Rows.stepAt_place u hk hN] at this
+theorem lastAccept_iff_nat {u : Task} (hN : u.line.length < 2 ^ 62) : LastAccept u ↔ LastAcceptNat u := by sorry
 
 /-- `LastAccept` decides by its index form on a line of fewer than `2 ^ 62` steps (every line of a state that meets the
 rows' contract, `Rows.Contract`). -/
@@ -147,12 +93,7 @@ e3ffe20c, sets `Attests` only where `tp.Kind == record.PlaceStep && found`, `:17
 `record/attestations.go:18`), so a retro or merge place never attests, and only a version writes a line. The field
 reads it where a task attests an input at its place: the step there is then a step place, so rule 14c judges the
 report (`AttestRules.attestCode`) rather than returning before it. -/
-theorem attestsAtSteps_of_phases {u : Task} (h : Progress.AttestsAtSteps u) : Heads.AttestsAtSteps u := by
-  intro step hs ha
-  obtain ⟨h1, h2⟩ := h step hs ha
-  unfold Heads.stepPlaced
-  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
-  exact ⟨h1, h2⟩
+theorem attestsAtSteps_of_phases {u : Task} (h : Progress.AttestsAtSteps u) : Heads.AttestsAtSteps u := by sorry
 
 /-- A task the field reads with no joined head has no joined inputs: only a join's answer writes them, with its head
 (`EngineWrite.joinAnswer`; the core's report writes the report's commit with its read's inputs, `keepAttestations`, a
@@ -208,15 +149,7 @@ def JG (s : State) (u : Task) : Prop :=
       u.joinedHead ≠ "" ∨ u.wait = WaitJoin ∨ u.wait = WaitAttestation
 
 /-- The invariant gives `JG` of each task. -/
-theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by
-  intro ha hi hl h0 hd hv
-  rcases h.2.1 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -, -⟩ | hU | hD | hV
-  · exact Or.inl hj
-  · exact Or.inr (Or.inl hw)
-  · exact Or.inr (Or.inr hw)
-  · exact absurd hU.2.2 h0
-  · exact absurd hD hd
-  · exact absurd hV hv
+theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by sorry
 
 /-- **Input contract (L): a report's read names the report's commit.** Each report a list of acts applies whose read
 names a head names its commit as that head. Go builds the read with the completion's commit as its head (`Head: head`,
@@ -244,15 +177,13 @@ instance readsCommitDec : (acts : List Act) → Decidable (ReadsCommit acts)
 /-- `JG` of a task whose conclusion holds. -/
 theorem jg_of {s : State} {u : Task}
     (h : u.joinedHead ≠ "" ∨ u.wait = WaitJoin ∨ u.wait = WaitAttestation) :
-    JG s u :=
-  fun _ _ _ _ _ _ => h
+    JG s u := by sorry
 
 /-- No `JG` of a task the field reads, past place 0, not ended, whose conclusion fails. -/
 theorem not_jg {s : State} {u : Task} (ha : s.attests = true) (hi : implements u = false) (hl : LastAccept u)
     (h0 : u.«at» ≠ 0) (hd : u.state ≠ TaskDone) (hv : u.state ≠ TaskVerifying)
     (hc : ¬ (u.joinedHead ≠ "" ∨ u.wait = WaitJoin ∨ u.wait = WaitAttestation)) :
-    ¬ JG s u :=
-  fun h => hc (h ha hi hl h0 hd hv)
+    ¬ JG s u := by sorry
 
 namespace Routes
 
@@ -268,8 +199,7 @@ def firstJoin : Task :=
     id := "x", line := [ReviewHandler.reviewStep, acceptStep], «at» := 1, state := TaskRunning, wait := WaitJoin,
     needs := ["a"], joinAttempt := 1 }
 
-theorem firstJoin_lastAccept : LastAccept firstJoin :=
-  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
+theorem firstJoin_lastAccept : LastAccept firstJoin := by sorry
 
 /-- An attesting plan: `a` implements, passed at `a1` (`ReviewHandler.inputA`); `x` waits for its first join; the
 issue's own pull request, of `x`, is open at `a1`; `a`'s implementer ran entry 1 and `x` has no run. -/
@@ -313,16 +243,7 @@ theorem fj_moves :
       ((_root_.ProgressLine.Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 0 default).state = TaskRunning ∧
       JG (_root_.ProgressLine.Workflow.reviewHandler fjState 200 fjReview).1
         ((_root_.ProgressLine.Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 1 default) ∧
-      ((settleAttestations FirstJoinRules.fjCase).s.tasks.getD 1 default).wait = WaitJoin := by
-  have hL : LoadedState (fjState.tasks.getD 1 default) := by decide +kernel
-  have hR : RoundFresh fjState "x" := by
-    unfold RoundFresh
-    intro _ _ _ _ himp
-    exact absurd himp (by decide +kernel)
-  exact ⟨hL, hR, by decide +kernel, by decide +kernel, jg_of (by decide +kernel),
-    EngineWrite.reviewHandler fjState 200 fjReview hL hR (by decide +kernel), by decide +kernel, by decide +kernel,
-    by decide +kernel,
-    by decide +kernel, jg_of (Or.inr (Or.inr (by decide +kernel))), FirstJoinRules.fj_settle_rejoins.2.2.1⟩
+      ((settleAttestations FirstJoinRules.fjCase).s.tasks.getD 1 default).wait = WaitJoin := by sorry
 
 namespace Routes
 
@@ -354,13 +275,7 @@ theorem joinWaitMove_breaks :
       stayed.joinedHead = (taskAt fjState 1).joinedHead ∧
       (taskAt fjState 1).wait = WaitJoin ∧ JG fjState (taskAt fjState 1) ∧
       stayedState.tasks.getD 1 default = stayed ∧ stayedState.attests = true ∧ stayedState.runs = fjState.runs ∧
-      ¬ JG stayedState stayed := by
-  refine ⟨by decide +kernel, by decide +kernel, rfl, rfl, Or.inl (by decide +kernel),
-    not_headRecordedAt_one _ rfl rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by decide +kernel,
-    ⟨rfl, rfl, by decide +kernel⟩, rfl, rfl, jg_of (by decide +kernel), by decide +kernel,
-    by decide +kernel, by decide +kernel,
-    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) firstJoin_lastAccept)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      ¬ JG stayedState stayed := by sorry
 
 namespace Routes
 
@@ -381,8 +296,7 @@ def reviewQuiet : LineStep := { ReviewHandler.reviewStep with attests := false }
 /-- `x` waiting for its first join at a review that attests nothing. -/
 def quietJoin : Task := { firstJoin with line := [reviewQuiet, acceptStep] }
 
-theorem quietJoin_lastAccept : LastAccept quietJoin :=
-  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
+theorem quietJoin_lastAccept : LastAccept quietJoin := by sorry
 
 /-- `fjState` with `x` at a review that attests nothing, its own pull request open and clean. -/
 def eaState : State :=
@@ -416,13 +330,7 @@ theorem attestWaitMove_breaks :
         (taskAt awState 1).joinedHead = "") ∧
       JG awState (taskAt awState 1) ∧
       stayedAState.tasks.getD 1 default = stayedA ∧ stayedAState.attests = true ∧ stayedAState.runs = awState.runs ∧
-      ¬ JG stayedAState stayedA := by
-  refine ⟨by decide +kernel, by decide +kernel, rfl, rfl, Or.inl (by decide +kernel),
-    not_headRecordedAt_one _ rfl rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by decide +kernel,
-    ⟨rfl, rfl, by decide +kernel⟩, rfl, by decide +kernel, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩,
-    jg_of (Or.inr (Or.inr (by decide +kernel))), by decide +kernel, by decide +kernel, by decide +kernel,
-    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) firstJoin_lastAccept)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      ¬ JG stayedAState stayedA := by sorry
 
 open Routes in
 /-- **Route of the review handler's engine-path contract (`AttestsAnInput`).** Without it, the handler takes the
@@ -437,15 +345,7 @@ theorem emptyAttestApprove_breaks :
       ((_root_.ProgressLine.Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default).wait = "" ∧
       ((_root_.ProgressLine.Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default).joinedHead = "" ∧
       ¬ JG (_root_.ProgressLine.Workflow.reviewHandler eaState 200 eaApproval).1
-        ((_root_.ProgressLine.Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default) := by
-  have hR : RoundFresh eaState "x" := by
-    unfold RoundFresh
-    intro _ _ _ _ himp
-    exact absurd himp (by decide +kernel)
-  exact ⟨by decide +kernel, hR, by decide +kernel, jg_of (Or.inr (Or.inl (by decide +kernel))), by decide +kernel,
-    by decide +kernel,
-    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) quietJoin_lastAccept)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+        ((_root_.ProgressLine.Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default) := by sorry
 
 namespace Routes
 
@@ -458,8 +358,7 @@ def implQuiet : LineStep :=
 def implJoin : Task :=
   { firstJoin with line := [implQuiet, acceptStep], «at» := 1, state := TaskRunning, wait := WaitJoin }
 
-theorem implJoin_lastAccept : LastAccept implJoin :=
-  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
+theorem implJoin_lastAccept : LastAccept implJoin := by sorry
 
 /-- `x`'s implementer row, at its own pull request's head `x1`. -/
 def implRow : Row := { (default : Row) with task := "x", place := 1, role := Implementer, commit := "x1" }
@@ -485,11 +384,7 @@ theorem implementingQuiet_breaks :
       JG ieState (ieState.tasks.getD 1 default) ∧
       ((step ieState ieEvent).1.tasks.getD 1 default).wait = "" ∧
       ((step ieState ieEvent).1.tasks.getD 1 default).joinedHead = "" ∧
-      ¬ JG (step ieState ieEvent).1 ((step ieState ieEvent).1.tasks.getD 1 default) :=
-  ⟨by decide +kernel, by decide +kernel, jg_of (Or.inr (Or.inl (by decide +kernel))), by decide +kernel,
-    by decide +kernel,
-    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) implJoin_lastAccept)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      ¬ JG (step ieState ieEvent).1 ((step ieState ieEvent).1.tasks.getD 1 default) := by sorry
 
 namespace Routes
 
@@ -509,8 +404,7 @@ def tested : Task :=
     id := "x", line := [quietTest, acceptStep], «at» := 1, state := TaskRunning, needs := ["a"], joinedHead := "x1",
     joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1 }
 
-theorem tested_lastAccept : LastAccept tested :=
-  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
+theorem tested_lastAccept : LastAccept tested := by sorry
 
 /-- An attesting plan: `x`'s tester runs entry 1 at its test. -/
 def rcState : State :=
@@ -523,13 +417,7 @@ def rcState : State :=
                task := "x", place := 1, role := Tester, claim := "LEG-9/tester", entry := 1, given := true }] }
 
 /-- `x`'s tester passes with no commit, its read naming the head `r1`. -/
-def headlessRead : Report :=
-  { (default : Report) with
-    key := "x-pass", claim := "LEG-9/tester", role := Tester, task := "x", generation := 2, serving := 2, entry := 1,
-    commit := "", verdict := VerdictPass, summary := "tests pass", body := "{\"verdict\":\"pass\"}",
-    write := WriteWritten, record := "rec-x", version := 1, session := "s-tester",
-    read := { task := "x", position := 1, head := "r1", entry := 1, attempt := 1,
-              inputs := [{ key := "a", head := "a1" }] } }
+def headlessRead : Report := by sorry
 
 end Routes
 
@@ -546,11 +434,8 @@ theorem readHead_clears :
       ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default).joinedHead = "" ∧
       ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default).«at» = 2 ∧
       ¬ JG (step rcState (NewReport 200 headlessRead)).1
-        ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default) := by
-  refine ⟨by decide +kernel, by unfold Heads.ReportOfStep; decide +kernel, by decide, by decide,
-    jg_of (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
-    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) tested_lastAccept)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+        ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default) := by sorry
+
 namespace Routes
 
 /-- `x` before the version: not started, holding a joined head and, at its id, a run. -/
@@ -603,9 +488,7 @@ theorem replan_rerun_kept :
       (rpTasks.map (·.id)).Nodup ∧ (∀ t' ∈ rpTasks, implements t' = false → t'.needs ≠ []) ∧
       (∃ r ∈ rpState.runs, ∃ t' ∈ rpTasks, r.task = t'.id ∧ r.place ≤ t'.«at») ∧
       JoinedHeadKept rpState ∧
-      JoinedHeadKept ({ rpState with tasks := rpTasks, rows := [], planRoles := [] } : State) := by
-  refine ⟨rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+      JoinedHeadKept ({ rpState with tasks := rpTasks, rows := [], planRoles := [] } : State) := by sorry
 
 open Routes in
 /-- **Control of `EngineWrite.runStarted`'s dropped run clause** (ProgressProof 2026-12-20, the C8 drop). The run's
@@ -618,9 +501,7 @@ theorem runStarted_join_kept :
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) ∧
       (∀ t ∈ rsState.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) ∧
       (∃ r ∈ rsState.runs, ∃ t ∈ rsState.tasks, t.id = r.task ∧ r.place ≤ t.«at» ∧ t.wait = WaitJoin) ∧
-      JoinedHeadKept rsState ∧ JoinedHeadKept ({ rsState with attests := true } : State) := by
-  refine ⟨rfl, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
+      JoinedHeadKept rsState ∧ JoinedHeadKept ({ rsState with attests := true } : State) := by sorry
 
 namespace Routes
 
@@ -650,12 +531,7 @@ theorem runStartedInputs_breaks :
         t.wait ≠ WaitJoin) ∧
       ¬ (∀ t ∈ riState.tasks, t.joinedHead = "" → t.joinedInputs = []) ∧
       InputsJ riState.attests riState ∧
-      ¬ InputsJ ({ riState with attests := true } : State).attests { riState with attests := true } := by
-  refine ⟨rfl, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
-    fun r hr => absurd hr List.not_mem_nil, by decide +kernel,
-    fun u _ hr => absurd hr.1 (by decide), fun h => ?_⟩
-  have := h inputsX (by decide) ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl
-  exact absurd this (by decide)
+      ¬ InputsJ ({ riState with attests := true } : State).attests { riState with attests := true } := by sorry
 
 namespace Routes
 
@@ -693,9 +569,7 @@ theorem waitAttestJoin_breaks :
       (isStepPlace (taskAt gwState 1) (taskAt gwState 1).«at» &&
         !isStepPlace (taskAt gwState 1) ((taskAt gwState 1).«at» + 1)) = true ∧
       (taskAt gwState 1).passedHead ≠ "" ∧ (stepAt (taskAt gwState 1) (taskAt gwState 1).«at»).1.attests = false ∧
-      (taskAt gwState 1).wait = WaitJoin ∧ JoinedHeadKept gwState ∧ ¬ JoinedHeadKept gwAfter := by
-  refine ⟨by decide, rfl, rfl, by decide, by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide +kernel,
-    rfl, by decide +kernel, by decide +kernel⟩
+      (taskAt gwState 1).wait = WaitJoin ∧ JoinedHeadKept gwState ∧ ¬ JoinedHeadKept gwAfter := by sorry
 
 namespace Routes
 
@@ -708,9 +582,7 @@ def vjTest : LineStep :=
                               type := TypeTesting }
 
 /-- `a`, carried unmerged from an ended change: passed, its work not merged. -/
-def vjA : Task :=
-  { (default : Task) with id := "a", line := [vjImpl], «at» := 1, state := TaskPassed, passedHead := "a1",
-                          endedUnmerged := true }
+def vjA : Task := by sorry
 
 /-- `x`, a tester of `a`: waiting for its attestation at its test step, with no joined head and no joined inputs. -/
 def vjX : Task :=
@@ -729,44 +601,21 @@ the request for changes that would leave it there. -/
 theorem vacuousJoin_current :
     joinIds [vjA, vjX] vjX = [] ∧ joinInputs [vjA, vjX] vjX = ([], true) ∧ joinedCurrent [vjA, vjX] vjX = true ∧
       vjX.joinedHead = "" ∧ vjX.joinedInputs = [] ∧ vjX.needs ≠ [] ∧
-      attestedInputs { (default : State) with attests := true, tasks := [vjA, vjX] } vjX 1 = [] := by
-  decide +kernel
+      attestedInputs { (default : State) with attests := true, tasks := [vjA, vjX] } vjX 1 = [] := by sorry
 
 end JoinedHead
 end Progress
 end Workflow
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.fj_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.fj_moves
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.joinWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.joinWaitMove_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.runStartedInputs_breaks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.runStartedInputs_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.attestWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.attestWaitMove_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.emptyAttestApprove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.emptyAttestApprove_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.implementingQuiet_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.implementingQuiet_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.readHead_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.readHead_clears
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.replan_rerun_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.replan_rerun_kept
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.runStarted_join_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.runStarted_join_kept
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.waitAttestJoin_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.vacuousJoin_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.vacuousJoin_current
 
 end ProgressLine

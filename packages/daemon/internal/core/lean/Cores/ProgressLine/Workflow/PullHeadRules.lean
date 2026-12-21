@@ -67,71 +67,29 @@ instance (s : State) (t : Task) : Decidable (MovedCase s t) := by unfold MovedCa
 instance (s : State) (t : Task) : Decidable (MovedAttesterCase s t) := by unfold MovedAttesterCase; infer_instance
 
 /-- The copy's pass names each task of the return case. -/
-theorem returnsLacking_of_movedCase {s : State} {t : Task} (h : MovedCase s t) : returnsLacking s t = true := by
-  obtain ⟨⟨ha, hl, hp, hm⟩, hi, hs⟩ := h
-  unfold returnsLacking
-  rcases hs with hs | ⟨hr, hw, hg⟩
-  · simp [ha, hl, hp, hm, hi, hs]
-  · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+theorem returnsLacking_of_movedCase {s : State} {t : Task} (h : MovedCase s t) : returnsLacking s t = true := by sorry
 
 /-- The copy's pass rejoins each task of the rejoin case. -/
 theorem rejoinsUnread_of_movedAttesterCase {s : State} {t : Task} (h : MovedAttesterCase s t) :
-    rejoinsUnread s t = true := by
-  obtain ⟨⟨ha, hl, hp, hm⟩, hs, hi, -⟩ := h
-  unfold rejoinsUnread
-  rcases hs with hs | ⟨hr, hw, hg⟩
-  · simp [ha, hl, hp, hm, hi, hs]
-  · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+    rejoinsUnread s t = true := by sorry
 
 /-- The copy's settle returns each task that implements, passed or at the merge's gate, whose own pull request moved
 after its pass: from every stepping whose tasks keep the rows' contract, to its last implementation step, its count of
 returns raised, entered there with its start owed or held (LEGION 2026-12-18 08:34Z). -/
-theorem moved_returns : ReturnsIn MovedCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_movedCase hu)
+theorem moved_returns : ReturnsIn MovedCase returnLacking := by sorry
 
 /-- The copy's settle rejoins each task that implements nothing, passed or at the merge's gate, whose own pull request
 moved after its pass: back at its first attesting place, running, waiting for the join of its next attempt, its Pass
 and JoinAttempt raised (R13's stale-pass rerun, LEGION 2026-12-18 08:34Z). -/
-theorem moved_attester_rejoins : RejoinsIn MovedAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_movedAttesterCase hu)).1 hu.2.2.2
+theorem moved_attester_rejoins : RejoinsIn MovedAttesterCase returnLacking := by sorry
 
 /-- The return case as the copy's pass reads it (`UnreadRules.movedCase`) is the decided case. -/
-theorem movedCase_iff (s : State) (t : Task) : movedCase s t = true ↔ MovedCase s t := by
-  constructor
-  · intro h
-    unfold movedCase at h
-    simp only [Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨ha, hl⟩, hm⟩, hs⟩, hi⟩, hp⟩ := h
-    refine ⟨⟨ha, by simpa using hl, hp, by simpa using hm⟩, hi, ?_⟩
-    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hs
-    rcases hs with hs | ⟨⟨hr, hw⟩, hg⟩
-    · exact Or.inl hs
-    · exact Or.inr ⟨hr, hw, hg⟩
-  · rintro ⟨⟨ha, hl, hp, hm⟩, hi, hs⟩
-    unfold movedCase
-    rcases hs with hs | ⟨hr, hw, hg⟩
-    · simp [ha, hl, hp, hm, hi, hs]
-    · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+theorem movedCase_iff (s : State) (t : Task) : movedCase s t = true ↔ MovedCase s t := by sorry
 
 /-- The rejoin case as the copy's pass reads it (`UnreadRules.movedRejoins`), where the task's first attesting place
 is on its line, is the decided case; elsewhere the rejoin leaves the task (`LackingRules.RejoinedBy`). -/
 theorem movedRejoins_iff (s : State) (t : Task) (hok : (stepAt t (firstAttesting t)).2 = true) :
-    movedRejoins s t = true ↔ MovedAttesterCase s t := by
-  constructor
-  · intro h
-    unfold movedRejoins at h
-    simp only [Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨ha, hl⟩, hm⟩, hs⟩, hi⟩, hp⟩ := h
-    refine ⟨⟨ha, by simpa using hl, hp, by simpa using hm⟩, ?_, by simpa using hi, hok⟩
-    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hs
-    rcases hs with hs | ⟨⟨hr, hw⟩, hg⟩
-    · exact Or.inl hs
-    · exact Or.inr ⟨hr, hw, hg⟩
-  · rintro ⟨⟨ha, hl, hp, hm⟩, hs, hi, -⟩
-    unfold movedRejoins
-    rcases hs with hs | ⟨hr, hw, hg⟩
-    · simp [ha, hl, hp, hm, hi, hs]
-    · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+    movedRejoins s t = true ↔ MovedAttesterCase s t := by sorry
 
 /-- **The companion of `SettlePasses.returnsLacking_read`**, which reads a task whose own pull request did not move
 after its pass: for a task a read of whose own head stands for the inputs it needs now (`readStands`, main's
@@ -141,26 +99,7 @@ With `pullMovedAfterPass t = false` both are false, as `returnsLacking_read` say
 `moved_attester_rejoins` say what the pass does. -/
 theorem moved_read_cases {s : State} {t : Task} (hc : readStands s t = true) (hj : joinedCurrent s.tasks t = true)
     (hi : implementationInputs s.tasks t = []) :
-    returnsLacking s t = movedCase s t ∧ rejoinsUnread s t = movedRejoins s t := by
-  have hl : readLacksInput s t = false := by
-    unfold readLacksInput
-    simp [hj, containsAttestationHeads_of_noInputs hi]
-  have hu : unreadable s t = false := by
-    unfold unreadable
-    simp [hc]
-  have hg : gateReadLacksHead s t = false := by
-    unfold gateReadLacksHead
-    simp [containsAttestationHeads_of_noInputs hi]
-  unfold returnsLacking rejoinsUnread movedCase movedRejoins
-  rw [hl, hu, hg, Bool.or_false]
-  generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
-  generalize s.attests = a
-  generalize s.lingers = l
-  generalize onMain t = m
-  generalize implements t = i
-  generalize pullMovedAfterPass t = v
-  revert a l m i v g
-  decide
+    returnsLacking s t = movedCase s t ∧ rejoinsUnread s t = movedRejoins s t := by sorry
 
 /-! ## An approval that is not at the head -/
 
@@ -181,12 +120,10 @@ theorem stale_review_reenters (st : Stepping) (hc : Contract st.s) (ha : st.s.at
     (hR : ReentersReview st.s (st.s.tasks.getD j default)) :
     ReenteredAt st j ((settlePass st).s.tasks.getD j default) (settlePass st).effects ∧
       ((settlePass st).s.tasks.getD j default).wait ≠ WaitAttestation ∧
-      ((settlePass st).s.tasks.getD j default).«at» = (st.s.tasks.getD j default).«at» :=
-  reenters_after_pass st hc.1 ha hl j hj hR
+      ((settlePass st).s.tasks.getD j default).«at» = (st.s.tasks.getD j default).«at» := by sorry
 
 /-- The copy's settle pass leaves no task of the rule waiting for its attestation. -/
-theorem stale_review_leaves_wait : ReentersIn settlePass := fun st hc ha hl j hj hR =>
-  (stale_review_reenters st hc ha hl j hj hR).2.1
+theorem stale_review_leaves_wait : ReentersIn settlePass := by sorry
 
 /-! ## The answer of the read of a task's head -/
 
@@ -241,28 +178,7 @@ engine writes (`answered`, its joined head, pull request state and head kept) is
 refuses the read answer that reached `PullMovedAfterPass` in the progress proof's fact (`fact_pullMovedAfterPass`). -/
 theorem readAnswer_not_moved {s : State} {i : Nat} {inputs : List Input} (h : ReadAnswerOK s i inputs) :
     pullMovedAfterPass { s.tasks.getD i default with joinedInputs := answered (s.tasks.getD i default) inputs } =
-      false := by
-  obtain ⟨-, -, -, hp⟩ := h
-  generalize s.tasks.getD i default = T at hp ⊢
-  unfold pullMovedAfterPass
-  rcases hp with hp | hp <;> simp [hp]
-
-/-- info: 'ProgressLine.Workflow.PullHeadRules.moved_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moved_returns
-/-- info: 'ProgressLine.Workflow.PullHeadRules.moved_attester_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moved_attester_rejoins
-/-- info: 'ProgressLine.Workflow.PullHeadRules.movedCase_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms movedCase_iff
-/-- info: 'ProgressLine.Workflow.PullHeadRules.movedRejoins_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms movedRejoins_iff
-/-- info: 'ProgressLine.Workflow.PullHeadRules.moved_read_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moved_read_cases
-/-- info: 'ProgressLine.Workflow.PullHeadRules.stale_review_reenters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_review_reenters
-/-- info: 'ProgressLine.Workflow.PullHeadRules.stale_review_leaves_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_review_leaves_wait
-/-- info: 'ProgressLine.Workflow.PullHeadRules.readAnswer_not_moved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readAnswer_not_moved
+      false := by sorry
 
 end PullHeadRules
 

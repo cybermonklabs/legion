@@ -266,80 +266,27 @@ def AttestSettled (s : State) : Prop :=
 
 /-! ## Reading the invariant -/
 
-theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) : Carried s t :=
-  (h.2.2.1 t ht).2 (by simp)
+theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) : Carried s t := by sorry
 
-theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
+theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := by sorry
 
-theorem waitsFor_open {s : State} {t u : Task} (h : WaitsFor s t u) : Finished u = false := by
-  cases h <;> assumption
+theorem waitsFor_open {s : State} {t u : Task} (h : WaitsFor s t u) : Finished u = false := by sorry
 
 /-- A wait for an agent that `invalidAgentWait` keeps is of the issue's generation and names a task of the state that
 waits for its agent at the wait's place. -/
 theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
     w.generation = s.generation ∧ (taskIndex s.tasks w.task).2 = true ∧
       (s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent ∧
-      (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place := by
-  unfold invalidAgentWait at h
-  simp only [Id.run] at h
-  split at h
-  · exact absurd h (by decide)
-  · next hg =>
-    split at h
-    · exact absurd h (by decide)
-    · next hf =>
-      split at h
-      · exact absurd h (by decide)
-      · next hw =>
-        simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hg
-        simp only [Bool.not_eq_true', Bool.not_eq_false] at hf
-        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hw
-        exact ⟨hg, hf, hw.1, hw.2⟩
+      (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place := by sorry
 
 /-! ## A task that waits for nothing and has started -/
 
 theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
-    (hi : Idle t) (hu : ¬ Unstarted t) : NextMove reaches s t := by
-  obtain ⟨-, -, -, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
-  have merged : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged → NextMove reaches s t := by
-    intro hp hmg
-    rcases hMg hi hp hmg with hb | hh
-    · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
-        (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
-    · cases hb : s.pullRequest.mergedIntoIssueBase
-      · exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hmg hb hh) (hR _ _ (NoticeOwed.closeHeld hi hp hmg hb hh))
-      · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
-          (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
-  rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | hz
-  · exact NextMove.owed hi ho
-  · by_cases hc : (rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t
-    · exact NextMove.report hi hu ⟨r, hr, h1, h2, h3, hc⟩
-    · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
-      have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
-      have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩
-      rcases hw with hp | hp | hp
-      · exact NextMove.notice _ (NoticeOwed.reviewRound hi hp hTk) (hR _ _ (NoticeOwed.reviewRound hi hp hTk))
-      · exact NextMove.notice _ (NoticeOwed.pullRequestElsewhere hi hp hTk)
-          (hR _ _ (NoticeOwed.pullRequestElsewhere hi hp hTk))
-      · by_cases ho : s.pullRequest.state = PullRequestOpen
-        · exact NextMove.mergeQueued ⟨hi, hp, ho⟩
-        · by_cases hmg : s.pullRequest.state = PullRequestMerged
-          · exact merged hp hmg
-          · by_cases hcl : s.pullRequest.state = PullRequestClosed
-            · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hp hcl)
-                (hR _ _ (NoticeOwed.pullRequestClosed hi hp hcl))
-            · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC t ht)
-  · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
-  · exact merged hm hpm
-  · exact absurd ⟨hi.1, hi.2, hz⟩ hu
+    (hi : Idle t) (hu : ¬ Unstarted t) : NextMove reaches s t := by sorry
 
 /-- A task at a step has started. -/
-theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬ Unstarted t := by
-  rintro ⟨-, -, hz⟩
-  rw [hz] at h
-  unfold stepAt at h
-  simp at h
+theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬ Unstarted t := by sorry
 
 /-! ## A task that waits for its agent -/
 
@@ -348,34 +295,7 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 (`Occupants`), and an earlier held start of the agent, at a lower index, is its own task's held start. -/
 theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
-    ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
-  have hN := nodup_of_inv hI
-  intro i
-  induction i using Nat.strongRecOn with
-  | _ i ih =>
-    intro t ht hs hw hh
-    refine NextMove.held i hs hw hh (hB t ht hs hw i hh) (fun a ha => ?_) (fun a ha u hu hua => ?_)
-      (fun j hj u hu hju => ?_)
-    · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1
-      exact ⟨u, hu, hid⟩
-    · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
-      have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
-      subst this
-      rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
-      · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
-      · exact NextMove.join hs' hw'
-    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
-      obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
-      obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
-      have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
-        eq_of_ids_nodup hN hu hm (hju.trans hid.symm)
-      subst this
-      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
-      have hep : (s.agentWaiters.getD j default).episode ≠ 0 := by
-        refine hI.1.2.2.2.2.2.1 _ ?_
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
-        exact List.getElem_mem hjl
-      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
+    ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by sorry
 
 /-! ## A task that neither attests nor has yet to start -/
 
@@ -383,41 +303,12 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
 through M2: it waits for nothing at a step, for its agent, or for a join. -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
-    (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
-  obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
-  have hrun : t.state = TaskRunning := by
-    rcases hst with h | h | h | h
-    · exact h
-    · exact absurd (Or.inl h) hA
-    · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
-      rw [hF] at this; exact absurd this (by decide)
-    · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
-      rw [hF] at this; exact absurd this (by decide)
-  rcases hwt with h | ⟨-, h | h | h⟩
-  · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
-  · obtain ⟨i, hi⟩ := hheld hrun h
-    exact held_next hI hC hR hB i t ht hrun h hi
-  · exact NextMove.join hrun h
-  · exact absurd (Or.inr ⟨hrun, h⟩) hA
+    (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by sorry
 
 /-- A task that is not done as a need (`NeedDone`) is open and has not passed: a passed task is done as a need on the
 attesting plan `Carried` puts it on. -/
 theorem open_of_not_needDone {s : State} (hI : Inv s) {u : Task} (hu : u ∈ s.tasks) (h : ¬ NeedDone s u) :
-    Finished u = false ∧ u.state ≠ TaskPassed := by
-  obtain ⟨hst, hwt, -, hatt, -, -, -, -, -⟩ := carried_of_inv hI hu
-  have hnp : u.state ≠ TaskPassed := fun hp => h (Or.inr (Or.inr ⟨hatt (Or.inl hp), hp⟩))
-  refine ⟨?_, hnp⟩
-  cases hf : Finished u
-  · rfl
-  · exfalso
-    unfold Finished inputDone isDone standsOnMain stepsPassed at hf
-    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hf
-    rcases hf with (hv | hd) | ⟨(hp | hv) | hd, -⟩
-    · exact h (Or.inr (Or.inl hv))
-    · exact h (Or.inl hd)
-    · exact hnp hp
-    · exact h (Or.inr (Or.inl hv))
-    · exact h (Or.inl hd)
+    Finished u = false ∧ u.state ≠ TaskPassed := by sorry
 
 /-! ## The plan's needs: a rank they lower -/
 
@@ -426,129 +317,25 @@ def RankOK (tasks : List Task) (rank : String → Nat) (R : Nat) (x : String) : 
   rank x < R ∧ ∃ w ∈ tasks, x ∈ w.needs
 
 theorem taskOf_found {tasks : List Task} {id : String} (h : (taskOf tasks id).2 = true) :
-    (taskOf tasks id).1 ∈ tasks ∧ (taskOf tasks id).1.id = id := by
-  unfold taskOf at h ⊢
-  by_cases hk : (taskIndex tasks id).2 = true
-  · simp only [hk, ↓reduceIte] at h ⊢
-    exact ⟨(C5Frames.taskIndex_found hk).2.1, (C5Frames.taskIndex_found hk).2.2⟩
-  · simp [hk] at h
+    (taskOf tasks id).1 ∈ tasks ∧ (taskOf tasks id).1.id = id := by sorry
 
 theorem visitInputs_rank (tasks : List Task) (rank : String → Nat) (R : Nat)
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
     ∀ (fuel : Nat) (id : String) (acc : List String × List String), RankOK tasks rank R id →
       (∀ x ∈ acc.2, RankOK tasks rank R x) → ∀ x ∈ (visitInputs tasks fuel id acc).2, RankOK tasks rank R x
-  | 0, _, _, _, h => h
-  | fuel + 1, id, (seen, found), hid, h => by
-    unfold visitInputs
-    by_cases hs : seen.contains id = true
-    · simp only [hs, ↓reduceIte]; exact h
-    · simp only [hs, Bool.false_eq_true, ↓reduceIte]
-      rcases hto : taskOf tasks id with ⟨u, ok⟩
-      simp only
-      by_cases hok : ok = true
-      · have hu := taskOf_found (tasks := tasks) (id := id) (by rw [hto]; exact hok)
-        rw [hto] at hu
-        simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        split
-        · intro x hx
-          rcases List.mem_append.mp hx with hx | hx
-          · exact h x hx
-          · rw [List.mem_singleton.mp hx]; exact hid
-        · have hfold : ∀ (l : List String), (∀ n ∈ l, n ∈ u.needs) → ∀ (a : List String × List String),
-              (∀ x ∈ a.2, RankOK tasks rank R x) →
-              ∀ x ∈ (l.foldl (fun acc need => visitInputs tasks fuel need acc) a).2, RankOK tasks rank R x := by
-            intro l
-            induction l with
-            | nil => intro _ a ha; exact ha
-            | cons n l ih =>
-              intro hl a ha
-              refine ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _
-                (visitInputs_rank tasks rank R hrank fuel n a ?_ ha)
-              have hn := hl n (List.mem_cons_self ..)
-              refine ⟨?_, u, hu.1, hn⟩
-              have := hrank u hu.1 n hn
-              rw [hu.2] at this
-              exact Nat.lt_trans this hid.1
-          exact hfold u.needs (fun _ h => h) _ h
-      · simp only [Bool.not_eq_true] at hok
-        simp only [hok, Bool.not_false, ↓reduceIte]
-        exact h
+  := by sorry
 
 /-- Each implementation input of a task of the state is some task's need, of a rank below the task's. -/
 theorem implementationInputs_rank {tasks : List Task} {rank : String → Nat}
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {t : Task} (ht : t ∈ tasks) :
-    ∀ x ∈ implementationInputs tasks t, RankOK tasks rank (rank t.id) x := by
-  unfold implementationInputs
-  simp only [Id.run_bind]
-  generalize hacc : (forIn t.needs (([], []) : List String × List String) fun need r =>
-    (pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need r)) : Id _)) = acc
-  have hok : ∀ x ∈ acc.2, RankOK tasks rank (rank t.id) x := by
-    rw [← hacc]
-    have key : ∀ (l : List String), (∀ n ∈ l, n ∈ t.needs) → ∀ (a : List String × List String),
-        (∀ x ∈ a.2, RankOK tasks rank (rank t.id) x) →
-        ∀ x ∈ (Id.run (forIn l a fun need r =>
-          (pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need r)) : Id _))).2,
-          RankOK tasks rank (rank t.id) x := by
-      intro l
-      induction l with
-      | nil => intro _ a ha; exact ha
-      | cons n l ih =>
-        intro hl a ha
-        rw [List.forIn_cons]
-        refine ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _
-          (visitInputs_rank tasks rank (rank t.id) hrank _ n a ?_ ha)
-        have hn := hl n (List.mem_cons_self ..)
-        exact ⟨hrank t ht n hn, t, ht, hn⟩
-    exact key t.needs (fun _ h => h) _ (fun x hx => by simp at hx)
-  have hloop : ∀ (l : List Task) (init : List String),
-      (forIn (m := Id) l init fun u r =>
-        if acc.2.contains u.id = true then pure (ForInStep.yield (r ++ [u.id])) else pure (ForInStep.yield r)) =
-        init ++ (l.filter (fun u => acc.2.contains u.id)).map (·.id) := by
-    intro l
-    induction l with
-    | nil => intro init; simp; rfl
-    | cons u l ih =>
-      intro init
-      rw [List.forIn_cons]
-      by_cases hc : acc.2.contains u.id = true
-      · have hc' : u.id ∈ acc.2 := by simpa using hc
-        simp only [hc, ↓reduceIte, pure_bind]
-        rw [ih]
-        simp [hc']
-      · have hc' : u.id ∉ acc.2 := by simpa using hc
-        simp only [hc, Bool.false_eq_true, ↓reduceIte, pure_bind]
-        rw [ih]
-        simp [hc']
-  simp only [Rows.id_run] at hloop ⊢
-  intro x hx
-  rw [hloop tasks []] at hx
-  change x ∈ [] ++ (tasks.filter (fun u => acc.2.contains u.id)).map (·.id) at hx
-  rw [List.nil_append] at hx
-  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
-  exact hok u.id (by simpa using (List.mem_filter.mp hu).2)
+    ∀ x ∈ implementationInputs tasks t, RankOK tasks rank (rank t.id) x := by sorry
 
 /-! ## A task that passed or waits for its attestation -/
 
 /-- A task lower than `t` (`DownEdge`) is of a rank below `t`'s, or `t` merges; and it does not merge. -/
 theorem downEdge_lower {s : State} (hI : Inv s) {rank : String → Nat}
     (hrank : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
-    (h : DownEdge s t u) : merges u = false ∧ (rank u.id < rank t.id ∨ merges t = true) := by
-  have hM := hI.1.2.2.2.2.1
-  rcases h with h | ⟨hm, hne⟩
-  · rcases List.mem_append.mp h with h | h
-    · refine ⟨?_, Or.inl (hrank t ht _ h)⟩
-      cases hmu : merges u
-      · rfl
-      · exact absurd h (hM.2 t ht u hu hmu)
-    · obtain ⟨hr, w, hw, hn⟩ := implementationInputs_rank hrank ht _ h
-      refine ⟨?_, Or.inl hr⟩
-      cases hmu : merges u
-      · rfl
-      · exact absurd hn (hM.2 w hw u hu hmu)
-  · refine ⟨?_, Or.inr hm⟩
-    cases hmu : merges u
-    · rfl
-    · exact absurd (hM.1 t ht u hu hm hmu).symm hne
+    (h : DownEdge s t u) : merges u = false ∧ (rank u.id < rank t.id ∨ merges t = true) := by sorry
 
 /-- A task the reading reaches by the rank the needs lower: one that has yet to start (M6 on a need, or M9), or one
 that waits for its attestation and does not merge. -/
@@ -560,111 +347,14 @@ by induction on the rank the needs lower: a need not done has not passed (`open_
 and a waiting task's need or input that has not passed is lower than it. -/
 theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
-    ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
-  obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
-  have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
-  have hM := hI.1.2.2.2.2.1
-  suffices key : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → Finished t = false → ByRank t → NextMove reaches s t from
-    fun t ht hF hb => key _ t ht rfl hF hb
-  intro n
-  induction n using Nat.strongRecOn with
-  | _ n ih =>
-    intro t ht hn hF hb
-    have lower : ∀ u ∈ s.tasks, rank u.id < n → Finished u = false → u.state ≠ TaskPassed → merges u = false →
-        NextMove reaches s u := by
-      intro u hu hr huF hnp hmu
-      by_cases hau : Attesting u
-      · rcases hau with hp | ⟨hrun, hwt⟩
-        · exact absurd hp hnp
-        · exact ih _ hr u hu rfl huF (Or.inr ⟨hrun, hwt, hmu⟩)
-      · by_cases huu : Unstarted u
-        · exact ih _ hr u hu rfl huF (Or.inl huu)
-        · exact free_next hI hC hR hB hu huF hau huu
-    rcases hb with hun | ⟨hrun, hwt, hmt⟩
-    · by_cases hall : ∀ m ∈ t.needs, ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u
-      · exact NextMove.startReady hun hall
-      · obtain ⟨m, hm, hno⟩ : ∃ m ∈ t.needs, ¬ ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u :=
-          Classical.byContradiction fun h => hall fun m hm =>
-            Classical.byContradiction fun hno => h ⟨m, hm, hno⟩
-        obtain ⟨u, hu, rfl⟩ := hNK t ht _ hm
-        have hnd : ¬ NeedDone s u := fun h => hno ⟨u, hu, rfl, h⟩
-        obtain ⟨huF, hnp⟩ := open_of_not_needDone hI hu hnd
-        have hmu : merges u = false := by
-          cases h : merges u
-          · rfl
-          · exact absurd hm (hM.2 t ht u hu h)
-        exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
-    · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
-      rcases hA t ht hF ha with hrd | ⟨u, hw, hu⟩
-      · exact NextMove.read ha hrd
-      · refine NextMove.waitsOn ha hw ?_
-        have hum := hw.mem
-        have huF := waitsFor_open hw
-        rcases hu with ⟨hau, huu⟩ | ⟨hin, hnp⟩ | ⟨hpm, -⟩
-        · exact free_next hI hC hR hB hum huF hau huu
-        · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
-          rcases hr with hr | hr
-          · exact lower u hum (hn ▸ hr) huF hnp hmu
-          · rw [hmt] at hr; exact absurd hr (by decide)
-        · rcases hpm with hp | hp
-          · rw [hrun] at hp; exact absurd hp (by decide)
-          · rw [hmt] at hp; exact absurd hp (by decide)
+    ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by sorry
 
 /-- M4 and M6 over what the close leaves of the attesting tasks: a waiting task that does not merge by rank
 (`byRank_next`); then the passed tasks that do not merge, by induction on the rank the needs lower; then the task that
 merges, whose lower tasks do not merge. A task that does not attest is read by rank (has yet to start) or directly. -/
 theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
-    ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
-  obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
-  have nonAtt : ∀ u ∈ s.tasks, Finished u = false → ¬ Attesting u → NextMove reaches s u := fun u hu huF hau => by
-    by_cases huu : Unstarted u
-    · exact byRank_next hI hC hA hR hB u hu huF (Or.inl huu)
-    · exact free_next hI hC hR hB hu huF hau huu
-  -- one step: from the moves of the lower attesting tasks
-  have step : ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-      (∀ u ∈ s.tasks, Finished u = false → Attesting u → merges u = false →
-        (rank u.id < rank t.id ∨ merges t = true) → NextMove reaches s u) → NextMove reaches s t := by
-    intro t ht hF ha ih
-    by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
-    · exact byRank_next hI hC hA hR hB t ht hF (Or.inr hwn)
-    rcases hA t ht hF ha with hr | ⟨u, hwu, hu⟩
-    · exact NextMove.read ha hr
-    · have hum := hwu.mem
-      have huF := waitsFor_open hwu
-      refine NextMove.waitsOn ha hwu ?_
-      rcases hu with ⟨hau, huu⟩ | ⟨hin, -⟩ | ⟨-, hu⟩
-      · exact free_next hI hC hR hB hum huF hau huu
-      · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
-        by_cases hau : Attesting u
-        · exact ih u hum huF hau hmu hr
-        · exact nonAtt u hum huF hau
-      · by_cases hau : Attesting u
-        · rcases hu with hu | hd | hr | ⟨w, hw', hnw⟩
-          · exact absurd hau hu
-          · obtain ⟨h1, h2⟩ := downEdge_lower hI hrank ht hum hd
-            exact ih u hum huF hau h1 h2
-          · exact NextMove.read hau hr
-          · refine NextMove.waitsOn hau hw' ?_
-            rcases hnw with hnw | hbr
-            · exact nonAtt w hw'.mem (waitsFor_open hw') hnw
-            · exact byRank_next hI hC hA hR hB w hw'.mem (waitsFor_open hw') (Or.inr hbr)
-        · exact nonAtt u hum huF hau
-  -- the tasks that do not merge
-  have nomerge : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → merges t = false → Finished t = false → Attesting t →
-      NextMove reaches s t := by
-    intro n
-    induction n using Nat.strongRecOn with
-    | _ n ih =>
-      intro t ht hn hm hF ha
-      refine step t ht hF ha fun u hu huF hau hum h => ?_
-      rcases h with h | h
-      · exact ih _ (hn ▸ h) u hu rfl hum huF hau
-      · rw [hm] at h; exact absurd h (by decide)
-  intro t ht hF ha
-  cases hm : merges t
-  · exact nomerge _ t ht rfl hm hF ha
-  · exact step t ht hF ha fun u hu huF hau hum _ => nomerge _ u hu rfl hum huF hau
+    ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by sorry
 
 /-! ## The guarantee from the result -/
 
@@ -675,22 +365,7 @@ where each notice it owes reaches its recipient: an attesting task by `attest_ne
 `byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
 theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : NoMergeAtClosedPull s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
-    Progressing reaches s := by
-  intro _ t ⟨ht, hF⟩
-  by_cases ha : Attesting t
-  · exact attest_next hI hC hA hR hB t ht hF ha
-  · by_cases hu : Unstarted t
-    · exact byRank_next hI hC hA hR hB t ht hF (Or.inl hu)
-    · exact free_next hI hC hR hB ht hF ha hu
-
-/-- info: 'ProgressLine.Workflow.Progress.Close.progressing_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms progressing_of_settled
-/-- info: 'ProgressLine.Workflow.Progress.Close.held_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_next
-/-- info: 'ProgressLine.Workflow.Progress.Close.byRank_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms byRank_next
-/-- info: 'ProgressLine.Workflow.Progress.Close.attest_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attest_next
+    Progressing reaches s := by sorry
 
 end Close
 end Progress

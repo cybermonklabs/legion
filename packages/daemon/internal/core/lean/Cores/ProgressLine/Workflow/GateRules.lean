@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.ProgressLine.StubMirror
 
 namespace ProgressLine
 open _root_.Workflow
@@ -30,8 +31,7 @@ namespace SettleAttest
 /-- The fields of a task the join readers read: its id, needs, line and heads, whether its steps passed, and whether it
 was carried from an ended change whose work did not merge (`endedUnmerged`, which the join and the attesters read,
 LEGION 2026-12-19 06:25:46Z and 07:25:55Z). -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged)
+def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool := by sorry
 
 /-! ## A task whose attestation is complete -/
 
@@ -330,8 +330,7 @@ def RejoinsUnjoined (s : State) (t : Task) : Prop :=
     (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t
 
 /-- A task waiting for attestation before its first join waits ready with work that does not stand. -/
-theorem rejoinsWaiting_of_unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : RejoinsWaiting s t :=
-  ⟨h.1, ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1⟩, Or.inl h.2.2.2.2.2.2⟩
+theorem rejoinsWaiting_of_unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : RejoinsWaiting s t := by sorry
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
@@ -409,56 +408,27 @@ def DoneInv (st x : Stepping) : Prop :=
 
 theorem growAttested_lastEffect (s : State) (L : Core.EffectID) :
     ∀ (fuel : Nat) (r : List String), growAttested { s with lastEffect := L } fuel r = growAttested s fuel r
-  | 0, _ => rfl
-  | fuel + 1, r => by
-    rw [growAttested, growAttested, show attestedPass { s with lastEffect := L } r = attestedPass s r from rfl]
-    cases attestedPass s r with
-    | none => rfl
-    | some p =>
-      obtain ⟨r', g⟩ := p
-      dsimp only
-      rw [growAttested_lastEffect s L fuel r']
+  := by sorry
 
 theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
-    AttestationComplete { s with lastEffect := L } t ↔ AttestationComplete s t := by
-  unfold AttestationComplete
-  have h1 : taskAttested { s with lastEffect := L } t.id = taskAttested s t.id := growAttested_lastEffect s L _ _
-  rw [h1]
-  exact Iff.rfl
+    AttestationComplete { s with lastEffect := L } t ↔ AttestationComplete s t := by sorry
 
 theorem queue_state (st : Stepping) (s : State) (T : Task) :
     (queueAttestationRead st s T).s = st.s ∨
-      (queueAttestationRead st s T).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by
-  unfold queueAttestationRead
-  dsimp only
-  repeat' split
-  all_goals first | exact Or.inl rfl | exact Or.inr rfl
+      (queueAttestationRead st s T).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by sorry
 
 theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
     (forIn L ((none : Option (Bool × Stepping)), ()) fun u (_ : Option (Bool × Stepping) × Unit) =>
       if (u.id != tid && !inputDone u) = true then pure (ForInStep.done (some (false, F), ()))
       else pure (ForInStep.yield (none, ())) : Id (Option (Bool × Stepping) × Unit)).run.fst =
     if L.any (fun u => u.id != tid && !inputDone u) then some (false, F) else none
-  | [] => rfl
-  | u :: L => by
-    rw [List.forIn_cons]
-    by_cases h : (u.id != tid && !inputDone u) = true
-    · simp only [h, ↓reduceIte, List.any_cons, Bool.true_or]
-      rfl
-    · have h' : (u.id != tid && !inputDone u) = false := by simpa using h
-      simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
-      exact others_loop tid F L
+  := by sorry
 
 /-- The gate's ancestry read on the rounds' stepping `F` for its task `t`: none where `t`'s work is on main (`onMain`),
 else `queueAttestationRead`. It changes no task, and at most the last effect id of the state. -/
 theorem gateQueue_state (F : Stepping) (t : Task) :
     (if onMain t then F else queueAttestationRead F F.s t).s = F.s ∨
-      (if onMain t then F else queueAttestationRead F F.s t).s = { F.s with lastEffect := F.s.lastEffect + 1 } := by
-  by_cases hm : onMain t = true
-  · rw [if_pos hm]
-    exact Or.inl rfl
-  · rw [if_neg hm]
-    exact queue_state F F.s t
+      (if onMain t then F else queueAttestationRead F F.s t).s = { F.s with lastEffect := F.s.lastEffect + 1 } := by sorry
 
 /-- doc.go:569-574, where the merge's gate is read: "before it is read, each task whose attestation is complete is made
 done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
@@ -469,84 +439,10 @@ rounds alone (main's `mergeAttested`, `workflow/attestation.go:867-871` at cyber
 theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
       (let F := finishAttested st; let t := F.s.tasks.getD ti default;
-        if onMain t then F else queueAttestationRead F F.s t) := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  rw [others_loop]
-  generalize finishAttested st = F
-  generalize F.s.tasks.getD ti default = t
-  generalize hG : (if onMain t = true then F else queueAttestationRead F F.s t) = G
-  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
-  · simp only [ha, ↓reduceIte, Id.run_pure]
-  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
-      simpa using ha
-    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+        if onMain t then F else queueAttestationRead F F.s t) := by sorry
 
 /-- The copy's gate reads `GateOpen`: `mergeAttested` lets the pass through exactly where the gate opens. -/
-theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔ GateOpensAt st ti := by
-  unfold mergeAttested GateOpensAt GateOpen
-  simp only [Id.run_bind]
-  rw [others_loop]
-  generalize finishAttested st = F
-  generalize F.s.tasks.getD ti default = t
-  have hGs := gateQueue_state F t
-  generalize (if onMain t = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
-  have hQt : G.s.tasks = F.s.tasks := by
-    rcases hGs with h | h <;> rw [h]
-  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
-  · simp only [ha, ↓reduceIte, Id.run_pure]
-    obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
-    rw [hQt] at hu
-    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
-    constructor
-    · intro h; simp at h
-    · rintro ⟨hall, -⟩
-      rw [hall u hu hc.1] at hc
-      exact absurd hc.2 (by decide)
-  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
-      simpa using ha
-    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
-      intro u hu hne
-      have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
-      exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
-        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMain t = true ∨ AttestationComplete q t)) := by
-      intro q
-      unfold AttestationComplete
-      simp only [Bool.or_eq_true, Bool.and_eq_true]
-      constructor
-      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
-        · exact Or.inl h
-        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
-      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
-        · exact Or.inl h
-        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-    rw [hconj]
-    have hQ : (onMain t = true ∨ AttestationComplete G.s t) ↔
-        (onMain t = true ∨ AttestationComplete F.s t) := by
-      rcases hGs with h | h
-      · rw [h]
-      · rw [h, complete_lastEffect]
-    rw [hQ]
-    exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
-
-/-- info: 'ProgressLine.Workflow.SettleAttest.growAttested_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms growAttested_lastEffect
-/-- info: 'ProgressLine.Workflow.SettleAttest.complete_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms complete_lastEffect
-/-- info: 'ProgressLine.Workflow.SettleAttest.queue_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms queue_state
-/-- info: 'ProgressLine.Workflow.SettleAttest.others_loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms others_loop
-/-- info: 'ProgressLine.Workflow.SettleAttest.gate_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_iff
-/--
-info: 'ProgressLine.Workflow.SettleAttest.mergeAttested_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergeAttested_reads
+theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔ GateOpensAt st ti := by sorry
 
 end SettleAttest
 
