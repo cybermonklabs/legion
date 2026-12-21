@@ -58,6 +58,8 @@ The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-m
 When configured, `STAGING_RUN_CONTROLLER_READER` names an absolute executable the runner calls with `--issue KEY --label LABEL`.
 Its JSON goes to `controller-receipts.json` without normalization; this allows staging to supply pod identity, raw daemon tick, outbox, and Envoy holder receipts together.
 The corresponding transcript read must retain original agent events, including `agent_end`; the runner does not infer them from step timing.
+Each reader emits exactly one JSON object.
+The runner validates it and writes the original text, preserving large integer IDs and native event formatting.
 A missing reader, unavailable transcript or refused read is recorded as missing evidence.
 Keep these records private; attach only reviewed excerpts to shared work records.
 

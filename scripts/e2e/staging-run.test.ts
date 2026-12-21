@@ -195,10 +195,20 @@ test.skipIf(!status)(
         plan,
         ':::plan_task{#left steps="implementer"}\nWrite the left fixture.\n:::\n\n:::plan_task{#right steps="implementer"}\nWrite the right fixture.\n:::\n\n:::plan_task{#joined needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="tester+reviewer acceptance:owner"}\nTest and review the combined work.\n:::\n'
       );
+      const raw =
+        ' { "outbox":9007199254740993, "event":{ "type" : "agent_end", "messages":[] } }\n';
+      const native = join(dir, "native.json");
+      await Bun.write(native, raw);
+      const reader = join(dir, "read-native");
+      await Bun.write(reader, `#!/bin/sh\nexec cat "$NATIVE_RECEIPT_FIXTURE"\n`);
+      await chmod(reader, 0o700);
       const invoke = (command: string, ...args: string[]) =>
         launch([command, "--run-dir", run, ...args], {
           ...settings,
           STAGING_RUN_DISPATCH_URL: status ?? "",
+          STAGING_RUN_CONTROLLER_READER: reader,
+          STAGING_RUN_TRANSCRIPT_READER: reader,
+          NATIVE_RECEIPT_FIXTURE: native,
           STAGING_RUN_GITHUB_URL: external.url.origin,
         });
       async function ok(command: string, ...args: string[]) {
@@ -263,7 +273,10 @@ test.skipIf(!status)(
         "selected plan"
       );
       expect((await invoke("cleanup")).code).toBe(2);
-      const index = await ok("capture", "--label", "before");
+      const index = await ok("capture", "--label", "before", "--session", "native-fixture");
+      for (const name of ["controller-receipts.json", "sessions/native-fixture.json"]) {
+        expect(await Bun.file(join(run, "snapshots", "before", name)).text()).toBe(raw);
+      }
       expect(index.files).toContain("steps.json");
       expect(index.files).toContain("results.txt");
       expect(index.files).toContain("results.json");

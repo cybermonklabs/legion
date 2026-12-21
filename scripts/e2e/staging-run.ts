@@ -346,6 +346,15 @@ async function discover(target: Target, dir: string, run: Manifest) {
   run.branches = [...branches];
 }
 
+async function nativeRecord(argv: string[]): Promise<string> {
+  const stdout = await command(argv);
+  const object: unknown = JSON.parse(stdout);
+  if (object === null || typeof object !== "object" || Array.isArray(object)) {
+    throw new Error("native evidence reader must return exactly one JSON object");
+  }
+  return stdout;
+}
+
 async function capture(
   target: Target,
   dir: string,
@@ -440,15 +449,13 @@ async function capture(
     await get(`sessions/${session}-messages.json`, () => api(`/api/v1/agents/${session}/messages`));
     const reader = env.STAGING_RUN_TRANSCRIPT_READER;
     if (reader?.startsWith("/")) {
-      await get(`sessions/${session}.json`, async () =>
-        parsed(await command([reader, "--session", session]))
-      );
+      await get(`sessions/${session}.json`, () => nativeRecord([reader, "--session", session]));
     } else errors[`sessions/${session}.json`] = "no authorized transcript reader configured";
   }
   const receipts = env.STAGING_RUN_CONTROLLER_READER;
   if (receipts?.startsWith("/")) {
-    await get("controller-receipts.json", async () =>
-      parsed(await command([receipts, "--issue", run.issue, "--label", label]))
+    await get("controller-receipts.json", () =>
+      nativeRecord([receipts, "--issue", run.issue, "--label", label])
     );
   } else {
     errors["controller-receipts.json"] =
