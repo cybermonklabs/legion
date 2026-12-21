@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+    Several tasks sent at once no longer adopt working copies of one clone together and time out.
+    jj holds one lock of a clone through each walk of the tree, so three adoptions of one issue's
+    working copies sent at one sweep each waited for the others' walks inside their own budget. The
+    daemon now runs one adoption, or one start at the issue's branch, per clone at a time: the
+    issue's clone on a pod runtime, the repository's clone on the tmux runtime. A task it holds
+    waits, charged nothing, and goes when that adoption ends, logged as `supervise: another claim
+    is adopting a working copy of the same clone`.
+time: 2026-12-20T10:46:36Z
+custom:
+    Issue: pr11154
