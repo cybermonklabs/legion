@@ -116,14 +116,12 @@ func refuseProcessRecord(t *testing.T, cfg config.Config, token claim.Token) fun
 func TestALaunchWhoseRecordTheStoreRefusedBeforeTheBootReconciledLaunchesOnceItReconciles(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.ProbeInterval = refusedWriteWindow
 	rt := fake.NewRuntime()
 	rt.FailReconcileOrphans(errors.New("tmux list-panes: no server running"))
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
-	// The wall clock, in place of these tests' still one: the relaunch of the launch no process
-	// carries is the machine's, on its own timer (supervise's relaunchLater).
-	o.clock = nil
+	clock := relaunchClock()
+	o.clock = clock
 	d := startDaemon(t, cfg, o)
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
@@ -139,7 +137,7 @@ func TestALaunchWhoseRecordTheStoreRefusedBeforeTheBootReconciledLaunchesOnceItR
 	letRecord()
 	rt.FailReconcileOrphans(nil)
 
-	testwait.Eventually(t, "the claim to be launched again once the boot's reconciliation succeeds", func() bool {
+	relaunch(t, clock, cfg.ProbeInterval, "the claim to be launched again once the boot's reconciliation succeeds", func() bool {
 		c := d.claim(token)
 		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})

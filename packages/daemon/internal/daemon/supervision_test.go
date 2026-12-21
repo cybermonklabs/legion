@@ -817,16 +817,26 @@ func refuseClaimWrites(t *testing.T, cfg config.Config, token claim.Token, when 
 	return let
 }
 
-// refusedWriteWindow is the probe interval a test that refuses a claim write (refuseClaimWrites)
-// runs its daemon on. A claim write the store refused opens a window of one probe interval in which
-// no claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
-// the machine rebuilt over the row relaunches a launch no process carries one probe interval after
-// the refusal (supervise's rebuild, relaunchLater). Such a test runs on the wall clock, the daemon's
-// own (a nil overrides.clock), since these tests' still clock (stillClock) fires no timer, so that
-// relaunch is what launches the claim. Two seconds keeps it well behind the test's own steps
-// between the refusal and its reads of the claim the refusal left, and testConfig's 30 s would make
-// each such test wait a minute.
-const refusedWriteWindow = 2 * time.Second
+// relaunchClock is the clock a test that refuses a claim write (refuseClaimWrites) runs its
+// daemon on: held, so no timer fires before the test fires it. A claim write the store refused
+// opens a window of one probe interval in which no claim write of that claim reaches the store
+// (supervise's reread, Machine.writesWaitUntil), and the machine rebuilt over the row relaunches a
+// launch no process carries one probe interval after the refusal (supervise's rebuild,
+// relaunchLater, TimerRelaunch). The test makes its reads of the claim the refusal left, and only
+// then lets that relaunch come (relaunch).
+func relaunchClock() *heldClock { return &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)} }
+
+// relaunch moves clock past the window a refused claim write opened, probe long, and fires the
+// machines' relaunch timers (TimerRelaunch) until launched answers, so the relaunch a refused
+// write left waiting is made then and not before.
+func relaunch(t *testing.T, clock *heldClock, probe time.Duration, what string, launched func() bool) {
+	t.Helper()
+	clock.advance(probe)
+	testwait.Eventually(t, what, func() bool {
+		clock.fireKind(supervise.TimerRelaunch)
+		return launched()
+	})
+}
 
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
 // claim stored launching with no process. The machine rebuilt over that row launches it again at
@@ -836,7 +846,6 @@ const refusedWriteWindow = 2 * time.Second
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.ProbeInterval = refusedWriteWindow
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{
@@ -849,9 +858,8 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	logs := &syncBuffer{}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
-	// The wall clock, in place of these tests' still one: the relaunch is the machine's, on its own
-	// timer (refusedWriteWindow).
-	o.clock = nil
+	clock := relaunchClock()
+	o.clock = clock
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
 	testwait.Eventually(t, "the store to refuse the release", func() bool {
@@ -865,7 +873,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	}
 	letRelease()
 
-	testwait.Eventually(t, "the claim to be launched again without a restart", func() bool {
+	relaunch(t, clock, cfg.ProbeInterval, "the claim to be launched again without a restart", func() bool {
 		c := d.claim(token)
 		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})
