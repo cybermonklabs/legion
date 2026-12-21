@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,6 +31,8 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-36", wtobV3TestWB36)
 	t.Run("WB-37", wtobV3TestWB37)
 	t.Run("WB-39", wtobV3TestWB39)
+	t.Run("WB-40", wtobV3TestWB40)
+	t.Run("WB-41", wtobV3TestWB41)
 }
 
 func wtobV3TestWB9d(t *testing.T) {
@@ -841,4 +844,135 @@ func wtobV3TestWB39(t *testing.T) {
 		wtobV3ExpectNamed(t, "present on W", "W's scrape holds", wtobFxR4(compareWToB, observe(with(gauge, "0"), with(gauge, "0")), wtobWB39Observation))
 		wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, observe(common, with(`envoy_dispatch_other_total`, "0")), wtobWB39Observation))
 	})
+}
+
+// wtobV3ScrapeCommon is a series both builds serve, which every scrape below holds on each side.
+var wtobV3ScrapeCommon = map[string]any{`envoy_dispatch_outbox_published_total{topic="notifications"}`: "3"}
+
+// wtobV3Scrape is r4/outputs/destination/ordinary in a W-to-B comparison whose metrics scrapes
+// hold w's and b's series.
+func wtobV3Scrape(w, b map[string]any) identifierWToBObservationCase {
+	return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/outputs/destination/ordinary",
+		W: r4Observation{Logs: map[string][]r4LogEntry{"metrics": {{Attrs: w}}}}, B: r4Observation{Logs: map[string][]r4LogEntry{"metrics": {{Attrs: b}}}}}
+}
+
+// wtobV3Series is one scrape's series, from each of parts.
+func wtobV3Series(parts ...map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, part := range parts {
+		maps.Copy(out, part)
+	}
+	return out
+}
+
+// wtobV3Histogram is the series of one label set of histogram name as a scrape writes them: the
+// bucket of each bound holding its count, its _sum and its _count.
+func wtobV3Histogram(name, labels string, bounds []string, counts []int, sum string, count int) map[string]any {
+	out := map[string]any{}
+	for i, le := range bounds {
+		out[name+"_bucket{"+labels+`,le="`+le+`"}`] = strconv.Itoa(counts[i])
+	}
+	out[name+"_sum{"+labels+"}"] = sum
+	out[name+"_count{"+labels+"}"] = strconv.Itoa(count)
+	return out
+}
+
+func wtobV3TestWB40(t *testing.T) {
+	const total, seconds = "envoy_dispatch_github_requests_total", "envoy_dispatch_github_request_seconds"
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	// The series OutputsHarness's collect run at f553142d recorded on B alone in each of its 13
+	// r4/outputs cases: the rate reading's two calls and the webhook redelivery read's one, each
+	// signed by the stand-in App's JWT and refused 4xx.
+	bounds := []string{"0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "20", "+Inf"}
+	calls := func(caller string, n int) map[string]any {
+		out := wtobV3Histogram(seconds, `resource="none",caller="`+caller+`"`, bounds, slices.Repeat([]int{n}, len(bounds)), "0.0042", n)
+		out[total+`{installation="app-Iv1.idrefe2e",resource="none",caller="`+caller+`",status_class="4xx"}`] = strconv.Itoa(n)
+		return out
+	}
+	recordedB := wtobV3Series(wtobV3ScrapeCommon, calls("rate_reading", 2), calls("webhook_redelivery", 1))
+	recorded := wtobV3Scrape(wtobV3ScrapeCommon, recordedB)
+	b := func(edit func(series map[string]any)) identifierWToBObservationCase {
+		series := maps.Clone(recordedB)
+		edit(series)
+		return wtobV3Scrape(wtobV3ScrapeCommon, series)
+	}
+	const rateBucket = seconds + `_bucket{resource="none",caller="rate_reading",le="0.5"}`
+	wtobFxExpect(t, "the recorded series", true, wtobFxR4(compareWToB, recorded, wtobWB40Observation))
+	wtobFxExpect(t, "a call under the stand-in's installation token, answered", true, wtobFxR4(compareWToB, b(func(s map[string]any) {
+		s[total+`{installation="1",resource="none",caller="api",status_class="2xx"}`] = "1"
+	}), wtobWB40Observation))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB40Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+	wtobV3ExpectNamed(t, "present on W", "W's scrape holds",
+		wtobFxR4(compareWToB, wtobV3Scrape(wtobV3Series(wtobV3ScrapeCommon, calls("rate_reading", 2)), recordedB), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a count's caller outside its set", `names caller "nightly"`, wtobFxR4(compareWToB, b(func(s map[string]any) {
+		s[total+`{installation="app-Iv1.idrefe2e",resource="none",caller="nightly",status_class="4xx"}`] = "1"
+	}), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a timing's resource outside its set", `names resource "core"`, wtobFxR4(compareWToB, b(func(s map[string]any) {
+		maps.Copy(s, wtobV3Histogram(seconds, `resource="core",caller="api"`, bounds, slices.Repeat([]int{1}, len(bounds)), "0.01", 1))
+	}), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a count's label set with another label", "has the labels", wtobFxR4(compareWToB, b(func(s map[string]any) {
+		s[total+`{installation="app-Iv1.idrefe2e",repo="acme/widgets",resource="none",caller="api",status_class="4xx"}`] = "1"
+	}), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a count that is no integer", "where the entry permits only a non-negative integer", wtobFxR4(compareWToB, b(func(s map[string]any) {
+		s[total+`{installation="app-Iv1.idrefe2e",resource="none",caller="rate_reading",status_class="4xx"}`] = "1.5"
+	}), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a non-monotone bucket", `bucket le="0.5" holds 1, fewer than le="0.25"'s 2`,
+		wtobFxR4(compareWToB, b(func(s map[string]any) { s[rateBucket] = "1" }), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a +Inf bucket that is not the _count", "+Inf bucket holds 2, where its _count is 3", wtobFxR4(compareWToB, b(func(s map[string]any) {
+		s[seconds+`_count{resource="none",caller="rate_reading"}`] = "3"
+	}), wtobWB40Observation))
+	wtobV3ExpectNamed(t, "a timing with no _sum", "has no _sum", wtobFxR4(compareWToB, b(func(s map[string]any) {
+		delete(s, seconds+`_sum{resource="none",caller="rate_reading"}`)
+	}), wtobWB40Observation))
+	wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, b(func(s map[string]any) {
+		s[`envoy_dispatch_github_graphql_points_total{installation="app-Iv1.idrefe2e",caller="api"}`] = "0"
+	}), wtobWB40Observation))
+}
+
+func wtobV3TestWB41(t *testing.T) {
+	const name = "envoy_dispatch_http_request_duration_seconds"
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	bounds := []string{"0.005", "0.01", "0.025", "0.05", "0.075", "0.1", "0.15", "0.2", "0.25", "0.3", "0.4", "0.5", "0.75",
+		"1", "1.5", "2", "2.5", "3", "4", "5", "7.5", "10", "15", "20", "30", "60", "+Inf"}
+	request := func(method, route, code string, n int) map[string]any {
+		counts := slices.Repeat([]int{n}, len(bounds))
+		counts[0], counts[1] = 0, 0
+		return wtobV3Histogram(name, `method="`+method+`",route="`+route+`",code="`+code+`"`, bounds, counts, "0.0213", n)
+	}
+	// The requests OutputsHarness's collect run at f553142d recorded on B alone in
+	// r4/outputs/destination/ordinary: the stack's sign-in and seed, and the case's ask and answer.
+	recordedB := wtobV3Series(wtobV3ScrapeCommon,
+		request("GET", "/auth/start", "3xx", 1), request("GET", "/auth/callback", "3xx", 1),
+		request("POST", "/api/v1/me/agent-tokens", "2xx", 2), request("POST", "/api/v1/projects", "2xx", 1),
+		request("POST", "/api/v1/issues", "2xx", 1), request("POST", "/api/v1/issues/{key}/asks", "2xx", 1),
+		request("POST", "/api/v1/asks/{id}/answer", "2xx", 1))
+	recorded := wtobV3Scrape(wtobV3ScrapeCommon, recordedB)
+	with := func(parts ...map[string]any) identifierWToBObservationCase {
+		return wtobV3Scrape(wtobV3ScrapeCommon, wtobV3Series(append([]map[string]any{recordedB}, parts...)...))
+	}
+	wtobFxExpect(t, "the recorded series", true, wtobFxR4(compareWToB, recorded, wtobWB41Observation))
+	wtobFxExpect(t, "an unmatched path under a method no route mounts", true, wtobFxR4(compareWToB, with(request("other", "unmatched", "4xx", 1)), wtobWB41Observation))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB41Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+	wtobV3ExpectNamed(t, "present on W", "W's scrape holds",
+		wtobFxR4(compareWToB, wtobV3Scrape(wtobV3Series(wtobV3ScrapeCommon, request("POST", "/api/v1/projects", "2xx", 1)), recordedB), wtobWB41Observation))
+	wtobV3ExpectNamed(t, "a method outside its set", `names method "TRACE"`, wtobFxR4(compareWToB, with(request("TRACE", "/api/v1/projects", "4xx", 1)), wtobWB41Observation))
+	wtobV3ExpectNamed(t, "a route no router mounts", `names route "/api/v1/nowhere"`, wtobFxR4(compareWToB, with(request("GET", "/api/v1/nowhere", "4xx", 1)), wtobWB41Observation))
+	wtobV3ExpectNamed(t, "a status that is no class", `names code "200"`, wtobFxR4(compareWToB, with(request("GET", "/api/v1/projects", "200", 1)), wtobWB41Observation))
+	projects := func(edit func(series map[string]any)) identifierWToBObservationCase {
+		series := maps.Clone(recordedB)
+		edit(series)
+		return wtobV3Scrape(wtobV3ScrapeCommon, series)
+	}
+	const labels = `method="POST",route="/api/v1/projects",code="2xx"`
+	wtobV3ExpectNamed(t, "a non-monotone bucket", `bucket le="0.05" holds 0, fewer than le="0.025"'s 1`,
+		wtobFxR4(compareWToB, projects(func(s map[string]any) { s[name+"_bucket{"+labels+`,le="0.05"}`] = "0" }), wtobWB41Observation))
+	wtobV3ExpectNamed(t, "a +Inf bucket that is not the _count", "+Inf bucket holds 1, where its _count is 2",
+		wtobFxR4(compareWToB, projects(func(s map[string]any) { s[name+"_count{"+labels+"}"] = "2" }), wtobWB41Observation))
+	wtobV3ExpectNamed(t, "a negative _sum", "where the entry permits only a non-negative number",
+		wtobFxR4(compareWToB, projects(func(s map[string]any) { s[name+"_sum{"+labels+"}"] = "-0.1" }), wtobWB41Observation))
+	wtobV3ExpectNamed(t, "a histogram with no +Inf bucket", "has no +Inf bucket",
+		wtobFxR4(compareWToB, projects(func(s map[string]any) { delete(s, name+"_bucket{"+labels+`,le="+Inf"}`) }), wtobWB41Observation))
+	wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, with(map[string]any{"envoy_dispatch_http_requests_in_flight": "0"}), wtobWB41Observation))
 }
