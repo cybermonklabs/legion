@@ -20,8 +20,8 @@ import (
 const DrainLimit = 8 * time.Second
 
 // maxRequestHeaderBytes bounds the request line and headers the public server reads
-// (http.Server.MaxHeaderBytes): net/http answers a request above it 431 before any handler runs,
-// and Server records that refusal (Ready). GitHub's X-GitHub-Event, X-GitHub-Hook-ID and
+// (http.Server.MaxHeaderBytes). The observer records Go's HTTP/1 refusal.
+// GitHub's X-GitHub-Event, X-GitHub-Hook-ID and
 // X-GitHub-Hook-Installation-Target-Type become headers of the stored delivery, whose block
 // nats-server refuses above 65,535 bytes. net/http reads up to 8 KiB past the bound: 4,096 bytes
 // of its own slop (initialReadLimitSize), and on a kept-alive connection up to 4,096 bytes of the
@@ -150,9 +150,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// recordServerRefusal records an answer net/http writes before any handler runs (requestConnection):
-// through the refusal Ready installed, and before Ready, when no receiver counts yet, as a refusal
-// line alone.
+// recordServerRefusal reports an HTTP/1 refusal from requestConnection.
+// Before Ready installs a counter, it writes the refusal line only.
 func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.mu.RLock()
 	refused := s.refusedByServer
@@ -174,9 +173,8 @@ func (s *Server) Waiting(reason string) {
 	}
 }
 
-// Ready installs the routes only after startup checks succeed, with refusedByServer, which records
-// each answer net/http writes before any handler runs (Receiver.RefusedByServer). A stop that won
-// a race with boot cannot become ready again. connected is read without network I/O.
+// Ready installs the routes and the HTTP/1 refusal recorder after startup checks.
+// A stop that won the boot race cannot become ready again. connected does no network I/O.
 func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route, int), connected func() bool, drain func() error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

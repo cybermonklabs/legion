@@ -165,7 +165,7 @@ Refusal logs use the body token in `sender_id` for missing-ID objects and signed
 Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
 Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
 
-Use `GET /readyz` on the public HTTP/1.1 or h2c port for the startup probe. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
+Configure Cloud Run's startup probe to use HTTP/1.1 `GET /readyz` on the public port. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
 Scrape `/metrics` only on the separate observation port, which also serves both probes.
 The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver started`, `intake receiver stopped`, and a heartbeat every five seconds.
 Its README gives each log field and the delivery, refusal, answer-time and store-difference metrics.
