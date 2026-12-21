@@ -57,8 +57,6 @@ func (q ghRelayQuota) installationOf(header http.Header) string {
 	return q.installation
 }
 
-// roundTrip is the one receipt boundary for gh's own sends, keyed recovery reads and resends.
-// Its response has not been passed through any cache or local reply translation.
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.transport.RoundTrip(request)
 	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.proxied &&
@@ -67,9 +65,9 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 		if call := r.owner.call; call.logSink() != nil {
 			installation := r.quota.installationOf(request.Header)
 			if response.StatusCode == http.StatusOK && request.Method == http.MethodPost && request.URL.Path == "/graphql" {
-				githubrate.ObserveGraphQLQuotaResponse(installation, response, at, call.writeGraphQLQuota)
+				githubrate.ObserveGraphQLQuotaResponse(installation, response, at, call.writeObservedQuota)
 			} else {
-				call.writeQuota(githubrate.ReadQuotaResponse(installation, request.URL.Path, response, at))
+				githubrate.ObserveHTTPQuotaResponse(installation, request.URL.Path, response, at, call.writeObservedQuota)
 			}
 		}
 	}
@@ -105,11 +103,8 @@ func (c *ghCallRecord) writeQuota(answer githubrate.QuotaResponse) {
 	if !answer.Reset.IsZero() {
 		line.ghQuotaBudget = &ghQuotaBudget{answer.Used, answer.Remaining, answer.Limit, answer.Reset.Unix()}
 	}
-	switch answer.Kind {
-	case githubrate.PrimaryLimit:
-		line.Msg, line.Class = githubrate.QuotaRefusalMsg, "primary"
-	case githubrate.SecondaryLimit:
-		line.Msg, line.Class = githubrate.QuotaRefusalMsg, "secondary"
+	if class := answer.Kind.RefusalClass(); class != "" {
+		line.Msg, line.Class = githubrate.QuotaRefusalMsg, class
 	}
 	data, err := json.Marshal(line)
 	if err != nil || len(data) >= ghLineMax || !c.tryQuotaLine(append(data, '\n')) {
@@ -117,7 +112,7 @@ func (c *ghCallRecord) writeQuota(answer githubrate.QuotaResponse) {
 	}
 }
 
-func (c *ghCallRecord) writeGraphQLQuota(answer githubrate.QuotaResponse, inspected bool) {
+func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspected bool) {
 	c.writeQuota(answer)
 	const gap = `{"msg":"` + ghQuotaGapMsg + `","source":"response","uninspected":1}` + "\n"
 	if !inspected && !c.tryQuotaLine([]byte(gap)) {

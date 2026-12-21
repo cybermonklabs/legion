@@ -143,9 +143,7 @@ func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
 }
 
 func (q *gitHubQuotaListener) observe(counter *githubrate.Counter) {
-	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", quotametrics.Handler(counter.EnableQuotaObservation()))
-	q.server.Handler = mux
+	q.server.Handler = quotametrics.Handler(counter.EnableQuotaObservation())
 }
 
 func (q *gitHubQuotaListener) close() {

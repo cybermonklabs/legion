@@ -13,7 +13,7 @@ import (
 
 // ObserveGraphQLQuotaResponse watches an actual upstream HTTP 200 GraphQL response. Attach it
 // before anyone reads or translates the response. Pass the installation bound to the outgoing
-// credential, or an empty string if unknown. For other statuses, use ReadQuotaResponse instead.
+// credential, or an empty string if unknown. Other statuses belong to ObserveHTTPQuotaResponse.
 //
 // The caller still owns reading and closing Body and sees its original bytes and errors. The
 // observer never reads ahead from Body. It calls observe once, on end of read or early Close
@@ -24,29 +24,17 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 	if response == nil || response.StatusCode != http.StatusOK {
 		return
 	}
-	answer := ReadQuotaResponse(installation, "/graphql", response, at)
-	encodings := response.Header.Values("Content-Encoding")
-	var encoding string
-	if len(encodings) == 1 {
-		encoding = strings.TrimSpace(encodings[0])
-	}
-	compressed := strings.EqualFold(encoding, "gzip")
-	if response.Body == nil || response.Body == http.NoBody || len(encodings) > 1 ||
-		(encoding != "" && !compressed && !strings.EqualFold(encoding, "identity")) {
+	answer := quotaResponseHeaders(installation, "/graphql", response, at)
+	compressed, supported := quotaBodyEncoding(response.Header)
+	if response.Body == nil || response.Body == http.NoBody || !supported {
 		observe(answer, false)
 		return
 	}
 
 	requestID := quotaRequestID(response.Header)
-	reader, writer := io.Pipe()
-	parsed := make(chan graphQLQuotaResult, 1)
-	go func() {
-		result := readGraphQLQuota(reader, compressed)
-		// Stop taking bytes before handing back the result, including on early parser error.
-		_ = reader.Close()
-		parsed <- result
-	}()
-	response.Body = &graphQLQuotaBody{body: response.Body, feed: writer, parsed: parsed, observe: func(result graphQLQuotaResult) {
+	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
+		return readGraphQLQuota(reader, compressed)
+	}, func(result quotaBodyResult) {
 		if result.inspected && result.kind != NoLimit {
 			answer.Kind, answer.RequestID = result.kind, requestID
 			if answer.Resource == "unknown" {
@@ -54,23 +42,51 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 			}
 		}
 		observe(answer, result.inspected)
-	}}
+	})
 }
 
-type graphQLQuotaResult struct {
+func quotaBodyEncoding(header http.Header) (compressed, supported bool) {
+	encodings := header.Values("Content-Encoding")
+	switch len(encodings) {
+	case 0:
+		return false, true
+	case 1:
+		encoding := strings.TrimSpace(encodings[0])
+		if strings.EqualFold(encoding, "gzip") {
+			return true, true
+		}
+		return false, encoding == "" || strings.EqualFold(encoding, "identity")
+	default:
+		return false, false
+	}
+}
+
+type quotaBodyResult struct {
 	kind      LimitKind
 	inspected bool
 }
 
-type graphQLQuotaBody struct {
+func observeQuotaBody(response *http.Response, parse func(io.Reader) quotaBodyResult, observe func(quotaBodyResult)) {
+	reader, writer := io.Pipe()
+	parsed := make(chan quotaBodyResult, 1)
+	go func() {
+		result := parse(reader)
+		// Stop taking bytes before handing back the result, including on early parser error.
+		_ = reader.Close()
+		parsed <- result
+	}()
+	response.Body = &quotaObservingBody{body: response.Body, feed: writer, parsed: parsed, observe: observe}
+}
+
+type quotaObservingBody struct {
 	body    io.ReadCloser
 	feed    *io.PipeWriter
-	parsed  <-chan graphQLQuotaResult
-	observe func(graphQLQuotaResult)
+	parsed  <-chan quotaBodyResult
+	observe func(quotaBodyResult)
 	once    sync.Once
 }
 
-func (b *graphQLQuotaBody) Read(p []byte) (int, error) {
+func (b *quotaObservingBody) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
 	if n != 0 {
 		_, _ = b.feed.Write(p[:n])
@@ -81,23 +97,19 @@ func (b *graphQLQuotaBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (b *graphQLQuotaBody) Close() error {
+func (b *quotaObservingBody) Close() error {
 	b.finish(false)
 	return b.body.Close()
 }
 
-func (b *graphQLQuotaBody) finish(eof bool) {
+func (b *quotaObservingBody) finish(eof bool) {
 	b.once.Do(func() {
 		if eof {
 			_ = b.feed.Close()
 		} else {
 			_ = b.feed.CloseWithError(io.ErrClosedPipe)
 		}
-		result := <-b.parsed
-		if !eof {
-			result = graphQLQuotaResult{}
-		}
-		b.observe(result)
+		b.observe(<-b.parsed)
 	})
 }
 
@@ -132,11 +144,11 @@ func (r *graphQLQuotaInput) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func readGraphQLQuota(body io.Reader, compressed bool) graphQLQuotaResult {
+func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 	if compressed {
 		reader, err := gzip.NewReader(body)
 		if err != nil {
-			return graphQLQuotaResult{}
+			return quotaBodyResult{}
 		}
 		defer reader.Close()
 		body = reader
@@ -146,39 +158,39 @@ func readGraphQLQuota(body io.Reader, compressed bool) graphQLQuotaResult {
 	dec := jsontext.NewDecoder(&input, jsontext.AllowDuplicateNames(true))
 	input.decoder = dec
 	if token, err := dec.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
-		return graphQLQuotaResult{}
+		return quotaBodyResult{}
 	}
 	var kind LimitKind
 	var seenErrors bool
 	for dec.PeekKind() != jsontext.KindEndObject {
 		name, err := dec.ReadToken()
 		if err != nil {
-			return graphQLQuotaResult{}
+			return quotaBodyResult{}
 		}
 		if name.String() != "errors" {
 			if err := dec.SkipValue(); err != nil {
-				return graphQLQuotaResult{}
+				return quotaBodyResult{}
 			}
 			continue
 		}
 		if seenErrors {
-			return graphQLQuotaResult{}
+			return quotaBodyResult{}
 		}
 		seenErrors = true
 		var ok bool
 		if kind, ok = readGraphQLQuotaErrors(dec); !ok {
-			return graphQLQuotaResult{}
+			return quotaBodyResult{}
 		}
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return graphQLQuotaResult{}
+		return quotaBodyResult{}
 	}
 	// Insist on the end of the stream, not just the end of the JSON. For gzip this makes
 	// the decompressor check its trailer and reject truncation or a bad checksum.
 	if _, err := dec.ReadToken(); err != io.EOF || input.err != io.EOF {
-		return graphQLQuotaResult{}
+		return quotaBodyResult{}
 	}
-	return graphQLQuotaResult{kind: kind, inspected: true}
+	return quotaBodyResult{kind: kind, inspected: true}
 }
 
 func readGraphQLQuotaErrors(dec *jsontext.Decoder) (LimitKind, bool) {

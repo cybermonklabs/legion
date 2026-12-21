@@ -436,9 +436,9 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response,
 	if !live && !observe {
 		return NoLimit
 	}
-	kind, wait := classifyRefusal(response, at)
+	kind := classifyRefusal(response)
 	if live && kind == SecondaryLimit {
-		until := at.Add(wait)
+		until := at.Add(LimitWait(response.Header, at))
 		c.mu.Lock()
 		if until.After(c.secondary[held.installation]) {
 			c.secondary[held.installation] = until

@@ -91,6 +91,9 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	if status, _ := quotaHTTP(t, d, address, "/legion/v1/state"); status != http.StatusNotFound {
 		t.Errorf("daemon API on quota listener = %d, want 404 even with the operator bearer", status)
 	}
+	if status, _ := quotaHTTP(t, d, address, "/./metrics"); status != http.StatusNotFound {
+		t.Errorf("noncanonical quota route = %d, want 404", status)
+	}
 	if status, _ := d.request(http.MethodGet, "/metrics", nil, true); status != http.StatusNotFound {
 		t.Errorf("metrics on daemon API = %d, want 404", status)
 	}

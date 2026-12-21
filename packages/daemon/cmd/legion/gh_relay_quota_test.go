@@ -275,6 +275,66 @@ func TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal(t *testing.T) {
 	wantQuotaReceipt(t, receipts[0], want)
 }
 
+func TestLegionGhQuotaStreamsHTTPRefusalsWithoutReadingAhead(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_http_quota_stream_fixture"
+	const path = "/repos/acme/widgets/pulls/7"
+	const prefix = `{"message":"`
+	for _, row := range []struct {
+		name, tail, class string
+		status, remaining int
+	}{
+		{"permission", `Resource not accessible by integration"}`, "", http.StatusForbidden, 14},
+		{"secondary", `You have exceeded a secondary rate limit."}`, "secondary", http.StatusForbidden, 14},
+		{"secondary wins over exhausted primary", `You have exceeded a secondary rate limit."}`, "secondary", http.StatusTooManyRequests, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, proxy := ghRelayRig(t)
+			writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+			release := make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			reset := time.Now().Add(time.Hour).Unix()
+			headers := quotaFixtureHeaders(100-row.remaining, row.remaining, reset)
+			headers.Set("Content-Type", "application/json")
+			proxy.relayReplies("api.github.com", "GET", path, ghRelayReply{
+				Status: row.status, Headers: headers, Prefix: prefix, After: release, Body: row.tail,
+			})
+			seen := filepath.Join(t.TempDir(), "prefix")
+			ghRelaySetRequests(t, env, ghRelayRequest{URI: path, PrefixFile: seen, PrefixSize: len(prefix)})
+			_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "--include", path[1:])
+			waited := false
+			t.Cleanup(func() {
+				resume()
+				if !waited {
+					wait()
+				}
+			})
+			got := testwait.Until(t, "the child reading the HTTP refusal prefix before the upstream sends its tail", func() (string, bool) {
+				data, _ := os.ReadFile(seen)
+				return string(data), len(data) == len(prefix)
+			})
+			if got != prefix {
+				t.Fatalf("caller read %q before the upstream continued, want %q", got, prefix)
+			}
+			resume()
+			run := wait()
+			waited = true
+			if run.code != 1 || !strings.Contains(run.stdout, fmt.Sprintf("HTTP/1.1 %d", row.status)) || !strings.HasSuffix(run.stdout, prefix+row.tail) {
+				t.Fatalf("relay changed the streamed HTTP answer: exit=%d stdout=%q stderr=%q", run.code, run.stdout, run.stderr)
+			}
+			receipts := ghQuotaFixtureLines(t, run)
+			if len(receipts) != 1 {
+				t.Fatalf("got %d receipts, want one", len(receipts))
+			}
+			want := ghQuotaFixtureSample("101", row.status, 100-row.remaining, row.remaining, reset)
+			if row.class != "" {
+				want["msg"], want["class"] = "github_quota_refusal", row.class
+			}
+			wantQuotaReceipt(t, receipts[0], want)
+		})
+	}
+}
+
 func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_quota_fixture_bundle"

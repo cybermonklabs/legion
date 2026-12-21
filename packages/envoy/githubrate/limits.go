@@ -49,22 +49,43 @@ func classifyGraphQLError(errorType string, secondaryWording bool) LimitKind {
 // Explicit secondary-limit wording takes precedence over an exhausted primary budget.
 // Without either, a 429, Retry-After or general rate-limit wording signals a secondary limit.
 func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (LimitKind, time.Duration) {
-	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
-		return NoLimit, 0
-	}
-	var kind LimitKind
-	switch {
-	case NamesSecondaryLimit(body):
-		kind = SecondaryLimit
-	case header.Get("X-RateLimit-Remaining") == "0":
-		kind = PrimaryLimit
-	case status == http.StatusTooManyRequests || header.Get("Retry-After") != "" ||
-		containsFold(body, rateLimitPhrase):
-		kind = SecondaryLimit
-	default:
+	kind := limitWithRefusalWording(status, limitFromHeaders(status, header), body)
+	if kind == NoLimit {
 		return NoLimit, 0
 	}
 	return kind, LimitWait(header, now)
+}
+
+func limitFromHeaders(status int, header http.Header) LimitKind {
+	switch {
+	case !isRefusalStatus(status):
+		return NoLimit
+	case header.Get("X-RateLimit-Remaining") == "0":
+		return PrimaryLimit
+	case status == http.StatusTooManyRequests || header.Get("Retry-After") != "":
+		return SecondaryLimit
+	default:
+		return NoLimit
+	}
+}
+
+func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind {
+	if isRefusalStatus(status) && (NamesSecondaryLimit(body) || kind == NoLimit && containsFold(body, rateLimitPhrase)) {
+		return SecondaryLimit
+	}
+	return kind
+}
+
+// RefusalClass is the label used in quota metrics and receipts.
+func (kind LimitKind) RefusalClass() string {
+	switch kind {
+	case PrimaryLimit:
+		return "primary"
+	case SecondaryLimit:
+		return "secondary"
+	default:
+		return ""
+	}
 }
 
 // NamesSecondaryLimit is whether body holds GitHub's wording of a secondary limit, in any case:

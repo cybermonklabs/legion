@@ -128,15 +128,52 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 	q.recordRefusal(answer.QuotaSource, answer.Kind, answer.At, answer.RequestID)
 }
 
-// ReadQuotaResponse reads the same budget and refusal evidence as QuotaObserver without retaining
-// process-local state. It reads no successful body. Call it only on the real upstream reply.
-func ReadQuotaResponse(installation, path string, response *http.Response, at time.Time) QuotaResponse {
+// ObserveHTTPQuotaResponse reports quota from a real upstream response without reading ahead.
+// It classifies a bounded refusal prefix as the caller reads it. The caller must close the body.
+func ObserveHTTPQuotaResponse(installation, path string, response *http.Response, at time.Time, observe func(QuotaResponse, bool)) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
-		return QuotaResponse{}
+		return
 	}
 	answer := quotaResponseHeaders(installation, path, response, at)
-	answer.classify(response)
-	return answer
+	status := response.StatusCode
+	if !isRefusalStatus(status) {
+		observe(answer, true)
+		return
+	}
+	kind := limitFromHeaders(status, response.Header)
+	requestID := quotaRequestID(response.Header)
+	if kind != NoLimit {
+		answer.Kind, answer.RequestID = kind, requestID
+	}
+	if !refusalNeedsBody(response) || response.Body == http.NoBody {
+		observe(answer, true)
+		return
+	}
+	compressed, supported := quotaBodyEncoding(response.Header)
+	if response.Body == nil || !supported {
+		observe(answer, false)
+		return
+	}
+	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
+		body, err := io.ReadAll(io.LimitReader(reader, limitPeek))
+		if err != nil {
+			return quotaBodyResult{kind, false}
+		}
+		if compressed {
+			var decoded bool
+			body, decoded = decodedRefusalPrefix(body)
+			if !decoded {
+				return quotaBodyResult{kind, false}
+			}
+		}
+		return quotaBodyResult{limitWithRefusalWording(status, kind, body), true}
+	}, func(result quotaBodyResult) {
+		observed := answer
+		if result.kind != NoLimit {
+			observed.Kind, observed.RequestID = result.kind, requestID
+		}
+		observe(observed, result.inspected)
+	})
 }
 
 func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
@@ -153,7 +190,7 @@ func quotaResponseHeaders(installation, path string, response *http.Response, at
 
 func (answer *QuotaResponse) classify(response *http.Response) {
 	if isRefusalStatus(answer.Status) {
-		answer.Kind, _ = classifyRefusal(response, answer.At)
+		answer.Kind = classifyRefusal(response)
 		if answer.Kind != NoLimit {
 			answer.RequestID = quotaRequestID(response.Header)
 		}
@@ -292,29 +329,32 @@ func isRefusalStatus(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
-func classifyRefusal(response *http.Response, at time.Time) (LimitKind, time.Duration) {
-	var body []byte
-	// A 429 with no evidence of an exhausted primary budget is secondary without its body.
-	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
-		body = peekBody(response)
-		if strings.EqualFold(response.Header.Get("Content-Encoding"), "gzip") {
-			// The gh relay passes encoded bodies through unchanged. Inspect a bounded prefix
-			// after decoding, while peekBody puts the original bytes back on the response.
-			body = decodedRefusalPrefix(body)
-		}
-	}
-	return ClassifyLimit(response.StatusCode, response.Header, body, at)
+// A 429 with no evidence of an exhausted primary budget is secondary without its body.
+func refusalNeedsBody(response *http.Response) bool {
+	return response.StatusCode == http.StatusForbidden ||
+		(response.StatusCode == http.StatusTooManyRequests && response.Header.Get("X-RateLimit-Remaining") == "0")
 }
 
-func decodedRefusalPrefix(encoded []byte) []byte {
-	reader, err := gzip.NewReader(bytes.NewReader(encoded[:min(len(encoded), limitPeek)]))
+func classifyRefusal(response *http.Response) LimitKind {
+	var body []byte
+	if refusalNeedsBody(response) {
+		body = peekBody(response)
+		if strings.EqualFold(response.Header.Get("Content-Encoding"), "gzip") {
+			body, _ = decodedRefusalPrefix(body)
+		}
+	}
+	return limitWithRefusalWording(response.StatusCode, limitFromHeaders(response.StatusCode, response.Header), body)
+}
+
+func decodedRefusalPrefix(encoded []byte) ([]byte, bool) {
+	reader, err := gzip.NewReader(bytes.NewReader(encoded))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer reader.Close()
 	reader.Multistream(false)
-	decoded, _ := io.ReadAll(io.LimitReader(reader, limitPeek))
-	return decoded
+	decoded, err := io.ReadAll(io.LimitReader(reader, limitPeek))
+	return decoded, err == nil || len(encoded) == limitPeek && err == io.ErrUnexpectedEOF
 }
 
 func quotaRequestID(header http.Header) string {
@@ -346,13 +386,8 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 }
 
 func (q *QuotaObserver) recordRefusal(source QuotaSource, kind LimitKind, at time.Time, requestID string) {
-	var class string
-	switch kind {
-	case PrimaryLimit:
-		class = "primary"
-	case SecondaryLimit:
-		class = "secondary"
-	default:
+	class := kind.RefusalClass()
+	if class == "" {
 		return
 	}
 	key := quotaRefusalKey{source, class}
