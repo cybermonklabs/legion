@@ -685,7 +685,9 @@ test("register_plan passes an optional rolesDir to the label and reports an unsu
               type: "plan_task",
               from: 0,
               to: markdown.length,
-              attributes: [{ name: "steps", value: "implementer security-reviewer", kind: "string" }],
+              attributes: [
+                { name: "steps", value: "implementer security-reviewer", kind: "string" },
+              ],
             },
           ],
         });
