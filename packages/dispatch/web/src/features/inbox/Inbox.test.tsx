@@ -9342,7 +9342,7 @@ test("from the split width the Inbox is two columns: short rows in the list, the
     expect(row.querySelector("time")?.textContent).toBe("1h");
     expect(row.querySelectorAll("time")).toHaveLength(1);
     expect(row.querySelector("time")?.parentElement).toBe(
-      row.querySelector<HTMLElement>("[data-inbox-row-head]")
+      row.querySelector<HTMLElement>('[data-inbox-row-line="two"] [data-inbox-row-age]')
     );
     expect(row.querySelector("time")).toHaveAttribute("data-list-part", "age");
     expect(row.querySelector("time")).toHaveAttribute("data-list-form", "compact");
@@ -9794,10 +9794,10 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
     expect(row.querySelectorAll("time")).toHaveLength(1);
     expect(row.querySelector("time")).toHaveAttribute("datetime", thread.reply.created_at);
     expect(row.querySelector("time")?.parentElement).toBe(
-      row.querySelector<HTMLElement>("[data-inbox-row-head]")
+      row.querySelector<HTMLElement>('[data-inbox-row-line="two"] [data-inbox-row-age]')
     );
     expect(row.querySelector("time")).toHaveAttribute("data-list-part", "age");
-    expect(row.querySelector("time")).toHaveAttribute("data-list-form", "relative");
+    expect(row.querySelector("time")).toHaveAttribute("data-list-form", "compact");
   } finally {
     unmount();
     narrow();

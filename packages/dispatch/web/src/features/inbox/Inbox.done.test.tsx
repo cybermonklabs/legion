@@ -210,26 +210,22 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     await waitFor(() =>
       expect(rowIds()).toEqual(["ask-reply", "ask-1", "reply:c1", "ask-token", "ask-plain"])
     );
-    // Every answered row is the Inbox's own short row: its head, its context and its actions,
-    // the question drawn by the renderer on line one.
     for (const id of ["ask-reply", "ask-1", "ask-token", "ask-plain"]) {
-      for (const marker of [
-        "[data-inbox-row-head]",
-        "[data-inbox-row-context]",
-        "[data-inbox-row-actions]",
-      ]) {
-        expect(row(id).querySelector(marker), `${id} ${marker}`).not.toBeNull();
-      }
+      const compact = row(id).querySelector("[data-inbox-compact-row]");
+      expect(compact, `${id} has a compact row`).not.toBeNull();
+      expect(compact?.querySelector('[data-inbox-row-line="one"]'), `${id} line one`).not.toBeNull();
+      expect(compact?.querySelector('[data-inbox-row-line="two"]'), `${id} line two`).not.toBeNull();
+      expect(compact?.querySelector("[data-copy-ref]"), `${id} has no inline Copy reference`).toBeNull();
     }
     await waitFor(() =>
-      expect(row("ask-1").querySelector("[data-inbox-row-head]")?.textContent).toContain(
+      expect(row("ask-1").querySelector('[data-inbox-row-line="two"] [data-inbox-row-text]')?.textContent).toContain(
         "Which release path?"
       )
     );
     // The owner link opens the issue itself, as the Answered by you page's did: the ask's own
     // page is the column's Open page.
     const ownerLink = within(row("ask-1")).getByRole("link", { name: /CORE-1/ });
-    expect(ownerLink.closest("[data-inbox-row-context]")).not.toBeNull();
+    expect(ownerLink.closest('[data-inbox-row-line="one"]')).not.toBeNull();
     expect(ownerLink).toHaveAttribute("href", "/issues/CORE-1");
     // How the reader dealt with each, and the token's row alone says an agent answered through
     // their token.
@@ -728,7 +724,7 @@ test.each(
     const target = await waitFor(() => {
       const found =
         field === "subject"
-          ? row("ask-1").querySelector<HTMLElement>("[data-inbox-row-head]")
+          ? row("ask-1").querySelector<HTMLElement>('[data-inbox-row-line="two"] [data-inbox-row-text]')
           : pane.querySelector<HTMLElement>('[data-done-record="ask-1"]');
       if (found === null) throw new Error(`no ${field}`);
       expect(found.textContent).toContain("ships Friday.");

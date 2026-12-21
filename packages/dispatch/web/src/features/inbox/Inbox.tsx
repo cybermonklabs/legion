@@ -184,6 +184,7 @@ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
+  answeredReferenceRoute,
   type InboxListRow,
   rowApprovalGate,
   rowId,
@@ -2911,11 +2912,11 @@ function InboxBody({
         // An answered ask's short row draws no link to the ask: its owner link opens the issue or
         // document itself, as the Answered by you page's did. `o` opens the ask's own page, as
         // its column's Open page and its card's Open do.
-        if (owner === null && row?.kind === "answered") {
+        if (row?.kind === "answered" && (mode === "list" || owner === null)) {
           loadWholePage(row.answered.entries[0].ref);
           return;
         }
-        if (row?.kind === "thread" && mode !== "cards") {
+        if (row?.kind === "thread" && mode === "list") {
           loadWholePage(new URL(row.thread.ref, window.location.href).href);
           return;
         }
@@ -2924,7 +2925,7 @@ function InboxBody({
       when: () =>
         inHand("[data-inbox-owner]") !== null ||
         handRow()?.kind === "answered" ||
-        handRow()?.kind === "thread",
+        (mode === "list" && handRow()?.kind === "thread"),
     },
     {
       // A short row has no copy button. On a phone, open its own control before pressing it.
@@ -2951,7 +2952,9 @@ function InboxBody({
         const row = handRow();
         return (
           mode === "list" &&
-          (row?.kind === "ask" || (row?.kind === "thread" && row.thread.kind !== "agent"))
+          (row?.kind === "ask" ||
+            (row?.kind === "answered" && answeredReferenceRoute(row.answered) !== undefined) ||
+            (row?.kind === "thread" && row.thread.kind !== "agent"))
         );
       },
     },

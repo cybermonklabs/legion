@@ -59,11 +59,22 @@ export function RowAvatar({ actor, row }: { actor: Actor | null; row: InboxListR
   );
 }
 
-export function RowWriter({ actor, row }: { actor: Actor | null; row: InboxListRow }): ReactNode {
+export function RowWriter({
+  actor,
+  row,
+  prefix = false,
+}: {
+  actor: Actor | null;
+  row: InboxListRow;
+  prefix?: boolean;
+}): ReactNode {
   const session =
     row.kind === "thread" && row.thread.kind === "agent" ? row.thread.session : undefined;
   return (
-    <span className="flex min-w-0 grow text-sm font-semibold" data-inbox-author="">
+    <span
+      className={prefix ? "font-medium" : "flex min-w-0 grow text-sm font-semibold"}
+      data-inbox-author={prefix ? undefined : ""}
+    >
       {session !== undefined ? (
         <SessionWriter id={session.id} storedTitle={session.name} />
       ) : actor === null ? (
@@ -71,6 +82,7 @@ export function RowWriter({ actor, row }: { actor: Actor | null; row: InboxListR
       ) : (
         <AgentName actor={actor} className="min-w-0 truncate" kind="static" />
       )}
+      {prefix ? ": " : null}
     </span>
   );
 }

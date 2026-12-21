@@ -1252,6 +1252,17 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await expect
           .poll(() => page.evaluate(() => navigator.clipboard.readText()))
           .toContain(inHand.replace(/^reply:/u, ""));
+        if ((page.viewportSize()?.width ?? SPLIT_WIDTH) < SPLIT_WIDTH) {
+          await done();
+          await row(page, seed.target).focus();
+          await page.evaluate(() => navigator.clipboard.writeText(""));
+          await page.keyboard.press("y");
+          await expect
+            .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
+              message: "the focused answered row copies its ask reference",
+            })
+            .toContain(seed.target);
+        }
       },
     },
     {
