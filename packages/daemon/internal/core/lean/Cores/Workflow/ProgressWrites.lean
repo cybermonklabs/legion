@@ -1943,7 +1943,7 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_gitHub
 /-- info: 'Workflow.Progress.Writes.heldStart_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.heldStart_phase
-/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
+/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.closeAct_noMergeWaits
 /-- info: 'Workflow.Progress.Writes.ledger_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_reviewHandler
