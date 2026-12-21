@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -230,6 +231,117 @@ func TestOweHeadOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
 	if got3, got4 := w.owed("GVUP-3")-three, w.owed("GVUP-4")-four; got3 != 1 || got4 != 1 {
 		t.Fatalf("oweHead owed GVUP-3 %d and GVUP-4 %d times, want 1 and 1", got3, got4)
 	}
+}
+
+// A need whose first read comes more than 24 hours after its origin gives up the moment it is read:
+// its give-up time is already past. Here a run's head becomes an open pull request's head 30 hours
+// after its suite completed; it is read once, and the next pass logs its give-up and owes its head's
+// check states, once, though passes ran just before. Mutant: a give-up found by its time after the
+// previous pass's start (no owe, no log; fails).
+func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(61)
+	w.issue("GVUP-61")
+	w.openRun(611, 6100, sha, testApp, mins(-10))
+	w.doneSuite(6100, sha, 1, 1, mins(0))
+	var logged strings.Builder
+	step := w.step()
+	step.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+	for _, at := range []int{1780, 1790} {
+		if err := step.noteGaveUp(t.Context(), mins(at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 61, $2, 'open', 'GVUP-61')`, testRepo, sha)
+	w.readRun(611, mins(1801), 200)
+	before := w.owed("GVUP-61")
+	for _, pass := range []struct{ at, want int }{{1802, 1}, {1810, 0}} {
+		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+			t.Fatal(err)
+		}
+		after := w.owed("GVUP-61")
+		if got := after - before; got != pass.want {
+			t.Errorf("the pass at %d minutes owed GVUP-61 %d times, want %d", pass.at, got, pass.want)
+		}
+		before = after
+	}
+	if n := strings.Count(logged.String(), `"msg":"dispatch ci repair: gave up"`); n != 1 {
+		t.Errorf("the step logged %d give-ups, want 1:\n%s", n, logged.String())
+	}
+}
+
+// One status context given up at two heads of one repository is two give-ups: each head's pull
+// request is owed, and the gauge counts two. Mutant: the head left out of a give-up's key (one owe,
+// gauge 1; fails).
+func TestOneContextGivenUpAtTwoHeadsIsOwedAtBoth(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, n := range []int{71, 72} {
+		w.issue(fmt.Sprintf("GVUP-%d", n))
+		w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, $2, $3, 'open', $4)`,
+			testRepo, n, headSHA(n), fmt.Sprintf("GVUP-%d", n))
+		w.statusMarker(headSHA(n), "ci/marked", mins(0))
+		w.readStatus(headSHA(n), "ci/marked", mins(1), 502)
+	}
+	step := w.step()
+	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]int{"GVUP-71": w.owed("GVUP-71"), "GVUP-72": w.owed("GVUP-72")}
+	if err := step.noteGaveUp(t.Context(), mins(1450)); err != nil {
+		t.Fatal(err)
+	}
+	for key, was := range before {
+		if got := w.owed(key) - was; got != 1 {
+			t.Errorf("the pass after the give-ups owed %s %d times, want 1", key, got)
+		}
+	}
+	total := int64(0)
+	for _, sample := range step.gaveUp {
+		total += sample.Value
+	}
+	if total != 2 {
+		t.Errorf("the gave-up gauge counts %d objects, want 2: %+v", total, step.gaveUp)
+	}
+}
+
+// A pass whose owe of a give-up fails leaves that give-up new: the next pass owes it. Mutant: the
+// pass marks its give-ups seen before its owes succeed (the next pass owes nothing; fails).
+func TestAGiveUpWhoseOweFailedIsOwedByTheNextPass(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(81)
+	w.issue("GVUP-81")
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 81, $2, 'open', 'GVUP-81')`, testRepo, sha)
+	w.openRun(811, 8110, sha, otherApp, mins(0))
+	for _, at := range []int{12, 24, 48, 96, 192, 384, 744, 1104} {
+		w.readRun(811, mins(at), 200)
+	}
+	step := w.step()
+	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`create function gvup_refuse() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the mark'; end $$`)
+	w.exec(`create trigger gvup_refuse before insert on check_states_owed for each row execute function gvup_refuse()`)
+	if err := step.noteGaveUp(t.Context(), mins(1450)); err == nil {
+		t.Fatal("the pass whose owe the store refused answered no error")
+	}
+	w.exec(`drop trigger gvup_refuse on check_states_owed`)
+	before := w.owed("GVUP-81")
+	if err := step.noteGaveUp(t.Context(), mins(1460)); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.owed("GVUP-81") - before; got != 1 {
+		t.Errorf("the pass after the failed owe owed GVUP-81 %d times, want 1", got)
+	}
+}
+
+// readStatus records a repair answer of status about context at sha at readAt, with no status of it.
+func (w *world) readStatus(sha, context string, readAt time.Time, status int32) {
+	w.t.Helper()
+	w.exec(`update ci_commit_statuses set read_at = $3, read_status = $4, read_phase = 'object',
+		last_message_at = greatest(last_message_at, $3) where head_sha = $1 and context = $2`, sha, context, readAt, status)
 }
 
 // issue makes the issue key in the project GVUP.
