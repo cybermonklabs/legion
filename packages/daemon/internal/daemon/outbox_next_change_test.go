@@ -130,7 +130,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	}
 	issueChanged := refused(http.StatusConflict, "ISSUE_CHANGED")
 	keyCommitted := refused(http.StatusConflict, dispatch.IdempotencyKeyCommitted)
-	notServed := routerNotFound(t)
+	notServed := routerNotFound(t, "no-route-status-writes-v2.json", "application/json")
 
 	t.Run("O1 no identity, the write lands", func(t *testing.T) {
 		t.Parallel()
@@ -340,13 +340,21 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		t.Parallel()
 		t.Run("no event after its sequence, PATCH at it", func(t *testing.T) {
 			t.Parallel()
-			r := newNextChangeRig(t, markedAnswer{err: notServed})
-			r.wantFinished(r.run())
-			r.wantMarked(requestAt{seq: 7})
-			r.wantAfters(7)
-			r.wantPatches(7)
-			r.wantIdentity(7, 0)
-			r.wantLogged(outboxRouterNotFoundLine, 1)
+			for _, answer := range []struct{ file, contentType string }{
+				{file: "no-route-status-writes-v2.json", contentType: "application/json"},
+				{file: "no-route-v2-problem.json", contentType: "application/problem+json"},
+			} {
+				t.Run(answer.file, func(t *testing.T) {
+					t.Parallel()
+					r := newNextChangeRig(t, markedAnswer{err: routerNotFound(t, answer.file, answer.contentType)})
+					r.wantFinished(r.run())
+					r.wantMarked(requestAt{seq: 7})
+					r.wantAfters(7)
+					r.wantPatches(7)
+					r.wantIdentity(7, 0)
+					r.wantLogged(outboxRouterNotFoundLine, 1)
+				})
+			}
 		})
 		t.Run("the row's earlier request landed", func(t *testing.T) {
 			t.Parallel()
@@ -660,21 +668,28 @@ const (
 // (internal/dispatch/testdata/issue-row/no-route-status-writes-v2.json).
 func routerNotFoundBody(t *testing.T) []byte {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "issue-row", "no-route-status-writes-v2.json"))
+	return capturedRouterAnswer(t, "no-route-status-writes-v2.json")
+}
+
+// capturedRouterAnswer is internal/dispatch/testdata/issue-row/<name>, the 404 a Dispatch router
+// answered for a path it does not serve (that directory's README says how each was read).
+func capturedRouterAnswer(t *testing.T, name string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "issue-row", name))
 	if err != nil {
-		t.Fatalf("read the router's captured answer: %v", err)
+		t.Fatalf("read the router's captured answer %s: %v", name, err)
 	}
 	return body
 }
 
 // routerNotFound is a Dispatch that does not serve the marked status write answering it, as the
-// daemon's client reads production Dispatch's captured answer (routerNotFoundBody): a stand-in
-// serves the captured body with its 404 to the client's own marked write.
-func routerNotFound(t *testing.T) error {
+// daemon's client reads the router's captured answer (capturedRouterAnswer of name): a stand-in
+// serves the captured body under contentType with its 404 to the client's own marked write.
+func routerNotFound(t *testing.T, name, contentType string) error {
 	t.Helper()
-	body := routerNotFoundBody(t)
+	body := capturedRouterAnswer(t, name)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write(body)
 	}))
@@ -683,7 +698,7 @@ func routerNotFound(t *testing.T) error {
 	_, err := client.SetStatusMarked(context.Background(), dispatch.Issue{Key: nextChangeKey, Status: "testing", LastSeq: nextChangeSeq},
 		"todo", uuid.NewString(), 0)
 	if !dispatch.NoRouteAtV2(err) {
-		t.Fatalf("the captured router answer reads as %v, want the router's 404", err)
+		t.Fatalf("the captured router answer %s reads as %v, want the router's 404", name, err)
 	}
 	return err
 }

@@ -100,10 +100,12 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 
 // Dispatch's router answers a path it does not serve under /api/v2 with its own code, NO_ROUTE, and
 // production Dispatch, which does not serve the marked status write, answered it so
-// (testdata/issue-row/no-route-status-writes-v2.json; its README says how it was read). The client
-// reads that answer as NoRouteAtV2 by its code alone. A handler's 404, of an issue Dispatch does not
-// hold at /api/v2 (issue-not-found.json) or at /api/v1 (not-found-v1.json, whose code NOT_FOUND is
-// also the /api/v1 router's), is not.
+// (testdata/issue-row/no-route-status-writes-v2.json; its README says how it was read). A build that
+// answers a /api/v2 refusal as an RFC 9457 problem answers a path it does not serve as
+// no-route-v2-problem.json, under application/problem+json. The client reads each as NoRouteAtV2 by
+// its code alone. A handler's 404, of an issue Dispatch does not hold at /api/v2
+// (issue-not-found.json) or at /api/v1 (not-found-v1.json, whose code NOT_FOUND is also the /api/v1
+// router's), is not.
 func TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -111,6 +113,7 @@ func TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute(t *testing.T) {
 		noRoute bool
 	}{
 		{file: "no-route-status-writes-v2.json", noRoute: true},
+		{file: "no-route-v2-problem.json", noRoute: true},
 		{file: "issue-not-found.json"},
 		{file: "not-found-v1.json"},
 	} {
