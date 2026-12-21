@@ -6,11 +6,19 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
-from quality_run import run_set
+from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from measure_test import FakeClock
+from quality_run import read_saved_run, run_set
+from quality_score import score_runs
+from quality_set import Query, QuerySet
+
+DOC = "00000000-0000-0000-0000-000000000001"
 
 
 def write_rows(path, *rows):
@@ -52,6 +60,85 @@ class RunnerTest(unittest.TestCase):
         self.bearer.write_text("stand-in-token\n", encoding="utf-8")
         self.meta = {"meta": {"version": 2}}
         self.a = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
+        self.b = {"id": "Q2", "text": "a box", "filters": {}}
+
+    def test_retry_pace_saved_shape_and_scores(self):
+        write_rows(self.set_path, self.meta, self.a, self.b)
+        self.server.answers = [
+            (500, {"error": "find a parcel", "results": [{"id": "ACME-9", "kind": "issue"}]}),
+            (200, {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
+                                "rank": 2.25, "snippet": "private result text"},
+                               {"id": DOC, "kind": "document", "owner": {"project": "ACME"},
+                                "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors"}),
+            (200, {"results": [], "took_ms": 9}),
+        ]
+        clock = FakeClock()
+        origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
+
+        def now():
+            return (origin + timedelta(seconds=clock.now)).isoformat().replace("+00:00", "Z")
+
+        with patch("quality_run.time", clock), patch("quality_run._now", now):
+            live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
+                           commit="example", settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+        self.assertEqual(read_saved_run(self.out), live)
+        with gzip.open(self.out, "rt", encoding="utf-8") as stream:
+            raw = stream.read()
+        self.assertNotIn("find a parcel", raw)
+        self.assertNotIn("private result text", raw)
+        self.assertNotIn("ACME-9", raw)
+        header, first, second = map(json.loads, raw.splitlines())
+        self.assertEqual(header, {"saved_run": {
+            "label": "trial", "set_version": 2, "mode": "full", "program_version": SEARCH_QUALITY_VERSION,
+            "started_at": live.header["started_at"], "ended_at": live.header["ended_at"],
+            "limit": 12, "pace_s": 0.04, "commit": "example", "settings": {"rerank": False},
+        }})
+        self.assertEqual([first["id"], second["id"]], ["Q1", "Q2"])
+        self.assertEqual(set(first), {"id", "results", "requests"})
+        self.assertEqual(first["results"], [
+            {"kind": "issue", "id": "ACME-1", "owner": "ACME-1", "rank": 1, "score": 2.25, "block_id": None},
+            {"kind": "document", "id": DOC, "owner": "ACME", "rank": 2, "score": 0.75, "block_id": "b-parcel"},
+        ])
+        for request, status, took, degraded, error in zip(
+            first["requests"] + second["requests"], (500, 200, 200), (None, 15, 9),
+            (None, "no vectors", None), ("HTTPError 500", None, None), strict=True,
+        ):
+            self.assertEqual(request, {"at": request["at"], "wall_ms": request["wall_ms"], "status": status,
+                                       "took_ms": took, "degraded": degraded, "error": error})
+            self.assertIs(type(request["wall_ms"]), float)
+            self.assertGreaterEqual(request["wall_ms"], 0)
+            self.assert_utc(request["at"])
+        self.assert_utc(live.header["started_at"])
+        self.assert_utc(live.header["ended_at"])
+        self.assertEqual(len(self.server.requests), 3)
+        for _, path, query, agent, bearer in self.server.requests:
+            self.assertEqual(path, "/api/v1/search/results")
+            self.assertEqual(query["limit"], ["12"])
+            self.assertNotIn("keywords_only", query)
+            self.assertEqual(agent, SEARCH_USER_AGENT)
+            self.assertEqual(bearer, "Bearer stand-in-token")
+        first_start, retry_start, second_start = (
+            datetime.fromisoformat(request["at"]) for request in first["requests"] + second["requests"]
+        )
+        self.assertGreaterEqual(retry_start - first_start, timedelta(seconds=0.07))
+        self.assertGreaterEqual(second_start - retry_start, timedelta(seconds=0.04))
+        self.assertLess(datetime.fromisoformat(live.header["started_at"]),
+                        datetime.fromisoformat(live.header["ended_at"]))
+        self.assertEqual([row[2] for row in self.server.requests], [
+            {"limit": ["12"], "q": ["find a parcel"], "project": ["ACME"]},
+            {"limit": ["12"], "q": ["find a parcel"], "project": ["ACME"]},
+            {"limit": ["12"], "q": ["a box"]},
+        ])
+        query_set = QuerySet({"version": 2}, [
+            Query("Q1", "a", "find a parcel", False, "short", {}, "agent", True, [], {"issue:ACME-1": 2}),
+            Query("Q2", "a", "a box", False, "short", {}, "agent", False, [], {}),
+        ])
+        grades = {("Q1", "issue:ACME-1"): 2, ("Q1", f"doc:{DOC}"): 0}
+        before = score_runs(query_set, {"trial": live}, "judge", grades)["trial"]
+        after = score_runs(query_set, {"trial": read_saved_run(self.out)}, "judge", grades)["trial"]
+        self.assertEqual(after, before)
+        # One relevant item first against an ideal order of that one item gives 3 / 3.
+        self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
 
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)
@@ -59,3 +146,7 @@ class RunnerTest(unittest.TestCase):
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v1/search/results"] * 2)
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
+
+    def assert_utc(self, text):
+        self.assertTrue(text.endswith("Z"), text)
+        self.assertEqual(datetime.fromisoformat(text[:-1] + "+00:00").utcoffset(), timedelta())

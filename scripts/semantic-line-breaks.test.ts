@@ -37,6 +37,15 @@ async function written(text: string) {
   return { exitCode, stderr, path, text: await readFile(path, "utf8") };
 }
 
+test("R1 finds a second sentence that starts with a lowercase identifier", async () => {
+  const path = await markdownFile(
+    "The sweeper evicts the room. ygo's default evicts it at once.\n"
+  );
+  const { exitCode, stdout } = run([path]);
+  expect(stdout).toContain(`${path}:1: R1:`);
+  expect(exitCode).toBe(1);
+});
+
 test("a paragraph that starts with inline HTML is checked for R2 like any other", async () => {
   const path = await markdownFile("<span>Ctrl</span> opens the menu.\n- item\n");
   const { exitCode, stdout } = run([path]);

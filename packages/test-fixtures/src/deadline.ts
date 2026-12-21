@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
 
-interface Runner {
+export interface Runner {
   /** Whether the process is `bun test`, or one of the workers `bun test --parallel` starts. */
   readonly inBunTest: boolean;
   /** That command's `--timeout` in milliseconds, Bun's default when it sets none; 0 is no guard. */
@@ -36,7 +36,7 @@ export interface Deadline {
  * the declared guard, that worker value, not the preload's `setDefaultTimeout`, would set these
  * waits' deadline.
  */
-function runnerFrom(args: readonly string[], declaredGuardMs: number | undefined): Runner {
+export function runnerFrom(args: readonly string[], declaredGuardMs: number | undefined): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";
   if (declaredGuardMs !== undefined) return { inBunTest, guardMs: declaredGuardMs };
   let timeout: string | undefined;
