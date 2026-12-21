@@ -4370,6 +4370,50 @@ func unquoteJSONWrapped(s string) (string, bool) {
 	return out, true
 }
 
+// identifierTargetHoldsLoneCR reports whether a request target holds a lone CR where Dispatch reads
+// one: raw once percent-decoded.
+func identifierTargetHoldsLoneCR(target string) bool {
+	if decoded, ok := percentDecodeAll(target); ok {
+		target = decoded
+	}
+	return r4StringHoldsLoneCR(target)
+}
+
+// identifierBodyHoldsLoneCR reports whether a request body of contentType holds a lone CR where
+// Dispatch reads one: raw anywhere in it, or in a string or member name of a JSON body.
+func identifierBodyHoldsLoneCR(contentType, body string) bool {
+	if r4StringHoldsLoneCR(body) {
+		return true
+	}
+	return (contentType == "" || strings.Contains(contentType, "json")) && identifierJSONHoldsLoneCR(body)
+}
+
+// identifierJSONHoldsLoneCR reports whether text is JSON that holds a lone CR in a string or a
+// member name once decoded.
+func identifierJSONHoldsLoneCR(text string) bool {
+	root, err := decodeStrictJSON([]byte(text))
+	if err != nil {
+		return false
+	}
+	var holds func(node any) bool
+	holds = func(node any) bool {
+		switch v := node.(type) {
+		case string:
+			return r4StringHoldsLoneCR(v)
+		case []any:
+			return slices.ContainsFunc(v, holds)
+		case map[string]any:
+			for k, item := range v {
+				if r4StringHoldsLoneCR(k) || holds(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return holds(root)
+}
+
 // TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR holds the shared lone-CR layer
 // (identifierLoneCRPlaces) to its rule. Each spelling of a lone CR, whole and embedded in other
 // text, a raw CR byte, %0D and %0d, \u000d, and \r in JSON and in Go quoting, is reported on a log
@@ -4378,7 +4422,10 @@ func unquoteJSONWrapped(s string) (string, bool) {
 // CR byte, which no exemption covers. None of LF, CRLF or the backslash-r the request sent, written
 // in the same ways, is reported, while that backslash-r is where the request sent none. Beside a bare
 // backslash-r the request sent, an escaped bare CR is reported, and in one place no more
-// backslash-r sequences are exempt than the request sent.
+// backslash-r sequences are exempt than the request sent. On the request's side, the layer runs
+// (identifierTargetHoldsLoneCR, identifierBodyHoldsLoneCR) where a multipart part holds a lone CR
+// raw or JSON-escaped, as \r or \u000d, whole or embedded, where a query value is JSON holding one,
+// and where a JSON body spells one as \u000d; never for LF, CRLF or a literal backslash-r there.
 func TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR(t *testing.T) {
 	const literal = `LITAA\rLITBB`
 	type spelled struct{ name, text string }
@@ -4485,6 +4532,46 @@ func TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR(t *testing.T) {
 			t.Errorf("%s: reported %q, want reported=%t", c.name, got, c.reported)
 		} else if c.reported {
 			t.Logf("%s: %s", c.name, strings.Join(got, ", "))
+		}
+	}
+	const mpType = "multipart/form-data; boundary=LCB"
+	part := func(name, contentType, value string) string {
+		head := "--LCB\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n"
+		if contentType != "" {
+			head += "Content-Type: " + contentType + "\r\n"
+		}
+		return head + "\r\n" + value + "\r\n"
+	}
+	form := func(parts ...string) string { return strings.Join(parts, "") + "--LCB--\r\n" }
+	actor := func(id string) string { return `{"kind":"session","id":"` + id + `"}` }
+	query := func(id string) string { return "/api/v1/issues/K-1/artifacts?" + url.Values{"actor": {actor(id)}}.Encode() }
+	const upload = "/api/v1/issues/K-1/artifacts"
+	for _, c := range []struct {
+		name, target, contentType, body string
+		holds                           bool
+	}{
+		{"probe: multipart raw CR byte in a field", upload, mpType, form(part("name", "", "MPAA\rMPBB.md")), true},
+		{"probe: multipart raw CR byte embedded in a field", upload, mpType, form(part("name", "", "note MPAA\rMPBB.md here")), true},
+		{`probe: multipart JSON \r in a field`, upload, mpType, form(part("actor", "", actor(`MPAA\rMPBB`))), true},
+		{`probe: multipart JSON \r embedded in a field`, upload, mpType, form(part("actor", "", actor(`x MPAA\rMPBB y`))), true},
+		{`probe: multipart JSON \u000d in a field`, upload, mpType, form(part("actor", "", actor(`MPAA\u000dMPBB`))), true},
+		{`probe: multipart JSON \r in a part typed JSON`, upload, mpType, form(part("meta", "application/json", `{"items":[{"id":"MPAA\rMPBB"}]}`)), true},
+		{`probe: query JSON \r`, query(`QAA\rQBB`), "", "", true},
+		{`probe: query JSON \u000d`, query(`QAA\u000dQBB`), "", "", true},
+		{`probe: JSON body \u000d`, "/api/v1/issues", "application/json", `{"labels":["JBAA\u000dJBBB"]}`, true},
+		{"control: multipart raw LF", upload, mpType, form(part("name", "", "MPAA\nMPBB.md")), false},
+		{"control: multipart raw CRLF", upload, mpType, form(part("name", "", "MPAA\r\nMPBB.md")), false},
+		{`control: multipart JSON \r\n`, upload, mpType, form(part("actor", "", actor(`MPAA\r\nMPBB`))), false},
+		{`control: multipart JSON literal backslash-r`, upload, mpType, form(part("actor", "", actor(`MPAA\\rMPBB`))), false},
+		{`control: query JSON \r\n`, query(`QAA\r\nQBB`), "", "", false},
+		{`control: query JSON literal backslash-r`, query(`QAA\\rQBB`), "", "", false},
+	} {
+		got := identifierTargetHoldsLoneCR(c.target) || identifierBodyHoldsLoneCR(c.contentType, c.body)
+		switch {
+		case c.holds && !got:
+			t.Errorf("%s: the request's lone CR is not seen, so the lone-CR layer does not run on its answer and lines", c.name)
+		case !c.holds && got:
+			t.Errorf("%s: seen as a lone CR the request sent, though it sends none", c.name)
 		}
 	}
 }
