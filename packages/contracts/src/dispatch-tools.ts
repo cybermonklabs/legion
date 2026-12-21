@@ -2418,7 +2418,10 @@ export const dispatchToolSpecs = [
             `through, and records every attempt on the comment. The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
-      images: imagesArgument(z, "the issue (or the project document's project)"),
+      images: imagesArgument(
+        z,
+        "the issue (or the project document's project; for session, and for a reply_to in a direct conversation, that conversation, dispatch://agent/<its session id>)"
+      ),
     }),
     validation: commentValidation,
   },
