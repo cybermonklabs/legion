@@ -74,18 +74,25 @@ type legionIssuePage struct {
 }
 
 // openLegionIssuePage subscribes a page to key's view at rig, and requires its snapshot to be
-// GET /api/v1/issues/{key}/legion's body (L-1, L-15) and to name key alone (L-14). The view's key
-// is the parse's of the frame the page subscribes with, so unread matches the notes of exactly
-// the view the hub holds for it. lane is the lane next reads the page's deltas' send times in.
+// GET /api/v1/issues/{key}/legion's body (L-1, L-15) and to name key alone (L-14). Read the retained
+// view key from the subscription so unread matches the notes of exactly the view the hub holds.
+// lane is the lane next reads the page's deltas' send times in.
 func openLegionIssuePage(t *testing.T, hub string, rig *hubRig, key string, lane benchtime.Lane) *legionIssuePage {
 	t.Helper()
-	view := legionIssueSubscription(key)
-	spec, refusal := parseDeliveryLiveView(view)
-	if refusal != nil {
-		t.Fatalf("the legion_issue view of %s: refusal = %+v, want none", key, refusal)
+	page := &legionIssuePage{hub: hub, rig: rig, conn: newFakeLiveConn(), key: key, lane: lane}
+	if !rig.hub.Subscribe(page.conn, subscribeFrame(legionIssueSub, legionIssueSubscription(key))) {
+		t.Fatalf("the legion issue subscription of %s was refused", key)
 	}
-	page := &legionIssuePage{hub: hub, rig: rig, conn: newFakeLiveConn(), key: key, view: spec.key, lane: lane}
-	rig.hub.Subscribe(page.conn, subscribeFrame(legionIssueSub, view))
+	rig.hub.mu.Lock()
+	if generation := rig.hub.generation; generation != nil {
+		if sub := generation.conns[page.conn][legionIssueSub]; sub != nil {
+			page.view = sub.view.spec.key
+		}
+	}
+	rig.hub.mu.Unlock()
+	if page.view == "" {
+		t.Fatalf("no retained view for the legion issue subscription of %s", key)
+	}
 	snapshot := page.conn.snapshot(t, legionIssueSub)
 	requireLegionNames(t, key, decodeLegionIssue(t, snapshot.Body))
 	requireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body,
