@@ -1848,24 +1848,16 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
 		}
-		stuckPR := pulls.own
-		if r.other != nil {
-			stuckPR = r.other
-		}
+		stuckPR := r.stuckPull(pulls)
 		if r.cause == stuckUndecided && stuckPR != nil && !reviewerAnswered {
-			if row.Decision != nil && row.Decision.DeferredStuck != nil {
-				if deferredReviewOf(row, stuckPR) != nil {
-					return false, nil
-				}
-				// A different head cannot carry the earlier head's deadline back into this round.
+			// A different head cannot carry the earlier head's deadline back into this round.
+			if row.Decision != nil && row.Decision.DeferredStuck != nil && deferredReviewOf(row, stuckPR) == nil {
 				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 					return false, err
 				}
 			}
-			if classify.ReviewedConflictingHead(&row, stuckPR) {
-				if _, owed := record.OwedMergeForward(*stuckPR, issue, nil, at); owed {
-					return false, nil
-				}
+			if undecidedRoundWaits(row, stuckPR, issue, at) {
+				return false, nil
 			}
 		}
 		if r.stuckAs(before) {
@@ -1877,6 +1869,34 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
+}
+
+// stuckPull is the pull request r, a round of pulls, is stuck on: the linked one it names
+// (round.other), else the task's own.
+func (r round) stuckPull(pulls roundPulls) *record.PullRequest {
+	if r.other != nil {
+		return r.other
+	}
+	return pulls.own
+}
+
+// undecidedRoundWaits says whether an undecided round of pr, judged on row, its reviewer's row,
+// waits on something other than its reviewer, so nothing is told of it and no reviewer is owed
+// again: a read of GitHub its reviewer's completion deferred the round's notice to, at pr's head
+// (deferredReviewOf), or a merge forward another role owes for the conflicted head the reviewer
+// reviewed (classify.ReviewedConflictingHead, record.OwedMergeForward), issue standing at at. It is
+// the one classification both the round's settlement (settleReview, which also clears a deferral
+// of another head before it) and the entry sweep's judgement of a reviewer's owed entry
+// (JudgeOwedReview) read.
+func undecidedRoundWaits(row record.PhaseRow, pr *record.PullRequest, issue record.Issue, at phase.Phase) bool {
+	if deferredReviewOf(row, pr) != nil {
+		return true
+	}
+	if !classify.ReviewedConflictingHead(&row, pr) {
+		return false
+	}
+	_, owed := record.OwedMergeForward(*pr, issue, nil, at)
+	return owed
 }
 
 // Include the fact's content to distinguish reviews of different pull requests in the same round.

@@ -6,7 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -106,20 +105,9 @@ func (e *Engine) JudgeOwedReview(ctx context.Context, tx pgx.Tx, run record.Run)
 	case r.outcome == roundStuck && r.cause == stuckApprovedOtherCode:
 		return OwedReviewResend, r.reason, nil
 	case r.outcome == roundStuck && r.cause == stuckUndecided:
-		// The round's own waits for an undecided round (settleReview): the reviewer's
-		// completion deferred its notice to a read of GitHub, or the head it reviewed is
-		// held in a conflict whose merge forward another role owes.
-		stuck := pulls.own
-		if r.other != nil {
-			stuck = r.other
-		}
-		if deferredReviewOf(reviewer, stuck) != nil {
+		// The round's own classification of what an undecided round waits on (settleReview).
+		if undecidedRoundWaits(reviewer, r.stuckPull(pulls), s.issue, s.at()) {
 			return OwedReviewWaits, "", nil
-		}
-		if classify.ReviewedConflictingHead(&reviewer, stuck) {
-			if _, owed := record.OwedMergeForward(*stuck, s.issue, nil, s.at()); owed {
-				return OwedReviewWaits, "", nil
-			}
 		}
 		return OwedReviewResend, r.reason, nil
 	case r.outcome == roundStuck && r.cause == stuckMergeState, r.waitsOnMergeState,
