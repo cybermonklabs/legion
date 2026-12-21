@@ -193,7 +193,9 @@ func openBeforeRefusals(t *testing.T) *store.Store {
 // refusal the test stored on that row, the call's kind and reason, and its answer. The tree
 // comparison of this test's run on B with its run on H judges a difference between two rows by
 // the calls that left them (cmd/dispatch's identifierTreeRefusalGuard). Every call runs before the
-// checks of its row, so a run on a tree whose guard answers otherwise makes the same calls.
+// checks of its row, so a run on a tree whose guard answers otherwise makes the same calls. The
+// rows seeded before the kind's migration are kept, as the migrations left them and before any
+// retry, in identifier_tree_refuse_merge_seeds, which the comparison compares value by value.
 func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(t *testing.T) {
 	t.Parallel()
 	db := openBeforeRefusals(t)
@@ -241,6 +243,14 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 		}
 	}
 	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exec(t.Context(), `create table identifier_tree_refuse_merge_seeds (
+		id bigint primary key references merge_bot_merges(id),
+		refused_kind text not null, refused_reason text not null, refused_at timestamptz, layers jsonb not null)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exec(t.Context(), `insert into identifier_tree_refuse_merge_seeds select id,refused_kind,refused_reason,refused_at,layers from merge_bot_merges`); err != nil {
 		t.Fatal(err)
 	}
 	// The run window of the tree comparison's dump opens after the migrations and the rows stored

@@ -1205,6 +1205,13 @@ func identifierTreeSearchInputs(left, right any, binder *identifierIDBinder, win
 // for nil.
 const identifierTreeRefusalCalls = "identifier_tree_refuse_merge_calls"
 
+// identifierTreeRefusalSeeds is the table in which the RefuseMerge tree test keeps a copy of each
+// journal row it seeded before the kind's migration, as the migrations left it, taken before its
+// run window opens. Its retries then change those rows otherwise on B than on H, so this copy is
+// where the two trees' migrated rows compare; no permission covers it, so each value compares as
+// stored.
+const identifierTreeRefusalSeeds = "identifier_tree_refuse_merge_seeds"
+
 // identifierTreeRefusalGuardTest is the RefuseMerge tree test (mergebot/mergebotstore/lone_cr_test.go).
 const identifierTreeRefusalGuardTest = "TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw"
 
@@ -1501,6 +1508,8 @@ var identifierTreeControls = []identifierTreeControl{
 	{name: "a second told departure on H", want: "table:merge_bot_staging_left[", apply: identifierTreeSecondToldDeparture},
 	{name: "a time the test's own migrations wrote inside H's run window", want: ".applied_at generated times", only: identifierTreeRefusalGuardTest,
 		apply: identifierTreeMigrationTimeInsideWindow},
+	{name: "a migrated seeded row whose reason H holds with its lone CR a line feed", want: ".refused_reason value mismatch", only: identifierTreeRefusalGuardTest,
+		apply: identifierTreeSeedReasonConverted},
 }
 
 // identifierTreeLastVersion is the facts_versions row of the highest sequence among rows.
@@ -1882,6 +1891,20 @@ func identifierTreeMigrationTimeInsideWindow(_, h *identifierTreeSide) bool {
 	})
 }
 
+// identifierTreeSeedReasonConverted writes each lone carriage return of the reason of one of H's
+// migrated seeded rows, in identifierTreeRefusalSeeds, as a line feed.
+func identifierTreeSeedReasonConverted(_, h *identifierTreeSide) bool {
+	return identifierTreeEditRows(h, identifierTreeRefusalSeeds, func(rows []map[string]any) ([]map[string]any, bool) {
+		for _, row := range rows {
+			if reason, ok := row["refused_reason"].(string); ok && r4StringHoldsLoneCR(reason) {
+				row["refused_reason"] = r4StringLoneCRToLF(reason)
+				return rows, true
+			}
+		}
+		return rows, false
+	})
+}
+
 // identifierTreeSyntheticMergeJournal names the synthetic pair of the merge journal: a merge the
 // bot refused and posted the failure of, and a stack of two layers it confirmed, each time minted
 // in its own side's run.
@@ -2079,6 +2102,14 @@ func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide
 					call(2, 1, "", mergebot.RefusedByGitHub, retry, answer),
 					call(3, 1, "", mergebot.RefusedStackMergeFailed, retry, identifierTreeCannotRecord("1")),
 					call(4, 2, mergebot.RefusedByGitHub, mergebot.RefusedByGitHub, stored, ""),
+				),
+				identifierTreeRefusalSeeds: table([]string{"id"},
+					map[string]storetest.DatabaseColumn{"id": {Type: "bigint", References: "merge_bot_merges.id"}, "refused_kind": text, "refused_reason": text,
+						"refused_at": timestamptz, "layers": jsonb},
+					map[string]any{"id": 1, "refused_kind": "", "refused_reason": stored, "refused_at": nil,
+						"layers": []any{map[string]any{"number": 1, "head": "head-1", "commit": ""}}},
+					map[string]any{"id": 2, "refused_kind": mergebot.RefusedByGitHub, "refused_reason": stored, "refused_at": nil,
+						"layers": []any{map[string]any{"number": 2, "head": "head-2", "commit": ""}}},
 				),
 				"schema_migrations": table([]string{"version"},
 					map[string]storetest.DatabaseColumn{"version": bigint, "applied_at": {Type: "timestamp with time zone", Default: "now()"}, "name": text},
