@@ -58,7 +58,8 @@
 # and the services and scripts that run pgvector-textsearch, move in that push or stay where
 # they are. A row whose image a loader of //bazel/images loads is different: its oci.pull in
 # MODULE.bazel, its tag in bazel/images/tags.bzl and the test constant its test holds that tag
-# to (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) move in the same push, because
+# to (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, seaweedfs.go's Image) move in the
+# same push, because
 # rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
@@ -165,7 +166,8 @@ images:
     tag: connect-4.123.0-ab320197
     digest: sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
 
-  # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image. No dispatch job starts it:
+  # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image, which
+  # //packages/envoy/internal/tests3:tests3_containers_test loads instead. No dispatch job starts it:
   # a job inside a container cannot start a container it could reach, so
   # the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed out of this image and
   # the shard job of .github/workflows/dispatch-browser.yaml starts that baked binary instead.

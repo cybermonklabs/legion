@@ -135,8 +135,9 @@
 #      Bazel kept fetching the old one. This rule is numbered after the package mode's two,
 #      because other files cite those by number.
 #  12. a constant a loader's test holds its loaded tag to, at a digest that tag does not carry.
-#      Outside Bazel, testpg starts the image its constant Image names, and the NATS helper of
-#      packages/envoy-client the image NATS_IMAGE_DIGEST names. Under Bazel each starts its
+#      Outside Bazel, testpg starts the image its constant Image names, tests3 the image its
+#      constant Image names, and the NATS helper of packages/envoy-client the image
+#      NATS_IMAGE_DIGEST names. Under Bazel each starts its
 #      loader's tag instead, and refuses a tag that does not end in the first eight hex of the
 #      constant's digest, so that a cached pass of the target speaks for the image the helper's
 #      other callers start. Rule 9 lets such a constant name any digest the package holds, so a
@@ -441,6 +442,7 @@ LOADERS = "//bazel/images"
 LOADED_CONSTANTS = {
     "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
+    "ci_seaweedfs": (Path("packages/envoy/internal/tests3/seaweedfs.go"), "Image"),
 }
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are

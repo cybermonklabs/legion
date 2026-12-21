@@ -46,6 +46,36 @@ import (
 // reaches the registry mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
+// imageEnv names the tag a requires-docker target's Docker holds Image under (bazel/images/tags.bzl,
+// //bazel/images:ci_seaweedfs): a loaded tarball records no registry digest, so Image would make
+// that Docker pull, which it cannot.
+const imageEnv = "TESTS3_IMAGE"
+
+// imageFor is the image a container start runs where loaded is TESTS3_IMAGE's value: Image when it
+// is "", else the tag it names. A loaded tag ends in the first eight hex of its row's digest
+// (bazel/images/tags.bzl). One that does not end in Image's means the target loads another image
+// than Image, so its cached pass says nothing of the image Start's other callers run, and it is
+// refused.
+func imageFor(loaded string) (string, error) {
+	if loaded == "" {
+		return Image, nil
+	}
+	if want := "-" + Image[strings.LastIndex(Image, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
+		return "", fmt.Errorf("%s is %s, which does not end in %s, the start of Image's digest: the target loads another image than Image (%s)", imageEnv, loaded, want, Image)
+	}
+	return loaded, nil
+}
+
+// image is imageFor of TESTS3_IMAGE, failing t where it refuses the tag.
+func image(t testing.TB) string {
+	t.Helper()
+	ref, err := imageFor(os.Getenv(imageEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
 // The variables an opted-in target gives this package. TESTS3_WEED is the runfiles path of
 // SeaweedFS's weed, supplied as $(rlocationpath //bazel/seaweedfs:weed) with that label in data.
 // The other five describe //bazel/seaweedfs:server for a target that opts into the seaweedfs
@@ -384,11 +414,11 @@ func runWeedScriptWithin(ctx context.Context, s server, path, step, collections 
 	return 0, output.String(), nil
 }
 
-// startServer runs the server in a container removed when t ends, with script at scriptPath,
-// and answers the container and its S3 endpoint once that port answers.
+// startServer runs the server in a container of image(t) removed when t ends, with script at
+// scriptPath, and answers the container and its S3 endpoint once that port answers.
 func startServer(ctx context.Context, t testing.TB, script string) (testcontainers.Container, string) {
 	t.Helper()
-	container, err := testcontainers.Run(ctx, Image,
+	container, err := testcontainers.Run(ctx, image(t),
 		// The image's own entrypoint, which adds the server's volume flags, with the server's
 		// output in serverLog, where one-collection.sh reads it, rather than the container's log.
 		testcontainers.WithEntrypoint("sh", "-c", `exec /entrypoint.sh "$@" > `+serverLog+` 2>&1`, "sh"),

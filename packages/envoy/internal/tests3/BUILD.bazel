@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
     name = "tests3",
@@ -19,8 +20,8 @@ go_library(
     ],
 )
 
-# The one-collection cases, which start SeaweedFS containers of their own through the runner's
-# Docker (testcontainers) and copy each case's script into them: tests3_containers_test.
+# The one-collection cases, which start SeaweedFS containers of their own through the test's Docker
+# (testcontainers) and copy each case's script into them: tests3_containers_test.
 # keep
 CONTAINERS = [
     "TestOneCollectionFailsWhenTheRuleDoesNotHold",
@@ -30,6 +31,7 @@ CONTAINERS = [
 go_test(
     name = "tests3_test",
     srcs = [
+        "image_test.go",
         "one_collection_test.go",
         "request_test.go",
     ],
@@ -45,7 +47,9 @@ go_test(
     ],
 )
 
-# The container cases: they need the runner's Docker, so they run outside the sandbox.
+# The container cases: a requires-docker test (bazel/sh/defs.bzl) that loads the SeaweedFS image,
+# Image's row, into its Docker and starts it by the loaded tag (imageFor), so it runs in the sandbox
+# and Bazel reuses its result while the image and its other inputs stay the same.
 # keep
 go_test_part(
     name = "tests3_containers_test",
@@ -54,11 +58,9 @@ go_test_part(
         "-test.run",
         anchored(CONTAINERS),
     ],
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"TESTS3_IMAGE": IMAGE_TAGS["//bazel/images:ci_seaweedfs"]},
+    images = ["//bazel/images:ci_seaweedfs"],
+    tags = ["requires-docker"],
 )
 
 # The browser targets reuse the same file-store preparation and check as tests3.Start.

@@ -12,30 +12,36 @@ import (
 	"time"
 )
 
-// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. A test leg of ci.yaml runs it
-// on GitHub Actions as //tools/quality/internal/tools:tools_test, which needs
-// no-sandbox/requires-network.
-// Real Docker proof runs only there, not in local pods or external compilation Jobs.
+// cancellationImageEnv names the tag of the image the cancellation proof's containers run: busybox,
+// which //tools/quality/internal/tools:tools_docker_test, a requires-docker test
+// (bazel/sh/defs.bzl), loads into its Docker (//bazel/images:ci_busybox) and names here, so no
+// start pulls it.
+const cancellationImageEnv = "QUALITY_TEST_DOCKER_IMAGE"
+
+// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. tools_docker_test runs it, with
+// its image loaded and named in cancellationImageEnv; outside Bazel, where no target names one, it
+// skips, and on GitHub Actions it fails instead, since there every run of it is that target's.
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
-		t.Skip("real Docker cancellation proof runs only on GitHub Actions")
+	image := os.Getenv(cancellationImageEnv)
+	if image == "" {
+		const why = cancellationImageEnv + " names no loaded image: tools_docker_test loads busybox and names its tag there"
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(why)
+		}
+		t.Skip(why)
 	}
 	if !onPath("docker") {
-		t.Fatal("GitHub Actions must provide Docker for the owned-container cancellation proof")
+		t.Fatal("tools_docker_test loads its image with docker, so docker must be on PATH for the owned-container cancellation proof")
 	}
 	root := t.TempDir()
 	ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer stop()
 	info, err := command(ctx, root, nil, "docker", "info", "--format", "{{.ServerVersion}}")
 	if err != nil || info.Exit != 0 || strings.TrimSpace(string(info.Stdout)) == "" {
-		t.Fatalf("Docker daemon is unavailable on the required CI surface: %+v, %v", info, err)
+		t.Fatalf("the test's Docker daemon is unavailable: %+v, %v", info, err)
 	}
-	pull, err := command(ctx, root, nil, "docker", "pull", ShellCheckImage)
-	if err != nil || pull.Exit != 0 {
-		t.Fatalf("pull the pinned cancellation fixture image: %+v, %v", pull, err)
-	}
-	target := startDockerContainer(t, ctx, root)
-	sibling := startDockerContainer(t, ctx, root)
+	target := startDockerContainer(t, ctx, root, image)
+	sibling := startDockerContainer(t, ctx, root, image)
 	targetID := waitDockerContainer(t, ctx, root, target.name)
 	siblingID := waitDockerContainer(t, ctx, root, sibling.name)
 	if targetID == siblingID {
@@ -66,7 +72,7 @@ type dockerContainer struct {
 	err    error
 }
 
-func startDockerContainer(t *testing.T, parent context.Context, root string) *dockerContainer {
+func startDockerContainer(t *testing.T, parent context.Context, root, image string) *dockerContainer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(parent)
 	c := &dockerContainer{name: "quality-cancel-" + strings.ToLower(rand.Text()), cancel: cancel, done: make(chan struct{})}
@@ -82,7 +88,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()

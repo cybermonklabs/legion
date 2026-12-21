@@ -219,7 +219,7 @@ func TestOneCollectionWithCustomPorts(t *testing.T) {
 		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
 	}
 	ctx := context.Background()
-	server, err := testcontainers.Run(ctx, Image,
+	server, err := testcontainers.Run(ctx, image(t),
 		testcontainers.WithEntrypoint("sh", "-c", `exec /entrypoint.sh "$@" > `+serverLog+` 2>&1`, "sh"),
 		testcontainers.WithCmd("server", "-s3", "-dir=/data", "-ip=0.0.0.0", "-s3.port=8333",
 			"-master.port=12001", "-master.port.grpc=12002",

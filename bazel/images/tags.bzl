@@ -18,4 +18,5 @@ IMAGE_TAGS = {
     "//bazel/images:ci_nats_2_15_4_alpine": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22",
     "//bazel/images:ci_pgvector_textsearch": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-62290c15",
     "//bazel/images:ci_redpanda_connect": "ghcr.io/cybermonklabs/legion/ci:connect-4.123.0-ab320197",
+    "//bazel/images:ci_seaweedfs": "ghcr.io/cybermonklabs/legion/ci:seaweedfs-3.97-bb05d66d",
 }
