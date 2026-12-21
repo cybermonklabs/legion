@@ -333,8 +333,10 @@ The filter runs in the one CTE both statements open with, before anything is ran
 The named kinds are written into the statement as literal SQL from the server's own list of five, never bound, so the statement's parameters are the ones the related-item check's own statements number on from.
 A kind the index does not hold is `400 INVALID_QUERY`: a party and a component are read from their own routes, not from this index.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
-`packages/envoy/scripts/corpus-copy.sh` restores a search corpus in that Job: last night's evaluation export, `search_items` and `search_items_fill` among its tables, or for its own tests a local directory that holds a dump of a seeded database. The Job refuses a copy whose `search_items` is empty or unfilled, answers only once the server's search indexes are built, and refuses a run whose keyword half found nothing.
-In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks, and `search-latency-compare.sh`, named in the `head` build's scripts with `{main_tree}` as its argument, alternates `TestSearchLatencyOnCorpus` between `main` and `head` on the same copy (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus"). On a copy of the export, a script's output reaches the run record only when its entry sets `"snippet_safe": true`.
+`packages/envoy/scripts/corpus-copy.sh` restores a search corpus in that Job: last night's evaluation export, `search_items` and `search_items_fill` among its tables, or for its own tests a local directory that holds a dump of a seeded database.
+The Job refuses a copy whose `search_items` is empty or unfilled, answers only once the server's search indexes are built, and refuses a run whose keyword half found nothing.
+In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks, and `search-latency-compare.sh`, named in the `head` build's scripts with `{main_tree}` as its argument, alternates `TestSearchLatencyOnCorpus` between `main` and `head` on the same copy (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
+On a copy of the export, a script's output reaches the run record only when its entry sets `"snippet_safe": true`.
 
 ### Search records
 
