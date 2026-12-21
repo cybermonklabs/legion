@@ -177,7 +177,8 @@ function toggleOf(view: Locator, frame: MessageFrame): Locator {
 }
 
 /** Holds each turn of `frames` that has reasoning to its reasoning drawn open, its words under
- *  its toggle, and holds the view to drawing no other reasoning part. */
+ *  its toggle, and holds the view to drawing no other reasoning part. Each part's own reading is a
+ *  soft failure, so a build that folds a part fails every step it folds one at, not the first. */
 async function expectOpen(
   view: Locator,
   frames: readonly MessageFrame[],
@@ -194,26 +195,28 @@ async function expectOpen(
   ).toHaveCount(turns.length);
   for (const { frame, words } of turns) {
     const id = frame.message.id;
-    await expect(toggleOf(view, frame), `${when}: ${id}'s reasoning is open`).toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    await expect(
-      reasoningIn(view, frame).locator(".dispatch-markdown"),
-      `${when}: ${id}'s reasoning shows its words`
-    ).toHaveText(words);
+    await expect
+      .soft(toggleOf(view, frame), `${when}: ${id}'s reasoning is open`)
+      .toHaveAttribute("aria-expanded", "true");
+    await expect
+      .soft(
+        reasoningIn(view, frame).locator(".dispatch-markdown"),
+        `${when}: ${id}'s reasoning shows its words`
+      )
+      .toHaveText(words);
   }
 }
 
 async function expectFolded(view: Locator, frame: MessageFrame, when: string): Promise<void> {
-  await expect(toggleOf(view, frame), `${when}: the reasoning is folded`).toHaveAttribute(
-    "aria-expanded",
-    "false"
-  );
-  await expect(
-    reasoningIn(view, frame).locator(".dispatch-markdown"),
-    `${when}: its words are not drawn`
-  ).toHaveCount(0);
+  await expect
+    .soft(toggleOf(view, frame), `${when}: the reasoning is folded`)
+    .toHaveAttribute("aria-expanded", "false");
+  await expect
+    .soft(
+      reasoningIn(view, frame).locator(".dispatch-markdown"),
+      `${when}: its words are not drawn`
+    )
+    .toHaveCount(0);
 }
 
 function replayOf(
@@ -315,6 +318,9 @@ for (const subject of [PI, CLAUDE, CODEX]) {
   test(`${subject.runtime}'s reasoning is open with no press live, after a reconnect, after a reload and in earlier turns, and only a press folds it`, async ({
     page,
   }) => {
+    // A build that folds the parts fails each soft reading at the expect timeout (15 s), and
+    // with every step's readings failing that runs well past the suite's 60 s.
+    test.setTimeout(300_000);
     await showReasoningOpen(page, subject);
   });
 }
