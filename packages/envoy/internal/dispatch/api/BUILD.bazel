@@ -1,6 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -956,6 +955,15 @@ go_library(
     ],
 )
 
+# The tests that open no database, run no command and read no checkout, which
+# api_no_database_test runs: one empty file per test in no_database_tests/, named for the test, so
+# two changes that each add a test add two files and edit no common line. A test belongs there
+# only if it passes with no DISPATCH_TEST_DATABASE_URL, none of its subtests skips without one, and
+# neither its body nor a function it reaches runs a command (os/exec) or reads the checkout
+# (testcheckout). Rule 1 of .github/scripts/go_name_lists.py fails a name no test of the package
+# declares.
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
 # publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
@@ -1389,11 +1397,12 @@ go_test_part(
     ],
 )
 
-# The tests that open no database, run no command and read no checkout (NO_DATABASE,
-# test_groups.bzl, whose header names the one that reads /proc/net/tcp), on api_test's race binary
-# (shared), sandboxed with no service: their result is cached until an input changes. Both
-# database variables name a port nothing listens on, so a test that comes to need a database fails
-# instead of skipping. TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
+# The tests that open no database, run no command and read no checkout (NO_DATABASE), on
+# api_test's race binary (shared), sandboxed with no service: their result is cached until an
+# input changes. TestDispatchQueuedPublishesStopWaitingAtExitDeadline also reads /proc/net/tcp, the
+# kernel's table of the test's own sockets, which no input declares. Both database variables name a
+# port nothing listens on, so a test that comes to need a database fails instead of skipping.
+# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
 # gatenames.TSGateNames names, from the runfiles' root (repositoryRoot): an entry's file goes into
 # api_test's data, which this part inherits (data set here would replace api_test's), and none is
 # named.
