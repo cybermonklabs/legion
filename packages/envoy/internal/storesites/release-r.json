@@ -24,7 +24,15 @@
         "ENVOY_NATS_REPLICAS": "3",
         "ENVOY_STREAMS_OPERATOR_MADE": "1"
       },
-      "requires": [],
+      "requires": [
+        {
+          "setting": "DISPATCH_MERGE_WINDOW_REPOS",
+          "value": "<set>",
+          "needs": {
+            "DISPATCH_MERGE_WINDOW_WORKER_URL": "<set>"
+          }
+        }
+      ],
       "added": [
         {
           "setting": "DATABASE_URL",
@@ -242,6 +250,14 @@
       },
       "requires": [],
       "added": [
+        {
+          "setting": "ENVOY_API_TOKEN",
+          "reason": "the rig's connection: the bearer the rig's /v1/sessions read presents, in place of production's"
+        },
+        {
+          "setting": "ENVOY_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
         {
           "setting": "ENVOY_STOREAUDIT_SITES",
           "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
