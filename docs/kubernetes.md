@@ -357,7 +357,7 @@ This section is a file of its own: [`docs/rollbacks/20261120055717_dispatch_issu
 
 #### Rolling back the release that renames the kept decisions
 
-This section is a file of its own: [`docs/rollbacks/20261124002047_kept_decisions.md`](rollbacks/20261124002047_kept_decisions.md#rolling-back-the-release-that-renames-the-kept-decisions).
+This section is a file of its own: [`docs/rollbacks/20261221082751_kept_decisions.md`](rollbacks/20261221082751_kept_decisions.md#rolling-back-the-release-that-renames-the-kept-decisions).
 
 #### Rolling back the release that runs a closed issue's retro after its close
 

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 20261101163106 adds the table of kept decisions, kept_decisions since 20261124002047, and
+// 20261101163106 adds the table of kept decisions, kept_decisions since 20261221082751, and
 // readmitted_approvals: a decision is kept under the issue it was made on, one row per Dispatch
 // reference, and a root keeps one approval below its spec's latest version. Both carry the claim
 // of the outbox row that names them and the hold of the delivery that carries them, and both go

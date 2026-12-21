@@ -2022,15 +2022,16 @@ const BLOCKED_ON_JOB_MS = 4_000;
 
 // Background work is on for every role, so a worker can end its turn with a job of its own
 // still running. The pinned Oh My Pi holds `session_stop` back until its agent-owned async jobs
-// are idle (omp://extensions.md: it "defers until agent-owned background jobs are fully idle"),
-// so the phase reminder — which rides that hook — never fires into such a wait, and the job's own
-// result wakes the session into the next turn. Nothing in the plugin decides this, which is
-// exactly why only the real binary can say it: a pin that stopped deferring would remind a
-// working worker that it has done nothing, with every unit test still green. The job here ends
-// only once the case makes a file, which it does `BLOCKED_ON_JOB_MS` after the end where the host waits
-// on the job, so the job is still running at that end however long the host takes to reach it,
-// and the session waits on it for that long. The turn the job's result wakes ends with no job
-// running, so it is reminded as any turn is: the row's control that the quiet was the job's.
+// are idle (omp://extensions.md: a turn that waits for background work "gets its stop pass when
+// that work ends without resuming the turn"), so the phase reminder — which rides that hook —
+// never fires into such a wait, and the job's own result wakes the session into the next turn.
+// Nothing in the plugin decides this, which is exactly why only the real binary can say it: a pin
+// that stopped deferring would remind a working worker that it has done nothing, with every unit
+// test still green. The job here ends only once the case makes a file, which it does
+// `BLOCKED_ON_JOB_MS` after the end where the host waits on the job, so the job is still running
+// at that end however long the host takes to reach it, and the session waits on it for that long.
+// The turn the job's result wakes ends with no job running, so it is reminded as any turn is: the
+// row's control that the quiet was the job's.
 test.skipIf(skip)(
   "a turn that ends while the session waits on its own background job gets no reminder, and the job's result wakes it into a turn that is reminded as any other",
   async () => {

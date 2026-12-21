@@ -927,8 +927,9 @@ type keptRun struct {
 // the grandchild, a person's todo that orphans the child out of the workflow of a tree nobody runs, a person's
 // re-parenting of the queued root under a live tree, which admission adopts, the expiry of the
 // root's linger, which closes the tree for good and hands over what it still had in the workflow
-// (closeTree), one supervise or notice row of a driven tree that a lane could claim, run in no
-// particular order (finished, or its finish lost to a crash), several such rows run at once, one
+// (closeTree; each hand-over above is that same close, led by the member it names: closeTheTree),
+// one supervise or notice row of a driven tree that a lane could claim, run in no particular order
+// (finished, or its finish lost to a crash), several such rows run at once, one
 // catch-up run with its publish held open for another operation, an architect's agent coming up
 // on its launch, the ready fact the daemon's terminal hook then tells the workflow, its turn on
 // the task it holds, a turn the agent started on its own while a task nobody sent waits on the
@@ -944,9 +945,10 @@ type keptRun struct {
 //
 // The close is the real one: the linger's expiry fact (intake.LingerExpired), whose
 // warnKeptDecisionsOfAClosedTree names every decision the tree still owes and whose hand-overs
-// the run then applies as Dispatch's labelled todos. Its log is read as far as the invariant
-// needs: a close must name every decision of its tree still owed, in a line of its own
-// (closeTree). What its tree_close rows then do — retiring each claim and running the tree's
+// the run then applies as Dispatch's labelled todos. It is the one writer of a hand-over row here,
+// as in production (workflow's lingerExpired, through handOver). Its log is read as far as the
+// invariant needs: a close must name every decision of its tree still owed, in a line of its own
+// (closeTheTree). What its tree_close rows then do — retiring each claim and running the tree's
 // cleanup through its lifecycle — is left to the tests of that machinery, so those rows are taken
 // off with the ones this run does not drive.
 //
@@ -1160,7 +1162,8 @@ func (l *keptLog) mark() int {
 // (blockers.Holds). The engine of this run reads the mirror under its own project key
 // ("legion"), as the daemon's own does, so what holds a member here is admission's reading
 // alone: the linger's close hands over what its own reading finds unfinished, and the member a
-// blocker holds is handed over by the step that writes that hand-over (handOverChildWithoutItsRun).
+// blocker holds is put at phase.Admitted by the step that leads that close
+// (handOverChildWithoutItsRun), which the close then hands over.
 func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
@@ -1636,7 +1639,11 @@ func (r *keptRun) leave() {
 	}
 	r.root.issue.Phase, r.root.issue.Status, r.root.issue.LingerUntil = phase.Done, status, nil
 	if lingers {
-		until := time.Now().Add(time.Hour)
+		// The linger's close (closeTheTree) is the expiry the outbox's linger row applies, which
+		// comes due at the deadline, so the deadline is the move's own moment: the linger has run
+		// out once the move is recorded, and what the root still waits for is that row's fact,
+		// which closes the tree and writes its hand-over rows (workflow's lingerExpired).
+		until := time.Now()
 		r.root.issue.LingerUntil = &until
 	}
 	r.putRoot()
@@ -1787,15 +1794,21 @@ func keptCount(kept *record.KeptDecisions) int {
 	return len(kept.Decisions)
 }
 
-// handOverEnabled is whether the close of the root's linger has this member to hand over: it
-// still stands in the root's tree, in the workflow, and the root lingers, under whichever of the
-// two rules the root's own status picks (workflow's unfinishedHandOvers). A root that stayed done
-// hands over every such member, whatever phase it stands in (handsOverEveryMember). A root a
-// person moved to backlog hands over only a member standing at phase.Merging whose pull request is
-// still open: a re-admission of that root resumes a member of any other phase where it stood, and
-// the one thing it cannot do is arm again the merge the move to backlog disarmed.
+// handOverEnabled is whether the model's rule names this member for the close of the root's linger
+// to hand over: it still stands in the root's tree, in the workflow, the root lingers and its tree
+// has not closed at this generation, under whichever of two rules the root's own status picks. In
+// the model, a root that stayed done hands over every such member, whatever phase it stands in
+// (handsOverEveryMember), as production's unfinishedHandOvers does. In the model, a root a person
+// moved to backlog hands over only a member standing at phase.Merging whose pull request on its
+// issue branch is still open (pullRequestOpen). Production's rule for a root in backlog is wider:
+// it reads the pull request of the member's task that merges, and hands over a member whose pull
+// request merged while a linked pull request of its set still holds the close too (workflow's
+// mergeToLand). The model's rule only decides which member a hand-over step may name and what the
+// close must hand over; the close itself makes every hand-over production makes, and the run
+// applies each one (closeTheTree reads the close's own status rows). A hand-over is the close's
+// alone, so once the tree has closed at this generation no member is left for one.
 func (r *keptRun) handOverEnabled(member *keptTree) bool {
-	if member.handed || !r.root.issue.Lingers() || record.OutOfWorkflow(member.issue.Status) {
+	if member.handed || !r.root.issue.Lingers() || r.closed[r.root.issue.Generation] || record.OutOfWorkflow(member.issue.Status) {
 		return false
 	}
 	return r.handsOverEveryMember() || (member.issue.Phase == phase.Merging && r.pullRequestOpen(member.key))
@@ -1825,15 +1838,19 @@ func (r *keptRun) pullRequestOpen(key string) bool {
 	return pr != nil && pr.State == record.PullRequestOpen
 }
 
-// handOverChild is the linger's end for the child, which carries its run into the tree of its own
-// (record.Issue.CarriesRun: it stands in a phase).
+// handOverChild is the linger's end that hands the child over, which carries its run into the
+// tree of its own (record.Issue.CarriesRun: it stands in a phase).
 func (r *keptRun) handOverChild() { r.handOverMember(r.child, keptRoot, true) }
 
-// handOverChildWithoutItsRun is the linger's end for a child that carries no run: one still at
-// phase.Admitted that an issue Dispatch has not finished holds there (blockers.Holds), which is
-// the one admitted member a close hands to Legion (workflow's unfinishedHandOvers). Its new root
-// starts nothing until that issue closes, so it waits in the line, and the decisions a person
-// made on it are owed to the architect that root will have.
+// handOverChildWithoutItsRun is the linger's end that hands over a child that carries no run: one
+// still at phase.Admitted that an issue Dispatch has not finished holds there (blockers.Holds). In
+// the model this step is the one way a member reaches the close at phase.Admitted. Production's
+// close under a done root hands over every member still in the workflow, at any phase, admitted
+// among them (workflow's unfinishedHandOvers); the model offers this step only under such a root
+// (handsOverEveryMember). The child is put there before the close runs, since the close decides
+// what it hands over from where each member stands. Its new root starts nothing until that issue
+// closes, so it waits in the line, and the decisions a person made on it are owed to the architect
+// that root will have.
 func (r *keptRun) handOverChildWithoutItsRun() {
 	r.child.issue.Phase = phase.Admitted
 	r.putIssue(r.child.issue)
@@ -1841,22 +1858,23 @@ func (r *keptRun) handOverChildWithoutItsRun() {
 	r.handOverMember(r.child, keptRoot, false)
 }
 
-// handOverGrandchild is the linger's end for the grandchild below the child, handed over beside
+// handOverGrandchild is the linger's end that hands over the grandchild below the child, beside
 // its parent: whichever of the two the seed re-admits first, what a person decided on the
 // grandchild is owed to the grandchild's own architect.
 func (r *keptRun) handOverGrandchild() { r.handOverMember(r.grandchild, keptChild, true) }
 
-// handOverMember is the linger's end for one member still in the workflow: the durable fence and
-// the Dispatch status write the workflow queues (its handOver), and then the labelled todo
-// Dispatch shows for it, which admission re-admits as a root of its own — carrying its run
-// (readmit's orphan branch) or not — and promotes when nothing holds it in the line. From here
-// that member is a root with an architect of its own, and a decision a person made on its asks
-// that the hand-over finds still owed inside the old tree is owed to that architect instead
-// (noteMoves).
+// handOverMember is the linger's end that hands member over: the tree's close, the real linger
+// expiry (closeTheTree), which writes the durable fence and the Dispatch status write of every
+// member it hands over in the transaction that closes the tree, the one place production writes a
+// hand-over row (workflow's lingerExpired, through handOver); then the labelled todo Dispatch shows
+// for each of them, member's first, which admission re-admits as a root of its own — carrying its
+// run (readmit's orphan branch) or not — and promotes when nothing holds it in the line. From here
+// each is a root with an architect of its own, and a decision a person made on its asks that the
+// hand-over finds still owed inside the old tree is owed to that architect instead (noteMoves).
 //
-// The status write itself goes to Dispatch, which this run does not drive, so the row is taken off
-// with the others the run leaves to their own tests (deliverRowsTheRunDoesNotDrive) and the event
-// it would make is applied here, which is the path a person's label takes.
+// The status writes themselves go to Dispatch, which this run does not drive, so their rows are
+// taken off with the others the run leaves to their own tests (deliverRowsTheRunDoesNotDrive) and
+// the events they would make are applied here, which is the path a person's label takes.
 func (r *keptRun) handOverMember(member *keptTree, parent string, withRun bool) {
 	if err := r.handOverMemberErr(member, parent, withRun); err != nil {
 		r.fatalf("hand %s over: %v", member.key, err)
@@ -1866,30 +1884,15 @@ func (r *keptRun) handOverMember(member *keptTree, parent string, withRun bool) 
 // handOverMemberErr is handOverMember without the test's own end: the steps that run a hand-over
 // inside another operation's window run it on a goroutine of their own, or with a confirmation
 // waiting behind it, where a failure is the step's to report (raceRow, handOverInsideAHeldTask).
+// parent is the parent the member's labelled todo names, which closeTheTree reads from the member.
 func (r *keptRun) handOverMemberErr(member *keptTree, parent string, withRun bool) error {
-	now := time.Now()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutHandover(r.ctx, tx, record.Handover{Issue: member.key, Tree: r.root.issue.Tree,
-			Generation: r.root.issue.Generation}); err != nil {
-			return err
-		}
-		row, err := record.NewOutboxRow(member.key, record.HandOverStatusWrite("todo", member.issue.Status,
-			r.root.issue.Tree, r.root.issue.Generation), now)
-		if err != nil {
-			return err
-		}
-		return r.records.Enqueue(r.ctx, tx, row)
-	}); err != nil {
-		return fmt.Errorf("write the hand-over of %s: %w", member.key, err)
-	}
-	if err := r.applyHandOverEventErr(member, parent); err != nil {
+	if err := r.closeTheTree(member); err != nil {
 		return err
 	}
-	r.counts.handovers++
 	if !withRun {
 		r.counts.handoversWithoutRun++
 	}
-	r.tracef("hand-over member=%s with-run=%t tree=%s generation=%d status=%s phase=%s last-row=%d", member.key,
+	r.tracef("hand-over member=%s parent=%s with-run=%t tree=%s generation=%d status=%s phase=%s last-row=%d", member.key, parent,
 		withRun, member.issue.Tree, member.issue.Generation, member.issue.Status, member.issue.Phase, r.lastRow())
 	return nil
 }
@@ -2069,24 +2072,39 @@ func (r *keptRun) closeEnabled() bool {
 	return r.root.issue.Lingers() && !r.closed[r.root.issue.Generation]
 }
 
-// closeTree is the linger's expiry, the fact the outbox's linger row applies: the tree closes for
-// good, every decision it still owes is named in a line of its own
+// closeTree is the linger's expiry as a step of its own (closeTheTree), which names no member to
+// hand over first.
+func (r *keptRun) closeTree() {
+	if err := r.closeTheTree(nil); err != nil {
+		r.fatalf("%v", err)
+	}
+}
+
+// closeTheTree is the linger's expiry, the fact the outbox's linger row applies: the tree closes
+// for good, every decision it still owes is named in a line of its own
 // (warnKeptDecisionsOfAClosedTree), and each member the rule its root's status picks names is
-// handed to Legion, whose status write this run applies as Dispatch's labelled todo. The close
-// must name every decision of its tree still owed; one it passes over in silence is one it leaves
-// behind with nobody told (owedOfTheClosingTree).
+// handed to Legion, whose status write this run applies as Dispatch's labelled todo — first's
+// first, where a hand-over step named it, and then the others in a fixed order. The close writes
+// every hand-over row of the tree in its own transaction (workflow's lingerExpired, through
+// handOver), which is the one place production writes one, so every hand-over of this run comes
+// from here. The close must name every decision of its tree still owed; one it passes over in
+// silence is one it leaves behind with nobody told (owedOfTheClosingTree).
 //
 // It must also hand over every member handOverEnabled names, which is the model's statement of the
 // rule: a root that stayed done hands over each member it leaves in the workflow, and a root a
 // person moved to backlog hands over the member awaiting its merge on an open pull request. That member is
 // the one the close strands for good when it passes it over — the linger disarmed its merge, only
 // a merger's READY arms one again, and this close takes its claims and its workspace — and the
-// decisions kept on it go with it.
+// decisions kept on it go with it. A hand-over step names a member the rule names; one it names
+// that the rule does not is the model's own error.
 //
 // What the close's tree_close rows then do — retiring each claim and running the tree's cleanup
 // through its lifecycle — is the tree lifecycle's own machinery, with tests of its own, so those
 // rows are taken off with the ones this run does not drive.
-func (r *keptRun) closeTree() {
+//
+// It answers its failure rather than ending the test, for the steps that run a hand-over inside
+// another operation's window (handOverMemberErr).
+func (r *keptRun) closeTheTree(first *keptTree) error {
 	generation := r.root.issue.Generation
 	narrow := !r.handsOverEveryMember()
 	var mustHandOver []*keptTree
@@ -2095,22 +2113,25 @@ func (r *keptRun) closeTree() {
 			mustHandOver = append(mustHandOver, member)
 		}
 	}
+	if first != nil && !slices.Contains(mustHandOver, first) {
+		return fmt.Errorf("the hand-over of %s at generation %d is none the close of %s would make", first.key, generation, keptRoot)
+	}
 	r.closed[generation] = true
 	owed := r.owedOfTheClosingTree()
 	mark := r.closeLog.mark()
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
 		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
-		r.fatalf("expire the linger of %s at generation %d: %v", keptRoot, generation, err)
+		return fmt.Errorf("expire the linger of %s at generation %d: %w", keptRoot, generation, err)
 	}
 	if err := r.readRank(); err != nil {
-		r.fatalf("rank the line after the linger ended: %v", err)
+		return fmt.Errorf("rank the line after the linger ended: %w", err)
 	}
 	logged := r.closeLog.since(mark)
 	r.counts.closes++
 	r.tracef("close tree=%s generation=%d owed=%s", keptRoot, generation, keptElsewhere(owed))
 	for _, ref := range owed {
 		if !strings.Contains(logged, ref) {
-			r.fatalf("the close of %s said nothing of %s, which a person decided on an issue of that tree and nobody "+
+			return fmt.Errorf("the close of %s said nothing of %s, which a person decided on an issue of that tree and nobody "+
 				"in it has been told: a tree closes for good, so its close names every decision it still owes, as the one it "+
 				"hands to a child's own tree or as one it leaves standing\n\nthe close logged:\n%s",
 				keptRoot, ref, logged)
@@ -2118,7 +2139,11 @@ func (r *keptRun) closeTree() {
 	}
 	// Each member the close hands to Legion is re-admitted by the labelled todo Dispatch then
 	// shows for it, which is what carries it into a tree of its own.
-	for _, member := range []*keptTree{r.child, r.grandchild, r.queued} {
+	order := []*keptTree{r.child, r.grandchild, r.queued}
+	if first != nil {
+		order = append([]*keptTree{first}, slices.DeleteFunc(order, func(member *keptTree) bool { return member == first })...)
+	}
+	for _, member := range order {
 		if member.handed || !r.handedOverByTheClose(member.key) {
 			continue
 		}
@@ -2126,7 +2151,9 @@ func (r *keptRun) closeTree() {
 		if member.key == keptGrandchild {
 			parent = keptChild
 		}
-		r.applyHandOverEvent(member, parent)
+		if err := r.applyHandOverEventErr(member, parent); err != nil {
+			return err
+		}
 		r.counts.handovers++
 		r.tracef("the close handed %s to Legion: tree=%s generation=%d phase=%s", member.key, member.issue.Tree,
 			member.issue.Generation, member.issue.Phase)
@@ -2135,7 +2162,7 @@ func (r *keptRun) closeTree() {
 		if r.handedOverByTheClose(member.key) {
 			continue
 		}
-		r.fatalf("the close of %s at generation %d handed %s to nobody, though it stands at %s in status %s in the "+
+		return fmt.Errorf("the close of %s at generation %d handed %s to nobody, though it stands at %s in status %s in the "+
 			"closing tree: this close took its claims and its workspace, and a root that left the workflow at %s arms no merge again, "+
 			"so a member the rule names is left with nothing that would ever run it and the decisions kept on it with it",
 			keptRoot, generation, member.key, member.issue.Phase, member.issue.Status, r.root.issue.Status)
@@ -2143,6 +2170,7 @@ func (r *keptRun) closeTree() {
 	if narrow && len(mustHandOver) > 0 {
 		r.counts.mergeReadyHandOvers += len(mustHandOver)
 	}
+	return nil
 }
 
 // owedOfTheClosingTree is every tracked decision still owed whose issue stands in the closing

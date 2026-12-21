@@ -413,6 +413,7 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 | `ENVOY_GITHUB_REPOSITORY_RENAMES` | no | Comma-separated `<former owner>/<name>=<current owner>/<name>` pairs, read when GitHub webhooks are enabled: each GitHub envelope of a pair's current repository is published a second time under its former name, the copy differing only in its topic, so a session that subscribed before the rename keeps hearing about the repository. One-way. Spell the former name as GitHub spelled it, capitals included: a NATS subject is compared with case, so another spelling addresses every copy to a subject nothing subscribes to, and the start-up line names each pair's copy subject prefix. A value it cannot read refuses startup naming the variable (`internal/ghrename`). Keep it in step with the daemon's `repository_renames` in `legion.yaml`. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | no | The bytes of webhook body the listener holds at once across every webhook route, a positive whole number; defaults to `67108864` (64 MiB). A body is charged as its bytes arrive and held until its handler returns; a delivery that finds no room within its route's wait (Slack 1 s, GitHub 5 s) is answered `503` with `Retry-After: 1`. The start logs the value (`listener webhook body budget: ...`), and any other value refuses startup naming the variable. |
+| `ENVOY_ABSENCE_CENSUS` | no | `off`, the default, or exactly `gke,envoy-hub` (either order). Enabled, one listener holds the `census.clock` lease in `envoy_known_sessions` and writes session state under `census.s.<SHA-256 of its id>`, with every write conditional on the clock's last sequence. Only a fresh owner exports the aggregate gauges on `/metrics`; disabled and nonowner processes export only `envoy_absence_census_owner 0` and their per-process refusal counters, `envoy_absence_census_write_refused_total` and `envoy_absence_census_records_refused_total`. Other machine ids keep the window incomplete, and a registry write with `written_at` absent or different from `updated_at` restarts it. Any other setting refuses startup naming the variable. See "Capturing the absence census" below before enabling or using a report. |
 
 Once it serves, the listener logs one JSON line `"msg":"envoy-listener listening"` whose `addr` is
 the address it is bound to, in either mode: the port the kernel chose for `PORT=0` or for an
@@ -431,6 +432,78 @@ This observation changes no registration response, side-effect order, storage or
 A process is given a NATS nkey seed only after its NATS server has nkey users (the server's stage 1,
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
+
+### Delegated broker tokens
+
+A listener configured to verify broker access tokens accepts a registered-session delegation only for `POST /v1/messages/send`.
+The send must name the token's subject session exactly in a nonempty `source_session`, supply a nonempty `target_session`, and carry no `role` target or mark.
+The listener refuses every other authenticated `/v1` request with that delegation, including reads, publishes, role lookups, registrations, subscriptions, deletes, relay WebSockets and other methods on the send path.
+These narrowing refusals are `403` with `code: "DELEGATION_ONLY_TOKEN"` and an error naming delegation.
+Authentication failures keep their existing responses.
+
+An admitted direct send keeps the ordinary source validation, target visibility, project checks and delivery options.
+Ordinary tokens may still omit `source_session` and use their existing role operations.
+Read-only and results tokens remain refused by the listener's verifier.
+An older verifying listener refuses the delegated token rather than treating it as ordinary, and the new verifier refuses delegated introspection that omits its subject or acting daemon.
+
+## Capturing the absence census
+
+Before enabling the setting, make and record the census's fit read in production, and verify that both listener Deployments run a token-writing build.
+These are operator prerequisites; the listener checks neither the fit nor the deployed images.
+The fit read takes these readings against production, each with its time, all within 60 seconds:
+
+- for each NATS server that holds a replica of `envoy_known_sessions` or `envoy_sessions`: its JetStream `max_storage`, used storage and reserved storage, and the capacity and filesystem free bytes of the volume that holds its JetStream store;
+
+- for `envoy_known_sessions`: its 7-day maximum and current stored bytes, its applied limits, and its count of `census.` keys;
+
+- for `envoy_sessions`: its 7-day maximum stored bytes; its count bound, which is its 7-day maximum stored-subject count, or, where the retained metrics keep no such count, that stored-bytes maximum as a labelled loose count bound; its applied limits and `max_msg_size`; the hub's `max_payload`; and its largest stored record, headers included, or a labelled bound on it, such as its current stored bytes or the largest record the listener's encoder writes, with the read or source that gives it.
+
+The census fits only when all of the following hold:
+
+- the census's derived bound, 307,385,195 bytes, plus ten times the larger of `envoy_known_sessions`' 7-day maximum and current stored bytes (its measured term), plus 86 bytes for each of ten times `envoy_sessions`' count bound, is at most each such server's `max_storage` less its used and reserved storage, and at most each such server's filesystem free bytes;
+
+- each bucket's applied byte limit is unlimited or holds its part: for `envoy_known_sessions` the derived bound plus its measured term, and for `envoy_sessions` ten times its 7-day maximum stored bytes plus ten times its count bound times 86 bytes;
+
+- each bucket's message-count limit is unlimited, and its per-subject limit is 1;
+
+- `envoy_known_sessions`' `max_msg_size` is unlimited or at least 434 bytes, and `envoy_sessions`' per-message limit, the smaller of its `max_msg_size` where set and the hub's `max_payload`, is at least its largest record or that record's bound, headers included, plus 86 bytes;
+
+- `envoy_known_sessions` holds no `census.` key at the read.
+
+The derived bound is twice the ten-times known-session subject count of the 2026-12-10 reading (2 × 354,130), times the 434-byte encoded maximum of a census state record, plus the 355-byte clock record.
+The 86 bytes are the registry growth described below, which every token-writing build adds even with the census off.
+The per-subject limit of 1 keeps one stored record for each key, so the producer's count of keys is a count of records.
+Record the read: its command, each reading, its time and each number, with measured inputs, derived bounds and limits kept apart, and each unlimited limit recorded as unlimited, never as -1 bytes.
+Read the fit again just before the change that sets the variable deploys, and record that read too.
+A read that does not fit leaves the census off until a later sizing gives the buckets room.
+The producer refuses a state record past 708,260 records (2 × 354,130) before it writes it, and counts each refusal in `envoy_absence_census_records_refused_total`; a refusal keeps the capture incomplete.
+
+The session registry's added fields grow each JSON value by at most 86 bytes: 53 for the 32-character lowercase-hex `admission_token`, and 33 for `written_at` at the largest positive int64.
+The census keeps its clock and session-state records in the existing known-session bucket without changing its retention, grants or topology.
+
+A usable capture needs all of the following:
+
+- Exactly one fresh owner's aggregate with `envoy_absence_census_complete 1`, including its capture timestamp, window start, observed time, paused time, known-session population and absence count.
+  Absence counts sessions, not contexts, and is an upper bound because no registry field distinguishes a clean end from a silent stop.
+
+- Both `envoy-listener` and `envoy-nats-listener` ran token-writing builds for the whole window.
+  Verify their ReplicaSets, images and creation times, and that every registering MachineID belongs to these two Deployments (`gke` and `envoy-hub`).
+  A token build's renewal can mask an older build's registry write before the census's next 18-second pass; the whole-window ReplicaSet and MachineID checks reject that window even if the census did not detect the write.
+
+- The writer-hold journal shows no hold that restored the hub or `envoy_known_sessions` during the window.
+  Read the durable hold records and their `hub-restore` path (`internal/holdrecord`); an unreadable journal leaves the capture incomplete.
+  A live owner detects a replaced clock, but a restore while no owner holds the lease can leave a contender continuing the restored window, so the journal check is required even when the metric reads complete.
+
+The `method` label states that no program but the census writes a `census.` key, and names the users allowed to write one: the listener users, the host users, Dispatch's user, the rendered edge listener user and the held operator.
+This is a measurement trust assumption, not a security boundary.
+It also depends on the writers of `KV_envoy_sessions`: their existing write access lets them fake admissions, writer stamps or MachineIDs.
+Existing raw readers of that registry can read both new fields.
+The listener API's `SessionInfo`, `SessionRegistration`, `StoppedSessionInfo` and `NoLiveSessionRefusal` are built field by field and expose neither `admission_token` nor `written_at`.
+Older builds often preserve both fields as unknown keys while changing `updated_at`, leaving the stale `written_at` mismatch that restarts the window; builds that drop the stamp are detected too.
+
+This build drops every census key at the prefix when the setting is off.
+An older known-session watcher instead decodes census values as records with `last_seen` zero and keeps their unknown JSON fields until the hourly sweep drops them locally.
+That sweep keeps the revision fence until a completed read finds the key absent; it never deletes the census key from the bucket.
 
 ## Recreating a listener's durable
 

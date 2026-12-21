@@ -17,7 +17,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 //
 // `packages/contracts/src/legion-api.ts`'s `LEGION_HELD_REASONS` names the new word,
 // `legion state`'s `admission.held:` line counts under it, and the issue's `why` says "Its tree's
-// root <root> stands in backlog or icebox, …". The migration 20261124002047 moves the word in
+// root <root> stands in backlog or icebox, …". The migration 20261221082751 moves the word in
 // every unsent tick notice and in each published notice the daemon keeps, so a notice queued
 // before the upgrade reaches the controller in the new word.
 //

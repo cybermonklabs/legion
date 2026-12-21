@@ -363,14 +363,16 @@
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
-// POST /api/v1/artifacts/_test/schema-recheck runs one pass of the current process's
-// schema-admission re-check now, the pass its ticker runs every live window of the registry. It
-// returns {"closed": n}, the writable document sockets the pass closed; each is still closing when
-// the response is written.
-//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.
+//
+// GET /api/v1/artifacts/_test/schema-rechecks reads the current process.
+//
+// It returns {"passes": n, "closed": n, "live_window_ms": n}: the passes its schema-admission
+// re-check made since it started, the writable document sockets those passes closed, and the live
+// window of the registry that paces them. The re-check reports nowhere else, so a test that needs
+// a pass to have run reads passes and waits for it to rise.
 //
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.

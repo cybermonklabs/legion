@@ -1520,9 +1520,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// The roles of an issue can share a working copy, so a phase task that adopts its task's
 	// working copy waits while another claim of the issue is in a turn there, other than an
-	// architect's, or sending there, while a claim of the issue that may work there, or this claim
-	// in any copy, reports background work running, or while this claim's own agent says it is in a
-	// turn (adoptionHeld).
+	// architect's, or sending there, while another claim of the issue whose jobs may run there
+	// reports background work running, or while this claim's own agent says it is in a turn
+	// (adoptionHeld). This claim's own background work holds nothing of its own task. Beside these,
+	// one send at a time adopts or starts a working copy of one clone (startSend,
+	// Deps.TakeAdoption), whose lock jj holds through each walk of a tree.
 	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
@@ -2553,6 +2555,23 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	d := *m.claim.Pending
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting, starting := m.adopts(d, commits), d.StartAt.owed()
+	// One send at a time adopts a working copy of one clone or starts one at the branch
+	// (Deps.TakeAdoption): each walks a tree under one lock of that clone, which is the issue's on a
+	// pod runtime and the repository's on the tmux runtime. A send another claim's adoption holds is
+	// not started; the task waits, unsent and charged nothing, for that adoption's end, which wakes
+	// it (Deps.ReleaseAdoption), or for the next sweep.
+	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: d.BranchOf(m.claim.Issue), Claim: token}
+	if repo := m.claim.WorkingRepository; repo != nil {
+		adoption.Repository = repo.StringOrEmpty()
+	}
+	took := adopting || starting
+	if took {
+		if holder, taken := m.takeAdoption(adoption); !taken {
+			m.log.Info("supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it",
+				"delivery", d.ID, "issue", adoption.Issue, "branch", adoption.Branch, "adopting", holder)
+			return nil
+		}
+	}
 	// The claim the hooks of the issue's mark are asked with (Deps.BranchStarted), taken here under
 	// the lock as the rest is; only a task that starts the working copy asks them.
 	var holder Claim
@@ -2601,6 +2620,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
+		}
+		if took {
+			m.releaseAdoption(adoption)
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
 			err = errSendAnswered
@@ -2770,6 +2792,25 @@ func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
 		return "", false
 	}
 	return m.deps.IssueInTurn(adoption)
+}
+
+// takeAdoption takes the issue's one running adoption for this claim's send, or names the other
+// claim whose send holds it (Deps.TakeAdoption). With no hook, or a claim of no issue, every
+// adoption is taken.
+func (m *Machine) takeAdoption(adoption AdoptionCopy) (claim.Token, bool) {
+	if m.deps.TakeAdoption == nil || adoption.Issue == "" {
+		return "", true
+	}
+	return m.deps.TakeAdoption(adoption)
+}
+
+// releaseAdoption gives back what takeAdoption took (Deps.ReleaseAdoption). The send's goroutine
+// calls it once its start and its adoption are over, whatever they answered, before its prompt.
+func (m *Machine) releaseAdoption(adoption AdoptionCopy) {
+	if m.deps.ReleaseAdoption == nil || adoption.Issue == "" {
+		return
+	}
+	m.deps.ReleaseAdoption(adoption)
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,

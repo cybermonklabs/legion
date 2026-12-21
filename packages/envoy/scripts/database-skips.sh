@@ -8,7 +8,7 @@
 # EXPECTED_SKIPS below names. It runs no go command, and writes nothing but a temporary directory
 # it removes on exit.
 #
-#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
+#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH
 #
 # Its callers: database-skips-check.sh, the `check` of the Go targets of the broker's packages, of
 # the Dispatch API's race targets and of mergebotgithub_test, converts the target's own test.log
@@ -24,6 +24,12 @@
 # whose test the pattern leaves out (-run does not name it, or -skip does) is not held; every
 # other line of the package is, whether or not the package still has its test, so a deleted or
 # renamed test's line reads UNKNOWN in the report whose pattern takes it.
+# `--shard SHARD_TESTS DECLARED_TESTS` says the run was one shard of a go_test with shards
+# (bazel/go/wrapper.sh --shard writes both files with the binary's own -test.list): SHARD_TESTS the
+# tests the shard ran, DECLARED_TESTS every test the binary declares, one a line. An EXPECTED_SKIPS
+# line whose test DECLARED_TESTS holds and SHARD_TESTS does not is another shard's, and is not held;
+# a line whose test the binary does not declare is still held, so a deleted or renamed test's line
+# reads UNKNOWN in every shard.
 #
 # It prints each skipped test of the package that EXPECTED_SKIPS does not name as
 # `SKIP PACKAGE TEST`, then `database_skips=N`. A report that shows no run is no count at all: it
@@ -58,28 +64,13 @@ github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTar
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
-github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheClock is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
-github.com/sjawhar/envoy/internal/dispatch/api TestAsOfCostOnACorpusCopy is a measurement on a copy of the production event log that DISPATCH_ASOF_CORPUS_URL names (as_of_cost_test.go says how to make one), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestAsOfMeaningCostOnASyntheticCorpus is a measurement on a synthetic corpus at the counts of production in the database DISPATCH_ASOF_SYNTHETIC_URL names (as_of_meaning_cost_test.go says how to run it), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestExpertPressRoutesOnSeededCorpus is a measurement on a disposable clone of the expert-press seed that DISPATCH_EXPERT_PRESS_DATABASE_URL names (docs/site/src/content/docs/dispatch/server/large-test-database.md, Expert press corpus, says how to run it), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestWriteTheListCorpusForABrowser needs DISPATCH_LIST_CORPUS_URL, an empty database to keep the browser list corpus in (priority_list_corpus_browser_test.go says how to run it), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestThreadPagesHoldTheirBoundOnTheLargestIssues is a measurement on a database DISPATCH_BENCH_DATABASE_URL names, which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (benchtime.Open), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy: api_test skips it by name and only api_corpus_measurement_test (manual, ci-excluded) runs it; the line stays as the expected skip that the fixtures of database-skips-report.test.sh and go-test-checks.test.sh hold
 github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
-github.com/sjawhar/envoy/internal/dispatch/api TestCaptureSearchTaskOriginBaseline writes the search task-origin baselines on the pinned main, run only with DISPATCH_SEARCH_ORIGINS_CAPTURE (testdata/search_task_origins/README.md)
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
-github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
+github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -139,7 +130,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH)" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH)" >&2
   exit 1
 }
 
@@ -176,6 +167,8 @@ test_names() {
 selected=""
 left_out=""
 package=""
+shard_tests=""
+declared_tests=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --report)
@@ -192,6 +185,12 @@ while [ $# -gt 0 ]; do
       test_names -skip "${1#-skip=}" "$work/left-out"
       left_out=yes
       shift
+      ;;
+    --shard)
+      [ -n "${2:-}" ] && [ -n "${3:-}" ] || usage "--shard needs the file of the shard's tests and the file of every test the binary declares"
+      shard_tests="$2"
+      declared_tests="$3"
+      shift 3
       ;;
     --package)
       [[ "${2:-}" =~ ^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$ ]] || usage "--package needs an import path, not \"${2:-}\""
@@ -228,6 +227,17 @@ if [ -n "$selected" ]; then
 fi
 if [ -n "$left_out" ]; then
   awk 'FILENAME == ARGV[1] { left[$0]; next } !($0 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+  mv "$work/expected.run" "$work/expected"
+fi
+# --shard (the header): a line whose test the binary declares and this shard does not run is
+# another shard's, so this report need not hold it.
+if [ -n "$shard_tests" ]; then
+  [ -r "$shard_tests" ] && [ -r "$declared_tests" ] || unknown "the shard's lists $shard_tests and $declared_tests cannot be read"
+  sort -u "$shard_tests" >"$work/shard"
+  sort -u "$declared_tests" >"$work/declared"
+  [ -s "$work/declared" ] || unknown "the binary declares no test ($declared_tests is empty)"
+  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next } ($0 in mine) || !($0 in declared)' \
+    "$work/shard" "$work/declared" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 comm -23 "$work/expected" "$work/held" >"$work/stale"

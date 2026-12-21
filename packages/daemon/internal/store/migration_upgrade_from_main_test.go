@@ -544,8 +544,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: stateEventsVersion,
 			lacks: []int{
 				repositoryCorrectionVersion, deliveryResumeVersion, phaseEntryAwaitingVersion,
-				readmittedApprovalArtifactVersion, keptDecisionsVersion, planTasksParentRefVersion,
-				launchTotalsVersion, backstopArmedAtVersion,
+				readmittedApprovalArtifactVersion, planTasksParentRefVersion, launchTotalsVersion,
+				backstopArmedAtVersion,
 			},
 			seed: queueMainsKinds,
 			check: func(t *testing.T, store *Store) {

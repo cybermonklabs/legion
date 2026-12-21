@@ -17,9 +17,11 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
+import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -360,7 +362,7 @@ export const ConversationTab = memo(function ConversationTab({
     onSuccess: ({ id, kind }) => {
       void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
       if (kind === "reopen") return;
-      if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
+      if (anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })) return;
       setThreadOpen(id, false);
       if (phone.id === id) phone.hide();
     },
@@ -488,6 +490,7 @@ export const ConversationTab = memo(function ConversationTab({
     shown.length > 0;
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
+  useFloatEdges(jumpRef, jumpShown);
 
   useEffect(() => {
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {
@@ -747,10 +750,11 @@ export const ConversationTab = memo(function ConversationTab({
               ))}
             </fieldset>
           </div>
-          {/* The pill floats at an edge the docked composer leaves free, so it covers none of the
-            composer's controls; below `sm` that edge is the right edge of the content column
-            itself rather than a margin outside it, which is why a card under the pill is covered
-            at all. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
+          {/* The pill floats at the right edge of the page's column, the right edge of `<main>`'s
+            content box (`--column-end`, `web/src/hooks/useColumnEdges.ts`): inside the column of
+            the Conversation it acts on, at an edge the docked composer leaves free, so it covers
+            none of the composer's controls, nor the margin's or its collapsed rail's beside the
+            column. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
             lists the foot's layers and the elements in each): it stands 1rem above the status
             layer's property, which the hook chooses so the pill lies over no foot element and
             stays on the screen, however a refusal's row grows a composer, and never lower than its
@@ -767,7 +771,7 @@ export const ConversationTab = memo(function ConversationTab({
             composer sits at the foot, so the pill waits for Back. */}
           {jumpShown ? (
             <button
-              className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToLatest}
               ref={jumpRef}
@@ -910,7 +914,9 @@ export const ConversationTab = memo(function ConversationTab({
           )}
           {/* Nothing to list only where every read answered and no page of older comments is out. */}
           {shown.length === 0 && failures.length === 0 && !hasNextPage ? (
-            <p className={textMutedOnCanvas}>No conversations yet.</p>
+            <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
+              No conversations yet.
+            </p>
           ) : null}
         </ViewportAnchor>
       )}

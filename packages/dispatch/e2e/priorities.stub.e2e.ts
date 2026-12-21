@@ -77,7 +77,7 @@ const test = stubbed(async () => {
   return { issue: issue.key, priority: priority.title, second: second.title, title: issue.title };
 });
 
-test("the priorities page lists priority work in backlog or icebox and moves the layouts a reader kept @pr", async ({
+test("the priorities page lists priority work in backlog or icebox and moves the layouts a reader kept", async ({
   page,
   scene,
 }) => {

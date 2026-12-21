@@ -434,11 +434,13 @@ func (r *heldTaskRig) waitForSlot() {
 	r.put(r.root)
 }
 
-// linger is the root closed with its tree lingering, which is where the end of a linger hands a
-// child still in the workflow to Legion (workflow's unfinishedHandOvers).
+// linger is the root closed and its tree's linger ended, which is where the end of a linger hands
+// a child still in the workflow to Legion (workflow's unfinishedHandOvers).
 func (r *heldTaskRig) linger() {
 	r.t.Helper()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row (handOver) stands only once the root's linger has ended (workflow's
+	// lingerExpired), so the deadline is now, not after it.
+	until := time.Now()
 	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
 	r.put(r.root)
 }

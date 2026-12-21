@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `CheckStateChangedEventPayloadSchema` documents a second case of the payload's `quiet`: a state
+  `no` for `no_result` before any CI run of its check ended, on a head that held no state (each
+  check of a push's new head) or after a state of no result there, is marked `quiet: true`, as the
+  backlog's states are. The schema does not change: `quiet` stays an optional `true`.
+  `PublishedDispatchEvent` names a check state its payload marks `quiet` among the events whose
+  published copy is quiet.
+time: 2026-12-20T05:46:26Z
+custom:
+    Issue: check-state-no-result-quiet

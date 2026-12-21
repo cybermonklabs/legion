@@ -15,9 +15,11 @@ import (
 // (RecordWindowEnvelope) and its snapshot reads (LoadWindowSnapshot). contracts.CIOKEvidenceEnd,
 // from which a ci-ok run proves no check to the results read, is no part of that path: a ci-ok
 // success the record observed after it passes the merge bot's ci-ok gate (mergebot.Ready), and a
-// settlement that holds no ci-ok leaves the pull request out for ci-ok (LeftOutCIOKNotPassed). The
-// facts the test does not hold to the gate, GitHub's mergeable answer, the delivery rank and the
-// approval's carry, are given as the gate needs them.
+// settlement that holds no ci-ok leaves the pull request out for ci-ok (LeftOutCIOKNotPassed). So
+// does one whose runs of ci-ok's job carry other names alone: ci.yaml posts `ci-ok (<why>)`,
+// passing, where its run tested nothing at the head, and contracts.NamesCIOK reads it as ci-ok's.
+// The facts the test does not hold to the gate, GitHub's mergeable answer, the delivery rank and
+// the approval's carry, are given as the gate needs them.
 func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks(t *testing.T) {
 	t.Parallel()
 	after := contracts.CIOKEvidenceEnd.Add(time.Hour).Format(time.RFC3339)
@@ -30,6 +32,12 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 			checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 100, Status: "completed", Conclusion: "success", ObservedAt: after}}},
 		{name: "a settlement holding no ci-ok", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
 			checks: map[string]cistore.Check{"lint": {Name: "lint", CheckRunID: 101, Status: "completed", Conclusion: "success", ObservedAt: after}}},
+		{name: "a settlement whose runs of ci-ok's job carry other names alone", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
+			checks: map[string]cistore.Check{
+				"ci-ok (run 8 tests this head)": {Name: "ci-ok (run 8 tests this head)", CheckRunID: 102, Status: "completed", Conclusion: "success", ObservedAt: after},
+				"ci-ok (not tested: the merge window holds this pull request)": {Name: "ci-ok (not tested: the merge window holds this pull request)",
+					CheckRunID: 103, Status: "completed", Conclusion: "success", ObservedAt: after},
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

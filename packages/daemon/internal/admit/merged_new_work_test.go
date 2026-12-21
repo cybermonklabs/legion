@@ -459,15 +459,24 @@ type mnwPlacement struct {
 	ownTree bool
 }
 
-// mnwClosedRoot records mnwRoot closed at generation 1 with its merge and its approved gate. With
-// lingers set its linger runs and its tree's lifecycle stands open; without it the tree's cleanup
-// was reserved after the linger ended. Its architect's claim stands suspended. With members set
-// mnwMember stands mid-phase in implementing.
+// mnwClosedRoot records mnwRoot closed at generation 1 with its merge and its approved gate, in one
+// of two states a closed root reaches. With lingers set its linger runs: its tree's lifecycle stands
+// open and its architect's claim stands suspended, as the close leaves them, and with members set
+// mnwMember stands mid-phase in implementing. Without it the linger has ended: its deadline is past
+// and still set, since only a re-admission or a request on the root clears it
+// (record.Issue.Lingers); its tree's cleanup is confirmed, which the workflow begins only while the
+// linger is armed and confirms only once no claim of the tree is unretired; and its architect's
+// claim is retired. The end of a done root's linger hands over every member still in the workflow
+// and keeps one out of it (workflow's unfinishedHandOvers), so with members set mnwMember stands
+// out of the workflow in backlog at done, its implementer's claim retired.
 func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
+	root.LingerUntil = new(fixedNow.Add(-30 * time.Minute))
+	claimState := "retired"
 	if lingers {
 		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
+		claimState = "suspended"
 	}
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
@@ -484,18 +493,26 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 			}
 		})
 	}
-	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "suspended")
-	if members {
+	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, claimState)
+	switch {
+	case members && lingers:
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
+	case members:
+		putIssue(t, pool, mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Done, "backlog", 1))
+		putClaimRow(t, pool, mnwRoot, mnwMember, "", claim.RoleImplementer, 1, "retired")
 	}
 }
 
-// mnwHandedChild records mnwRoot closed at generation 1, its linger running (mnwClosedRoot), and
-// mnwChild, its member at done with its merge, which a person set back to todo without the label
-// and the root's linger hands over: a hand-over row of linger 1 stands.
+// mnwHandedChild records mnwRoot closed at generation 1 with its linger ended (mnwClosedRoot: the
+// deadline past and still set, the tree's cleanup confirmed, its claims retired), and mnwChild, its
+// member at done with its merge, which a person set back to todo without the label while the root
+// lingered and the end of the root's linger handed over: a hand-over row of linger 1 stands. The
+// end writes that row (workflow's handOver, from lingerExpired) in the transaction that queues the
+// tree's close, so the row stands only once the deadline has passed, and it stands on until the
+// outbox consumes it, which may come after the close and the cleanup have run.
 func mnwHandedChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	mnwClosedRoot(t, pool, true, false)
+	mnwClosedRoot(t, pool, false, false)
 	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "todo", 1)
 	child.HandedOver = false
 	putIssue(t, pool, child)
@@ -569,7 +586,11 @@ func mnwPlacements() []mnwPlacement {
 			name: "child handed over, a root of its own", subject: mnwChild, generation: 2,
 			move: mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"),
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
-				putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
+				// The tree the child left: its linger's end handed the child over, and only a
+				// re-admission or a request on the root clears that linger (record.Issue.Lingers).
+				left := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
+				left.LingerUntil = new(fixedNow.Add(-time.Hour))
+				putIssue(t, pool, left)
 				mnwGate(t, pool, mnwRoot)
 				handed := mnwIssue(mnwChild, mnwChild, new(mnwRoot), phase.Done, "done", 2)
 				handed.LingerUntil = new(fixedNow.Add(30 * time.Minute))
@@ -1500,8 +1521,8 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 // after. The root's promotion starts the child's change in place carrying that request, and the
 // owner's withdrawal of it is taken: a request of the controller is no person's. The controller's
 // todo without the label on a child in verifying of a lingering tree is kept the same way and
-// starts nothing, and once the tree runs again the judge's read starts the change in place
-// carrying it.
+// starts nothing, and once the root's todo clears the linger the judge's read starts the change in
+// place carrying it.
 func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	t.Parallel()
 	// kept fails the test unless key holds one request, the controller's, that no change carries,
@@ -1697,7 +1718,10 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 	t.Run("a member on its own next change in the promotion's member loop", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		mnwClosedRoot(t, pool, false, false)
+		// The root's linger still runs: the end of a done root's linger hands over every member
+		// still in the workflow (workflow's unfinishedHandOvers), so a member mid-change stays in
+		// the tree only until then.
+		mnwClosedRoot(t, pool, true, false)
 		member := mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 2)
 		member.NextChange, member.NextChanges = 2, 1
 		// The merge its next change starts its branch from, which the change's start keeps on the
@@ -1775,10 +1799,11 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 
 	// The hand-over's own todo on a member in verifying is a hand-over and no request: the member
 	// carries its run into a root of its own, and the consumption after it finds the hand-over done.
+	// The hand-over row stands only once the root's linger has ended (mnwHandedChild).
 	t.Run("a member in verifying: the hand-over's event, then its consumption", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		mnwClosedRoot(t, pool, true, false)
+		mnwClosedRoot(t, pool, false, false)
 		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 		child.HandedOver = false
 		putIssue(t, pool, child)
@@ -1835,7 +1860,10 @@ func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
 	t.Run("an unfinished handed run is carried", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		mnwClosedRoot(t, pool, true, false)
+		// The hand-over row stands only once the root's linger has ended, and the tree's close
+		// retired every claim of it, the child's own among them (mnwHandedChild).
+		mnwClosedRoot(t, pool, false, false)
+		putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleImplementer, 1, "retired")
 		midPhaseChild(t, pool, mnwRoot, mnwChild, phase.Implementing, "in_progress")
 		mnwSnapshot(t, pool, mnwChild)
 		inTx(t, pool, func(tx pgx.Tx) {

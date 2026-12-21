@@ -342,7 +342,7 @@ references the app and the scripts). To check one program by hand, run
 `bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
 program you changed).
 
-The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
+The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
 A person runs these tools by hand:
 
@@ -527,7 +527,7 @@ Each direct child of a `data-layout-group` element is one entry, except the one 
 which is marked `data-layout-more`; so each child must be one chip, since a child that draws
 several chips still counts as one and its group can show more chips than its cap and pass. The
 rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
+`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer in every merge group: their HTTP answers are
 recorded as every stubbed row's are, and the document and live sockets beside the HAR
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
 a change to the stress layer. Before the next width, the row moves the pointer to the viewport
@@ -825,6 +825,18 @@ The other timing marks are `dispatch.send`, `dispatch.display`, `dispatch.displa
 The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
 This module imports no browser or live socket implementation.
 
+`dispatch.first-load` records each first load of a tab of today's issue page and of the project Board (`web/src/lib/first-load.ts`), whether RUM tracks or not: the page writes it as a `performance` mark and sends it to RUM where RUM tracks.
+Today's page starts each tab's record, and the Board its own; the new outline page draws no tab panel and sends none.
+A load starts at the navigation for the page's first load, at the trusted press or history move that moved the view for a later one, and else at the moment the address changed; the page keeps its presses whether or not RUM is configured.
+Its reads end as R1 ends them, once none has been in flight for 1,500 ms, or at 15 s: `total_bytes` and `reads` are taken there, and `project_list_reads` counts its reads of a whole project's issue list.
+`total_bytes` sums the decoded body of every answer the client, the deployment check and the page's elements (an image artifact's `<img>`) received, and every `/ws/live` frame, a repeated path each time; `refetch_bytes` is the part that answered a path already answered, and is never subtracted.
+Its first screen is the later of the header's Element Timing paint (`issue-page-content`) and the first paint inside the active tab panel of an element marked `issue-panel-content`, `issue-panel-empty`, `issue-page-content` or `issue-page-row`; on the Board, the first paint of a column's first card, an empty column or a rail (`board-card`, `board-empty`); on a page that draws an error in place of the issue, that error (`issue-page-error`).
+The record waits for it until 15 s; a load with no first screen by then records `first_screen_missing`.
+Where the browser has no Element Timing, or the page was hidden during the load, no first screen can be read: the record ends with its reads and says `first_screen_readable: false`.
+A load the reader leaves, by another view or by leaving the page, is sent as `ended: "left"`. The page's largest contentful paint is recorded apart as `lcp_ms`.
+`e2e/acceptance/page-reads-rum.sh` reads these records from RUM and judges them per view and per named issue, each aggregate grouped by one field every record it reads carries; a view with no record, or with fewer than `MIN_VIEWS`, is `UNKNOWN` and exits 3.
+`e2e/acceptance/page-reads-replay.sh` sends each view's listed reads to a running Dispatch, production included, with GET only and only under `/api/` or `/auth/`, and prints the bytes of each; INFRA-5939's lab rows write the lists.
+
 The report puts frame estimates in **Draw estimate** rows, separate from native paints.
 The browser still sends `render_source: frame_bound` for an estimate.
 For named presses, **Draw estimate width** reports `render_bound_ms`, the time between the two animation callbacks.
@@ -1008,16 +1020,56 @@ A later heartbeat gives no second mark.
 For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
 The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
 
-Dispatch exposes two histograms at `/metrics`.
+These histograms at `/metrics` measure request and delivery time.
 `envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
 `envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
-Neither histogram has labels.
+Neither of these two has labels.
+`envoy_dispatch_http_request_duration_seconds` measures the server's time for each request it writes a request line for: to the end of a reply's last write, or to the first byte of a websocket upgrade, an event stream or an attachment.
+The probes, `/metrics` and the web app's pages and files write no request line, so they are not timed.
+It is labelled `method`, `route` and status class `code`, in 26 buckets from 0.005 to 60 seconds that include 0.3, 0.5, 1, 2 and 2.5 seconds.
 
 If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
 with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
 Copy `row` and `sample` from the refusal. Give the specific cause the evidence supports and an
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
+
+### Page weight
+
+`bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
+It reads production through `dispatch proxy`, which carries reads alone, and sends no write.
+
+```sh
+bun run build:web -- --manifest --outDir dist-base   # and dist-head, from the other commit
+DISPATCH_TOKEN_BROKER=1 dispatch proxy --socket "$(mktemp -d)/s" -- \
+  bun run measure:page-weight browse dist-base --login <your login> --issue <key> --project <key> \
+    --out "$(mktemp -d)"
+bun run measure:page-weight compare <base run's --out> <head run's --out> --expect expectations.json
+```
+
+`browse` loads each target of `web/scripts/page-weight-targets.json` in a new Chromium context, at 1440 × 900 unless `--width` and `--height` say otherwise.
+A target's path names its data by placeholder (`{issue}`, `{project}`, `{login}`, `{session}`, `{broadcast}`, `{machine}`, `{priority}`, `{document}`), filled from the option of that name; a target whose placeholder has no value is skipped and prints `UNKNOWN <id>: no --<name>`.
+It writes `readings.json`, `js.tsv` and `json.tsv` to `--out`, a new directory under `$TMPDIR` for each run (a new one when `--out` is not given), since the readings hold production's read paths and a run that failed must leave no earlier run's readings for `compare` to judge.
+It exits 2 on a missing `--login`, an `--out` elsewhere or one that already holds files, and an option it does not take.
+Its server on 127.0.0.1 answers only the browser it started: a request for another host gets 403, and so does an `/api/` read without the run's key, which each browser context holds as a cookie; neither is sent to Dispatch.
+A load records the headings of the error boundary its page shows and the errors the page throws.
+`static <outDir>` prints the build's entry, each route's own files and the rest, and `chains <outDir> <module>` the import chain from the entry to each module whose path holds that text (build with `--config web/scripts/page-weight.vite.config.ts`); a text no module of the build holds exits 2.
+
+`compare` prints one line for each target, `page-weight target=<id> js=<base>-><head> (<change>) json=<base>-><head> (<change>) verdict=<PASS|FAIL|UNKNOWN>`, and under it the files and reads only one run has, and each file one run fetched more times than the other, as a reload does: such a target is `UNKNOWN` until both sides are browsed again, each time to a new `--out`, to a pair that fetched each file alike.
+`--expect` names a JSON array of one or more expectations, each an object with `targets` and one or more checks, every one of which must hold: `js_delta` and `json_delta` (`{"min":n,"max":n}`, at least one bound), `absent_files` (a regular expression over each fetched file's name with its hash), `absent_modules`, `absent_reads` (over each read's path with its query) and `read_bytes_max` (`{"path":"<regex>","max":n}`).
+It exits 0 when every expectation holds and 1 when one fails, naming it.
+It exits 2 when it cannot judge: an expectation names a target that is missing from a run, fetched no JavaScript, received no 2xx `/api/` answer, failed to load, showed the error boundary or threw, or was refused a read on a path the base run read with a 2xx answer (the query left out, since a change may add one); a target reloaded in one run; the file holds an unknown key, a check of the wrong shape, an expectation with no check or no expectation; an option it does not take; or any error it did not expect, such as a run directory with no `readings.json`.
+
+`e2e/acceptance/page-weight-rum.sh` reads production RUM for the pages on which people's browsers fetched a named JavaScript file:
+
+```sh
+DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCard)-' VIEWS='/settings,/agents' \
+  FROM=1d e2e/acceptance/page-weight-rum.sh --expect-none
+```
+
+It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
+It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short (it warns, or holds as many groups as the read's limit, 10,000, since RUM drops the rarest groups first), no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
+`e2e/__tests__/page-weight-rum.test.ts` runs it over the saved answers of `e2e/acceptance/page-weight-rum.fixture/`.
 
 ### Check browser timings before rollout
 

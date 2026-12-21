@@ -87,7 +87,8 @@ func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
 	go h.serve()
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	h.Proxy = StartProxy(t, relayed.String())
+	// FreezeWrite's doc says why the proxy's receive window is small (smallBuffer).
+	h.Proxy = StartProxy(t, relayed.String(), ProxySmallClientWindow())
 	return h
 }
 
@@ -455,6 +456,20 @@ type FrozenWrite struct {
 // needs only that the frozen write holds the lock until something ends it and that the deadline is
 // what ends it, which Ended reads from the write's own answer.
 //
+// The blocked write is the first publish's, and so stalled for good: the proxy's receive buffer
+// (ProxySmallClientWindow) and the client's send buffer (startStalledPublishes) are asked for
+// smallBuffer bytes each, which Linux doubles to 16 KiB, so together they hold at most 32 KiB, half
+// of one 64 KiB publish, and no publish can return until the link thaws or the write is ended.
+// Under gVisor the proxy's first window is its default's, about 64 KiB, whatever the listener's
+// buffer, and the accepted socket's setting and the client's send buffer still keep a whole
+// publish from passing. With a send buffer the kernel sizes itself, the buffer can grow after a
+// write has blocked and let later publishes return, and the row's Close can then take nats.go's
+// lock between two of them, so the frozen write's publish answers nats.go's closed connection
+// rather than the deadline. FreezeWrite fails the test when a publish returned without error
+// before the write blocked. Under gVisor a link thawed after its window filled resumes only at the
+// client's next zero-window probe, seconds later (4.7 s after a 3 s freeze, against about a
+// millisecond on Linux); a row that thaws and then waits on the same socket must allow for it.
+//
 // Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
 // name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
 // publish fails, or the reader is not at the gate or no write blocked before the wait gives up.
@@ -468,6 +483,9 @@ func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrit
 		return publishes.ended() || writeBlocked(publishes.id) && lockTaken(lock)
 	}); err != nil {
 		t.Errorf("%v", err)
+	}
+	if passed := publishes.returned.Load(); passed > 0 {
+		t.Errorf("testnats: %d publishes of 64 KiB passed the frozen proxy before a write blocked: the client's send buffer and the proxy's receive buffer took a whole publish, so a publish after the blocked write could still return", passed)
 	}
 	return &FrozenWrite{publishes: publishes, thaw: thaw}
 }
@@ -528,6 +546,11 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 		return h.gatedReaders()[reader]
 	}); err != nil {
 		t.Errorf("%v", err)
+		return nil, nil, release, false
+	}
+	// FreezeWrite's doc says why the client's send buffer is small (smallBuffer).
+	if err := setSmallSendBuffer(lock, conn); err != nil {
+		t.Errorf("testnats: give the client's socket at %s a %d-byte send buffer, so no publish fits past the frozen proxy: %v", reader, smallBuffer, err)
 		return nil, nil, release, false
 	}
 	publishes := &stalledPublishes{started: make(chan struct{}), done: make(chan struct{})}
@@ -599,7 +622,8 @@ type stalledPublishes struct {
 	// id is the publishing goroutine's id, set before started is closed.
 	id      uint64
 	started chan struct{}
-	// returned counts the publishes that have returned.
+	// returned counts the publishes that returned without error; a publish that fails ends
+	// publishUntil (done).
 	returned atomic.Int64
 	// done is closed once publishUntil returns, after err and lasted are set: the last publish's
 	// answer, nil when stop ended the publishes, and how long its call took.
@@ -619,10 +643,10 @@ func (p *stalledPublishes) ended() bool {
 }
 
 // publishUntil records its own goroutine's id in p, then publishes 64 KiB at a time to conn,
-// counting each publish that returns, until stop closes or a publish fails, whose answer and the
-// time its call took it records before it returns. Each publish of that size flushes in place,
-// under nats.go's connection lock (natsWriter.appendBufs, nats.go v1.55.0:2364), so once the socket
-// stops taking bytes the publish blocks in the socket's write holding the lock.
+// counting each publish that returns without error, until stop closes or a publish fails, whose
+// answer and the time its call took it records before it returns. Each publish of that size
+// flushes in place, under nats.go's connection lock (natsWriter.appendBufs, nats.go v1.55.0:2364),
+// so once the socket stops taking bytes the publish blocks in the socket's write holding the lock.
 func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, p *stalledPublishes) {
 	defer close(p.done)
 	p.id = goroutineID()
@@ -637,11 +661,11 @@ func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, p *stalledPublishes) 
 		began := time.Now()
 		err := conn.Publish(stalledWriteSubject, payload)
 		lasted := time.Since(began)
-		p.returned.Add(1)
 		if err != nil {
 			p.err, p.lasted = err, lasted
 			return
 		}
+		p.returned.Add(1)
 	}
 }
 

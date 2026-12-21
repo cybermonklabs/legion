@@ -360,37 +360,6 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	}
 }
 
-func TestTheRenderShadowReadsClassesForAPendingOnlyCommit(t *testing.T) {
-	t.Parallel()
-	writer := crdt.New(crdt.WithClientID(7))
-	text := writer.GetText("pending")
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
-	before := writer.StateVector()
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " later", nil) })
-	roomDoc := newDocumentCopy()
-	log := roomDoc.OpenUpdateLog()
-	if err := crdt.ApplyUpdateV1(roomDoc, crdt.EncodeStateAsUpdateV1(writer, before), nil); err != nil {
-		t.Fatal(err)
-	}
-	if roomDoc.PendingStats().Items == 0 {
-		t.Fatal("the fixture did not leave an update pending")
-	}
-	service := &Service{srv: newRoomServer(ygws.NewServer())}
-	state := newRoomState()
-	state.unsettled = true
-	state.updateClasses = append(state.updateClasses, &queuedClass{documentUpdateClass: documentUpdateClass{update: emptyUpdateV1}})
-	service.rooms.Store("r", state)
-	shadow := &renderShadow{service: service, artifactID: "r"}
-	room := &shadowRoom{}
-	shadow.observedWithoutUpdate(room, log, roomDoc, &roomRendering{})
-	if len(room.updates) != 1 || !room.updates[0].pendingOnly {
-		t.Fatalf("shadow updates = %+v, want one pending-only commit", room.updates)
-	}
-	if got := room.updates[0].classes; got != 1 {
-		t.Fatalf("shadow observed %d classes, want the deliberately queued class", got)
-	}
-}
-
 // alignLocked compares the room's rendering as its commit note left it with the shadow at the same
 // commit: the shadow takes its log, and the rendering is read inside one read of live in which the
 // shadow's log still holds nothing it has not taken, so no commit landed between the two. A

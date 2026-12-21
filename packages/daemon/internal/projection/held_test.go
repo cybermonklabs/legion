@@ -335,9 +335,10 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 	// A root moved to backlog whose linger is still running, and the same root once it has run
 	// out. The two cases differ in nothing but the deadline against the moment the pass reads the
 	// record (record.LineFacts.Now), and they are here because that moment is the one fact of the
-	// ladder a clock decides: every move out of the workflow arms a linger (the workflow's beginLinger) and nothing
-	// but a re-admission clears it, so a word that read Issue.Lingers instead would give every
-	// member of a tree in backlog tree_closed for ever and leave tree_in_backlog_or_icebox unreachable.
+	// ladder a clock decides: every move out of the workflow arms a linger (the workflow's
+	// beginLinger) and nothing but a re-admission or a request on the root clears it, so a word that
+	// read Issue.Lingers instead would give every member of a tree in backlog tree_closed for ever
+	// and leave tree_in_backlog_or_icebox unreachable.
 	backlogWithLinger := func(until time.Time) projectionStore {
 		root := treeRoot("LEGION-1", "backlog", phase.Admitted)
 		root.LingerUntil = &until

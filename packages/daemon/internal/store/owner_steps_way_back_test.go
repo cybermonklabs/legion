@@ -55,7 +55,7 @@ func runPlanRolesWayBack(t *testing.T, store *Store) {
 // no step_stop. Both are copies because that release's code is not in the tree, and so is its list
 // of the kinds for the controller alone (controllerKindsBeforeOwnerSteps): it names unslotted and
 // awaiting-person by their words, since that release reads both and this one no longer sends either,
-// and the kind of a kept decision by that release's own name of it, which migration 20261124002047
+// and the kind of a kept decision by that release's own name of it, which migration 20261221082751
 // renames.
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{

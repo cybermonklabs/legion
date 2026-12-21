@@ -339,9 +339,10 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // word that says a tree is closed and a release that acts on it agree. The linger the first word
 // reads is the one still running at the moment the pass read the record (Lingering,
 // LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// move out of the workflow arms one (workflow's beginLinger) and nothing but a re-admission
-// clears it, so the broader reading would give every member of a tree whose root is in backlog
-// or icebox tree_closed and leave tree_in_backlog_or_icebox unreachable.
+// move out of the workflow arms one (workflow's beginLinger) and nothing but a re-admission or a
+// request on the root clears it (admit's readmit and continueChange), so the broader reading would
+// give every member of a tree whose root is in backlog or icebox tree_closed and leave
+// tree_in_backlog_or_icebox unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the

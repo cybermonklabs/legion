@@ -312,11 +312,14 @@ func (e *EndedWork) retype(at time.Time, cause string, death runtime.DeathCauseK
 
 // ActivityReport is one launch's last activity report as the store holds it
 // (PutClaimActivity's columns, the phase reminder aside): when the session read what it was
-// doing, whether background work of its own was running, and the kinds it named.
+// doing, whether background work of its own was running, when that work was first reported
+// running in the stretch of reports that have each said it runs since (BackgroundSince, zero
+// where Background is false), and the kinds it named.
 type ActivityReport struct {
-	At         time.Time
-	Background bool
-	Kinds      []string
+	At              time.Time
+	Background      bool
+	BackgroundSince time.Time
+	Kinds           []string
 }
 
 // The causes a let-go records, in the daemon's words: each is what the decision that let the

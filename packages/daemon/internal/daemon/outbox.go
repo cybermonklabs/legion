@@ -331,6 +331,16 @@ type outbox struct {
 	// (endUndelivered), so the test can make something come in between. nil runs nothing, and no
 	// production path sets it.
 	beforeUndeliveredEnd func(record.OutboxRow)
+	// marks is the runtime's write of the gateway-class mark (runtime.GatewayClassWriter), which a
+	// gateway_class row's run calls (gatewayClass): the Sandbox runtime under `runtime: kubernetes`
+	// (gatewayClassWriter). nil under tmux, whose processes run in no pod, and in an outbox a test
+	// builds by hand that sets none: a gateway_class row then finishes with no act.
+	marks runtime.GatewayClassWriter
+	// runs, where set, is which lanes this outbox runs (runsLane): the boot's own runner of the
+	// gateway-class lane runs that lane alone, and the outbox attach builds leaves it to that
+	// runner (workflowRuntime.startGatewayClassLane), so each lane has one runner. nil runs every
+	// lane, as every outbox a test builds by hand does.
+	runs func(record.OutboxLane) bool
 	// The lane registry (outbox_lanes.go). mu guards running, laneCtx and lanes; running is true
 	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
 	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
@@ -531,7 +541,8 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
 // is made once, so a row that a listed row's finish makes claimable — an issue's second status
 // write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
-// As on a board lane, a runner without a broker publisher leaves controller publications queued.
+// As on a board lane, a runner without a broker publisher leaves controller publications queued,
+// and a runner that leaves a lane to another (runsLane) leaves that lane's rows to it.
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -544,7 +555,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+		if (row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil) || !r.runsLane(record.LaneOf(row.Kind)) {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
@@ -616,7 +627,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	// The state executor finished the row itself, together with the rows it published beside it,
 	// in one transaction fenced on this row's lease (stateEvents): a finish here would find nothing.
-	if record.LaneOf(row.Kind) == record.LaneState {
+	// So did a gateway_class row's run, together with the row its write's answer queues
+	// (gatewayClass): a finish here would find nothing, or, where that run's own finish did not
+	// commit, would end the row without the row its answer queues, which the row's next run after
+	// its lease lapses writes instead.
+	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
 		return
 	}
 	if err := r.finish(ctx, row); err != nil {
@@ -1549,9 +1564,156 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.forwardMergeRead(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
+	case record.GatewayClass:
+		return r.gatewayClass(ctx, row, value)
 	default:
 		return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
 	}
+}
+
+// gatewayClassPace is how long after a write of the gateway-class mark that Kubernetes refused,
+// or whose answer was lost, the row that writes it again is due: a fixed pace, whatever the number
+// of tries before it, never the outbox's backoff (fault.Backoff), whose climb to 64 seconds
+// would hold a mark past the 30 seconds within which it follows its record once the refusal ends.
+const gatewayClassPace = 5 * time.Second
+
+// gatewayClass runs one write of its target's mark through the runtime (marks), which reads the
+// Sandbox and the class its target wants and logs the attempt itself. The run acts on the answer
+// in the transaction that finishes the row (finishGatewayClass): written, nothing to write and
+// gone finish it; a target naming no uid queues a follow-up pinned to the uid the write read,
+// due at once; and a refusal, or an answer lost, queues a follow-up naming that uid, due
+// gatewayClassPace later. Enqueue merges a follow-up into any unfinished row of the same payload
+// at the earlier due time, so repeated triggers do not start separate retry chains.
+// A runtime that writes no mark (marks nil: tmux) finishes the row with no act. A read of the
+// Sandbox that Kubernetes refused or whose answer was lost answers refused (WriteGatewayClass), and
+// so does a write whose own bound ended it, in a patch's retry or in a store call (markRowEnded), so
+// its follow-up keeps the pace too; a write that failed otherwise, a read of the record or a raise
+// of its counter, is the row's error, which settle retries on the outbox's backoff.
+func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
+	if r.marks == nil {
+		r.finishGatewayClass(ctx, row, nil)
+		return nil
+	}
+	target := runtime.GatewayClassTarget(payload)
+	write, err := r.marks.WriteGatewayClass(ctx, target)
+	if err != nil {
+		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)
+	}
+	due := r.now().UTC()
+	switch write.Outcome {
+	case runtime.GatewayClassWritten, runtime.GatewayClassNothingToWrite, runtime.GatewayClassGone:
+		r.finishGatewayClass(ctx, row, nil)
+		return nil
+	case runtime.GatewayClassUnpinned:
+	case runtime.GatewayClassRefused:
+		due = due.Add(gatewayClassPace)
+	default:
+		return fmt.Errorf("outbox row %d: the gateway-class write of %+v answered %s, which no run acts on", row.ID, target, write.Outcome)
+	}
+	target.SandboxUID = write.SandboxUID
+	following, err := gatewayClassRow(r.dispatchProject, target, due)
+	if err != nil {
+		return fmt.Errorf("outbox row %d: the next gateway-class row of %+v: %w", row.ID, target, err)
+	}
+	r.finishGatewayClass(ctx, row, &following)
+	return nil
+}
+
+// finishGatewayClass finishes row under its lease and queues following, where the write's answer
+// asks for one, in the same transaction. A row queued again during its run is freed rather than
+// deleted by FinishLeasedOutbox: Enqueue then merges following into that freed row at the earlier
+// due time. Otherwise the finish deletes row and following inserts or merges with another
+// unfinished row of its payload. The outbox's records (projectRecords) wake following's lane
+// when the transaction commits.
+// The write ran, so the finish uses its own context after the daemon's stop ends ctx
+// (settleContext), and a bound of its own while the daemon runs, so a statement or a commit that
+// blocks never holds the lane's worker for the issue, which a later change of the same target
+// waits on. The finish is bounded by gatewayClassFinishBudget, and each of its tries by
+// gatewayClassFinishTry where it tries more than once; the store lets a commit wait for its reply
+// up to a second past its context's end and read a lost reply's outcome for one more (pg's
+// commitReplyBound and outcomeReadBound), so a finish ends within the budget and those two
+// seconds, six in all. A
+// finish that must queue following, the pinned row of a target that named no uid or the paced row
+// of a refused write, tries again on a fresh transaction after a try that failed, up to
+// gatewayClassFinishTries times in all, gatewayClassFinishPause apart, while the budget lasts:
+// until it commits, no row can write the mark, so a failed finish there would hold the mark behind
+// the row's lease, past the 30 seconds within which it follows its record. A try whose commit's
+// answer was lost may have committed: the next try then finds the lease gone (ErrOutboxLeaseLost)
+// and stops, so the follow-up is queued once. A finish that queues nothing (of a write that landed,
+// needed none or found its Sandbox gone) is tried once, under the budget; where it does not commit,
+// it is logged and leaves the row leased: its lease lapses and the sweep runs it again, reading the
+// record and the Sandbox anew. So does a finish whose every try failed or whose budget ran out. A
+// row another runner leases now is that runner's to finish, and no try goes on past that answer.
+// It answers nothing: the outbox and log record the result, and settle finishes no gateway_class row.
+func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) {
+	settling, cancel := settleContext(ctx)
+	defer cancel()
+	finishing, cancelBudget := context.WithTimeout(settling, gatewayClassFinishBudget)
+	defer cancelBudget()
+	tries := 1
+	if following != nil {
+		tries = gatewayClassFinishTries
+	}
+	finish := func() error {
+		attempt := finishing
+		if tries > 1 {
+			var cancelTry context.CancelFunc
+			attempt, cancelTry = context.WithTimeout(finishing, gatewayClassFinishTry)
+			defer cancelTry()
+		}
+		return store.Transact(attempt, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+				return err
+			}
+			if following == nil {
+				return nil
+			}
+			return r.records.Enqueue(ctx, tx, *following)
+		})
+	}
+	var err error
+retry:
+	for try := 1; ; try++ {
+		err = finish()
+		if err == nil || errors.Is(err, record.ErrOutboxLeaseLost) || try == tries || finishing.Err() != nil {
+			break
+		}
+		r.log.Warn("outbox row finish not recorded; trying it again, so the row's follow-up is queued",
+			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "try", try, "error", err)
+		select {
+		case <-finishing.Done():
+			break retry
+		case <-time.After(gatewayClassFinishPause):
+		}
+	}
+	if err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
+	}
+}
+
+const (
+	// gatewayClassFinishTries is how many times in all a gateway_class row's finish that queues a
+	// follow-up is tried (finishGatewayClass), gatewayClassFinishPause the pause between two tries,
+	// gatewayClassFinishTry the bound of one try and gatewayClassFinishBudget the bound of the
+	// finish, each before the store's two seconds of commit grace: a store fault that ends one
+	// transaction, such as a backend the server ended, does not end the next, which a fresh
+	// connection of the pool runs, and a statement that blocks costs one try. The six seconds a
+	// finish takes at the most leave the follow-up, due at once, the rest of the 30 seconds within
+	// which a mark follows its record, beside the row's write before it and the next row's after it.
+	gatewayClassFinishTries  = 3
+	gatewayClassFinishPause  = 200 * time.Millisecond
+	gatewayClassFinishTry    = 1 * time.Second
+	gatewayClassFinishBudget = 4 * time.Second
+)
+
+// gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at, keyed by
+// record.GatewayClassKey under project, the daemon's Dispatch project key: the issue where target
+// is an issue of the project, and the bare project key for the controller, an issue of another
+// project and a Sandbox named by its name. So the project's own outbox runs every such row, and
+// projectRecords.Enqueue refuses none of them (ownsKey).
+func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.Time) (record.OutboxRow, error) {
+	payload := record.GatewayClass(target)
+	return record.NewOutboxRow(record.GatewayClassKey(project, payload), payload, at)
 }
 
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
@@ -4073,9 +4235,11 @@ func stateCarried(encoded []byte) int {
 // (record.Store.StatePublication) is read in the transaction that reads the rows, from the counter
 // row the head's own commit stepped, so it is there for any row the lane can claim.
 //
-// The message's key is the head's own (record.OutboxKey), so a message published again after a
-// failed finish is one the stream already holds. Once the listener has taken it, head and the rows
-// published beside it are finished in one transaction fenced on head's lease
+// The message's key is the head's own (record.OutboxKey), sent as the publish's dedupe_key. The
+// listener keeps an explicit dedupe_key's event-id message id, so a message published again after a
+// failed finish is stored again, and Dispatch's reader skips it: its stateId and run are the ones
+// it holds and its sequences are at or below its position. Once the listener has taken it, head
+// and the rows published beside it are finished in one transaction fenced on head's lease
 // (record.Store.FinishStateRows), which is why settle finishes no published state row itself; it
 // finishes only a head the listener refused (finishRefused). The other rows are not leased, and
 // are finished by their sequences instead: while head is unfinished the lane rule lets no runner
@@ -6451,7 +6615,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
-		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 		if err != nil {
 			return "", fmt.Errorf("mint the read token for %s: %w", served, err)
 		}
@@ -6544,7 +6708,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	// repository cache are keyed by, which a rename must not move.
 	served := r.repositories.serving(repo)
 	mint := func(ctx context.Context) (string, error) {
-		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
 		if err != nil {
 			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, key, err)
 		}

@@ -196,6 +196,7 @@ go_test(
         "intake_reconnect_test.go",
         "intake_route_test.go",
         "intake_settings_first_read_test.go",
+        "intake_stale_take_test.go",
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
         "intake_takeover_cutoff_test.go",
@@ -256,6 +257,7 @@ go_test(
         "window_code_owners_test.go",
         "window_events_test.go",
         "window_facts_test.go",
+        "window_file_choose_test.go",
         "window_group_evidence_test.go",
         "window_head_repair_test.go",
         "window_link_deferral_test.go",
@@ -266,6 +268,7 @@ go_test(
         "window_native_cost_test.go",
         "window_new_subject_test.go",
         "window_pace_test.go",
+        "window_pass_bound_test.go",
         "window_precedence_test.go",
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
@@ -294,6 +297,9 @@ go_test(
     race = "on",  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
+    # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -326,6 +332,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
@@ -342,6 +349,7 @@ go_test(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

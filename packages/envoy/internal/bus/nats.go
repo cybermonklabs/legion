@@ -722,8 +722,10 @@ type Client struct {
 	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
 	// pending requests before its status report.
 	lifeEndGate func()
-	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
-	// Nothing outside a test sets it.
+	// jetStreamWatchTaken runs as a call takes its connection's watch, before it reads it: through
+	// watchOwnedConnection (a watched call of a JetStream context or a bucket handle, watchedBy, and
+	// BoundedOn) or RequestOnConnectionWithoutWait. Nothing outside a test sets it: a test counts
+	// those watches, holds one until the connection has dropped, or reads one as a call admitted.
 	jetStreamWatchTaken func()
 	// watchRead, when not nil, is called with the read of the watch a call through a bucket handle
 	// or a JetStream context is waited for beside (watchedBy), on the goroutine that reads it, and
@@ -3802,6 +3804,20 @@ func envelopeSize(msg *nats.Msg) int {
 // listener's sender stamp), and a keep adds headers of its own (Keep), so nil does not promise the
 // publish fits.
 func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope) error {
+	return c.tooLargeUnder(ctx, item, envelopeMsgID(item))
+}
+
+// TooLargeToPublishByKey is TooLargeToPublish for an envelope published under the message id of
+// its own dedupe key (PublishAckByKeyWithinKeptFor, PublishAckByKeyOn), which it measures in place
+// of envelopeMsgID's: for a key of the caller's own form that id is longer than the event id
+// envelopeMsgID would give it, so the shorter measure would let an envelope within that difference
+// of the bound reach the send's own refusal after the route charged it.
+func (c *Client) TooLargeToPublishByKey(ctx context.Context, item contracts.Envelope) error {
+	return c.tooLargeUnder(ctx, item, ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
+// tooLargeUnder is TooLargeToPublish's check of item published under msgID, "" for none.
+func (c *Client) tooLargeUnder(ctx context.Context, item contracts.Envelope, msgID string) error {
 	cached := c.maxPayload.Load()
 	if cached <= 0 {
 		return nil
@@ -3813,8 +3829,8 @@ func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope)
 	}
 	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
 	size := int(encoded) - 1
-	if id := envelopeMsgID(item); id != "" && !c.UsesCoreTransport(item.Topic) {
-		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{id}}})
+	if msgID != "" && !c.UsesCoreTransport(item.Topic) {
+		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
 	}
 	if int64(size) <= cached {
 		return nil
@@ -3994,10 +4010,11 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
 // the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). It
-// reads no transport verdict of its own (publishPathOf): its two callers decide the path before it:
+// reads no transport verdict of its own (publishPathOf): its callers decide the path before it:
 // publishStoredAck by its own refusal of a subject the deployed stream does not capture
-// (undeployedOnFreshRead), and publishJetStream through its caller, publishAckOn (PublishAckOn and
-// PublishAckWithinKeptFor).
+// (undeployedOnFreshRead), and publishAckOnAs (PublishAckOn, PublishAckWithinKeptFor and their
+// by-key forms), which calls it directly for a by-key publish and through publishJetStream
+// otherwise.
 //
 // header holds the caller's keep headers (Keep.header), or nothing. header itself is not changed:
 // the Nats-Msg-Id goes into a copy.
@@ -4041,12 +4058,13 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its one caller, publishAckOn (reached from PublishAckOn
-// and PublishAckWithinKeptFor), has judged the transport and refused a topic this build stores that
-// the deployed stream does not capture (undeployedOnFreshRead), so this checks only the topic
-// (checkSubject) before publishStoredEnvelope, with header, the caller's keep headers or nothing.
-// Its Nats-Msg-Id is envelopeMsgID's: the dedupe key and topic for a key naming its upstream
-// event, or the event id and topic for any other key. Each topic retains its own copy of an event
+// stream's acknowledgement (StoredAck). Its one caller, publishAckOnAs (reached from PublishAckOn
+// and PublishAckWithinKeptFor, and never for a by-key publish), has judged the transport and
+// refused a topic this build stores that the deployed stream does not capture
+// (undeployedOnFreshRead), so this checks only the topic (checkSubject) before
+// publishStoredEnvelope, with header, the caller's keep headers or nothing. Its Nats-Msg-Id is
+// envelopeMsgID's: the dedupe key and topic for a key naming its upstream event, or the event id
+// and topic for any other key. Each topic retains its own copy of an event
 // published on several topics. The bound publishStoredEnvelope sets is the earlier of the
 // caller's own deadline and publishBound, since WithTimeout keeps the parent's deadline when that
 // is the earlier one;
