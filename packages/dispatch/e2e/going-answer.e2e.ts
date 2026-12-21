@@ -175,3 +175,48 @@ test("without an answer model the bar explains why and keeps matching search hit
     await context.close();
   }
 });
+
+test("the card draws only links to items the server gives it", async ({ browser }) => {
+  test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
+  const title = "Quasar sightings log";
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The quasar sightings are in the log.",
+    title,
+  });
+  const href = `/issues/${issue.key}`;
+  await setModelRules([
+    {
+      model,
+      reply: {
+        text: JSON.stringify({
+          answer: `Read [the outside note](https://example.invalid/note), ![a picture](https://example.invalid/p.png), or https://example.invalid/bare, then [${title}](${href}). <img src=x onerror="window.__goingUnexpectedHandler=1">`,
+          block: { kind: "none" },
+        }),
+      },
+    },
+  ]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const bar = await openBar(page);
+    await bar.getByRole("combobox", { name: "Search" }).fill(question);
+    const card = bar.getByTestId("going-answer");
+    await expect(card).toHaveAttribute("data-state", "ended");
+    const text = card.getByTestId("going-answer-text");
+    await expect(text).toContainText("the outside note");
+    await expect(text).toContainText("a picture");
+    // Rendering the model's markup as HTML would create nodes or let the handler run.
+    await expect(text.locator("a, img, [onerror]")).toHaveCount(0);
+    await expect(card.locator('a[href*="example.invalid"]')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "__goingUnexpectedHandler"))
+    ).toBeUndefined();
+    const source = card.getByTestId("going-answer-item");
+    await expect(card.locator("a")).toHaveCount(1);
+    await expect(source).toHaveCount(1);
+    await expect(source).toHaveAttribute("href", href);
+  } finally {
+    await context.close();
+  }
+});
