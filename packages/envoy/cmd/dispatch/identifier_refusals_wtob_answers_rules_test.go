@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -362,7 +363,8 @@ func wtobTestTakenCalls(rules identifierWToBRules, side int, log string) ([]int,
 var wtobTestAllAnswerBuilders = []wtobTestBuilder{
 	wtobWB1Answer, wtobWB2Answer, wtobWB3Answer, wtobWB4aAnswer, wtobWB4bAnswer, wtobWB4cAnswer, wtobWB4dAnswer, wtobWB5Answer,
 	wtobWB6aAnswer, wtobWB6bAnswer, wtobWB6cAnswer, wtobWB6dAnswer, wtobWB6fAnswer, wtobWB7Answer, wtobWB8Answer, wtobWB9aAnswer,
-	wtobWB9bAnswer, wtobWB11aAnswer, wtobWB12aAnswer, wtobWB12bAnswer, wtobWB12cAnswer, wtobWB14aAnswer, wtobWB14bAnswer,
+	wtobWB9bAnswer, wtobWB11aAnswer, wtobWB12aAnswer, wtobWB12bAnswer, wtobWB12cAnswer, wtobWB14aAnswer, wtobWB14bAnswer, wtobWB30Answer,
+	wtobWB31Answer, wtobWB32Answer, wtobWB38Answer,
 }
 
 func TestIdentifierWToBListV2Answers(t *testing.T) {
@@ -2437,4 +2439,450 @@ func TestIdentifierWToBSameKeyReplayIsABCreatedRepeat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wtobTestCommit is a commit id of 40 hexadecimal digits that repeats digit.
+func wtobTestCommit(digit string) string { return strings.Repeat(digit, 40) }
+
+// wtobTestRun is a run's workflow rows as B's window holds them: its node (added, or changed from
+// before where before is set), one value tuple of each written attribute and, for a made node, its
+// part_of tuple into the issue, each the maker's at made, all in one transaction.
+type wtobTestRun struct {
+	kind, id, issue, made string
+	maker                 map[string]any
+	attrs, before         map[string]any
+	written               []string
+	who                   map[string]any
+}
+
+func (r wtobTestRun) tables() (map[string][]r4TableRow, map[string]map[string]map[string]string) {
+	node := map[string]any{"attributes": r.attrs, "id": r.id, "kind": r.kind, "made_at": r.made, "made_by": r.maker,
+		"source_event": json.Number("0"), "state": "live", "supertag": r.kind, "visibility": "project"}
+	nodeKey := "kind=" + r.kind + ",id=" + r.id
+	columns := map[string]any{"operation": "added", "after": node}
+	if r.before != nil {
+		prior := map[string]any{}
+		for name, value := range node {
+			prior[name] = value
+		}
+		prior["attributes"] = r.before
+		columns = map[string]any{"operation": "changed", "after": node, "before": prior}
+	}
+	xmins := map[string]map[string]map[string]string{"workflow_nodes": {nodeKey: {"after": "900"}}, "workflow_tuples": {}}
+	who := r.who
+	if who == nil {
+		who = r.maker
+	}
+	var tuples []r4TableRow
+	add := func(kind, toKind string, to any) {
+		seq := len(tuples) + 1
+		key := fmt.Sprintf("seq=%d", seq)
+		tuples = append(tuples, r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+			"asserted": true, "at": r.made, "from_id": r.id, "from_kind": r.kind, "kind": kind, "seq": json.Number(strconv.Itoa(seq)),
+			"source_event": json.Number("0"), "to_id": wtobFxText(to), "to_kind": toKind, "who": who,
+		}}})
+		xmins["workflow_tuples"][key] = map[string]string{"after": "900"}
+	}
+	for _, name := range r.written {
+		add(name, "value", r.attrs[name])
+	}
+	if r.before == nil {
+		add("part_of", "issue", r.issue)
+	}
+	return map[string][]r4TableRow{"workflow_nodes": {{Key: nodeKey, Columns: columns}}, "workflow_tuples": tuples}, xmins
+}
+
+// wtobTestRunDelta is B's window holding run's rows.
+func wtobTestRunDelta(run wtobTestRun) *identifierRequestEffectDelta {
+	tables, xmins := run.tables()
+	d := wtobTestDelta(1, tables, nil)
+	d.XMins = xmins
+	return d
+}
+
+// TestIdentifierWToBListV3StepWriters holds WB-30 and WB-31 to their cells. WB-30: W refuses a
+// person's acceptance on the step and commit-set routes (403 STEP_WRITER naming the issue's daemon,
+// 400 ACTOR_KIND, or its ACTOR_SESSION_MISMATCH text), and B either writes it, its record and its
+// key row held to the run's node and tuples, which are taken out of B's window, or refuses another
+// session with its own text. WB-31: W's router 404 on the attestation routes, and B's attestation,
+// its daemon refusal or its ACTOR_KIND. Each passing cell has controls: another member, fact, maker,
+// text or caller fails, or leaves the case to no entry.
+func TestIdentifierWToBListV3StepWriters(t *testing.T) {
+	t.Parallel()
+	const (
+		key   = "K7-1"
+		runID = "8c1e5f8a-1b2c-4d3e-8f40-5a6b7c8d9e0f"
+		made  = "2026-12-17T08:00:06Z"
+	)
+	vary := []string{"Accept-Encoding", "Dispatch-Trees"}
+	merged := []string{"Accept-Encoding, Dispatch-Trees"}
+	refusalOf := func(code, text string) string {
+		raw, err := json.Marshal(map[string]string{"code": code, "error": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw) + "\n"
+	}
+	daemonOnly := refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", key))
+	facts := `"task":"default","step":4,"kind":"step","role":"acceptance","generation":1,"result":"passed","ended_at":"2026-01-02T03:04:05Z","repo":"acme/widgets","pull_request":12`
+	stepPattern, commitsPattern := "/api/v2/issues/{key}/steps/{id}", "/api/v2/issues/{key}/steps/{id}/commit-set"
+	stepPath := "/api/v2/issues/" + key + "/steps/" + runID
+	acceptance := wtobTestUnkeyed(http.MethodPut, stepPattern, stepPath).with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonalPerson, `{`+facts+`,"actor":{"kind":"session","id":"ses-a"}}`
+	})
+	record := func(endCommit string) string {
+		return `{"id":"` + runID + `","issue":"` + key + `","task":"default","step":4,"kind":"step","role":"acceptance","type":"","agent":"","session":"",` +
+			`"model":"","set_model":"","answers":null,"profile":null,"generation":1,"attempt":1,"started_at":null,"ended_at":"2026-01-02T03:04:05Z",` +
+			`"result":"passed","returned_to":null,"report":null,"rating":null,"rating_reason":null,"experiment":null,"variant":null,` +
+			`"start_commit":null,"end_commit":` + endCommit + `,"fix_check":null,"repo":"acme/widgets","pull_request":12,"write_recipients":` + wtobTestKnownEmpty + `}` + "\n"
+	}
+	attrs := func() map[string]any {
+		return map[string]any{"issue": key, "project": "K7", "task": "default", "step": json.Number("4"), "kind": "step", "role": "acceptance",
+			"generation": json.Number("1"), "result": "passed", "ended_at": "2026-01-02T03:04:05Z", "repo": "acme/widgets", "pull_request": json.Number("12")}
+	}
+	person := map[string]any{"kind": "user", "id": "alice", "proven": true, "act": map[string]any{"session": "ses-a", "scopes": []any{"person"}}}
+	madeRun := func() wtobTestRun {
+		return wtobTestRun{kind: "step", id: runID, issue: key, made: made, maker: person, attrs: attrs(),
+			written: []string{"issue", "project", "task", "step", "kind", "role", "generation", "result", "ended_at", "repo", "pull_request"}}
+	}
+	accepted := func(r wtobTestRequest, w identifierObservedAnswer, body string, lines []string, run wtobTestRun) identifierWToBCase {
+		b := wtobTestAnswer(1, http.StatusOK, body, wtobTestHeaders("Vary", lines))
+		w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestRunDelta(run)
+		return wtobTestCase(r, w, b, identifierWToBFixture{})
+	}
+	wRefusal := func(status int, body string) identifierObservedAnswer {
+		return wtobTestAnswer(0, status, body, wtobTestHeaders("Vary", vary))
+	}
+	withRun := func(edit func(*wtobTestRun)) wtobTestRun {
+		run := madeRun()
+		edit(&run)
+		return run
+	}
+
+	t.Run("WB-30", func(t *testing.T) {
+		sessionParameter := wtobTestUnkeyed(http.MethodPut, stepPattern, stepPath).with(func(r *wtobTestRequest) {
+			r.cred, r.query, r.body = credPersonalPerson, "session=ses-a", `{`+facts+`}`
+		})
+		agent := acceptance.with(func(r *wtobTestRequest) { r.cred = credSharedAgent })
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"acceptance", accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestPasses},
+			{"acceptance-w-actor-kind", accepted(sessionParameter, wRefusal(400, refusalOf("ACTOR_KIND", wtobActorKindText)), record("null"), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestPasses},
+			{"acceptance-w-mismatch", accepted(acceptance.with(func(r *wtobTestRequest) { r.cred = credBrokerPerson }), wRefusal(403, refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30WMismatchText)), record("null"), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestPasses},
+			{"another-result", accepted(acceptance, wRefusal(403, daemonOnly), strings.Replace(record("null"), `"passed"`, `"failed"`, 1), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+			{"another-run", accepted(acceptance, wRefusal(403, daemonOnly), strings.Replace(record("null"), runID, "9d2f6a9b-2c3d-4e4f-9a51-6b7c8d9e0f1a", 1), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+			{"another-daemon-text", accepted(acceptance, wRefusal(403, refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", "K8-1"))), record("null"), vary, madeRun()), wtobShapeNone, wtobWB30Answer, wtobTestNoRule},
+			{"agent-caller", accepted(agent, wRefusal(403, daemonOnly), record("null"), vary, madeRun()), wtobShapeNone, wtobWB30Answer, wtobTestNoRule},
+			{"node-with-another-fact", accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, withRun(func(r *wtobTestRun) {
+				r.attrs["rating"] = json.Number("4")
+				r.written = append(r.written, "rating")
+			})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+			{"tuple-of-another-writer", accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, withRun(func(r *wtobTestRun) {
+				r.who = map[string]any{"kind": "user", "id": "bob", "proven": true}
+			})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+			{"fact-with-no-tuple", accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, withRun(func(r *wtobTestRun) {
+				r.written = r.written[1:]
+			})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+			{"node-made-by-a-session", accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, withRun(func(r *wtobTestRun) {
+				r.maker = map[string]any{"kind": "session", "id": "ses-a"}
+			})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+		})
+
+		t.Run("takes-out-the-run", func(t *testing.T) {
+			rules := wtobTestBuild(t, accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer)
+			tables, _ := madeRun().tables()
+			var tuples []string
+			for _, row := range tables["workflow_tuples"] {
+				tuples = append(tuples, row.Key)
+			}
+			want := []identifierWToBTakeOut{
+				{Entry: "WB-30", Source: "the run's node", Side: 1, Table: "workflow_nodes", Rows: []string{"kind=step,id=" + runID}},
+				{Entry: "WB-30", Source: "the tuples of the write", Side: 1, Table: "workflow_tuples", Rows: tuples},
+			}
+			if !reflect.DeepEqual(rules.TakeOuts, want) {
+				t.Fatalf("take-outs %+v, want the run's node and its %d tuples", rules.TakeOuts, len(tuples))
+			}
+		})
+
+		t.Run("commits", func(t *testing.T) {
+			commits := wtobTestUnkeyed(http.MethodPut, commitsPattern, stepPath+"/commit-set").with(func(r *wtobTestRequest) {
+				r.cred, r.body = credPersonalPerson, `{"end_commit":"`+wtobTestCommit("e")+`","actor":{"kind":"session","id":"ses-a"}}`
+			})
+			changed := func(edit func(*wtobTestRun)) wtobTestRun {
+				run := madeRun()
+				run.before = attrs()
+				run.attrs["end_commit"] = wtobTestCommit("e")
+				run.written = []string{"end_commit"}
+				run.maker = map[string]any{"kind": "user", "id": "alice", "proven": true}
+				run.who = person
+				edit(&run)
+				return run
+			}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"end-commit", accepted(commits, wRefusal(403, daemonOnly), record(`"`+wtobTestCommit("e")+`"`), vary, changed(func(*wtobTestRun) {})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestPasses},
+				{"another-end-commit", accepted(commits, wRefusal(403, daemonOnly), record(`"`+wtobTestCommit("f")+`"`), vary, changed(func(*wtobTestRun) {})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+				{"another-fact-changed", accepted(commits, wRefusal(403, daemonOnly), record(`"`+wtobTestCommit("e")+`"`), vary, changed(func(r *wtobTestRun) {
+					r.attrs["result"] = "failed"
+				})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+				{"a-run-another-person-made", accepted(commits, wRefusal(403, daemonOnly), record(`"`+wtobTestCommit("e")+`"`), vary, changed(func(r *wtobTestRun) {
+					r.maker = map[string]any{"kind": "user", "id": "bob", "proven": true}
+				})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+			})
+		})
+
+		t.Run("keyed", func(t *testing.T) {
+			keyed := acceptance.with(func(r *wtobTestRequest) { r.key, r.replay = "k-a", wtobReplayFresh })
+			c := accepted(keyed, wRefusal(403, daemonOnly), record("null"), merged, madeRun())
+			c.W.Header.Set("Idempotency-Key", "k-a")
+			c.B.Header.Set("Idempotency-Key", "k-a")
+			wRow := map[string]any{"status": json.Number("403"), "response": identifierEffectPayload([]byte(daemonOnly)), "committed_at": nil,
+				"headers": map[string]any{"Content-Type": []any{"application/json"}}}
+			bRow := map[string]any{"status": json.Number("200"), "response": identifierEffectPayload(c.B.Body), "committed_at": "2026-12-17T08:00:06.5Z",
+				"headers": map[string]any{"Content-Type": []any{"application/json"}, "Idempotency-Key": []any{"k-a"}, "Link": []any{wtobLinkV2ServiceDesc},
+					"Vary": []any{"Accept-Encoding", "Dispatch-Trees"}, "X-Content-Type-Options": []any{"nosniff"}}}
+			c.W.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-a", wRow)}
+			c.B.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-a", bRow)}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"acceptance", c, wtobShapeRefusedWrite, wtobWB30Answer, wtobTestPasses},
+				{"unmerged-vary", accepted(keyed, wRefusal(403, daemonOnly), record("null"), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+			})
+			rules := wtobTestBuild(t, c, wtobShapeRefusedWrite, wtobWB30Answer)
+			at := r4TableLocation("request_keys", "login=alice,idempotency_key=k-a", "after").canonicalPath()
+			for _, tc := range []struct {
+				name  string
+				right map[string]any
+				pass  bool
+			}{
+				{"kept-answers", bRow, true},
+				{"another-body-kept", wtobWithout(bRow, "response"), false},
+				{"not-committed", wtobWithout(bRow, "committed_at"), false},
+				{"a-header-wb4a-does-not-name", func() map[string]any {
+					row := wtobWithout(bRow)
+					headers := wtobWithout(bRow["headers"].(map[string]any))
+					headers["Retry-After"] = []any{"1"}
+					row["headers"] = headers
+					return row
+				}(), false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					left := wtobWithout(wRow)
+					left["idempotency_key"] = "k-a"
+					right := wtobWithout(tc.right)
+					right["idempotency_key"] = "k-a"
+					if _, has := tc.right["committed_at"]; !has {
+						right["committed_at"] = nil
+					}
+					equal, err := wtobTestApplyPaths(t, rules, at, left, right)
+					if (err == nil && equal) != tc.pass {
+						t.Fatalf("key row equal=%v err=%v, want pass %v", equal, err, tc.pass)
+					}
+				})
+			}
+		})
+
+		t.Run("another-session", func(t *testing.T) {
+			broker := acceptance.with(func(r *wtobTestRequest) { r.cred, r.proved = credBrokerPerson, "ses-own" })
+			brokerQuery := sessionParameter.with(func(r *wtobTestRequest) { r.cred, r.proved = credBrokerPerson, "ses-own" })
+			bActor := wtobTestAnswer(1, 403, wtobActorMismatchBody, wtobTestHeaders("Vary", vary))
+			bSession := wtobTestAnswer(1, 403, refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30BSessionMismatchText), wtobTestHeaders("Vary", vary))
+			refused := func(r wtobTestRequest, w, b identifierObservedAnswer) identifierWToBCase {
+				w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestDelta(1, nil, nil)
+				return wtobTestCase(r, w, b, identifierWToBFixture{})
+			}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"actor", refused(broker, wRefusal(403, refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30WMismatchText)), bActor), wtobShapeRefusal, wtobWB30Answer, wtobTestPasses},
+				{"session-parameter", refused(brokerQuery, wRefusal(403, daemonOnly), bSession), wtobShapeRefusal, wtobWB30Answer, wtobTestPasses},
+				{"session-parameter-with-the-actor-text", refused(brokerQuery, wRefusal(403, daemonOnly), bActor), wtobShapeRefusal, wtobWB30Answer, wtobTestFails},
+				{"actor-with-the-session-text", refused(broker, wRefusal(403, refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30WMismatchText)), bSession), wtobShapeRefusal, wtobWB30Answer, wtobTestFails},
+				{"personal-token", refused(acceptance, wRefusal(403, daemonOnly), bActor), wtobShapeRefusal, wtobWB30Answer, wtobTestNoRule},
+			})
+
+			t.Run("kept-refusals", func(t *testing.T) {
+				keyedBroker := broker.with(func(r *wtobTestRequest) { r.key, r.replay = "k-m", wtobReplayFresh })
+				wBody := refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30WMismatchText)
+				c := refused(keyedBroker, wRefusal(403, wBody), bActor)
+				wRow := map[string]any{"status": json.Number("403"), "response": identifierEffectPayload([]byte(wBody)), "committed_at": nil,
+					"headers": map[string]any{"Content-Type": []any{"application/json"}}}
+				bHeaders := map[string]any{"Content-Type": []any{"application/json"}, "Idempotency-Key": []any{"k-m"}, "Link": []any{wtobLinkV2ServiceDesc},
+					"Vary": []any{"Accept-Encoding", "Dispatch-Trees"}, "X-Content-Type-Options": []any{"nosniff"}}
+				bRow := map[string]any{"status": json.Number("403"), "response": identifierEffectPayload([]byte(wtobActorMismatchBody)), "committed_at": nil, "headers": bHeaders}
+				c.W.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-m", wRow)}
+				c.B.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-m", bRow)}
+				rules := wtobTestBuild(t, c, wtobShapeRefusal, wtobWB30Answer)
+				at := r4TableLocation("request_keys", "login=alice,idempotency_key=k-m", "after").canonicalPath()
+				var rule *identifierCompatibilityRule
+				for i := range rules.Paths {
+					if rules.Paths[i].At == at {
+						rule = &rules.Paths[i].Rule
+					}
+				}
+				if rule == nil {
+					t.Fatalf("no key row rule at %s among %+v", at, rules.Paths)
+				}
+				var res identifierComparisonResult
+				left, right, _, err := rule.UnwrapBody(wtobWithout(wRow), wtobWithout(bRow), identifierComparisonConfig{Mode: compareWToB}, &res)
+				if err != nil {
+					t.Fatalf("the kept refusals must hold: %v", err)
+				}
+				l, r := left.(map[string]any), right.(map[string]any)
+				if !reflect.DeepEqual(wtobWithout(l, "headers"), wtobWithout(r, "headers")) || !reflect.DeepEqual(r["headers"], bHeaders) {
+					t.Fatalf("the rule must make B's row W's but for its headers, which WB-4a judges: left=%v right=%v", l, r)
+				}
+				another := wtobWithout(bRow)
+				another["response"] = identifierEffectPayload([]byte(refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30BSessionMismatchText)))
+				if _, _, _, err := rule.UnwrapBody(wtobWithout(wRow), another, identifierComparisonConfig{Mode: compareWToB}, &res); err == nil {
+					t.Fatal("B's row keeping another refusal than its answer must fail")
+				}
+			})
+		})
+	})
+
+	t.Run("WB-31", func(t *testing.T) {
+		const report = "5e2a7c1d-3f4b-4a5c-8d6e-7f8091a2b3c4"
+		pattern := "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"
+		path := "/api/v1/issues/" + key + "/attestations/1/t1/t2/1"
+		daemon := map[string]any{"kind": "session", "id": "legion-daemon:K7"}
+		write := wtobTestUnkeyed(http.MethodPut, pattern, path).with(func(r *wtobTestRequest) {
+			r.cred, r.body = credSharedAgent, `{"actor":{"kind":"session","id":"legion-daemon:K7"},"step":"`+runID+`","entry":0,"attempt":0,`+
+				`"source_head":"`+wtobTestCommit("a")+`","read_head":"`+wtobTestCommit("c")+`","verdict":"pass","report":"`+report+`"}`
+		})
+		wNoRoute := wtobTestAnswer(0, 404, `{"code":"NOT_FOUND","error":"no route for PUT `+path+`","hint":"GET /api/v1 lists every route"}`+"\n",
+			wtobTestHeaders("Link", []string{wtobLinkV1Index}))
+		link := []string{`</api/v2/issues/` + key + `/attestations/1/t1/t2/1>; rel="successor-version"`}
+		attestation := func(writer string) string {
+			return `{"issue":"` + key + `","generation":1,"task":"t1","attester":"t2","place":1,"step":"` + runID + `","entry":0,"attempt":0,` +
+				`"source_head":"` + wtobTestCommit("a") + `","read_head":"` + wtobTestCommit("c") + `","verdict":"pass","report":"` + report + `",` +
+				`"writer":{"kind":"session","id":"` + writer + `"},"written_at":"` + made + `","write_recipients":` + wtobTestKnownEmpty + `}` + "\n"
+		}
+		node := func(edit func(*wtobTestRun)) wtobTestRun {
+			run := wtobTestRun{kind: "attestation", id: key + "/1/t1/t2/1", issue: key, made: made, maker: daemon, attrs: map[string]any{
+				"issue": key, "project": "K7", "generation": json.Number("1"), "task": "t1", "attester": "t2", "place": json.Number("1"),
+				"run": runID, "entry": json.Number("0"), "attempt": json.Number("0"), "source_head": wtobTestCommit("a"), "read_head": wtobTestCommit("c"),
+				"verdict": "pass", "report": report,
+			}}
+			run.written = slices.Sorted(maps.Keys(run.attrs))
+			edit(&run)
+			return run
+		}
+		written := func(r wtobTestRequest, b identifierObservedAnswer, run wtobTestRun) identifierWToBCase {
+			w := wNoRoute
+			w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestRunDelta(run)
+			return wtobTestCase(r, w, b, identifierWToBFixture{})
+		}
+		refused := func(r wtobTestRequest, b identifierObservedAnswer) identifierWToBCase {
+			w := wNoRoute
+			w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestDelta(1, nil, nil)
+			return wtobTestCase(r, w, b, identifierWToBFixture{})
+		}
+		b := func(status int, body string) identifierObservedAnswer {
+			return wtobTestAnswer(1, status, body, wtobTestHeaders("Vary", vary, "Link", link))
+		}
+		loneCR := write.with(func(r *wtobTestRequest) {
+			r.body = strings.Replace(r.body, `"legion-daemon:K7"`, `"legion-daemon:K7\r"`, 1)
+		})
+		only := write.with(func(r *wtobTestRequest) { r.body = strings.Replace(r.body, `"legion-daemon:K7"`, `"\r"`, 1) })
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"attestation", written(write, b(200, attestation("legion-daemon:K7")), node(func(*wtobTestRun) {})), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestPasses},
+			{"another-writer", written(write, b(200, attestation("legion-daemon:K8")), node(func(*wtobTestRun) {})), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestFails},
+			{"index-link-on-b", written(write, wtobTestAnswer(1, 200, attestation("legion-daemon:K7"), wtobTestHeaders("Vary", vary, "Link", []string{wtobLinkV1Index})), node(func(*wtobTestRun) {})), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestFails},
+			{"report-not-kept", written(write, b(200, attestation("legion-daemon:K7")), node(func(r *wtobTestRun) { r.attrs["report"] = "" })), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestRefused},
+			{"node-of-another-maker", written(write, b(200, attestation("legion-daemon:K7")), node(func(r *wtobTestRun) {
+				r.maker = map[string]any{"kind": "session", "id": "legion-daemon:K8"}
+			})), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestRefused},
+			{"daemon-refusal", refused(loneCR, b(403, refusalOf("STEP_WRITER", wtobDaemonOnlyText("an attestation record", key)))), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestPasses},
+			{"step-record-text", refused(loneCR, b(403, refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", key)))), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestFails},
+			{"only-form", refused(only, b(400, refusalOf("ACTOR_KIND", wtobActorKindText))), wtobShapeRefusedWrite, wtobWB31Answer, wtobTestPasses},
+			{"another-route", written(write.with(func(r *wtobTestRequest) {
+				r.pattern = "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}"
+			}),
+				b(200, attestation("legion-daemon:K7")), node(func(*wtobTestRun) {})), wtobShapeGap, wtobWB31Answer, wtobTestNoRule},
+		})
+	})
+
+	t.Run("WB-32", func(t *testing.T) {
+		agentStep := acceptance.with(func(r *wtobTestRequest) {
+			r.cred, r.body = credSharedAgent, `{`+facts+`,"actor":{"kind":"session","id":"ses-a\r"}}`
+		})
+		agentCommits := agentStep.with(func(r *wtobTestRequest) { r.pattern, r.path = commitsPattern, stepPath+"/commit-set" })
+		agentRating := agentStep.with(func(r *wtobTestRequest) { r.pattern, r.path = stepPattern+"/rating", stepPath+"/rating" })
+		withSentence := refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", key)+wtobWB32AssigneeText)
+		refused := func(r wtobTestRequest, wBody, bBody string) identifierWToBCase {
+			w, b := wRefusal(403, wBody), wtobTestAnswer(1, 403, bBody, wtobTestHeaders("Vary", vary))
+			w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestDelta(1, nil, nil)
+			return wtobTestCase(r, w, b, identifierWToBFixture{})
+		}
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"daemon-then-assignee", refused(agentStep, daemonOnly, withSentence), wtobShapeRefusal, wtobWB32Answer, wtobTestPasses},
+			{"commits", refused(agentCommits, daemonOnly, withSentence), wtobShapeRefusal, wtobWB32Answer, wtobTestPasses},
+			{"another-sentence", refused(agentStep, daemonOnly, refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", key)+"; or the issue's assignee")), wtobShapeRefusal, wtobWB32Answer, wtobTestFails},
+			{"daemon-alone-on-b", refused(agentStep, daemonOnly, refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", "K8-1"))), wtobShapeRefusal, wtobWB32Answer, wtobTestFails},
+			{"rating-route", refused(agentRating, daemonOnly, withSentence), wtobShapeRefusal, wtobWB32Answer, wtobTestNoRule},
+			{"another-issues-daemon-on-w", refused(agentStep, refusalOf("STEP_WRITER", wtobDaemonOnlyText("a step record", "K8-1")), withSentence), wtobShapeRefusal, wtobWB32Answer, wtobTestNoRule},
+			{"b-refuses-another-session", refused(agentStep, daemonOnly, refusalOf("ACTOR_SESSION_MISMATCH", wtobWB30BSessionMismatchText)), wtobShapeRefusal, wtobWB32Answer, wtobTestNoRule},
+		})
+	})
+
+	t.Run("WB-38", func(t *testing.T) {
+		daemonStep := wtobTestUnkeyed(http.MethodPut, stepPattern, stepPath).with(func(r *wtobTestRequest) {
+			r.cred, r.body = credSharedAgent, `{"task":"default","step":1,"kind":"step","role":"plan","generation":1,"actor":{"kind":"session","id":"legion-daemon:K7"}}`
+		})
+		base := `{"id":"` + runID + `","issue":"` + key + `","task":"default","step":1,"kind":"step","role":"plan"`
+		wRecord := base + "}\n"
+		nulls := `,"repo":null,"pull_request":null`
+		named := `,"repo":"acme/widgets","pull_request":12`
+		written := func(r wtobTestRequest, wBody, bBody string) identifierWToBCase {
+			w, b := wtobTestAnswer(0, 200, wBody, wtobTestHeaders("Vary", vary)), wtobTestAnswer(1, 200, bBody, wtobTestHeaders("Vary", vary))
+			w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestDelta(1, nil, nil)
+			return wtobTestCase(r, w, b, identifierWToBFixture{})
+		}
+		plans := daemonStep.with(func(r *wtobTestRequest) {
+			r.pattern, r.path = "/api/v2/issues/{key}/plans/{id}", "/api/v2/issues/"+key+"/plans/"+runID
+		})
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"null-members", written(daemonStep, wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestPasses},
+			{"commits", written(daemonStep.with(func(r *wtobTestRequest) { r.pattern, r.path = commitsPattern, stepPath+"/commit-set" }), wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestPasses},
+			{"a-named-pull-request", written(daemonStep, wRecord, base+named+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"one-member", written(daemonStep, wRecord, base+`,"repo":null}`+"\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"members-on-w", written(daemonStep, base+nulls+"}\n", base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"another-member", written(daemonStep, wRecord, strings.Replace(base, `"plan"`, `"retro"`, 1)+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"another-route", written(plans, wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestNoRule},
+		})
+
+		t.Run("a-named-pull-request-fails-by-name", func(t *testing.T) {
+			c := written(daemonStep, wRecord, base+named+"}\n")
+			rules := wtobTestBuild(t, c, wtobShapeObject, wtobWB38Answer)
+			res := wtobTestCompare(c.W, c.B, rules, compareWToB)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+				return strings.Contains(d, "compat rule WB-38") && strings.Contains(d, "a run that names a pull request is outside the entry")
+			}) {
+				t.Fatalf("a record that names a pull request must fail naming WB-38's scope: %v", res.Differences)
+			}
+		})
+
+		t.Run("kept-answer", func(t *testing.T) {
+			keyed := daemonStep.with(func(r *wtobTestRequest) { r.key, r.replay = "k-r", wtobReplayFresh })
+			stored := func(body string) map[string]any {
+				return map[string]any{"status": json.Number("200"), "response": identifierEffectPayload([]byte(body))}
+			}
+			for _, tc := range []struct {
+				name, bBody string
+				pass        bool
+			}{
+				{"null-members", base + nulls + "}\n", true},
+				{"a-named-pull-request", base + named + "}\n", false},
+				{"another-member", strings.Replace(base, `"plan"`, `"retro"`, 1) + nulls + "}\n", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					c := written(keyed, wRecord, tc.bBody)
+					c.W.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-r", stored(wRecord))}
+					c.B.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-r", stored(tc.bBody))}
+					rules := wtobTestBuild(t, c, wtobShapeObject, wtobWB38Answer)
+					at := wtobKeyPath("login=alice,idempotency_key=k-r", "response")
+					equal, err := wtobTestApplyPaths(t, rules, at, identifierEffectPayload([]byte(wRecord)), identifierEffectPayload([]byte(tc.bBody)))
+					if (err == nil && equal) != tc.pass {
+						t.Fatalf("kept answer equal=%v err=%v, want pass %v", equal, err, tc.pass)
+					}
+				})
+			}
+		})
+	})
 }

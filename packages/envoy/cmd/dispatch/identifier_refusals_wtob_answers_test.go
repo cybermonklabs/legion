@@ -3359,3 +3359,651 @@ func wtobWB14bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 func wtobWB14bObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	return nil
 }
+
+// ---- WB-30: the issue's assignee writes an acceptance on the step and commit-set routes ----
+
+// wtobWB30WMismatchText is W's refusal of a body actor that names a session other than the one the
+// credential proved (bearerSessionActor at W).
+const wtobWB30WMismatchText = "this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session"
+
+// wtobWB30BSessionMismatchText is B's refusal of a session parameter that names a session other
+// than the one the credential proved (actingPerson at B).
+const wtobWB30BSessionMismatchText = "this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session"
+
+// wtobWB30AcceptanceFacts are the facts an acceptance may state (stepAssigneeText at B), beside
+// the issue and project its node holds of its path.
+var wtobWB30AcceptanceFacts = []string{"task", "step", "kind", "role", "generation", "started_at", "ended_at", "result", "repo", "pull_request", "start_commit", "end_commit"}
+
+// wtobDaemonOnlyText is the 403 STEP_WRITER W gives every writer of a record but the issue's
+// daemon (requireIssueDaemon), and B gives the attestation routes: record is "a step record" or "an
+// attestation record", and the daemon's session is of the project of key.
+func wtobDaemonOnlyText(record, key string) string {
+	return "only a Legion daemon writes " + record + " of " + key + ": the session legion-daemon:" + wtobProjectOf(key) +
+		", on a credential that acts for no person or on the daemon's own broker token, which holds legion-status and proves that" +
+		" session, or the session legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P" +
+		" and proves that session"
+}
+
+// wtobProjectOf is the project of the issue key.
+func wtobProjectOf(key string) string {
+	if at := strings.LastIndex(key, "-"); at > 0 {
+		return key[:at]
+	}
+	return key
+}
+
+// wtobWB30Caller reports whether the case's credential holds the person scope, which B's step
+// writer admits as the issue's assignee (requireStepWriter): a personal token or the broker's
+// person token.
+func wtobWB30Caller(c *identifierWToBCase) bool {
+	return c.Request.Credential == credPersonalPerson || c.Request.Credential == credBrokerPerson
+}
+
+// wtobWB30WRefusal reports whether obj is a refusal W gives a person's step or commits write of the
+// issue key: 403 STEP_WRITER naming the issue's daemon, 400 ACTOR_KIND where W finds no session
+// actor in the body, or 403 ACTOR_SESSION_MISMATCH where the body's actor names a session the
+// broker token did not prove.
+func wtobWB30WRefusal(status int, obj any, key string) bool {
+	refusal, _ := obj.(map[string]any)
+	if len(refusal) != 2 {
+		return false
+	}
+	switch {
+	case status == http.StatusForbidden && refusal["code"] == "STEP_WRITER":
+		return refusal["error"] == wtobDaemonOnlyText("a step record", key)
+	case status == http.StatusBadRequest && refusal["code"] == "ACTOR_KIND":
+		return refusal["error"] == wtobActorKindText
+	case status == http.StatusForbidden && refusal["code"] == "ACTOR_SESSION_MISMATCH":
+		return refusal["error"] == wtobWB30WMismatchText
+	}
+	return false
+}
+
+// wtobWB30Refuses reports whether the case is in WB-30's state: a person's write on its routes,
+// with no key or a fresh one, that W refuses as wtobWB30WRefusal names.
+func wtobWB30Refuses(c *identifierWToBCase) bool {
+	if !wtobOnRoutes(c, identifierWB30Routes) || !wtobWB30Caller(c) {
+		return false
+	}
+	key, _ := wtobFxParam(c.Request, "key")
+	return wtobWB30WRefusal(c.W.Status, identifierDecodedBody(c.W), key)
+}
+
+func wtobWB30Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !wtobWB30Refuses(c) || c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh {
+		return nil
+	}
+	key, _ := wtobFxParam(c.Request, "key")
+	wBody := func(left any) error {
+		if !wtobWB30WRefusal(c.W.Status, left, key) {
+			return errors.New("WB-30 requires W's refusal of the person's write")
+		}
+		return nil
+	}
+	switch {
+	case c.Shape == wtobShapeRefusedWrite && c.B.Status == http.StatusOK:
+		want, _, err := wtobContractWant(c, wtobCensus10Patterns)
+		if errors.Is(err, errWtobGap) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("WB-30 positive contract: %w", err)
+		}
+		record, takeOuts, err := wtobWB30Run(c, key)
+		if err != nil {
+			return err
+		}
+		object := func(obj map[string]any) error {
+			return wtobMatchObject("WB-30", obj, record, map[string]func(any) error{"write_recipients": wtobContractChecked})
+		}
+		out.Answer = append(out.Answer, wtobRefusedWriteRule("WB-30", c, wBody, object, want))
+		out.TakeOuts = append(out.TakeOuts, takeOuts...)
+	case c.Shape == wtobShapeRefusal && c.Request.Credential == credBrokerPerson && c.B.Status == http.StatusForbidden:
+		want := identifierDecodedBody(identifierObservedAnswer{Body: []byte(wtobActorMismatchBody)})
+		if c.Request.RawQuery != "" {
+			if _, named := wtobFxQuery(c.Request, "session"); named {
+				want = map[string]any{"code": "ACTOR_SESSION_MISMATCH", "error": wtobWB30BSessionMismatchText}
+			}
+		}
+		rule := wtobRule("WB-30")
+		rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+			if err := wBody(left); err != nil {
+				return nil, nil, false, err
+			}
+			if !jsonEqualExact(right, want) {
+				return nil, nil, false, errors.New("WB-30 requires B's ACTOR_SESSION_MISMATCH refusal of the session the request names")
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-30"})
+			return nil, nil, true, nil
+		}
+		out.Answer = append(out.Answer, rule)
+	default:
+		return nil
+	}
+	if path, ok := wtobKeptAnswerRow("WB-30", c); ok {
+		out.Paths = append(out.Paths, path)
+	}
+	return nil
+}
+
+func wtobWB30Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return nil
+}
+
+// wtobFxQuery is the value of the request's query parameter name, where the query names it.
+func wtobFxQuery(req identifierWToBRequest, name string) (string, bool) {
+	values, err := url.ParseQuery(req.RawQuery)
+	if err != nil || !values.Has(name) {
+		return "", false
+	}
+	return values.Get(name), true
+}
+
+// wtobWB30Run binds B's acceptance to the rows its write's one transaction wrote, which W's window
+// does not hold: the run's node, added by the step write and changed by the commits write in its
+// end_commit alone, and one value tuple of each fact the write states, the step write's part_of
+// tuple into the issue beside them. It answers the record B's node gives (StepRead.Record at B),
+// the run's attempt 1 since the case's issue holds no other run, and the take-outs of those rows.
+func wtobWB30Run(c *identifierWToBCase, key string) (map[string]any, []identifierWToBTakeOut, error) {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil, nil, errors.New("WB-30 requires both sides' request effects")
+	}
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		if len(w.Tables[table]) != 0 {
+			return nil, nil, fmt.Errorf("W's window holds %s rows of a write W refused", table)
+		}
+	}
+	id, _ := wtobFxParam(c.Request, "id")
+	commits := strings.HasSuffix(c.Request.Pattern, "/commit-set")
+	nodes := b.Tables["workflow_nodes"]
+	if len(nodes) != 1 || nodes[0].Key != "kind=step,id="+id {
+		return nil, nil, fmt.Errorf("B's window holds %d workflow_nodes rows, want the run %s alone", len(nodes), id)
+	}
+	node := nodes[0]
+	after, before := wtobFxImage(node, "after"), wtobFxImage(node, "before")
+	if after == nil || after["id"] != id || after["kind"] != "step" || after["supertag"] != "step" || after["state"] != "live" ||
+		after["visibility"] != "project" || wtobFxText(after["source_event"]) != "0" {
+		return nil, nil, errors.New("B's node of the run is no live step of the project")
+	}
+	maker, _ := after["made_by"].(map[string]any)
+	if maker["kind"] != "user" || maker["proven"] != true || wtobFxText(maker["id"]) == "" {
+		return nil, nil, errors.New("B's node of the run names no proven person as its maker")
+	}
+	attrs, _ := after["attributes"].(map[string]any)
+	input, _ := wtobObject(c.Request.Body)
+	written := map[string]any{}
+	if commits {
+		if wtobFxOperation(node) != "changed" || before == nil {
+			return nil, nil, errors.New("WB-30 requires the commits write to change the run its person made")
+		}
+		for _, column := range sortedMapKeys(before, after) {
+			if column != "attributes" && !jsonEqualExact(before[column], after[column]) {
+				return nil, nil, fmt.Errorf("B's commits write changes the run's %s", column)
+			}
+		}
+		if !jsonEqualExact(wtobWithout(attrs, "end_commit"), before["attributes"]) || attrs["end_commit"] == nil || attrs["end_commit"] != input["end_commit"] {
+			return nil, nil, errors.New("WB-30 requires the commits write to add the run's end_commit alone")
+		}
+		written["end_commit"] = attrs["end_commit"]
+	} else {
+		if wtobFxOperation(node) != "added" {
+			return nil, nil, errors.New("WB-30 requires the step write to make the run")
+		}
+		want := map[string]any{"issue": key, "project": wtobProjectOf(key)}
+		for _, fact := range wtobWB30AcceptanceFacts {
+			if value, stated := input[fact]; stated {
+				want[fact] = value
+			}
+		}
+		if !wtobBoundEqual(attrs, want) {
+			return nil, nil, errors.New("B's node of the run holds other facts than the write states")
+		}
+		written = maps.Clone(attrs)
+		if made, ok := wtobFxTime(after["made_at"]); !ok || made.Before(b.Window.Start) || made.After(b.Window.End) {
+			return nil, nil, errors.New("B's node of the run was not made in B's window")
+		}
+	}
+	xid := b.XMins["workflow_nodes"][node.Key]["after"]
+	if xid == "" {
+		return nil, nil, errors.New("B's window holds no transaction id of the run's node")
+	}
+	stated := map[string]string{}
+	partOf := false
+	var tuples []string
+	for _, row := range b.Tables["workflow_tuples"] {
+		tuple := wtobFxImage(row, "after")
+		if wtobFxOperation(row) != "added" || tuple["from_kind"] != "step" || tuple["from_id"] != id || tuple["asserted"] != true ||
+			wtobFxText(tuple["source_event"]) != "0" || b.XMins["workflow_tuples"][row.Key]["after"] != xid {
+			return nil, nil, fmt.Errorf("B's tuple %s is no tuple of the run the write's transaction added", row.Key)
+		}
+		who, _ := tuple["who"].(map[string]any)
+		if commits && (who["kind"] != "user" || who["id"] != maker["id"]) || !commits && (!jsonEqualExact(who, maker) || !wtobBoundEqual(tuple["at"], after["made_at"])) {
+			return nil, nil, fmt.Errorf("B's tuple %s is not the run's maker's", row.Key)
+		}
+		kind := wtobFxText(tuple["kind"])
+		switch {
+		case !commits && kind == "part_of" && tuple["to_kind"] == "issue" && tuple["to_id"] == key && !partOf:
+			partOf = true
+		case tuple["to_kind"] == "value":
+			if _, twice := stated[kind]; twice {
+				return nil, nil, fmt.Errorf("B states the run's %s twice", kind)
+			}
+			stated[kind] = wtobFxText(tuple["to_id"])
+		default:
+			return nil, nil, fmt.Errorf("B's tuple %s is no fact of the write", row.Key)
+		}
+		tuples = append(tuples, row.Key)
+	}
+	if len(stated) != len(written) || !commits && !partOf {
+		return nil, nil, errors.New("B's tuples of the run are not one of each fact the write states")
+	}
+	for fact, value := range written {
+		if stated[fact] != wtobFxText(value) {
+			return nil, nil, fmt.Errorf("B's tuple of the run's %s does not hold its value", fact)
+		}
+	}
+	record, err := wtobWB30Record(id, attrs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return record, []identifierWToBTakeOut{
+		{Entry: "WB-30", Source: "the run's node", Side: 1, Table: "workflow_nodes", Rows: []string{node.Key}},
+		{Entry: "WB-30", Source: "the tuples of the write", Side: 1, Table: "workflow_tuples", Rows: tuples},
+	}, nil
+}
+
+// wtobWB30Record is the record B's node of an acceptance gives (StepRead.Record at B): the facts it
+// holds, null or empty for each it does not, attempt 1.
+func wtobWB30Record(id string, attrs map[string]any) (map[string]any, error) {
+	for _, name := range slices.Sorted(maps.Keys(attrs)) {
+		if name != "issue" && name != "project" && !slices.Contains(wtobWB30AcceptanceFacts, name) {
+			return nil, fmt.Errorf("B's node of the acceptance holds %s, which no acceptance states", name)
+		}
+	}
+	orNull := func(name string) any {
+		if value, has := attrs[name]; has && value != "" {
+			return value
+		}
+		return nil
+	}
+	result, _ := attrs["result"].(string)
+	return map[string]any{
+		"id": id, "issue": attrs["issue"], "task": attrs["task"], "step": attrs["step"], "kind": attrs["kind"], "role": attrs["role"],
+		"type": "", "agent": "", "session": "", "model": "", "set_model": "", "answers": nil, "profile": nil,
+		"generation": attrs["generation"], "attempt": json.Number("1"), "started_at": orNull("started_at"), "ended_at": orNull("ended_at"),
+		"result": result, "returned_to": nil, "report": nil, "rating": nil, "rating_reason": nil, "experiment": nil, "variant": nil,
+		"start_commit": orNull("start_commit"), "end_commit": orNull("end_commit"), "fix_check": nil,
+		"repo": orNull("repo"), "pull_request": orNull("pull_request"),
+	}, nil
+}
+
+// wtobKeptAnswerRow is the request_keys row each side kept for the case's key, each holding its own
+// side's answer: its status, its bytes and their JSON, committed exactly where the answer is 2xx.
+// B's row, held to B's answer, then compares as W's. Where B writes what W refused, the rule also
+// holds the rows' headers, W's refusal keeping its Content-Type alone and B's 2xx WB-4a's headers;
+// where both refuse, WB-4a's own rule judges them.
+func wtobKeptAnswerRow(id string, c *identifierWToBCase) (identifierWToBPathRule, bool) {
+	key, _, _, ok := wtobKeyRows(c)
+	if !ok {
+		return identifierWToBPathRule{}, false
+	}
+	headers := c.Shape == wtobShapeRefusedWrite
+	at := r4TableLocation("request_keys", key, "after").canonicalPath()
+	rule := wtobRule(id)
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		w, wOK := left.(map[string]any)
+		b, bOK := right.(map[string]any)
+		if !wOK || !bOK {
+			return nil, nil, false, fmt.Errorf("%s requires both key rows", id)
+		}
+		if err := wtobKeptAnswer(id, "W", w, c.W, c, headers); err != nil {
+			return nil, nil, false, err
+		}
+		if err := wtobKeptAnswer(id, "B", b, c.B, c, headers); err != nil {
+			return nil, nil, false, err
+		}
+		normal := maps.Clone(b)
+		normal["status"], normal["response"], normal["committed_at"] = w["status"], w["response"], w["committed_at"]
+		if headers {
+			normal["headers"] = w["headers"]
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "compat", Source: id})
+		return w, normal, false, nil
+	}
+	return identifierWToBPathRule{At: at, Rule: rule}, true
+}
+
+// wtobKeptAnswer holds a side's key row to the answer a it kept, and its headers where headers is
+// set.
+func wtobKeptAnswer(id, side string, row map[string]any, a identifierObservedAnswer, c *identifierWToBCase, headers bool) error {
+	status, _ := wtobFxInt(row["status"])
+	response, _ := row["response"].(map[string]any)
+	raw, _ := identifierEffectBytes(response["raw"])
+	committed := wtobFxSucceeded(a)
+	switch {
+	case int(status) != a.Status || !bytes.Equal(raw, a.Body):
+		return fmt.Errorf("%s requires %s's key row to keep its %d answer", id, side, a.Status)
+	case !jsonEqualExact(response["json"], identifierDecodedBody(a)):
+		return fmt.Errorf("%s requires %s's stored response JSON to be its answer's", id, side)
+	case (row["committed_at"] != nil) != committed:
+		return fmt.Errorf("%s requires %s's key row committed exactly where its answer is 2xx", id, side)
+	case !headers:
+		return nil
+	}
+	stored, _ := row["headers"].(map[string]any)
+	if committed {
+		return wtobFxStoredHeaders(stored, c)
+	}
+	if contentType, _ := wtobLines(stored["Content-Type"]); len(stored) != 1 || !slices.Equal(contentType, wtobJSONLine) {
+		return fmt.Errorf("%s requires %s's kept refusal to store its Content-Type alone", id, side)
+	}
+	return nil
+}
+
+// ---- WB-31: the attestation routes W does not mount ----
+
+func wtobWB31Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape != wtobShapeRefusedWrite || !wtobOnRoutes(c, identifierWB31Routes) || !identifierWToBRouterNotFound(c.W) ||
+		c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh {
+		return nil
+	}
+	key, _ := wtobFxParam(c.Request, "key")
+	wBody := func(left any) error {
+		if left == nil || !identifierWToBRouterNotFound(c.W) {
+			return errors.New("WB-31 requires W's router 404")
+		}
+		return nil
+	}
+	var rule identifierCompatibilityRule
+	switch {
+	case c.B.Status == http.StatusOK:
+		want, _, err := wtobContractWant(c, wtobCensus10Patterns)
+		if errors.Is(err, errWtobGap) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("WB-31 positive contract: %w", err)
+		}
+		record, takeOuts, err := wtobWB31Attestation(c, key)
+		if err != nil {
+			return err
+		}
+		object := func(obj map[string]any) error {
+			return wtobMatchObject("WB-31", obj, record, map[string]func(any) error{"write_recipients": wtobContractChecked})
+		}
+		rule = wtobRefusedWriteRule("WB-31", c, wBody, object, want)
+		out.TakeOuts = append(out.TakeOuts, takeOuts...)
+	case c.B.Status == http.StatusBadRequest && wtobActorEmpty(c):
+		rule = wtobActorKindRule("WB-31", c.W.Status, wBody)
+	case c.B.Status == http.StatusForbidden:
+		want := map[string]any{"code": "STEP_WRITER", "error": wtobDaemonOnlyText("an attestation record", key)}
+		rule = wtobRule("WB-31")
+		rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: http.StatusForbidden}
+		rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+			if err := wBody(left); err != nil {
+				return nil, nil, false, err
+			}
+			if !jsonEqualExact(right, want) {
+				return nil, nil, false, errors.New("WB-31 requires B's STEP_WRITER refusal naming the issue's daemon")
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-31"})
+			return nil, nil, true, nil
+		}
+	default:
+		return nil
+	}
+	vary := wtobVaryLines
+	if c.Origin == wtobReplayFresh {
+		vary = wtobVaryMerged
+	}
+	rule.HeaderChecks["Vary"] = wtobHeader("WB-31", "Vary", nil, vary)
+	if wtobV1(c) {
+		rule.HeaderChecks["Link"] = wtobHeader("WB-31", "Link", []string{wtobLinkV1Index}, []string{wtobV1Successor(c)})
+	}
+	out.Answer = append(out.Answer, rule)
+	return nil
+}
+
+func wtobWB31Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return nil
+}
+
+// wtobWB31Attestation binds B's attestation to the rows its write's one transaction added, which W's
+// window does not hold: the attestation's node, keyed by the path's issue, generation, task,
+// attester and place, with the body's actor as its maker and the body's fact as its attributes
+// (the step as run, a report of none as ""), and one value tuple of each attribute with the
+// part_of tuple into the issue, each the maker's at the node's moment. It answers the record the
+// node gives (Attestation.Record at B) and the take-outs of those rows.
+func wtobWB31Attestation(c *identifierWToBCase, key string) (map[string]any, []identifierWToBTakeOut, error) {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil, nil, errors.New("WB-31 requires both sides' request effects")
+	}
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		if len(w.Tables[table]) != 0 {
+			return nil, nil, fmt.Errorf("W's window holds %s rows of a route W does not mount", table)
+		}
+	}
+	params := map[string]string{}
+	for _, name := range []string{"generation", "task", "attester", "place"} {
+		value, named := wtobFxParam(c.Request, name)
+		if !named {
+			return nil, nil, fmt.Errorf("the request's path names no %s", name)
+		}
+		params[name] = value
+	}
+	id := strings.Join([]string{key, params["generation"], params["task"], params["attester"], params["place"]}, "/")
+	nodes := b.Tables["workflow_nodes"]
+	if len(nodes) != 1 || nodes[0].Key != "kind=attestation,id="+id || wtobFxOperation(nodes[0]) != "added" {
+		return nil, nil, fmt.Errorf("B's window holds %d workflow_nodes rows, want the attestation %s added alone", len(nodes), id)
+	}
+	node := nodes[0]
+	after := wtobFxImage(node, "after")
+	if after["id"] != id || after["kind"] != "attestation" || after["supertag"] != "attestation" || after["state"] != "live" ||
+		after["visibility"] != "project" || wtobFxText(after["source_event"]) != "0" {
+		return nil, nil, errors.New("B's node of the attestation is no live attestation of the project")
+	}
+	input, _ := wtobObject(c.Request.Body)
+	maker, _ := after["made_by"].(map[string]any)
+	if !jsonEqualExact(maker, input["actor"]) {
+		return nil, nil, errors.New("B's node of the attestation is not made by the body's actor")
+	}
+	if made, ok := wtobFxTime(after["made_at"]); !ok || made.Before(b.Window.Start) || made.After(b.Window.End) {
+		return nil, nil, errors.New("B's node of the attestation was not made in B's window")
+	}
+	report := input["report"]
+	if report == nil {
+		report = ""
+	}
+	want := map[string]any{
+		"issue": key, "project": wtobProjectOf(key), "generation": json.Number(params["generation"]), "task": params["task"],
+		"attester": params["attester"], "place": json.Number(params["place"]), "run": input["step"], "entry": input["entry"],
+		"attempt": input["attempt"], "source_head": input["source_head"], "read_head": input["read_head"], "verdict": input["verdict"],
+		"report": report,
+	}
+	attrs, _ := after["attributes"].(map[string]any)
+	if !wtobBoundEqual(attrs, want) {
+		return nil, nil, errors.New("B's node of the attestation holds other facts than the write states")
+	}
+	xid := b.XMins["workflow_nodes"][node.Key]["after"]
+	if xid == "" {
+		return nil, nil, errors.New("B's window holds no transaction id of the attestation's node")
+	}
+	stated := map[string]string{}
+	partOf := false
+	var tuples []string
+	for _, row := range b.Tables["workflow_tuples"] {
+		tuple := wtobFxImage(row, "after")
+		if wtobFxOperation(row) != "added" || tuple["from_kind"] != "attestation" || tuple["from_id"] != id || tuple["asserted"] != true ||
+			wtobFxText(tuple["source_event"]) != "0" || b.XMins["workflow_tuples"][row.Key]["after"] != xid ||
+			!jsonEqualExact(tuple["who"], maker) || !wtobBoundEqual(tuple["at"], after["made_at"]) {
+			return nil, nil, fmt.Errorf("B's tuple %s is no tuple of the attestation its write's transaction added", row.Key)
+		}
+		kind := wtobFxText(tuple["kind"])
+		switch {
+		case kind == "part_of" && tuple["to_kind"] == "issue" && tuple["to_id"] == key && !partOf:
+			partOf = true
+		case tuple["to_kind"] == "value":
+			if _, twice := stated[kind]; twice {
+				return nil, nil, fmt.Errorf("B states the attestation's %s twice", kind)
+			}
+			stated[kind] = wtobFxText(tuple["to_id"])
+		default:
+			return nil, nil, fmt.Errorf("B's tuple %s is no fact of the attestation", row.Key)
+		}
+		tuples = append(tuples, row.Key)
+	}
+	if len(stated) != len(attrs) || !partOf {
+		return nil, nil, errors.New("B's tuples of the attestation are not one of each attribute and its part_of")
+	}
+	for name, value := range attrs {
+		if stated[name] != wtobFxText(value) {
+			return nil, nil, fmt.Errorf("B's tuple of the attestation's %s does not hold its value", name)
+		}
+	}
+	var recordReport any
+	if attrs["report"] != "" {
+		recordReport = attrs["report"]
+	}
+	record := map[string]any{
+		"issue": key, "generation": attrs["generation"], "task": attrs["task"], "attester": attrs["attester"], "place": attrs["place"],
+		"step": attrs["run"], "entry": attrs["entry"], "attempt": attrs["attempt"], "source_head": attrs["source_head"],
+		"read_head": attrs["read_head"], "verdict": attrs["verdict"], "report": recordReport, "writer": maker, "written_at": after["made_at"],
+	}
+	return record, []identifierWToBTakeOut{
+		{Entry: "WB-31", Source: "the attestation's node", Side: 1, Table: "workflow_nodes", Rows: []string{node.Key}},
+		{Entry: "WB-31", Source: "the tuples of the attestation", Side: 1, Table: "workflow_tuples", Rows: tuples},
+	}, nil
+}
+
+// ---- WB-32: B's step writer names the issue's assignee in its STEP_WRITER ----
+
+// wtobWB32AssigneeText is what B's step and commits writes add to the daemon-only refusal of a
+// writer they admit neither as the issue's daemon nor as its assignee (requireStepWriter at B).
+const wtobWB32AssigneeText = "; or, for a run of role acceptance alone, the issue's assignee, on a credential that holds the person scope"
+
+// wtobWB32Answer permits B's 403 STEP_WRITER on the step and commits routes to be W's, the issue's
+// daemon named alike, with the assignee's sentence after it; and each side's key row to keep its
+// own refusal.
+func wtobWB32Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape != wtobShapeRefusal || !wtobOnRoutes(c, identifierWB30Routes) || c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh {
+		return nil
+	}
+	key, _ := wtobFxParam(c.Request, "key")
+	daemonOnly := map[string]any{"code": "STEP_WRITER", "error": wtobDaemonOnlyText("a step record", key)}
+	if !identifierWToBSameRefusal(c.W, c.B) || c.W.Status != http.StatusForbidden || !jsonEqualExact(identifierDecodedBody(c.W), daemonOnly) {
+		return nil
+	}
+	want := map[string]any{"code": "STEP_WRITER", "error": wtobDaemonOnlyText("a step record", key) + wtobWB32AssigneeText}
+	rule := wtobRule("WB-32")
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		if !jsonEqualExact(left, daemonOnly) {
+			return nil, nil, false, errors.New("WB-32 requires W's STEP_WRITER naming the issue's daemon")
+		}
+		if !jsonEqualExact(right, want) {
+			return nil, nil, false, errors.New("WB-32 requires B's STEP_WRITER naming the issue's daemon and then its assignee")
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-32"})
+		return nil, nil, true, nil
+	}
+	out.Answer = append(out.Answer, rule)
+	if path, ok := wtobKeptAnswerRow("WB-32", c); ok {
+		out.Paths = append(out.Paths, path)
+	}
+	return nil
+}
+
+func wtobWB32Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return nil
+}
+
+// ---- WB-38: a step record names the pull request its run worked on ----
+
+// identifierWB38Routes are the writes that answer a step record (model.StepRecord at B).
+var identifierWB38Routes = []identifierWToBRouteKey{
+	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}"},
+	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/rating"},
+	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/experiment"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/experiment"},
+	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/commit-set"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/commit-set"},
+}
+
+// wtobWB38Members are the members B's step record carries and W's does not, both null where the
+// run names no pull request (StepRead.Record at B). A run that names one is outside the entry.
+var wtobWB38Members = []string{"repo", "pull_request"}
+
+// wtobWB38Cut is both step records with repo and pull_request taken out of B's, where W's lacks
+// both and B's holds both null.
+func wtobWB38Cut(left, right any) (map[string]any, map[string]any, error) {
+	w, wOK := left.(map[string]any)
+	b, bOK := right.(map[string]any)
+	if !wOK || !bOK {
+		return nil, nil, fmt.Errorf("WB-38 requires both step records, got left=%T right=%T", left, right)
+	}
+	for _, member := range wtobWB38Members {
+		if _, has := w[member]; has {
+			return nil, nil, fmt.Errorf("WB-38 requires W's step record to lack %s", member)
+		}
+		if value, has := b[member]; !has || value != nil {
+			return nil, nil, fmt.Errorf("WB-38 requires B's step record to carry %s null: a run that names a pull request is outside the entry", member)
+		}
+	}
+	return w, wtobWithout(b, wtobWB38Members...), nil
+}
+
+// wtobWB38Answer permits B's step record answer, and the answer a fresh key keeps of it, to carry
+// repo and pull_request null where W's carries neither; every other member compares as it is.
+func wtobWB38Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape != wtobShapeObject || !wtobOnRoutes(c, identifierWB38Routes) {
+		return nil
+	}
+	rule := wtobRule("WB-38")
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		w, b, err := wtobWB38Cut(left, right)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		for _, member := range wtobWB38Members {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$." + member, Kind: "compat", Source: "WB-38"})
+		}
+		return w, b, false, nil
+	}
+	out.Answer = append(out.Answer, rule)
+	key, _, b, ok := wtobKeyRows(c)
+	if !ok || c.Origin != wtobReplayFresh || b["response"] == nil {
+		return nil
+	}
+	at := wtobKeyPath(key, "response")
+	stored := wtobRule("WB-38")
+	stored.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		lStored, lOK := left.(map[string]any)
+		rStored, rOK := right.(map[string]any)
+		if !lOK || !rOK {
+			return nil, nil, false, fmt.Errorf("WB-38 stored answers must be decoded on both sides, got left=%T right=%T", left, right)
+		}
+		_, rJSON, err := wtobWB38Cut(lStored["json"], rStored["json"])
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("stored answer: %w", err)
+		}
+		raw, isRaw := rStored["raw"].(identifierRawJSONBytes)
+		if !isRaw {
+			return nil, nil, false, errors.New("WB-38 requires B's stored answer as JSON bytes")
+		}
+		cut := []byte(raw)
+		for _, member := range wtobWB38Members {
+			if cut, _, err = identifierCutMember(cut, "$."+member); err != nil {
+				return nil, nil, false, fmt.Errorf("WB-38 stored answer: %w", err)
+			}
+		}
+		newRight := maps.Clone(rStored)
+		newRight["json"], newRight["raw"] = rJSON, identifierRawJSONBytes(cut)
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "compat", Source: "WB-38"})
+		return lStored, newRight, false, nil
+	}
+	out.Paths = append(out.Paths, identifierWToBPathRule{At: at, Rule: stored})
+	return nil
+}
+
+func wtobWB38Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return nil
+}
