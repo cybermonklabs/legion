@@ -790,10 +790,15 @@ theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
   ok_unfold [Workflow.moveOn]
   repeat' keeps_step
 
-theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
-    KeepsStarts a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem KeepsStarts.settlePass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' keeps_step
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing, keeps the held starts as each
+pass does. -/
+theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
+    KeepsStarts a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx) x h
 
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
