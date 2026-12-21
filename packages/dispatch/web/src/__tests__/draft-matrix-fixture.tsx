@@ -376,8 +376,7 @@ export function tab(
           <ConversationTab
             focusItemId={focusItemId}
             issueArtifacts={issueArtifacts}
-            isClosed={isClosed}
-            issueKey="CORE-1"
+            issue={isClosed ? { ...issue, closed_at: issue.updated_at } : issue}
             state={state}
             visible={visible}
           />

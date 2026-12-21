@@ -2,7 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import { TurnFirstScreen } from "../../components/turn-first-screen";
-import { AskCard } from "../inbox/AskCard";
+import { AskCard, type AskCardHead } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import {
@@ -78,6 +78,7 @@ export interface ConversationTurnProps {
   readonly pendingAction: boolean;
   /** An ask's own: when the asks read last answered, which seeds its card's thread. */
   readonly asksUpdatedAt: number;
+  readonly askHead: Pick<AskCardHead, "issue" | "priority"> | undefined;
 }
 
 /** Whether a card drawn from `next` draws what one drawn from `previous` did: every prop the same
@@ -99,6 +100,7 @@ function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps):
  */
 const ConversationTurn = memo(function ConversationTurn({
   actionFailure,
+  askHead,
   asksUpdatedAt,
   current,
   currentReplyId,
@@ -207,6 +209,7 @@ const ConversationTurn = memo(function ConversationTurn({
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
+            head={askHead}
             initialThread={{ ask: item.ask, ...item.ask.thread }}
             initialThreadUpdatedAt={asksUpdatedAt}
             markRead
