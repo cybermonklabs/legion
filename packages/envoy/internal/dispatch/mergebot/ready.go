@@ -11,8 +11,7 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// LegionVerificationCheck is the check that carries an issue's design gate once the base's ruleset
-// requires it; until then the bot reads the gate's published verdict itself (Bot.readIssue).
+// LegionVerificationCheck is the original name of the Dispatch check that carries the design gate.
 const LegionVerificationCheck = "Legion verification"
 
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
@@ -30,9 +29,8 @@ const LegionVerificationCheck = "Legion verification"
 // has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
 // at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
 // fails after its read at the head answers them alone with its error. No readiness rule reads it.
-// DesignGateNotOpen is the stage- and land-mode design gate read before those results
-// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
-// readIssue answers the read's error instead.
+// DesignGateNotOpen means a required design gate did not read open. A failed read returns an
+// error instead (Bot.readIssue).
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -95,7 +93,7 @@ type Readiness struct {
 //     required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
-//   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).
+//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
 //     applicable acceptance:owner step passed, or an assignee's acceptance counted in their place
 //     on a non-Legion pull request (LeftOutIssueAcceptanceNotPassed otherwise).
