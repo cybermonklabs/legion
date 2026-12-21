@@ -1355,7 +1355,7 @@ all, and the claim's credential names the principal the claimant last registered
 writes the record as pending (`handoverRefusal`, `passPending`): the claim is answered `200` with
 a warning that the handover is pending, logged at INFO, and the record's passes copy nothing until
 a known-session record of the replaced session names the claimant's principal, after which the
-next pass hands every unread message over; a record that comes back naming another principal
+passes copy under the rules above; a record that comes back naming another principal
 refuses the handover while it does (`handoverStands`). The first pending pass sends the claimant
 one message from Envoy on its own agent subject, once for each pair of sessions
 (`handoverPendingNotice`), saying the handover is pending, that the messages wait until both
