@@ -127,8 +127,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
 
-## [dispatch-references-two-builds.sh](docs/dispatch-references-two-builds.md)
-
 ## [dispatch-cosine-retirement-two-releases.sh](docs/dispatch-cosine-retirement-two-releases.md)
 
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
