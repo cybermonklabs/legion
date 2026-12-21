@@ -458,6 +458,8 @@ const kept: Readonly<Record<string, string>> = {
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
     "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
+  native_removal_latch:
+    "the native removal step's turn-on record (migration 20261221091602_native_removal_latch): the shared server runs with DISPATCH_NATIVE_REMOVAL_STEP off, so the table holds no row, and its trigger refuses a delete of one",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:

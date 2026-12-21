@@ -63,6 +63,15 @@
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
 //
+// native_removal describes the native follow-removal step (api.NativeRemovalState) and never
+// changes readiness. setting is DISPATCH_NATIVE_REMOVAL_STEP as the process read it at start, which
+// its latch alone holds (api.Latch). step is true exactly when the step's turn-on record exists,
+// whatever setting says. The database probe reads the record on each request, as a statement of
+// its own on the probe's connection after the one that reads schema_version
+// (store.Pool.HealthyOnByThen): record is present or absent from that read, and read_failed where
+// it failed or the schema read failed first, with the error in the log alone, and step false.
+// turned_on_at is the record's time, null where no record was read.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -72,6 +81,15 @@
 //
 // See the [Operating limits] reference for the health pool size, live window and other declared
 // operating limits.
+//
+// # The native removal step at start
+//
+// Where the turn-on record exists, Dispatch refuses to start while DISPATCH_NATS_DISABLED=1, naming
+// it, whatever DISPATCH_NATIVE_REMOVAL_STEP says: with the step on, every follow removal asks
+// catch-up over NATS. A process whose setting is off and that finds the record logs a warning
+// naming the record's time and commit, and serves with the step on. A read of the record that fails
+// at start is logged and refuses no start: /healthz then names the failed read, and each removal
+// answers 503 from its own read. No start writes the record.
 //
 // # GitHub read attempts in readiness
 //

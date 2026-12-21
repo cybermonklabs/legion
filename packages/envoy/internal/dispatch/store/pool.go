@@ -209,11 +209,11 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 // Healthy reports the highest schema migration Postgres has applied, read within
 // healthProbeTimeout on a connection of a pool nothing else uses; the read is the reachability
 // probe too, so an error means the database did not answer. /healthz makes this read through
-// HealthyOnBy on clock.Real, under the end its handler is given (the zero value, healthProbeTimeout,
-// in a deployment), and it must never queue behind a writer: proving the shared pool has a free
-// connection is the wrong question, because during a busy period it legitimately has none. Like
-// the rooms pool this one is outside the nested-acquire guard, because a separate pool cannot
-// close the cycle the guard prevents.
+// HealthyOnByThen on clock.Real, under the end its handler is given (the zero value,
+// healthProbeTimeout, in a deployment), and it must never queue behind a writer: proving the
+// shared pool has a free connection is the wrong question, because during a busy period it
+// legitimately has none. Like the rooms pool this one is outside the nested-acquire guard, because
+// a separate pool cannot close the cycle the guard prevents.
 //
 // The version is read from schema_migrations on every call rather than remembered from this
 // process's own Migrate, so it reports what the database holds: a deploy check compares it with
@@ -257,6 +257,35 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 	return readSchemaVersion(ctx, health)
 }
 
+// HealthyOnByThen is HealthyOnBy for /healthz alone: on the one connection of the health pool its
+// schema read took, under the same bound, it then calls then, which may read more for the same
+// answer, and only where the schema read succeeded. What then reads and any error it meets stay
+// then's: the version and the error HealthyOnByThen answers are the schema read's alone, so a read
+// of then's never decides whether the database answered. HealthyOn and the boot's and the
+// shutdown's probes read the schema alone.
+func (p *Pool) HealthyOnByThen(ctx context.Context, c clock.Clock, d clock.Deadline, then func(context.Context, Queryer)) (int, error) {
+	if c == nil {
+		c = clock.Real()
+	}
+	health, err := p.healthPool()
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := d.WithTimeout(c, ctx, healthProbeTimeout)
+	defer cancel()
+	conn, err := health.Acquire(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Release()
+	version, err := readSchemaVersion(ctx, conn)
+	if err != nil {
+		return 0, err
+	}
+	then(ctx, conn)
+	return version, nil
+}
+
 // HealthyWithin is Healthy with a bound the caller names, for the one caller whose read is not
 // the serving process's: it reads the highest schema migration Postgres has applied, within
 // bound, on a connection of a pool nothing else uses, and an error means the database did not
@@ -280,7 +309,7 @@ func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, err
 
 // readSchemaVersion is the health probe's read on health, under the bound ctx carries: the highest
 // schema migration Postgres has applied.
-func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
+func readSchemaVersion(ctx context.Context, health Queryer) (int, error) {
 	// The cast holds the result at bigint whichever type the column has: a connection that
 	// prepared this read while schema_migrations.version was an integer would otherwise fail it
 	// once after a boot widens the column ("cached plan must not change result type").

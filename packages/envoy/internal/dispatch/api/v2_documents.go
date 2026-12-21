@@ -1058,7 +1058,7 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	actor, _, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}

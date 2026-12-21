@@ -27,6 +27,9 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
 
+- Once the native follow-removal step serves on, its turn-on record keeps it on in the database, whatever a process's `DISPATCH_NATIVE_REMOVAL_STEP` says (`internal/dispatch/api/native_removal_latch.go`).
+  Every removal decides its path from a read of the record, and the record's triggers refuse an update, a delete and a truncate of it, so only a person's approved hand edit turns the step off.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.

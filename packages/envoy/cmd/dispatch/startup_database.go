@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -63,6 +64,19 @@ func (startup *startupState) openDatabase() {
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
+	}
+	// The native removal step's latch, the one holder of DISPATCH_NATIVE_REMOVAL_STEP. This build
+	// reads no inbox prefix, so it has none set. Its turn-on record, read here, decides what a start
+	// beside it refuses (turnOnRecordRefusal); a read that fails refuses nothing: the process serves,
+	// /healthz names the failed read, and each removal answers 503 from its own read of the record.
+	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, false, buildCommit, clock.Real())
+	if recorded, err := latch.Start(ctx); err != nil {
+		slog.Warn("dispatch: read the native removal step's turn-on record at start", "error", err)
+	} else if err := turnOnRecordRefusal(boot, recorded); err != nil {
+		slog.Error("dispatch: refuse to start", "error", err)
+		os.Exit(1)
+	} else if record, on := recorded.Record(); on && !boot.NativeRemovalStep {
+		slog.Warn(recordedStepLine, "turned_on_at", record.TurnedOnAt.UTC().Format(time.RFC3339Nano), "commit", record.Commit)
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
@@ -262,6 +276,7 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
 	startup.database = database
+	startup.latch = latch
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
@@ -271,6 +286,22 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+// recordedStepLine is the warning a process whose DISPATCH_NATIVE_REMOVAL_STEP is off logs at
+// start when it finds the native removal step's turn-on record, with the record's time and commit:
+// the record keeps the step on, so a reader of the log sees why a stack whose value reads off
+// removes natively.
+const recordedStepLine = "dispatch: the native removal step's turn-on record exists, so the step is on although DISPATCH_NATIVE_REMOVAL_STEP is off"
+
+// turnOnRecordRefusal is the refusal of a start beside the native removal step's turn-on record
+// recorded, or nil. Where the record exists the step is on, whatever boot's own setting says, and
+// every removal asks catch-up over NATS, so a process with NATS turned off could finish none.
+func turnOnRecordRefusal(boot bootConfig, recorded api.TurnOnState) error {
+	if recorded.On() && boot.NATSDisabled {
+		return errors.New("DISPATCH_NATS_DISABLED=1, but the native removal step's turn-on record exists: the step is on, so every follow removal asks catch-up over NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	return nil
 }
 
 // defaultWebDistDir resolves the SPA build directory: configured (DISPATCH_WEB_DIST) when it is

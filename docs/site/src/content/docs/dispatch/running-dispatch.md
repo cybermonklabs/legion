@@ -467,7 +467,7 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false}}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false}}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -501,10 +501,14 @@ balancer's or Kubernetes' readiness probe at it.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
-- `native_removal` describes the native follow-removal step. `setting` is
-  `DISPATCH_NATIVE_REMOVAL_STEP` as the server read it at start: `true` for `on`, `false` for
-  `off`. It is reported whatever the database or NATS answer, and never decides `ok` or the
-  status.
+- `native_removal` describes the native follow-removal step, and never decides `ok` or the
+  status. `setting` is `DISPATCH_NATIVE_REMOVAL_STEP` as the server read it at start: `true` for
+  `on`, `false` for `off`. `step` is whether the step is on, which it is exactly when the step's
+  turn-on record exists, whatever `setting` says. `record` is `present` or `absent`, from a read of
+  the record that the database probe makes at each request after it reads `schema_version`, or
+  `read_failed` when either read failed: the error goes to the server's log, never to the answer,
+  and `step` is then `false`. `turned_on_at` is when the record was written, or `null` when no
+  record was read. [The native removal step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -629,6 +633,42 @@ architecture source say is not a GitHub read either: the source's own error reco
 than 1 MiB, a note that Dispatch cannot parse, or a model it refuses. The delivery reconcile's
 re-listings of older runs never fail its pass, but a failure of the first kind that they meet still
 counts.
+
+## The native removal step
+
+The native follow-removal step is on once its turn-on record exists in Dispatch's database,
+whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. The record holds when the step turned on and the
+commit of the release that wrote it. No write of Dispatch changes or removes it, and the database
+refuses an update, a delete and a truncate of it. Each subscriber `DELETE` reads the record before
+it does anything else, and answers `503 ENVOY_UNAVAILABLE`, writing nothing, when that read fails.
+
+Where the record exists, Dispatch refuses to start while `DISPATCH_NATS_DISABLED=1`, naming that
+setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. A server whose value is `off` and that finds
+the record at start logs a warning naming the record's time and commit, and serves with the step
+on. A server that cannot read the record at start logs the error and starts.
+
+### Turning the native removal step off
+
+Once the record exists, turning the step off is a hand edit of Dispatch's database that deletes
+data: make it only with a person's approval under the deployment's rule for deleting data.
+
+1. Roll every Dispatch server of the stack to `DISPATCH_NATIVE_REMOVAL_STEP=off`.
+2. In one transaction, drop the record's row trigger, delete the record, and create the trigger
+   again as its migration, `20261221091602_native_removal_latch`, defines it, so the table is
+   never left without it:
+
+   ```sql
+   begin;
+   drop trigger native_removal_latch_kept on native_removal_latch;
+   delete from native_removal_latch;
+   create trigger native_removal_latch_kept
+     before update or delete on native_removal_latch
+     for each row execute function native_removal_latch_kept();
+   commit;
+   ```
+
+Each server's `/healthz` then reports `record: "absent"` and `step: false`. A stack where the step
+never turned on holds no record, and setting its value to `off` needs no hand edit.
 
 ## Metrics
 

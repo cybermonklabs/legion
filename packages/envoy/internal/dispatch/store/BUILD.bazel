@@ -236,6 +236,7 @@ go_test(
         "misnamed_absent_test.go",
         "moment_test.go",
         "moved_helpers_test.go",
+        "native_removal_latch_test.go",
         "next_number_test.go",
         "node_facts_migration_test.go",
         "nontransactional_test.go",

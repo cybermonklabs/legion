@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -34,12 +36,6 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
-// nativeRemovalHealth is /healthz's native_removal member: the native follow-removal step as
-// this process holds it. Setting is DISPATCH_NATIVE_REMOVAL_STEP as the boot read it.
-type nativeRemovalHealth struct {
-	Setting bool `json:"setting"`
-}
-
 // dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
 // above every dashboard and API route, so each is answered whatever the router is doing. Go's
 // ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
@@ -50,7 +46,7 @@ type nativeRemovalHealth struct {
 // so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
 //
 // d is the end of the /healthz database probe's bound, armed on clock.Real
-// (store.Pool.HealthyOnBy): main passes the zero value, which keeps store.HealthProbeTimeout, and
+// (store.Pool.HealthyOnByThen): main passes the zero value, which keeps store.HealthProbeTimeout, and
 // so do the tests of that bound; the other tests that probe a database pass the test's give-up
 // (clock.DeadlineAt(testwait.GiveUpAt(t))).
 //
@@ -59,23 +55,23 @@ type nativeRemovalHealth struct {
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads, nativeRemoval nativeRemovalHealth) http.Handler {
+	issuers issuers, reads *gitHubReads, latch *api.Latch) http.Handler {
 	mux := http.NewServeMux()
 	mountDispatchHandlers(mux, handler, registry, database, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads, nativeRemoval)
+		issuers, reads, latch)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads, nativeRemoval nativeRemovalHealth) {
+	issuers issuers, reads *gitHubReads, latch *api.Latch) {
 	healthzPath.Handle(mux, healthzHandler(database, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads, nativeRemoval))
+		issuers, reads, latch))
 	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -290,9 +286,16 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
 //
-// `native_removal` is the native follow-removal step as this process holds it: `setting` is
-// DISPATCH_NATIVE_REMOVAL_STEP as the boot read it, true for on. It is configuration, so it is
-// reported whatever the database or NATS answer, NATS off included, and it never decides `ok`.
+// `native_removal` is the native follow-removal step (api.NativeRemovalState, which the latch
+// builds, Latch.Healthz): `setting` is DISPATCH_NATIVE_REMOVAL_STEP as the boot read it, which the
+// latch alone holds, and `record`, `turned_on_at` and `step` come from one read of the turn-on
+// record that this answer's database probe makes, a statement of its own on the probe's connection
+// after the schema read (store.Pool.HealthyOnByThen), so the step is reported on exactly while the
+// record exists, with no lag. A read that fails, or that never ran because the schema read failed,
+// is reported `read_failed` with the step off, and its error goes to the log alone, since
+// `/healthz` needs no sign-in. Nothing of the object decides `db`, `ok` or the status: the
+// readiness probe is a plain read of /healthz, so a 503 for a failed read of the record would
+// take every process out of service.
 //
 // `decisions_step_owed` is one number: the sum of what the decisions step's last pass found the
 // restore and the conversion still owe (docs.DecisionStepOwed.Total) - the decisions documents
@@ -305,7 +308,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads, nativeRemoval nativeRemovalHealth) http.HandlerFunc {
+	issuers issuers, reads *gitHubReads, latch *api.Latch) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -330,12 +333,20 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		}
 		databaseOK := database != nil && database.Pool != nil
 		var schemaVersion *int
+		var turnOnRecord api.RecordRead
 		if databaseOK {
 			// A 503 that records no reason works against the point of the probe: a closed
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := database.Pool.HealthyOnBy(req.Context(), clock.Real(), d)
+			version, err := database.Pool.HealthyOnByThen(req.Context(), clock.Real(), d, func(ctx context.Context, q store.Queryer) {
+				state, err := api.ReadTurnOnRecord(ctx, q)
+				if err != nil {
+					slog.Warn("dispatch: health probe could not read the native removal step's turn-on record", "error", err)
+					return
+				}
+				turnOnRecord = api.RecordRead{State: state, Read: true}
+			})
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false
@@ -373,26 +384,26 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool                `json:"ok"`
-			DB              bool                `json:"db"`
-			NATS            *bool               `json:"nats"`
-			MissingStreams  []string            `json:"missing_streams"`
-			Files           *bool               `json:"files"`
-			SignIn          *bool               `json:"signin"`
-			ServiceTokens   *bool               `json:"service_tokens"`
-			GitHub          *gitHubReadsMember  `json:"github"`
-			Commit          *string             `json:"commit"`
-			FleetCommit     *string             `json:"fleet_commit"`
-			SchemaVersion   *int                `json:"schema_version"`
-			OutboxPublisher bool                `json:"outbox_publisher"`
-			IdempotencyKeys bool                `json:"idempotency_keys"`
-			NativeRemoval   nativeRemovalHealth `json:"native_removal"`
+			OK              bool                   `json:"ok"`
+			DB              bool                   `json:"db"`
+			NATS            *bool                  `json:"nats"`
+			MissingStreams  []string               `json:"missing_streams"`
+			Files           *bool                  `json:"files"`
+			SignIn          *bool                  `json:"signin"`
+			ServiceTokens   *bool                  `json:"service_tokens"`
+			GitHub          *gitHubReadsMember     `json:"github"`
+			Commit          *string                `json:"commit"`
+			FleetCommit     *string                `json:"fleet_commit"`
+			SchemaVersion   *int                   `json:"schema_version"`
+			OutboxPublisher bool                   `json:"outbox_publisher"`
+			IdempotencyKeys bool                   `json:"idempotency_keys"`
+			NativeRemoval   api.NativeRemovalState `json:"native_removal"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, NativeRemoval: nativeRemoval,
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, NativeRemoval: latch.Healthz(turnOnRecord),
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})

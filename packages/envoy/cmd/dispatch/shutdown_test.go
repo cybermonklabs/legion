@@ -1440,10 +1440,10 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // deadline. TestHealthzAnswersWhilePostgresStopsAnswering holds the cold case, the probe's first
 // dial. The row warms the health connection through the relay (relayedPool), freezes the relay, and
 // runs the probe on context.Background(), which sets no deadline, through store.Pool.HealthyOn on a
-// clocktest.Fake: /healthz calls HealthyOnBy on clock.Real with the end dispatchHandler takes, which
-// main leaves at the zero value, the store's bound, and the shutdown's probe calls HealthyOn on its
-// bounds' clock, which shutdownProbes sets to clock.Real in every process, so both callers in a
-// deployment run under the bound the fake holds. The row requires the probe to arm the store's
+// clocktest.Fake: /healthz calls HealthyOnByThen on clock.Real with the end dispatchHandler takes,
+// which main leaves at the zero value, the store's bound, and the shutdown's probe calls HealthyOn
+// on its bounds' clock, which shutdownProbes sets to clock.Real in every process, so both callers in
+// a deployment run under the bound the fake holds. The row requires the probe to arm the store's
 // bound and nothing else, to be still waiting on the frozen connection a nanosecond before that
 // bound, and to fail with context.DeadlineExceeded once the fake reaches it. A store that bounds
 // only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the

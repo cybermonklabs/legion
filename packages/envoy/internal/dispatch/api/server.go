@@ -425,6 +425,11 @@ type Deps struct {
 	// a parent's status out of line with its children's (R24) is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
+	// Latch is this process's latch of the native removal step (NewLatch), the one holder of
+	// DISPATCH_NATIVE_REMOVAL_STEP. Each subscriber DELETE reads the turn-on record through it
+	// (Latch.ReadStep) before it branches. Nil is a process whose setting is off, as every server a
+	// test builds without one runs.
+	Latch *Latch
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
 	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
@@ -602,6 +607,8 @@ type DepsInput struct {
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
+	// Latch is the process's latch of the native removal step; see Deps.Latch.
+	Latch *Latch
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -732,6 +739,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
+		Latch:                    input.Latch,
 		Logger:                   input.Logger,
 
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,

@@ -292,6 +292,9 @@ type AppContextOptions struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
 	// See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
+	// Latch is the process's latch of the native removal step (cmd/dispatch: api.NewLatch, after
+	// the boot's migration); see api.Deps.Latch.
+	Latch *api.Latch
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -418,6 +421,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
+		Latch:                    opts.Latch,
 
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})

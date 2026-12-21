@@ -342,7 +342,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	actor, ok := s.subscriptionRemoverV1(w, r)
+	actor, _, ok := s.subscriptionRemoverV1(w, r)
 	if !ok {
 		return
 	}
@@ -364,7 +364,7 @@ func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	actor, ok := s.subscriptionRemoverV1(w, r)
+	actor, _, ok := s.subscriptionRemoverV1(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
@@ -378,9 +378,12 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 	Condition: apicode.UnsubscribeOfAnotherSession, Code: apicode.OAuthScopeRequired,
 }
 
-// subscriptionRemover is whom the removal of the subscription of the session the path names is
-// recorded as, for the subscriber DELETEs of an issue and of a project document on both versions,
-// and ok is false once it has written the refusal. Each DELETE asks it after the object check it
+// subscriptionRemover is the native removal step as the request's one read of the turn-on record
+// found it, and whom the removal of the subscription of the session the path names is recorded
+// as, for the subscriber DELETEs of an issue and of a project document on both versions, and ok is
+// false once it has written the refusal. The read comes first, so every branch of the request
+// takes the one state it answers; a read that fails answers 503 ENVOY_UNAVAILABLE and writes
+// nothing, never falling back to the setting. Each DELETE asks it after the object check it
 // makes, where it makes one. For a caller that removes without the person scope, the issue
 // DELETEs hold the issue to the projects the caller sees (requireSeenIssue). For a person
 // (removesAsPerson), the /api/v1 issue DELETE reads its project after resolving the actor, without
@@ -399,37 +402,45 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 // credential is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds
 // no person scope and names no session, or names one other than the session it proved, is told
 // that first, as bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
-func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, TurnOnState, bool) {
+	step, err := s.deps.Latch.ReadStep(r.Context(), s.deps.Store.Pool)
+	if err != nil {
+		s.log().Warn("dispatch: a subscriber DELETE could not read the native removal step's turn-on record", "error", err)
+		writeError(w, r, apicode.EnvoyUnavailable, "the native removal step's turn-on record could not be read, so nothing was removed; ask again")
+		return model.Actor{}, TurnOnState{}, false
+	}
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
+		return model.Actor{}, TurnOnState{}, false
 	}
 	if human {
-		return s.actingPerson(w, r)
+		acting, ok := s.actingPerson(w, r)
+		return acting, step, ok
 	}
 	sessionID := r.PathValue("session_id")
 	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
+		return asTheSession, step, true
 	case caller.Credential.Holds(model.ScopePerson):
 		// actingPerson cannot refuse the scope here, which the caller has just been read to
 		// hold; it still refuses a `session` parameter naming a session other than the one a
 		// broker-issued token proved.
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
-			return model.Actor{}, false
+			return model.Actor{}, TurnOnState{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
+		actor, ok := actSessionFromBody(w, r, acting, named)
+		return actor, step, ok
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
+		return model.Actor{}, TurnOnState{}, false
 	default:
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"a session may remove only its own subscription; removing session %s's needs the %s scope",
 			sessionID, model.ScopePerson))
-		return model.Actor{}, false
+		return model.Actor{}, TurnOnState{}, false
 	}
 }
 
@@ -437,10 +448,10 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 // their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and,
 // where the route makes one, the object check (subscriptionRemover names each). A person at a
 // browser's body is not read: subscriptionRemover records them as themselves whatever it names.
-func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, TurnOnState, bool) {
 	var input actorInput
 	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
-		return model.Actor{}, false
+		return model.Actor{}, TurnOnState{}, false
 	}
 	return s.subscriptionRemover(w, r, input.Actor)
 }

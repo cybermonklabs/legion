@@ -199,6 +199,13 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 // creating it.
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
+	return newSubscribersHandlerWith(t, database, envoyURL, nil)
+}
+
+// newSubscribersHandlerWith is newSubscribersHandler with latch as the server's latch of the
+// native removal step (Deps.Latch); nil is a process whose setting is off.
+func newSubscribersHandlerWith(t *testing.T, database *store.Store, envoyURL string, latch *Latch) http.Handler {
+	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
@@ -212,6 +219,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 		Docs:        documentService,
 		Events:      broker,
 		EnvoyURL:    envoyURL,
+		Latch:       latch,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

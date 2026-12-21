@@ -47,13 +47,14 @@ func (p *probeReadDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 func (*probeReadDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A health probe on a clock a test moves ends when the test moves that clock to the probe's bound,
-// and not before: HealthyOn arms healthProbeTimeout on its clock, HealthyOnBy arms the moment its
-// Deadline names there, and no wall-clock bound runs beneath the read. The probe is held by a lock
-// on schema_migrations, so only its bound can end it. A probe that armed its bound on the wall
-// clock arms nothing on the fake. One with a wall-clock bound beneath the fake's hands its read a
-// context that reports that bound's deadline, where a context the fake made reports only its
-// parent's (clocktest's deadline contexts), so the read starts under a deadline other than the
-// row's own context's, which a tracer on the probe's pool reads as the read starts.
+// and not before: HealthyOn arms healthProbeTimeout on its clock, HealthyOnBy and HealthyOnByThen
+// arm the moment their Deadline names there, and no wall-clock bound runs beneath the read. The
+// probe is held by a lock on schema_migrations, so only its bound can end it. A probe that armed
+// its bound on the wall clock arms nothing on the fake. One with a wall-clock bound beneath the
+// fake's hands its read a context that reports that bound's deadline, where a context the fake
+// made reports only its parent's (clocktest's deadline contexts), so the read starts under a
+// deadline other than the row's own context's, which a tracer on the probe's pool reads as the
+// read starts.
 func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 28, 7, 0, 0, 0, time.UTC)
@@ -67,6 +68,9 @@ func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 		}},
 		{"HealthyOnBy arms its deadline's moment", 7 * time.Second, func(ctx context.Context, p *Pool, c clock.Clock) (int, error) {
 			return p.HealthyOnBy(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true))
+		}},
+		{"HealthyOnByThen arms its deadline's moment", 7 * time.Second, func(ctx context.Context, p *Pool, c clock.Clock) (int, error) {
+			return p.HealthyOnByThen(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true), func(context.Context, Queryer) {})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

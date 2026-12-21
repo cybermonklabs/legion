@@ -64,6 +64,9 @@ type startupState struct {
 	webDistDir         string
 	dashboardBuild     dashboard.Published
 	fileStore          files.Store
+	// latch is the native removal step's latch, which openDatabase makes once the database is
+	// migrated, the one holder of DISPATCH_NATIVE_REMOVAL_STEP.
+	latch *api.Latch
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
 	searchIndexesInBackground bool

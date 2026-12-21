@@ -712,6 +712,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "messages_issue_or_target, an issue's message and a target's",
 		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
 	},
+	"native_removal_latch.setting_seen": {meets: "native_removal_latch_setting_seen_check, the one value of the setting a turn-on record holds", literal: "'on'"},
 	"near_copy_checks": {
 		meets: "near_copy_checks_check, near_copy_checks_check1 and near_copy_checks_check2, a check that passed and made its issue, and one refused " +
 			"with its spec; near_copy_checks_check3 and near_copy_checks_read_stage_check, a read time with its stage",

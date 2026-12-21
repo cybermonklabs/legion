@@ -1245,7 +1245,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	actor, _, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
 	if !ok {
 		return
 	}

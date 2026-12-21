@@ -60,6 +60,10 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	// Timer that stays.
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	// The native removal step's minute tick (api.Latch.Run), which makes no pass before this
+	// process serves and comes due by the clock alone: no commit announces it.
+	// Timer that stays.
+	go state.latch.Run(ctx, state.serving)
 	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
 	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
 	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and
