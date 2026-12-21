@@ -218,6 +218,7 @@ go_library(
         "p0_scope.go",
         "parent_status_fix.go",
         "parent_status_rule.go",
+        "person_mentions.go",
         "person_nodes.go",
         "plans.go",
         "pointer_routes.go",
