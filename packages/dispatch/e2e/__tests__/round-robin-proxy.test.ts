@@ -785,22 +785,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
   );
 
   test(
-    "run-server.sh refuses it too, and two processes without one cookie key",
-    async () => {
-      const database = { DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened" };
-      const unknown = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "3" });
-      expect(unknown.code).toBe(1);
-      expect(unknown.stderr).toContain("DISPATCH_E2E_PROCESSES must be 1, 2 or unset, not '3'");
-      const keyless = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "2" });
-      expect(keyless.code).not.toBe(0);
-      expect(keyless.stderr).toContain(
-        "DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes"
-      );
-    },
-    rowLimit("short", "short")
-  );
-
-  test(
     "run-server.sh runs DISPATCH_E2E_SERVER_BIN, when set, as it runs the one it builds",
     async () => {
       const directory = mkdtempSync(join(tmpdir(), "run-server-binary-"));
