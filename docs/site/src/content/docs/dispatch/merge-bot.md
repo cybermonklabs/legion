@@ -177,12 +177,12 @@ snapshot cannot decide, and a head at which Dispatch read no run of the check st
 request out. The interim ends for an issue once any of its checks names branches. The results
 routes still answer such a check.
 
-In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
-requires `Legion verification` or `Dispatch verification`. Until then, the fact applies only to a
-pull request that a Legion daemon names in a step for the issue. The same rule applies while
-draining existing groups. The bot reads the published verdict when it builds a group, when a
-staging run ends and before each merge. A head whose required gate does not read open stays out of
-the group as `design_gate_not_open`. An absent or unknown publication holds the head too. If the
+In stage and land mode the issue's design gate is a readiness fact of a pull request that a
+Legion daemon names in a step record for the issue, whether or not the ruleset requires
+`Legion verification` or `Dispatch verification`. The same rule applies while draining groups.
+The bot reads the published verdict when it builds a group, when a staging run ends and before
+each merge. A head whose required gate does not read open stays out of the group as
+`design_gate_not_open`. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
