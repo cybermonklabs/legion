@@ -121,11 +121,11 @@ theorem keep_loop (p : Input → Bool) : ∀ (l acc : List Input),
       exact keep_loop p l acc
 
 /-- The copy's completion inputs read no `read:` key. -/
-theorem completion_reads_no_digest : CompletionReadsNoDigest completionInputs := by
+theorem completion_reads_no_digest : CompletionReadsNoDigest (fun s t place => completionInputs s t place []) := by
   intro s t place
   unfold completionInputs dropDigest
-  simp only [keep_loop, List.filter_filter, Bool.and_assoc, Bool.and_self]
-  rfl
+  simp only [joinInputsForReport_nil, failedRework, List.contains_nil, Bool.false_and, Bool.not_false, Bool.and_true,
+    keep_loop, List.filter_filter, Bool.and_assoc, Bool.and_self] <;> rfl
 
 /-! ## Row 8b: the join-ready check -/
 

@@ -344,15 +344,17 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
 work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
 an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head. It
-becomes done again only as any task does, through `finishAttested`. -/
-def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
-    Stepping := Id.run do
+becomes done again only as any task does, through `finishAttested`. For each input that does not move, `onKeep`
+handles that input in the same order. -/
+def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff)
+    (onKeep : Stepping → String → Stepping := fun p _ => p) : Stepping := Id.run do
   let mut st := st
   for id in ids do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
     let place := lastImplementation input
     if !revocable input || place == 0 then
+      st := onKeep st id
       continue
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
@@ -360,9 +362,9 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
 (`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
 first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
-attestation and each revocable failed input goes back to its last implementation step (`returnInputs`): the status
-change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
-decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
+attestation and each revocable failed input goes back to its last implementation step (`returnInputs`). A failed
+input already reworking the head the attester read stays in place and receives the carried report, if any
+(`shareFailedInput`). Returning revocable inputs follows LEGION's decision of 2026-12-16 16:46Z (INFRA-3570):
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
 by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
 need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
@@ -384,6 +386,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   st := returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
+    (fun p id => shareFailedInput p t row carried id)
   return (true, st)
 
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report

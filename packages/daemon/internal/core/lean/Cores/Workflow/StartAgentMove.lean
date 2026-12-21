@@ -712,7 +712,8 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   show AgentInv (returnInputStep q _ _ carried id).s
   by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ id hc]; exact hq
+  · rw [returnInputStep_skipped q _ _ _ id hc]
+    exact shareFailedInput_preserves (P := fun p => AgentInv p.s) hq fun e _ => keeps_emit e hq
   · rw [← returnInput_returnInputStep q _ _ _ id (Bool.of_not_eq_true hc)]
     exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
 

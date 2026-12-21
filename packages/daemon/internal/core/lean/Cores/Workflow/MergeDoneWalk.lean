@@ -1185,7 +1185,7 @@ theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   unfold Workflow.returnInputStep
   dsimp only
   split
-  · exact h
+  · exact shareFailedInput_preserves h fun _ _ => KeepsMain.emit h
   · have hT : TaskMain a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) := by
       unfold returnedInput
       exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)

@@ -2561,7 +2561,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row carried id hc]
-    exact h
+    exact shareFailedInput_preserves h fun _ hk => ok_emit' h (by rw [hk]; rfl)
   have hc' := Bool.of_not_eq_true hc
   have h0 : lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0 := by
     intro h0

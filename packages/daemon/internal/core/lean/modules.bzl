@@ -663,6 +663,7 @@ MODULES = {
         "Cores.Workflow.GoText",
         "Cores.Workflow.Held",
         "Cores.Workflow.Stepping",
+        "Cores.Workflow.Tree",
     ],
     "Cores.Workflow.AttestRules": [
         "Cores.Workflow.RoundRules",

@@ -1044,7 +1044,7 @@ theorem KeepsMerged.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   unfold Workflow.returnInputStep
   dsimp only
   split
-  · exact h
+  · exact shareFailedInput_preserves h fun _ _ => KeepsMerged.emit h
   · rename_i hc
     simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or] at hc
     obtain ⟨hput, hst⟩ := KeepsMerged.putReturned (id := id) h

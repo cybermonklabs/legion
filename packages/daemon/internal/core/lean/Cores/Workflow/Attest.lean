@@ -1,6 +1,7 @@
 import Cores.Workflow.Stepping
 import Cores.Workflow.GoText
 import Cores.Workflow.Held
+import Cores.Workflow.Tree
 
 /-!
 # `Workflow` attestation: `internal/core/workflow/attest.go` and `words_attest.go`
@@ -138,12 +139,46 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
+def headOf (inputs : List Input) (key : String) : String :=
+  let (i, found) := binarySearchFunc inputs key fun «in» key => compare «in».key key
+  if found then (inputs.getD i default).head else ""
+
+def reworksHead (t : Task) (head : String) : Bool :=
+  t.state == TaskRunning && t.pass > 0 && t.«at» > 0 && t.«at» ≤ lastImplementation t &&
+    head != "" && t.passedHead == head
+
+def failedRework (attester input : Task) (failed : List String) : Bool :=
+  failed.contains input.id && reworksHead input (headOf attester.joinedInputs input.id)
+
+def joinInputsForReport (tasks : List Task) (t : Task) (failed : List String) : List Input × Bool := Id.run do
+  let mut inputs : List Input := []
+  for id in t.needs ++ implementationInputs tasks t do
+    let (need, ok) := taskOf tasks id
+    let passed := stepsPassed need
+    if !ok || need.passedHead == "" || !passed && !failedRework t need failed then
+      return ([], false)
+    inputs := putInput inputs { key := id, head := need.passedHead }
+    if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead &&
+        (passed || headOf t.joinedInputs ("work:" ++ id) == need.joinedHead) then
+      inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
+  return (inputs, true)
+
+theorem joinInputsForReport_nil (tasks : List Task) (t : Task) :
+    joinInputsForReport tasks t [] = joinInputs tasks t := by
+  unfold joinInputsForReport joinInputs
+  dsimp only
+  congr 2
+  first | funext id acc | (congr 1; funext id acc)
+  rcases taskOf tasks id with ⟨need, ok⟩
+  cases passed : stepsPassed need <;> cases empty : (need.passedHead == "") <;> simp [failedRework, passed, empty]
+
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
 (`head:`) and the digest of the inputs that read compared (`read:`), as main's `record.StoredPlan.CompletionInputs`
 leaves them out (cybermonklabs/legion#9982, 22fa0ba1, `record/attestations.go:121`), and as the completion route's proof
-does (`api/attestation.go`). A task that implements nothing reads the inputs its join takes now. -/
-def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool := Id.run do
+does (`api/attestation.go`). A task that implements nothing reads the inputs its join takes now. A failed input
+already reworking the head the attester read can supply that head instead of a new pass. -/
+def completionInputs (s : State) (t : Task) (place : Int64) (failed : List String := []) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   if implements t then
     for «in» in t.joinedInputs do
@@ -151,20 +186,16 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
           !("read:".toList.isPrefixOf «in».key.toList) then
         inputs := inputs ++ [«in»]
   else
-    let (joined, ready) := joinInputs s.tasks t
+    let (joined, ready) := joinInputsForReport s.tasks t failed
     inputs := joined
     if !ready then
       return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
-    if input.passedHead == "" || id != t.id && !stepsPassed input then
+    if input.passedHead == "" || id != t.id && !stepsPassed input && !failedRework t input failed then
       return ([], false)
     inputs := putInput inputs { key := id, head := input.passedHead }
   return (inputs, true)
-
-def headOf (inputs : List Input) (key : String) : String :=
-  let (i, found) := binarySearchFunc inputs key fun «in» key => compare «in».key key
-  if found then (inputs.getD i default).head else ""
 
 def evidenceOf (evidence : List Attestation) (task attester : String) (position : Int64) : Attestation × Bool := Id.run do
   for a in evidence do
@@ -402,15 +433,12 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
-/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
-def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
-  let inputs := attestedInputs s t t.«at»
-  let fails := r.verdict == VerdictFail ||
+def reportFails (r : Report) (row : Row) : Bool :=
+  r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
-  let failed := (attestationReport t.id inputs r.failedTasks fails).1
-  let expected := (completionInputs s t t.«at»).1
+
+def attestationsForInputs (t : Task) (entry : Run) (r : Report) (inputs failed : List String)
+    (fails : Bool) (expected : List Input) : List Attestation := Id.run do
   let mut kept : List Attestation := []
   for id in inputs do
     let mut verdict := VerdictPass
@@ -421,6 +449,16 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
     kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
                        sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
   return kept
+
+/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
+`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
+else `pass`. -/
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation :=
+  let inputs := attestedInputs s t t.«at»
+  let fails := reportFails r row
+  let failed := (attestationReport t.id inputs r.failedTasks fails).1
+  let expected := (completionInputs s t t.«at» failed).1
+  attestationsForInputs t entry r inputs failed fails expected
 
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
@@ -494,8 +532,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
     return ([], "", "")
   let inputs := attestedInputs s t t.«at»
-  let fails := r.verdict == VerdictFail ||
-    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let fails := reportFails r row
   let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
   if code != "" then
     return ([], code, words)
@@ -507,7 +544,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "", "")
   else if t.wait != "" then
     return ([], "ATTESTATION_WAITING", attestationWaitingWords)
-  let (expected, ready) := completionInputs s t t.«at»
+  let (expected, ready) := completionInputs s t t.«at» failed
   if !ready then
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
@@ -519,7 +556,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  return (attestationsForInputs t entry r inputs failed fails expected, "", "")
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
 run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on
@@ -544,11 +581,38 @@ def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attest
   st := { st with s.tasks := putTask st.s.tasks ti t }
   return st
 
+def sharedReturnEligible (input : Task) (source : String) : Bool :=
+  !onMain input && reworksHead input source
+
+def sharedReturnEffect (s : State) (input : Task) (attester : String) (d : ReviewDecision) (carried : Handoff) : Effect :=
+  let role := (stepAt input input.«at»).1.role
+  let claim := match s.openRuns.find? (fun run =>
+      run.generation == s.generation && run.task == input.id && run.place == input.«at» && run.role == role) with
+    | some run => run.claim
+    | none => claimOf s input input.«at»
+  { (default : Effect) with
+    kind := EffectLateReview
+    late := { claim, role, task := input.id, reviewed := attester, report := carried,
+              reviewHead := d.head, reviewBody := d.body, reworkPass := input.pass, reworkPlace := input.«at» } }
+
+def shareFailedInput (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) : Stepping :=
+  let (ii, _) := taskIndex st.s.tasks id
+  let input := st.s.tasks.getD ii default
+  let source := (evidenceOf st.s.evidence id t.id t.«at»).1.sourceHead
+  if sharedReturnEligible input source && carried.version != 0 then
+    (emit st (sharedReturnEffect st.s input t.id row.decision carried)).2
+  else st
+
 def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff) (row : Row) : Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   for id in failedInputs st.s t t.«at» entry do
     let (input, _) := taskOf st.s.tasks id
+    let source := (evidenceOf st.s.evidence id t.id t.«at»).1.sourceHead
+    if sharedReturnEligible input source then
+      if carried.version != 0 then
+        st := (emit st (sharedReturnEffect st.s input t.id row.decision carried)).2
+      continue
     let place := lastImplementation input
     -- An input on main by its own pull request was never returned: its worker hears nothing (LEGION 22:48Z, (i)(b)).
     if place == 0 || onMain input then

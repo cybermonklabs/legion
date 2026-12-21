@@ -813,29 +813,33 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
 
 /-! ## `returnInputs` -/
 
-/-- `returnInputs` only adds effects. -/
-theorem grows_returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
-    Grows st (returnInputs st ids base carried) := by
+private theorem grows_returnInputs_with (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff)
+    (onKeep : Stepping → String → Stepping) (hk : ∀ p id, Grows p (onKeep p id)) :
+    Grows st (returnInputs st ids base carried onKeep) := by
   unfold returnInputs
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant _ _ _ (fun r => Grows st r) (Grows.refl _) ?_
   intro id r hr
   try dsimp only
   split
-  · exact hr
+  · exact hr.trans (hk r id)
   · exact hr.trans (grows_returnInput _ _ _ _ _)
 
-/-- `returnInputs` keeps the invariant: each input it returns has an implementation step at its last implementing
-place (`lastImplementation_spec`), so `returnInput_keeps` applies; exemptions stay. -/
-theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ids : List String)
-    (base : FailedInput) (carried : Handoff) : Keeps P (returnInputs st ids base carried) := by
+/-- `returnInputs` only adds effects. -/
+theorem grows_returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
+    Grows st (returnInputs st ids base carried) :=
+  grows_returnInputs_with st ids base carried _ fun p _ => Grows.refl p
+
+private theorem returnInputs_keeps_with {P : List (String × Int64)} {st : Stepping} (h : Keeps P st)
+    (ids : List String) (base : FailedInput) (carried : Handoff) (onKeep : Stepping → String → Stepping)
+    (hk : ∀ p id, Keeps P p → Keeps P (onKeep p id)) : Keeps P (returnInputs st ids base carried onKeep) := by
   unfold returnInputs
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant _ _ _ (Keeps P) h ?_
   intro id r hr
   try dsimp only
   split
-  · exact hr
+  · exact hk r id hr
   · rename_i hc
     rcases hr with hb | hI
     · exact Or.inl (hb.grows (grows_returnInput _ _ _ _ _))
@@ -852,6 +856,11 @@ theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
     exact returnInput_keeps (Or.inr hI) id _ _ carried hlt ((Rows.lastImplementation_spec _ hN).1 hc.2).1
       (fun x hx _ => hx)
 
+/-- Every input that moves returns to an implementation step, and the other inputs stay. -/
+theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ids : List String)
+    (base : FailedInput) (carried : Handoff) : Keeps P (returnInputs st ids base carried) :=
+  returnInputs_keeps_with h ids base carried _ fun _ _ hp => hp
+
 /-! ## `returnAttested` -/
 
 /-- `returnAttested` only adds effects. -/
@@ -862,7 +871,8 @@ theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st
   · exact Grows.refl _
   · split
     · exact Grows.refl _
-    · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
+    · refine Grows.trans ?_ (grows_returnInputs_with _ _ _ _ _ (fun p _ =>
+        shareFailedInput_preserves (Grows.refl p) fun _ _ => grows_emit _ _))
       refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
       intro id r hr
       exact hr.trans (fr_tellInputHead _ _ _ _ _).2
@@ -891,7 +901,8 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
         cases hm : implements (st.s.tasks.getD ti default)
         · rfl
         · exact absurd (by simp only [hm, Bool.or_true, Bool.true_or]) hg
-      refine returnInputs_keeps ?_ _ _ _
+      refine returnInputs_keeps_with ?_ _ _ _ _ (fun _ _ hp =>
+        shareFailedInput_preserves hp fun e _ => emit_keeps hp e)
       refine forIn_invariant _ _ _ (Keeps Q) ?_ (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
       exact waitAttestation_keepsQ h hi hrun hstep hatt
         (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ

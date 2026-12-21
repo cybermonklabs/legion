@@ -518,10 +518,14 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
 
+theorem Rf.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves h fun _ _ => rf_emit h
+
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnInputs]
   repeat' rf_step
 
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

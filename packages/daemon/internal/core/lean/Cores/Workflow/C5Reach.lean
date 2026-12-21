@@ -647,7 +647,8 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
   unfold returnInputStep
   dsimp only
   split
-  · exact h
+  · rw [shareFailedInput_tasks]
+    exact h
   · have hw := returnedInput_wait p.s id
     generalize returnedInput p.s id = mv at hw ⊢
     have hqt := leftFrom_tasks p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
@@ -776,7 +777,7 @@ theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) 
   unfold returnInputStep
   dsimp only
   split
-  · rfl
+  · rw [shareFailedInput_tasks]
   · have hmv := returnedInput_id p.s id
     obtain ⟨-, -, hpid⟩ := taskIndex_found hfound
     generalize returnedInput p.s id = mv at hmv ⊢

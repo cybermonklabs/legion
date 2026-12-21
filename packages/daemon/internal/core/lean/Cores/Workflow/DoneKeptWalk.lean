@@ -718,7 +718,7 @@ theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   unfold Workflow.returnInputStep
   dsimp only
   split
-  · exact h
+  · exact shareFailedInput_preserves h fun _ _ => KeepsPast.emit h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
     exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
       (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))

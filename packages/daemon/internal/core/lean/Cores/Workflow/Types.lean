@@ -665,6 +665,8 @@ structure LateReview where
   report : Handoff
   reviewHead : String
   reviewBody : String
+  reworkPass : Int64 := 0
+  reworkPlace : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReadInputs` (`attest.go`). -/

@@ -8,8 +8,9 @@ tells (`returnAttested_tells`, in `ProofsAttest.lean`): the reporting task waits
 the place it stood, every failed input that is revocable goes back to its last implementing step, and no
 other task changes.
 
-Of the effects, `returnInputStep_effects` accounts for each returned input: `enter`'s effects for it,
+Of the effects, `returnInputStep_effects` accounts for each moved input: `enter`'s effects for it,
 with the failure details written by `oweFailedFrom` from where `enter`'s effects start.
+`shareFailedInput_eq` accounts for the single report sent to work already running, without moving it.
 `LastReturnedOwe` says what that search must do: the input's last `owe_task` there, and no other
 effect, carries them.
 
@@ -789,12 +790,44 @@ def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
     head := (s.tasks.getD (taskIndex s.tasks id).1 default).passedHead,
     reviewHead := row.decision.head, reviewBody := row.decision.body }
 
+/-- Sharing reads the failed head at this input's turn and either emits its report once or does nothing. -/
+theorem shareFailedInput_eq (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) :
+    let input := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
+    let source := (evidenceOf st.s.evidence id t.id t.«at»).1.sourceHead
+    shareFailedInput st t row carried id =
+      if sharedReturnEligible input source && carried.version != 0 then
+        (emit st (sharedReturnEffect st.s input t.id row.decision carried)).2
+      else st := by
+  dsimp only
+  unfold shareFailedInput
+  cases taskIndex st.s.tasks id
+  rfl
+
+theorem shareFailedInput_preserves {st : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
+    {P : Stepping → Prop} (h : P st) (hEmit : ∀ e, e.kind = EffectLateReview → P (emit st e).2) :
+    P (shareFailedInput st t row carried id) := by
+  rw [shareFailedInput_eq]
+  split
+  · exact hEmit _ rfl
+  · exact h
+
+theorem shareFailedInput_tasks (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) :
+    (shareFailedInput st t row carried id).s.tasks = st.s.tasks :=
+  shareFailedInput_preserves (P := fun p => p.s.tasks = st.s.tasks) rfl (fun _ _ => rfl)
+
+private theorem ReturnShape.shareFailedInput {st q : Stepping} {ts : List Task} {L : List String}
+    {t : Task} {row : Row} {carried : Handoff} {id : String} (h : ReturnShape st ts L q) :
+    ReturnShape st ts L (Workflow.shareFailedInput q t row carried id) := by
+  refine shareFailedInput_preserves h fun e _ => ?_
+  obtain ⟨ha, hm, hi, ho, m, he⟩ := h
+  exact ⟨ha, hm, hi, ho, m ++ [{ e with id := q.s.lastEffect + 1 }], by simp [emit, he]⟩
+
 /-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (its steps did not
-pass, or its work is on main by its own pull request) or has no implementing place stays; else it returns as
-`returnInput` returns it. -/
+pass, or its work is on main by its own pull request) or has no implementing place stays in place and can
+receive a shared report; else `returnInput` returns it. -/
 def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) : Stepping :=
   let input := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-  if !revocable input || lastImplementation input == 0 then st
+  if !revocable input || lastImplementation input == 0 then shareFailedInput st t row carried id
   else
     let q := leftFrom st input (lastImplementation input)
     let moved := returnedInput st.s id
@@ -838,7 +871,7 @@ theorem returnInputTrace_chain (st : Stepping) (t : Task) (row : Row) (carried :
 theorem returnInputStep_skipped (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (h : (!revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = true) :
-    returnInputStep st t row carried id = st := by
+    returnInputStep st t row carried id = shareFailedInput st t row carried id := by
   simp only [returnInputStep, Id.run_bind, Id.run_pure, h, ↓reduceIte]
 
 theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
@@ -912,8 +945,8 @@ theorem returnLacking_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
-not on main (`toldFor`). -/
+/-- The return of the failed inputs, where some input failed, moves inputs or shares reports at each input's
+turn, after the tells of the inputs not on main (`toldFor`). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -1054,7 +1087,7 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
   by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped q _ _ _ id hc]
-    exact hq
+    exact ⟨hq.1.shareFailedInput, (congrArg (·.getD ti default) (shareFailedInput_tasks q _ _ _ id)).trans hq.2⟩
   · have hne : (taskIndex q.s.tasks id).1 ≠ ti := by
       intro heq
       apply hc
@@ -1107,6 +1140,13 @@ theorem placeShape_skip {st q : Stepping} {ts : List Task} {L done : List String
     · exact hin hd
     · rw [taskIndex_of_ids id0 hRS.2.2.1, hout hd, hT0] at hc
       simp [hT0'] at hc
+
+private theorem PlaceShape.shareFailedInput {st q : Stepping} {ts : List Task} {L done : List String}
+    {id0 id : String} {T0 t : Task} {row : Row} {carried : Handoff} (h : PlaceShape st ts L id0 T0 done q) :
+    PlaceShape st ts L id0 T0 done (Workflow.shareFailedInput q t row carried id) := by
+  refine ⟨h.1.shareFailedInput, ?_, ?_⟩
+  · simpa only [shareFailedInput_tasks] using h.2.1
+  · simpa only [shareFailedInput_tasks] using h.2.2
 
 theorem placeShape_step {st q r : Stepping} {ts : List Task} {L done : List String} {id0 a : String} {T0 : Task}
     (hq : PlaceShape st ts L id0 T0 done q) (hL : a ∈ L) (hf : a ∈ ts.map (·.id)) (hf0 : id0 ∈ ts.map (·.id))
@@ -1206,7 +1246,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
   by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped q _ _ _ id hc]
-    exact ⟨q, rfl, placeShape_skip hq hgoes hlast hc⟩
+    exact ⟨_, rfl, (placeShape_skip hq hgoes hlast hc).shareFailedInput⟩
   · exact ⟨_, rfl, placeShape_step hq hid hfW hf0W
       (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))⟩
 
@@ -1326,7 +1366,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
   by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped q _ _ _ id hc]
-    exact hq
+    exact hq.shareFailedInput
   · exact returnShape_step hq hid hfstart (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
 
 theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
