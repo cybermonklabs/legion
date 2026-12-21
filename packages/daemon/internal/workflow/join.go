@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -191,7 +192,8 @@ func (s TaskScope) stepsToStart() []TaskScope {
 }
 
 // joinedStep is one step of a join as it reported: its place, its role's phases row, whose Role is
-// the step's role, and told, the head its latest run started at (record.StepStart.StartCommit),
+// the step's role, run, its role's run where the task stands (entryRunOn), and told, the head its
+// latest run started at (record.StepStart.StartCommit),
 // else the commit the step the work came from reported (workFrom). For the reviewer, review and
 // reason are its whole round's outcome and rejection body, including linked pull requests,
 // invalidated says a head or decision needs another review, waiting says only GitHub's merge state
@@ -203,6 +205,7 @@ func (s TaskScope) stepsToStart() []TaskScope {
 type joinedStep struct {
 	place       int
 	row         record.PhaseRow
+	run         record.Run
 	told        string
 	review      roundOutcome
 	reason      string
@@ -310,7 +313,11 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //     of the type implementation before the join. Its trigger is a review's request for changes
 //     where the review failed, and the tester's fail where only the tester failed. The task of the
 //     step it returns to carries every report of the join, each step's Handoff line, its verdict
-//     and the review's reason.
+//     and the review's reason. A fail of work already on main is no such step (joinedFailures).
+//   - Each failed step's report decides it (a tester's, or a reviewer's GitHub does not decide) and
+//     fails only work already on main: no return can take that work back (R7), so each fail
+//     stands, records a defect of the issue for each task it fails under the core's failure key
+//     (recordJoinedFailures), its agent is told once, and the join goes on as after a pass.
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
@@ -376,7 +383,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		if err != nil {
 			return err
 		}
-		steps[i] = joinedStep{place: at, row: row, told: cmp.Or(run.StartCommit, from)}
+		steps[i] = joinedStep{place: at, row: row, told: cmp.Or(run.StartCommit, from), run: run}
 		if role == claim.RoleReviewer {
 			review = i
 			pulls, err := e.roundPullsOn(ctx, tx, s, pr)
@@ -430,13 +437,26 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	for i, step := range steps {
 		reports[i] = step.row
 	}
-	if len(failed) > 0 {
+	// A failed step whose report decides it and fails only work already on main returns nothing: the
+	// fail stands, records its defects, and the join goes on as after a pass (joinedFailures; the
+	// workflow core's recordMergedDefects and goesOnFailed; LEGION's ruling of 2026-12-21 11:46:41Z).
+	fails, goesOn, err := e.joinedFailures(ctx, tx, s, task, failed)
+	if err != nil {
+		return err
+	}
+	if !goesOn {
+		if err := e.recordJoinedFailures(ctx, tx, s, task, fails); err != nil {
+			return err
+		}
 		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
 	}
 	for _, step := range steps {
 		if step.waiting {
 			return nil
 		}
+	}
+	if err := e.recordJoinedFailures(ctx, tx, s, task, fails); err != nil {
+		return err
 	}
 	trigger, handoff := TriggerTesterPassed, steps[0].row
 	if review >= 0 {
@@ -482,6 +502,186 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 		return err
 	}
 	return e.transitionReporting(ctx, tx, s, trigger, to, handoff, pr, reason, reports)
+}
+
+// joinedFailure is a failed step of a join whose report decides it, as the workflow core reads a
+// report's fail (recordMergedDefects): the tasks its report fails (named, namedFailures), those of
+// them whose work is already on main (onMain), and whether every one is (allOnMain, the core's
+// onMainFailure).
+type joinedFailure struct {
+	step      joinedStep
+	named     []string
+	onMain    []string
+	allOnMain bool
+}
+
+// joinedFailures is each step of failed, the failed steps of the join s's task (task) stands at,
+// whose report decides it, a tester's, or a reviewer's GitHub does not decide (byReport), read as a
+// joinedFailure; and whether the join goes on as after a pass: every failed step's report decides it
+// and fails only work already on main, which no return can take back (R7; spec v135, "Work on
+// main"; LEGION's ruling of 2026-12-21 11:46:41Z: a step that attests and fails work on main, a
+// tester's included, stands and records its defect). A reviewer's step GitHub decides fails nothing
+// its report decides: the join returns as it would.
+func (e *Engine) joinedFailures(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, failed []joinedStep) ([]joinedFailure, bool, error) {
+	var fails []joinedFailure
+	goesOn := true
+	for _, step := range failed {
+		if step.row.Role == claim.RoleReviewer && !step.byReport {
+			goesOn = false
+			continue
+		}
+		named, err := e.namedFailures(ctx, tx, s, task, step)
+		if err != nil {
+			return nil, false, err
+		}
+		fail := joinedFailure{step: step, named: named}
+		for _, id := range named {
+			input, _ := s.plan.TaskOf(id)
+			on, err := e.onMain(ctx, tx, s.issue, s.plan, input)
+			if err != nil {
+				return nil, false, err
+			}
+			if on {
+				fail.onMain = append(fail.onMain, id)
+			}
+		}
+		fail.allOnMain = len(named) > 0 && len(fail.onMain) == len(named)
+		goesOn = goesOn && fail.allOnMain
+		fails = append(fails, fail)
+	}
+	return fails, goesOn, nil
+}
+
+// namedFailures is each task the failed report of step, a step of the join task stands at, fails,
+// as the workflow core names them (namedFailed): at a step that attests no input, task itself; at one
+// that attests inputs, the inputs its run and task's join attempt recorded failed (failedInputs), else
+// the step's one input where it attests one; none otherwise.
+func (e *Engine) namedFailures(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, step joinedStep) ([]string, error) {
+	inputs := s.plan.AttestedInputs(task.Task, step.place)
+	if len(inputs) == 0 {
+		return []string{task.Task}, nil
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if failed := failedInputs(s.plan, task, step.place, step.run.Entry.Entry, evidence); len(failed) > 0 {
+		return failed, nil
+	}
+	if len(inputs) == 1 {
+		return inputs, nil
+	}
+	return nil, nil
+}
+
+// recordJoinedFailures records each of fails as the workflow core's recordMergedDefects records a
+// report's fail: a defect of the issue for each task it fails whose work is on main, in the core's
+// words (mergedDefectWords) for the step's role at the head its report names, under the core's key
+// of the failure of that task's work (failureKey), through the door the core's carrier writes it with
+// (RecordDefect). Where every task it fails is on main, each defect is tied to the step's report
+// (record.MainFailureSource, where the step's row keeps the report's key) and the step's agent is
+// told once that its fail stands (tellFailStands).
+func (e *Engine) recordJoinedFailures(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, fails []joinedFailure) error {
+	for _, fail := range fails {
+		step, row := fail.step, fail.step.row
+		noRun := step.run.Entry.Entry == 0
+		var source *record.MainFailureSource
+		if fail.allOnMain && row.HandoffKey != "" {
+			source = &record.MainFailureSource{Task: task.Task, Place: int64(step.place), StepTask: row.StepTask, StepPlace: row.StepPlace,
+				ReportKey: row.HandoffKey, NoRun: noRun, Entry: step.run.Entry.Entry, Attempt: int64(task.JoinAttempt)}
+		}
+		for _, id := range fail.onMain {
+			failed, _ := s.plan.TaskOf(id)
+			key, err := e.failureKey(ctx, tx, s.issue, failed)
+			if err != nil {
+				return err
+			}
+			text := mergedDefectWords(s.issue.Key, task.Task, step.place, string(row.Role), id, row.Summary, row.HandoffRecord, noRun)
+			if err := e.RecordDefect(ctx, tx, s.issue, row.Role, row.HandoffCommit, text, key, source); err != nil {
+				return err
+			}
+		}
+		if fail.allOnMain {
+			if err := e.tellFailStands(ctx, tx, s, task, step, fail.named); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// failureKey is the workflow core's failureKey (core/workflow/attest.go) over the record: the key
+// of a fail of x's work on main, the issue, its generation, x, x's own pull request (repo#number,
+// none where it has none) and x's head on main (the core's mainHead: its own pull request's head
+// where that merged to main, else its passed head). Every fail of that work at that head in that
+// generation, from any step, is one defect of the issue (RecordDefect).
+func (e *Engine) failureKey(ctx context.Context, tx pgx.Tx, issue record.Issue, x record.PlanTask) (string, error) {
+	pr, err := e.store.PullRequestRowOfTask(ctx, tx, x.ID)
+	if err != nil {
+		return "", err
+	}
+	pull, head := "", x.PassedHead
+	if pr != nil {
+		pull = prName(pr.Repo, pr.Number)
+		if record.IssueMerged(pr) {
+			head = pr.HeadSHA
+		}
+	}
+	return fmt.Sprintf("%s:%d:%s:%s:%s", issue.Key, issue.Generation, x.Task, pull, head), nil
+}
+
+// tellFailStands tells the agent of step, a step of the join task stands at, once that its fail at
+// the head its report names stands, every task it fails, failed, being already on main, as the
+// workflow core tells it (tellFailStands, tellOnce): under the core's told record of kind
+// attestation-failure-on-main, keyed on the issue, its generation, the task, the step's run entry
+// (after its role where the role is not the reviewer), the task's join attempt, the task's own pull
+// request and that head, so a request for changes on GitHub at that head and the fail tell once
+// between them. It goes to the claim the report came from (the step's row), else to the worker of
+// the step's run (entryWorker), as the engine's other tells of work on main go.
+func (e *Engine) tellFailStands(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, step joinedStep, failed []string) error {
+	row := step.row
+	run := strconv.FormatInt(step.run.Entry.Entry, 10)
+	if row.Role != claim.RoleReviewer {
+		run = string(row.Role) + ":" + run
+	}
+	key := fmt.Sprintf("%s:%d:%s:%s:%d:task %s's pull request:%s", s.issue.Key, s.issue.Generation, task.Task, run, task.JoinAttempt,
+		task.Task, row.HandoffCommit)
+	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
+	if err != nil || !fresh {
+		return err
+	}
+	token := row.Claim
+	if token == "" {
+		if token, err = entryWorker(s, row.Role, step.run); err != nil {
+			return err
+		}
+	}
+	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: row.Role, Claim: token,
+		Body: failStandsOnMainWords(task.Task, row.HandoffCommit, failed)})
+}
+
+// mergedDefectWords is the workflow core's mergedDefectWords (core/workflow/words_attest.go): the
+// text of the defect a fail of failed's work on main records, step place (role) of task having
+// failed it, holding the step's report, its record and summary.
+func mergedDefectWords(issue, task string, place int, role, failed, summary, handoff string, noRun bool) string {
+	source := "record " + handoff
+	if noRun {
+		source += ", no run of the step was open"
+	}
+	return fmt.Sprintf("Step %d (%s) of task %s of %s failed task %s, whose work is already on main, so no return can take it back. Its report (%s): %s",
+		place, role, task, issue, failed, source, summary)
+}
+
+// failStandsOnMainWords is the workflow core's failStandsOnMainWords (core/workflow/words_attest.go):
+// the words told the agent of task's step at head once its fail stands because every task it fails,
+// failed, is already on main.
+func failStandsOnMainWords(task, head string, failed []string) string {
+	if len(failed) == 1 && failed[0] == task {
+		return fmt.Sprintf("The fail of task %s's step at head %s stands, and task %s's own work is already on main, so no return can take that work back. "+
+			"Legion recorded a defect of the issue for it, which the issue's next change carries.", task, head, task)
+	}
+	return fmt.Sprintf("The fail of task %s's step at head %s stands, and the work of the tasks it fails, %v, is already on main, so no return can take that work back. "+
+		"Legion recorded a defect of the issue for each, which the issue's next change carries.", task, head, failed)
 }
 
 // startJoinedAgain starts again each step of stale, steps of the join s's task stands at whose
