@@ -1412,6 +1412,8 @@ type Store interface {
 	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
 	// carries nothing, and its own first draw answers for it.
 	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
+	// MarkOwnerPlanSelected records a first-step owner-plan choice for a default draw.
+	MarkOwnerPlanSelected(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.

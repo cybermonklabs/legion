@@ -4,7 +4,7 @@ body: |-
 
   The same check applies before a parked child restarts or is released into another tree. If the first step would drop unmerged work by passing over an earlier owner's plan, Legion keeps that plan and tells the receiving owner why. Legion still processes pull-request closes and working-copy removals that an older release queued.
 
-  State and the issue record mark a default draw that selected an owner plan (`ownerPlanSelected`, contract entry 20261221110851). `legion state` leaves it out of the default-plan count without changing the recorded draw.
+  State and the issue record mark a default draw after a first step selects an owner plan (`ownerPlanSelected`, contract entry 20261221110851). `legion state` leaves that issue out of the default-plan count, even after a later run takes the default steps. The draw stays unchanged. Migration 20261221115720 seeds the record only from earlier first steps with a recorded owner-plan source.
 time: 2026-12-18T02:20:16Z
 custom:
     Issue: plan-drop-refusal

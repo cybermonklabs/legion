@@ -360,5 +360,5 @@ var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Plan", Column: ColumnAgents, Keys: []string{"plan"},
 		Reason: "the immutable group drawn, read from the record rather than the settings; absent where the arm named no group"},
 	{Field: "OwnerPlanSelected", Column: ColumnAgents, Keys: []string{"ownerPlanSelected"},
-		Reason: "the issue drew the default plan but the current generation selected an owner's plan; an experiment comparison leaves this issue out of the default group"},
+		Reason: "a first step selected an owner's plan in an issue drawn into the default group; a comparison excludes that issue even if a later run took the default steps"},
 }

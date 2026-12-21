@@ -962,7 +962,7 @@ const legionWakeWaiting = z.object({
  * `experiment`, `variant` and `mode`; the reader takes them as optional, since no plugin code reads
  * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`
  * or `default`, and is absent where the arm named none. `ownerPlanSelected` marks a default draw
- * whose current generation selected an owner's plan. It does not change the draw. */
+ * whose first step selected an owner's plan in any generation. It does not change the draw. */
 const legionAssignment = z.object({
   experiment: nonEmptyString.optional(),
   variant: z.string().optional(),

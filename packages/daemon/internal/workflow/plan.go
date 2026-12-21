@@ -113,7 +113,10 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 			reasons = append(reasons, reason.Reason)
 		}
 		why := "Legion did not pass over the earlier owner's plan."
-		if takesNoPlan(choice.group) {
+		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
+			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return err
+			}
 			why = "Legion kept the owner plan instead of taking the experiment's default steps."
 		}
 		if len(choice.passed) != 0 {

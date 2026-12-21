@@ -46,7 +46,8 @@ type Assignment struct {
 	// the arm names none, the draw was off, or the row predates the column or settles a hand-over.
 	Plan string
 	// OwnerPlanSelected is read alongside the draw for state and record. It marks a default
-	// draw whose current generation selected an owner plan, even before its first step starts.
+	// draw for which a first step selected an owner plan, including before a worker starts.
+	// Once recorded, it applies to the whole life of the issue, not just that generation.
 	OwnerPlanSelected bool
 }
 
@@ -59,7 +60,7 @@ type DeclaredExperiment struct {
 	Unit       string
 }
 
-const assignmentColumns = `issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
+const assignmentColumns = `experiment_assignments.issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
 
 // scanAssignment reads an assignment row with the issue it is keyed by, since the readers of many
 // issues' rows group by that key and the reader of one issue's rows already knows it.
@@ -189,6 +190,16 @@ func (s *Postgres) AssignmentsOf(ctx context.Context, tx pgx.Tx, issue string) (
 	return assignments[issue], err
 }
 
+// MarkOwnerPlanSelected records the first owner-plan selection for an issue drawn into the
+// default group. The workflow calls it in the same transaction that makes the choice.
+func (s *Postgres) MarkOwnerPlanSelected(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+	if _, err := tx.Exec(ctx, `insert into experiment_owner_plan_selections (issue_key, generation)
+		values ($1, $2) on conflict (issue_key) do nothing`, issue, int64(generation)); err != nil {
+		return fmt.Errorf("record the owner-plan selection of %s at generation %d: %w", issue, generation, err)
+	}
+	return nil
+}
+
 // AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one read;
 // an issue with no assignment has no entry, and an empty list reads nothing. It is the read of one
 // or two keys a launch makes; a reader of every issue's answers asks Assignments.
@@ -209,15 +220,13 @@ func (s *Postgres) AssignmentsFor(ctx context.Context, tx pgx.Tx, issues []strin
 // another's rows. The state's projection asks this rather than AssignmentsFor over every issue it
 // has in hand: the join selects the same rows and costs no parameter the size of the table.
 func (s *Postgres) Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error) {
-	rows, err := tx.Query(ctx, `select `+assignmentColumns+`,
-		case when experiment_assignments.plan = 'default' and issues.generation > 0
-			then coalesce((select source = 'owner' from issue_plans
-				where issue = issues.key and generation = issues.generation order by version desc limit 1), false)
-			else false end
+	rows, err := tx.Query(ctx, `select `+assignmentColumns+`, selected.issue_key is not null
 		from experiment_assignments
 		join issues on issues.key = experiment_assignments.issue_key
+		left join experiment_owner_plan_selections selected
+			on selected.issue_key = experiment_assignments.issue_key and experiment_assignments.plan = 'default'
 		where issues.project = $1
-		order by issue_key, experiment`, project)
+		order by experiment_assignments.issue_key, experiment`, project)
 	return assignmentsByIssue(rows, err, "every issue of "+project, 0)
 }
 

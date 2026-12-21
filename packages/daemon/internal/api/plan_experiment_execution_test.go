@@ -33,15 +33,20 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 		generation uint64
 		selected   bool
 	}{
-		{key: "LEGION-401", draw: "default", plan: record.PlanSourceOwner, generation: 1, selected: true},
+		{key: "LEGION-401", draw: "default", plan: record.PlanSourceOwner, generation: 1}, // Offered, not selected.
 		{key: "LEGION-402", draw: "default", plan: record.PlanSourceDefault, generation: 1},
 		{key: "LEGION-403", draw: "default", plan: record.PlanSourceOwner, generation: 0},
 		{key: "LEGION-404", draw: "owner", plan: record.PlanSourceOwner, generation: 1},
+		{key: "LEGION-405", draw: "default", plan: record.PlanSourceDefault, generation: 2, selected: true},
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, tc := range cases {
+			current := uint64(1)
+			if tc.selected {
+				current = 2
+			}
 			issue := record.Issue{Key: tc.key, Tree: tc.key, Project: pullRequestsProject, Title: tc.key,
-				Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+				Phase: phase.Admitted, Generation: current, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
@@ -53,8 +58,8 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 				Variant: tc.draw, Mode: "random", DrawnAt: &pullRequestsNow, Plan: tc.draw}}); err != nil {
 				return err
 			}
-			// The plan is selected in the generation, but no step has started. The control at
-			// generation zero is only an offer for a subsequent run, not the plan of this run.
+			// The current default plan of LEGION-405 follows a recorded owner-plan choice.
+			// The other cases only store a plan offer; no first step selected those offers.
 			v := record.PlanVersion{Issue: tc.key, Generation: tc.generation, Source: tc.plan, GivenAt: pullRequestsNow}
 			if tc.plan == record.PlanSourceOwner {
 				v.Version, v.ArtifactID, v.GivenBy = 1, "owner-plan-"+tc.key, "owner"
@@ -65,6 +70,11 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 				Position: 1, Agent: "implementer", Role: "implementer", Type: "implementation"}}
 			if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 				return err
+			}
+			if tc.selected {
+				if err := records.MarkOwnerPlanSelected(ctx, tx, tc.key, 1); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

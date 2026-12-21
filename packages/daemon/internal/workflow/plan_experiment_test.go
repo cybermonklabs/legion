@@ -249,6 +249,62 @@ func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
 	}
 }
 
+func TestPlanningReadoutRemembersASelectedOwnerPlanAcrossLaterDefaultWork(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	issue := stepRoot(t, pool, phase.Admitted)
+	drawnInto(t, pool, issue.Key, "planning", "b", "default")
+	seedTasks(t, pool, issue.Key, issue.Generation,
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, issue.Key, "b", claim.IssueBranch(issue.Key))
+	seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
+	next := issue.Generation + 1
+	execSQL(t, pool, `update issues set generation = $2 where key = $1`, issue.Key, int64(next))
+	firstStep(t, pool, engine, issue.Key)
+	if got := planStandingOf(t, pool, engine, issue.Key, next).plan.Version.Source; got != record.PlanSourceOwner {
+		t.Fatalf("the first step selected %q, want the owner plan", got)
+	}
+	read := func() bool {
+		t.Helper()
+		var selected bool
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			state, err := records.Assignments(t.Context(), tx, issue.Project)
+			if err != nil {
+				return err
+			}
+			draw, err := records.AssignmentsFor(t.Context(), tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			if rows := draw[issue.Key]; len(rows) != 1 || rows[0].Plan != "default" || rows[0].OwnerPlanSelected {
+				t.Fatalf("the workflow draw = %+v, want immutable default without selection evidence", rows)
+			}
+			rows := state[issue.Key]
+			if len(rows) != 1 || rows[0].Plan != "default" {
+				t.Fatalf("the projection draw = %+v, want the unchanged default assignment", rows)
+			}
+			selected = rows[0].OwnerPlanSelected
+			return nil
+		})
+		return selected
+	}
+	if !read() {
+		t.Fatal("the first step selected the owner plan but the readout did not record it")
+	}
+
+	// A later next change starts from the merged work and takes the default steps.
+	execSQL(t, pool, `update issues set generation = $2, next_change = $2, newest_next_change = $2,
+		next_changes = 1, phase = 'admitted' where key = $1`, issue.Key, int64(next+1))
+	firstStep(t, pool, engine, issue.Key)
+	if got := planStandingOf(t, pool, engine, issue.Key, next+1).plan.Version.Source; got != record.PlanSourceDefault {
+		t.Fatalf("the next change selected %q, want the default plan", got)
+	}
+	if !read() {
+		t.Fatal("the owner plan that an earlier first step selected was lost from the experiment readout")
+	}
+}
+
 // After a way back that ran two or more generations, an issue holds a copy of its owner's plan at
 // each of them: each new run carried the plan from its start (record.Store's CarryPlan), the time
 // it was given with it. The first step of an issue whose group runs the project's default steps

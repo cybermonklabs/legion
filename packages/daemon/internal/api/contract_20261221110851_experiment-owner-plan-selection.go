@@ -3,9 +3,9 @@ package api
 import "slices"
 
 // 20261221110851 experiment-owner-plan-selection: GET /legion/v1/state and the issue record
-// add assignments[].ownerPlanSelected to a default draw whose current generation selected an
-// owner's plan. The draw and its plan field do not change. Comparisons can exclude that row
-// from the default group before the issue's first step starts.
+// add assignments[].ownerPlanSelected to a default draw after a first step selects an owner's plan.
+// The marker is recorded before worker start and survives later generations. The draw and its
+// plan field do not change. A pending owner plan is not a selection.
 const experimentOwnerPlanSelectionContract = 20261221110851
 
 func init() {

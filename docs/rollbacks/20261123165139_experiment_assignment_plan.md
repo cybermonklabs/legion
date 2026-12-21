@@ -14,7 +14,7 @@ From then on its owner can change only the text of a running task of that plan.
 Each other later version of the plan and each `stop_task` on the issue is answered `409 PLAN_NOT_TAKEN`.
 At the issue's next run, the first step passes over a plan without implementation work and takes the default steps.
 If that would leave out unmerged work, Legion keeps the plan, whether its current or former owner gave it, and tells the current owner why the default steps did not run.
-The issue record marks that selection as `ownerPlanSelected: true` beside the original draw.
-`legion state` does not count that issue under the default plan.
+The issue record marks a recorded first-step selection as `ownerPlanSelected: true` beside the original draw, even if a later run takes the default steps.
+`legion state` does not count the issue under the default plan.
 Leaving the workflow ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.

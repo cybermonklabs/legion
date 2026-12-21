@@ -1438,7 +1438,7 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
 // measures is the arm the unit ran under, and a carried row names the arm as a drawn one does.
 // Plan is the immutable group drawn, absent where the arm named none. OwnerPlanSelected marks a
-// default draw whose current generation selected an owner's plan, independent of step starts.
+// default draw for which a first step selected an owner's plan in any generation of the issue.
 type AssignmentView struct {
 	Experiment        string     `json:"experiment"`
 	Variant           string     `json:"variant"`
