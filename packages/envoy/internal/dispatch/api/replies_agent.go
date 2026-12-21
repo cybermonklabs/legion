@@ -8,9 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The Agent rows of GET /api/v1/me/replies and GET /api/v2/me/threads: the statements each state
@@ -54,9 +56,16 @@ import (
 // at a time rather than of every root at once, and myAgentUnreadReplyTest is the one place this
 // file spells it, so the two can differ in what they cost and not in what they mean.
 //
-// Parameters are unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), so the first free one is
-// $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
-// $5 and $6; a count read binds neither.
+// $1 and $2 key the read marks, and $3 is the caller's visibility. A page takes its size in $4;
+// a Dismissed cursor starts at $5.
+
+func inboxAgentArgs(ctx context.Context, q store.Queryer, login string) ([]any, error) {
+	visibility, err := conversationVisibility(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return []any{model.CanonicalLogin(login), login, visibility}, nil
+}
 
 // agentThreadCTE walks one root's thread: every message under it, at any depth, through
 // messages_in_reply_to. root is the expression naming that root, so the walk is per root and a
@@ -122,11 +131,14 @@ func myAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
 		  and ` + row + `.author->>'kind' = 'user' and lower(` + row + `.author->>'id') = $1
-		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
 		  and not (left(` + row + `.body, 1) in ('/', '!') and exists (
 			select 1 from message_deliveries delivered
 			where delivered.message_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
 		  ))`
+}
+
+func readableAgentRoot(row string) string {
+	return myAgentRootFilter(row) + ` and ` + access.MessageClause(row, "$3")
 }
 
 // myAgentRootIsDirect asks that of the root a dismissal mark names, read by the message's primary
@@ -143,7 +155,7 @@ var myAgentRootIsDirect = `
 				from messages m where m.id = d.message_id
 				offset 0
 			) root
-			where ` + myAgentRootFilter("root") + `
+			where ` + readableAgentRoot("root") + `
 			offset 0
 		)`
 
@@ -225,7 +237,7 @@ var (
 		select m.id as root_id, null::timestamptz as dismissed_at
 		from messages m
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
-		where ` + myAgentRootFilter("m") + `
+		where ` + readableAgentRoot("m") + `
 		  and not ` + myAgentDismissedRoot("m.id") + `
 		  and exists (` + agentThreadCTE("m.id") + `
 			select 1 from thread t
@@ -237,7 +249,7 @@ var (
 	roots as (
 		select m.id as root_id, null::timestamptz as dismissed_at
 		from messages m
-		where ` + myAgentRootFilter("m") + `
+		where ` + readableAgentRoot("m") + `
 		  and not ` + myAgentDismissedRoot("m.id") + `
 	)`
 	// The Dismissed view's roots are the marks themselves, in the order the view answers in, so

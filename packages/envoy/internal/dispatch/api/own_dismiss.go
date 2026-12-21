@@ -77,7 +77,7 @@ func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thr
 const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 
 // ownAgentReplyMarksRead marks read, by id, the session's unread replies under the Agent thread
-// root ($4) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
+// root ($3) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
 // read; it dismisses nothing. Run in its own statement after the root lock, with a fresh
 // snapshot: a session reply that held the root first is visible here and is marked read, and a
 // later one stays unread. The Inbox's own root filter and row facts require a direct thread with
@@ -85,7 +85,7 @@ const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 var ownAgentReplyMarksRead = myAgentMarks + `
 	roots as (
 		select m.id as root_id from messages m
-		where m.id = $4 and ` + myAgentRootFilter("m") + `
+		where m.id = $3 and ` + myAgentRootFilter("m") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + myAgentRootsWithFacts + `
 	)

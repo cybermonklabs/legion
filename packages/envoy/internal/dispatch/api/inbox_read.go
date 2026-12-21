@@ -634,8 +634,7 @@ func readInboxReadThreads(
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(unreadDirectRepliesArgs(actor.ID, nil), mark)
-		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
+		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, actor.ID, mark); err != nil {
 			return read, err
 		}
 	}
@@ -688,9 +687,13 @@ func readInboxReplyRows(
 // (inboxAgentRootsQuery). The roots are sorted too, for the dismissal that writes one row per
 // root (api/inbox_dismiss.go).
 func readInboxAgentRows(
-	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args []any,
+	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, login string, selection any,
 ) error {
-	rows, err := tx.Query(ctx, query, args...)
+	args, err := inboxAgentArgs(ctx, tx, login)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, query, append(args, selection)...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's agent threads: %w", err)
 	}

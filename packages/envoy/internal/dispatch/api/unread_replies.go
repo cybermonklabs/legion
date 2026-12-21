@@ -1,6 +1,29 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// conversationVisibility uses the credential saved by the person-scope gate, not the actor
+// actingPerson builds for posts, which no longer carries the credential's project list.
+func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
+	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	if !ok {
+		return nil, errNoRequestViewer
+	}
+	if caller.err != nil {
+		return nil, caller.err
+	}
+	viewer, err := access.Resolve(ctx, q, caller.actor)
+	if err != nil {
+		return nil, err
+	}
+	return access.VisibilityArgument(viewer), nil
+}
 
 // unreadDirectRepliesCTE is the one definition of "a reply this login has not read in this
 // session": a session's own reply, anywhere under a root this viewer targeted at this session
@@ -23,12 +46,13 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // two disagreeing is exactly LEGION-301's overflow defect - a reply counted, never shown, then
 // marked read by a watermark that only moves forward - so one edit has to move both.
 //
-// Parameters, in this order, so a query appending its own starts at $4:
+// Parameters, in this order, so a query appending its own starts at $5:
 //
 //	$1  the caller's canonical login (keys the read mark and the replies read by id, and matches
 //	    the author of their own direct messages, which the identity source may spell in any casing)
 //	$2  the caller's raw actor id (keys the Clear, user_agent_state, migration 0033)
 //	$3  one session id to narrow to, or null for every session
+//	$4  the caller's visibility argument
 //
 // The login is bound once by unreadDirectRepliesArgs, referenced only inside this fragment
 // (direct_roots, direct_marks and unread_direct_replies), and never inside a union arm - the
@@ -38,13 +62,14 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // standing behind it.
 //
 // unreadDirectRepliesArgs builds them, so no call site spells the canonical login itself.
-const unreadDirectRepliesCTE = `
+var unreadDirectRepliesCTE = `
 	direct_roots as (
-		select id as root_id, substr(target, length('session:') + 1) as session_id
-		from messages
-		where issue_key is null and in_reply_to is null and target like 'session:%'
-		  and author->>'kind' = 'user' and lower(author->>'id') = $1
-		  and ($3::text is null or target = 'session:' || $3::text)
+		select m.id as root_id, substr(m.target, length('session:') + 1) as session_id
+		from messages m
+		where m.issue_key is null and m.in_reply_to is null and m.target like 'session:%'
+		  and m.author->>'kind' = 'user' and lower(m.author->>'id') = $1
+		  and ($3::text is null or m.target = 'session:' || $3::text)
+		  and ` + access.MessageClause("m", "$4") + `
 	),
 	direct_thread as (
 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id

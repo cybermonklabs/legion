@@ -530,8 +530,7 @@ func readInboxDismissThreads(
 		}
 	}
 	if len(rows.roots) > 0 {
-		args := append(unreadDirectRepliesArgs(actor.ID, nil), rows.roots)
-		if err := readInboxAgentRows(ctx, tx, &read, plan.agentByID, args); err != nil {
+		if err := readInboxAgentRows(ctx, tx, &read, plan.agentByID, actor.ID, rows.roots); err != nil {
 			return read, err
 		}
 	}

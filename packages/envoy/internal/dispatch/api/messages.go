@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -646,7 +647,7 @@ func (s *server) createStoredMessage(
 			return err
 		}
 		if marksAgentRead {
-			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
+			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, root)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -1297,18 +1298,16 @@ func (s *server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-// agentConversationRootsCTE names `roots`: every root of one session's conversations, with the
-// time it last moved and whether it holds a reply the caller has not read. Its parameters are
-// unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), the session in $3, so a read appending
-// its own starts at $4; the reads select messageColumns and then unread from it, the columns
-// readAgentConversations scans.
-const agentConversationRootsCTE = `
+// agentConversationRootsCTE keeps unreadDirectRepliesCTE's parameters: the session in $3 and
+// the viewer in $4. Authorize roots before walking replies or cutting a page; every reply
+// belongs to its root's issue or direct conversation.
+var agentConversationRootsCTE = `
 		with recursive` + unreadDirectRepliesCTE + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
 		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
 		-- use neither index, and Postgres reads every root there is.
-		candidates as (
+		targeted as (
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			where m.in_reply_to is null and m.target = 'session:' || $3::text
@@ -1317,6 +1316,9 @@ const agentConversationRootsCTE = `
 			from messages m
 			join message_deliveries d on d.message_id = m.id
 			where m.in_reply_to is null and d.session_id = $3::text
+		),
+		candidates as (
+			select m.* from targeted m where ` + access.MessageClause("m", "$4") + `
 		),
 		-- One walk down every candidate's replies, not one per candidate. A lateral per root
 		-- estimates at the recursive walk's cost times the number of roots, which put the plan
@@ -1354,6 +1356,11 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
+	visibility, err := conversationVisibility(r.Context(), s.deps.Store.Pool)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// Newest activity first: a conversation moves up when anyone replies anywhere in it, so the
 	// newest one the Agents page opens on is the one that last moved, not the one last started.
 	// The window is the 50 that moved last, plus every conversation holding a reply this viewer
@@ -1370,7 +1377,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	`, append(unreadDirectRepliesArgs(actor.ID, &sessionID), visibility), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

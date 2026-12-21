@@ -294,7 +294,7 @@ const agentStateCutoffSkew = time.Minute
 // unread reply is named by `pinned` alone, which is why the join is three ways and not two.
 // Parameters are the fragment's own (unreadDirectRepliesArgs): the pin
 // is keyed on the canonical login, $1, as the read mark is.
-const userAgentStatesQuery = `
+var userAgentStatesQuery = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
@@ -317,7 +317,11 @@ const userAgentStatesQuery = `
 // canonical login, so one person is one viewer however their identity source spells them; the
 // Clear (user_agent_state, migration 0033) is keyed on the raw actor id.
 func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
+	visibility, err := conversationVisibility(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, append(unreadDirectRepliesArgs(login, sessionID), visibility)...)
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Auth:        authAny,
-	Description: "A session's targeted messages, newest first.",
+	Description: "A session's conversations the caller may read, newest activity first.",
 	Handler:     (*server).listAgentMessages,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
