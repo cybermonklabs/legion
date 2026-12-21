@@ -96,6 +96,10 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 	var creates, releases atomic.Int32
 	var broker *httptest.Server
 	broker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/settings" {
+			fmt.Fprint(w, `{"store":"memory"}`)
+			return
+		}
 		if err := key.verify(r, broker.URL); err != nil {
 			t.Errorf("broker could not verify session proof: %v", err)
 			w.WriteHeader(http.StatusUnauthorized)
