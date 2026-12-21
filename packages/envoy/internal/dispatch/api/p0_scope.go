@@ -161,7 +161,8 @@ type priorityMove struct {
 	// own is the issue's own priority before the write, the column refuseP0WithoutScope judges.
 	own *int
 	// project is the written issue's project, not the parent's.
-	project string
+	project   string
+	reparents bool
 	// before and after are what the issue passes down before the write and after it. after.from is
 	// the issue the priority after the write comes from, which a refused clear names
 	// (p0ClearRefusal).
@@ -207,6 +208,7 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 		own = write.priority
 	}
 	if write.namesParent {
+		move.reparents = !stringPointersEqual(parent, write.parent)
 		parent = write.parent
 	}
 	if own != nil || parent == nil {

@@ -601,12 +601,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	named := make([]string, 0, 3+len(inheriting)+len(descendants))
 	named = append(named, descendants...)
-	if parent != nil {
+	if move.reparents && parent != nil {
 		named = append(named, *parent)
-		// The dependency lock holds the proposed parent's chain still while we collect the
-		// owner locks that keep the labels and role holders of its part in this project in place.
-		var ancestors []string
-		if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
+		// The dependency lock holds the whole chain still while we collect the owner locks
+		// that protect its labels and role holders.
+		ancestors, err := refs.IssueAncestors(ctx, tx, *parent)
+		if err != nil {
 			return issueWriteResult{}, err
 		}
 		named = append(named, ancestors...)
@@ -629,12 +629,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// A Legion child's move or status depends on its chain in its own project even when the child is
-	// open. A reopen can also change the chain in a project that does not itself hold the rule.
+	// Status authority stays in its own project. A move and a closed issue's reopen can
+	// also depend on ancestors outside it.
 	authorityChain := parentProvided || checkStatusRights || unlistedStatusChecked(call.writer, legionProjectOf(key), status)
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, move.reparents, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}

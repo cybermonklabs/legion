@@ -81,7 +81,7 @@ it, at any depth and in any project. The deployment lists those projects
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-A child runs in Legion if it or a same-project ancestor carries the `legion` label.
+For status authority, Dispatch checks for the `legion` label on the child and follows its parent chain only until it leaves the child's project.
 In a project on the parent-status rule's list, Dispatch limits who can change a Legion child's status.
 The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
 Repeating Todo on a child already in Todo does not start another run.
@@ -95,9 +95,9 @@ Removing the `legion` label from any issue also needs a person or the project's 
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
-In every project, an architect can move a child within one Legion tree only if its broker credential proves the current architect of both parent chains.
-Dispatch reads each chain only within the child's project.
-An architect cannot detach a Legion child, give it to another tree, or use `unlink_children` to detach it.
+For moves, Dispatch follows each parent chain across projects to find the Legion tree.
+An architect can move a child within one tree only with a broker credential that proves its architect role on both chains in the child's project.
+An architect cannot detach a Legion child, give it to another tree, or use `unlink_children` to detach it, even if the child belongs to a different project.
 A person or the project's proven controller can make those moves.
 Changing the parent of an issue that will stay a Legion root needs a person or the project's proven controller.
 To bring unheld work into a live tree, use Legion's `take_in`, not a change to the issue's `parent` field.

@@ -78,16 +78,18 @@ const statusScopeStart = `
 	from issues i where i.key = $1
 `
 
-const statusScopeResult = `, root as (
+func treeScopeResult(roleScope string) string {
+	return `, root as (
 	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 	order by c.depth desc limit 1
 )
 select coalesce((select key from root), ''), exists (
 	select from chain c join issue_role_session_holders h on h.issue_key = c.key
-	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5
+	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5` + roleScope + `
 )`
+}
 
-var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + statusScopeResult
+var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + treeScopeResult("")
 
 type childStatusScope struct {
 	root      string
@@ -99,8 +101,12 @@ func (s childStatusScope) managed() bool {
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
+	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session)
+}
+
+func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
+	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
 	return scope, nil

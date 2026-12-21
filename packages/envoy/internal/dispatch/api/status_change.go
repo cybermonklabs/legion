@@ -369,15 +369,15 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 	return out
 }
 
-func statusPlanOwnerLocks(ctx context.Context, q queryer, steps []statusChangeStep, checkAncestors bool) ([]string, error) {
+func statusPlanOwnerLocks(ctx context.Context, q queryer, steps []statusChangeStep, ancestorTerm string) ([]string, error) {
 	keys := issueWriteLocks(steps)
-	if !checkAncestors || len(keys) == 0 {
+	if ancestorTerm == "" || len(keys) == 0 {
 		return keys, nil
 	}
 	var ancestors []string
 	err := q.QueryRow(ctx, `
 		select array(select distinct a.key from issues i
-			cross join lateral unnest(`+sameProjectAncestorsTerm("i.parent_key", "i.project_key")+`) a(key)
+			cross join lateral unnest(`+ancestorTerm+`) a(key)
 			where i.key = any($1))
 	`, keys).Scan(&ancestors)
 	if err != nil {
@@ -454,8 +454,15 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	checkAncestors := !personOrStatusRepair(writer) && (change.unlinkChildren || needsUnlistedStatusCheck(writer, change.status))
-	held, err := statusPlanOwnerLocks(ctx, tx, read.steps(change), checkAncestors)
+	var ancestorTerm string
+	if !personOrStatusRepair(writer) {
+		if change.unlinkChildren {
+			ancestorTerm = refs.IssueAncestorsTerm("i.parent_key")
+		} else if needsUnlistedStatusCheck(writer, change.status) {
+			ancestorTerm = sameProjectAncestorsTerm("i.parent_key", "i.project_key")
+		}
+	}
+	held, err := statusPlanOwnerLocks(ctx, tx, read.steps(change), ancestorTerm)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -501,7 +508,7 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, nil, err
 	}
 	steps := slices.DeleteFunc(again.steps(change), func(step statusChangeStep) bool { return resumed.holds(step.key) })
-	needed, err := statusPlanOwnerLocks(ctx, tx, steps, checkAncestors)
+	needed, err := statusPlanOwnerLocks(ctx, tx, steps, ancestorTerm)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
