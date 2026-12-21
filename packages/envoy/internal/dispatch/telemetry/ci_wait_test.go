@@ -720,13 +720,13 @@ func TestIssueCIWaitClassifiesNonRunningAndInvalid(t *testing.T) {
 	if got := timelineRows(t, store, details); got != wantDetails {
 		t.Errorf("job outcomes = %q, want %q", got, wantDetails)
 	}
-	const runTimes = "SELECT job_id, observed_run_seconds FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-101') WHERE number = 101 ORDER BY job_id"
-	const wantRunTimes = "1\t0\n2\t0\n3\t5\n4\t\\N\n5\t\\N\n6\t0\n8\t0\n9\t0\n10\t\\N\n11\t0"
-	if got := timelineRows(t, store, runTimes); got != wantRunTimes {
-		t.Errorf("per-job run times = %q, want %q", got, wantRunTimes)
+	const times = "SELECT job_id, observed_queue_seconds, observed_run_seconds FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-101') WHERE number = 101 ORDER BY job_id"
+	const wantTimes = "1\t\\N\t0\n2\t20\t0\n3\t5\t5\n4\t15\t\\N\n5\t\\N\t\\N\n6\t\\N\t0\n8\t\\N\t0\n9\t\\N\t0\n10\t\\N\t\\N\n11\t30\t0"
+	if got := timelineRows(t, store, times); got != wantTimes {
+		t.Errorf("per-job queue and run times = %q, want %q", got, wantTimes)
 	}
 	const totals = "SELECT observed_queue_seconds, observed_run_seconds, did_not_run_count, invalid_run_count, open_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-101')"
-	if got, want := timelineRows(t, store, totals), "10\t5\t7\t1\t2\t0"; got != want {
+	if got, want := timelineRows(t, store, totals), "25\t5\t7\t1\t2\t0"; got != want {
 		t.Errorf("job outcome totals = %q, want %q", got, want)
 	}
 	const skippedOnly = "SELECT observed_queue_seconds, observed_run_seconds, did_not_run_count, run_missing_count FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-101') WHERE number = 102"
