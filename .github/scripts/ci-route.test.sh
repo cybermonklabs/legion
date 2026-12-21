@@ -5,10 +5,9 @@
 # same fixture with the shared evaluator, .github/scripts/workflow_expressions.py, following each
 # job's needs (a job that needs `targets` starts only where `targets` succeeded, unless its `if:`
 # says otherwise). It asserts that the jobs the conditions start are exactly the route's jobs, and
-# that a refusal fails the script and starts no work job. selection-report, which sends targets'
-# selection snapshot to Dispatch, is the pull_request route's alone, and opens its `if:` with the
-# gate's decision as a test job does, so only a pull request's run whose gate decided check starts
-# it. The fixture's context holds the event fields, the run attempt and the gate's outputs as the
+# that a refusal fails the script and starts no work job. selection-report sends targets' selection
+# snapshot to Dispatch on a merge bot staging push or a pull request whose gate decided check.
+# The fixture's context holds the event fields, the run attempt and the gate's outputs as the
 # case's decision writes them (none off a pull request, where the gate is skipped), so a job
 # condition that read anything else (targets' outputs among them) would be unresolved here and
 # fail. Broken copies of ci.yaml are the
@@ -74,12 +73,12 @@ ROUTE = SCRIPTS / "ci-route.sh"
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
 # Every job of ci.yaml but private-names and daily-report, which keep conditions of their own.
-# selection-report sends targets' selection snapshot to Dispatch on a pull request's run alone.
+# selection-report sends targets' selection snapshot on a checked pull request or a staging push.
 EVERY_JOB = WORK_JOBS | {"gate", "targets", "pr-title", "build", "selection-report", "ci-ok"}
 # The jobs of EVERY_JOB that ci-ok needs: all but itself and selection-report, which the verdict
 # exempts (Shape.VERDICT_EXEMPT).
 CI_OK_NEEDS = EVERY_JOB - {"ci-ok", "selection-report"}
-# build and selection-report start on a pull request alone, where its gate decided check.
+# build starts on a pull request alone. The group route adds selection-report for staging pushes.
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB - {"build", "selection-report"},
               "full": EVERY_JOB - {"build", "selection-report"}, "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
@@ -414,6 +413,8 @@ def mismatches(document, case):
     # The gate starts on every pull_request run, a draft's too, and on no other event.
     if case.event != "pull_request":
         want.discard("gate")
+    if case.event == "push":
+        want.add("selection-report")
     # On a pull request the gate's check alone starts build, the test jobs and selection-report:
     # held and stale start none of them, and a draft starts no targets either.
     if case.event == "pull_request" and case.decision != "check":
@@ -566,6 +567,11 @@ class Routes(unittest.TestCase):
         self.assertFalse(self.bazel_diff(document, group))
         self.assertEqual(self.selection_calls(document, group),
                          [impacted[1], f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"])
+        staging = next(case for case in CASES if case.name == "merge bot staging push")
+        self.assertFalse(self.bazel_diff(document, staging))
+        self.assertEqual(self.selection_calls(document, staging),
+                         [impacted[1], f"targets.py select --route group --job '' --execution {out}/ci-executed.json "
+                                       f"--base {base} --out {out}"])
         # The controls: Set up Bazel without bazel-diff, and a select step that lists no impacted
         # targets on a pull request, are each named.
         pull = next(case for case in CASES if case.name == "pull request")
@@ -813,8 +819,8 @@ class Routes(unittest.TestCase):
             ("test-x86_64 on the gate's earlier decision",
              [(job_head("test-x86_64"), job_head("test-x86_64").replace("'check'", "'test'"))], "pull request opened"),
             ("selection-report on a merge group",
-             [("needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request') }}",
-               "needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}")],
+             [("github.event_name == 'pull_request' || github.event_name == 'push') }}",
+               "github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') }}")],
              "merge group"),
             ("selection-report on a held head",
              [(job_head("selection-report"), job_head("selection-report").replace(DECIDED, ""))],
@@ -1450,8 +1456,8 @@ class Shape(unittest.TestCase):
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging push": 37, "merge bot staging push re-run": 36,
-        "merge bot staging push of an upper-case id": 37, "merge bot staging push with no id": 37,
+        "merge bot staging push": 38, "merge bot staging push re-run": 37,
+        "merge bot staging push of an upper-case id": 38, "merge bot staging push with no id": 38,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
@@ -2698,6 +2704,8 @@ class StagingSetupSteps(unittest.TestCase):
         "Refuse a run no route admits", "Find the commit this run's change is measured against",
         "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
         "Check the graph, its inputs, the image triggers and the Go test name lists",
+        # selection-report sends the staging snapshot to Dispatch.
+        "Report the selection to Dispatch",
         # private-names.
         "Check no file names the private deployment repository, company or internal host",
         # The graph route's test legs, from the leg's own selection check to its verdict.
