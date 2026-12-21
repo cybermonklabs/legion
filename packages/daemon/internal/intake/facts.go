@@ -3517,10 +3517,10 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 // while a task of issue verifies (workflow's stopWhileVerifyingRefusal): no task of the issue runs
 // while its merged work verifies, and a stop taken then would hold the issue where its close, its
 // next change and a todo move nothing. A later version of the plan that adds a task opens the
-// issue's next change, and one that removes the task drops it.
+// issue's next change; one that removes the task drops it only where it has not started.
 func TaskWhileWorkVerifies(issue, task string) *Refusal {
 	return &Refusal{Status: 409, Code: "MERGED_WORK_VERIFIES", Message: fmt.Sprintf(
-		"the merged work of %s verifies, and no task of it runs until its close or its next change, so Legion cannot stop task %s now. A later version of the plan that adds a task opens the issue's next change (register_plan), and one that removes task %s drops it. This stop changed nothing.",
+		"the merged work of %s verifies, and no task of it runs until its close or its next change, so Legion cannot stop task %s now. A later version of the plan that adds a task opens the issue's next change (register_plan); one that removes task %s drops it only where it has not started. This stop changed nothing.",
 		issue, task, task)}
 }
 
