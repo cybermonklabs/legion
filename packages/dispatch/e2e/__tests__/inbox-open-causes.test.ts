@@ -431,6 +431,7 @@ function baseSpecCommentPress(
     record: {
       clickedAt: input.clicked,
       inputAt: input.at,
+      prePress: [],
       resources: [
         {
           decodedBodySize: read.decoded,
@@ -629,6 +630,7 @@ test("a profile cell none of whose presses has an own read gets one row per read
         record: {
           clickedAt: clicked,
           inputAt: 4000,
+          prePress: [],
           resources: [
             {
               decodedBodySize: 11385,
@@ -734,6 +736,7 @@ test("an access line with no database wait or elapsed time gives no figure of it
         record: {
           clickedAt: clicked,
           inputAt: 4000,
+          prePress: [],
           resources: [
             {
               decodedBodySize: 11385,
