@@ -55,11 +55,24 @@ func productionRun(p storesites.Process, hub string, b build, switched bool) run
 
 // window is how long a start runs after its serving point, or after the start where it has none:
 // at least the readiness probe's period times its failure threshold, and a pass of the listeners'
-// keeper and bucket monitor (30 s) and of Dispatch's periodic tasks the run's settings bring
-// sooner.
-func (r run) window() time.Duration {
-	return 40 * time.Second
+// keeper and bucket monitor (keeperPass), with a margin for the last pass to answer. Each store
+// wait retries every 2 s (cmd/listener's bucketWaitInterval), so it covers two of its retries.
+func (r run) window(t *testing.T) time.Duration {
+	t.Helper()
+	window := keeperPass
+	if probe := r.process.Readiness; probe != nil {
+		period, err := time.ParseDuration(probe.Period)
+		if err != nil {
+			t.Fatalf("the register's readiness period of %s, %q: %v", r.process.Name, probe.Period, err)
+		}
+		window = max(window, period*time.Duration(probe.FailureThreshold))
+	}
+	return window + 10*time.Second
 }
+
+// keeperPass is the interval of the listeners' keeper (internal/bus defaultKeepInterval) and
+// bucket monitor's log (cmd/listener missingBucketLogInterval).
+const keeperPass = 30 * time.Second
 
 // result is what a run showed, its report line's fields.
 type result struct {
@@ -83,8 +96,10 @@ type result struct {
 	Fill        []string            `json:"fill,omitempty"`
 	// AccountProblems are the connections the account read refuses.
 	AccountProblems []string `json:"account_problems,omitempty"`
-	reached         map[storesites.SiteKey]bool
-	requested       map[storeVerb]bool
+	// Took is the run's time, from its listen to its report.
+	Took      string `json:"took"`
+	reached   map[storesites.SiteKey]bool
+	requested map[storeVerb]bool
 }
 
 // startReport is one start of a run's process.
@@ -123,7 +138,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	t.Helper()
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
 		Account: acc.name, Grant: "release", Writes: map[string][]string{}, Fill: fill}
+	ran := time.Now()
 	defer func() {
+		res.Took = time.Since(ran).Round(time.Second).String()
 		line, err := json.Marshal(res)
 		if err != nil {
 			t.Errorf("encode the report line: %v", err)
@@ -177,7 +194,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			case <-time.After(3 * time.Minute):
 			}
 		} else {
-			wait := time.NewTimer(r.window())
+			wait := time.NewTimer(r.window(t))
 			select {
 			case <-wait.C:
 			case <-s.Exited:
