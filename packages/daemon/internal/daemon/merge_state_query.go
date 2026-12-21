@@ -321,20 +321,22 @@ type chunkAnswer struct {
 
 // runMergeStateQuery mints inside the installation's gate: a rate-limit hold can outlast a
 // token minted while waiting. The token cache makes each mint cheap.
-func (w *workflowRuntime) runMergeStateQuery(ctx context.Context, repo ghrepo.Repository, read func(context.Context, githubrest.Client) error) (github githubrest.Client, minted, err error) {
+func (w *workflowRuntime) runMergeStateQuery(ctx context.Context, repo ghrepo.Repository, read func(context.Context, githubrest.Client) error) (github githubrest.Client, mintFailed bool, err error) {
 	err = w.queryGate(implementScope(repo)).run(ctx, func() error {
 		minting, cancelMint := context.WithTimeout(ctx, issueRead)
-		github, minted = implementClient(minting, w.tokens, w.githubAPI, repo)
+		var mintErr error
+		github, mintErr = implementClient(minting, w.tokens, w.githubAPI, repo)
 		cancelMint()
-		if minted != nil {
-			return minted
+		if mintErr != nil {
+			mintFailed = true
+			return mintErr
 		}
 		bounded, cancel := context.WithTimeout(ctx, issueRead)
 		defer cancel()
 		query := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
 		return read(bounded, query)
 	})
-	return github, minted, err
+	return github, mintFailed, err
 }
 
 // queryChunk reads merge state for the base's batch and for a single pull request. A GraphQL
@@ -346,7 +348,7 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 	var answer struct {
 		Repository map[string]*graphQLPull `json:"repository"`
 	}
-	github, minted, err := w.runMergeStateQuery(ctx, repo, func(bounded context.Context, query githubrest.Client) error {
+	github, mintFailed, err := w.runMergeStateQuery(ctx, repo, func(bounded context.Context, query githubrest.Client) error {
 		sent := time.Now()
 		err := query.GraphQL(bounded, chunkQuery(numbers), map[string]any{"owner": repo.Owner(), "name": repo.Name()}, &answer)
 		took = time.Since(sent)
@@ -354,9 +356,9 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 		return err
 	})
 	got.github = github
-	if minted != nil {
+	if mintFailed {
 		got.unminted = true
-		return got, minted
+		return got, err
 	}
 	var partial githubrest.GraphQLErrors
 	if err != nil && !(errors.As(err, &partial) && answer.Repository != nil) {

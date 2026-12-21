@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 			p.CodeOwners, p.Unread, p.FailedChecks = nil, []string{mergewindow.UnreadCodeOwners}, []string{"legion-verdict"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 		{"a required check named Legion merge order with no run at its head", func(_ *mergewindow.PullRequest, s *mergewindow.Snapshot) {
-			s.RequiredChecks = append(append([]string{}, botRequired...), checknames.LegionMergeOrderCheck)
+			s.RequiredChecks = slices.Concat(botRequired, []string{checknames.LegionMergeOrderCheck})
 		}, mergebot.LeftOut{}},
 	})
 }

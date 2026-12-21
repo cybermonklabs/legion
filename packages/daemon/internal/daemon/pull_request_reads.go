@@ -233,9 +233,6 @@ func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github gi
 	return fact, err
 }
 
-// readMergeabilityAnswer uses the same GraphQL read as the batch for a blocked, mergeable REST
-// answer or a conflict that waits on the head's checks. A merged answer is returned at GitHub's
-// actual head, so the caller records the merge and stops. It applies no fact and follows no head.
 func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
 	if pull.Merged || pull.batch != nil {
 		return pull, readAt

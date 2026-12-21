@@ -589,15 +589,9 @@ type Store struct {
 	// verify says the summary loop asks Dispatch's CI reconcile for a GitHub read of a head
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
-	verify bool
-	// mergeWindowApp is the GitHub App whose run named checknames.MergeWindowCheck the listener
-	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
-	// It is empty in every Writer and in a listener configured to mark no run.
+	verify         bool
 	mergeWindowApp string
-	// mergeBotApp is the GitHub App whose run named checknames.MergeBotCheck the listener marks as
-	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in every Writer and in a
-	// listener configured to mark no run.
-	mergeBotApp string
+	mergeBotApp    string
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
 	// ttl is the expiry the store opened the bucket with (WithTTL): a verify wait whose head's last
@@ -1820,16 +1814,10 @@ func concludedMayReplace(run Check, kept ConcludedRun) bool {
 	return observationMayReplace(run.ObservedAt, kept.ObservedAt, run.Status, "completed")
 }
 
-// mergeBotRun reports whether the listener may first mark observation as the merge bot's run: its
-// name is checknames.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
-// nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
 	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
-// mergeWindowRun reports whether the listener may first mark observation as the window's run:
-// its name is checknames.MergeWindowCheck and its App matches WithMergeWindowApp.
-// The name alone proves nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 	return s.mergeWindowApp != "" && observation.CheckName == checknames.MergeWindowCheck && observation.AppID == s.mergeWindowApp
 }

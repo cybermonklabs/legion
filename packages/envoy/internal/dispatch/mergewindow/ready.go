@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -273,7 +272,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 	for _, name := range required {
 		var stands string
 		switch {
-		case name == checknames.MergeWindowCheck, name == checknames.LegionMergeOrderCheck, name == checknames.MergeBotCheck, approvalCheck != "" && name == approvalCheck:
+		case isMergeOutputCheck(name), approvalCheck != "" && name == approvalCheck:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"

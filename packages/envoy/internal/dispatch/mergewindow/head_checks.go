@@ -15,12 +15,16 @@ func RequiredHeadChecks(rules []string) []string {
 		checks = append(checks, "ci-ok")
 	}
 	for _, name := range rules {
-		if name == checknames.MergeWindowCheck || name == checknames.LegionMergeOrderCheck || name == checknames.MergeBotCheck || slices.Contains(checks, name) {
+		if isMergeOutputCheck(name) || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
 	}
 	return checks
+}
+
+func isMergeOutputCheck(name string) bool {
+	return name == checknames.MergeWindowCheck || name == checknames.LegionMergeOrderCheck || name == checknames.MergeBotCheck
 }
 
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
