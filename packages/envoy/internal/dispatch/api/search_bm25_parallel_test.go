@@ -1353,9 +1353,14 @@ func TestAReadThatFailedBeforeItsPathRecordsNoPath(t *testing.T) {
 	}
 }
 
-// searchPlanShareTracer records every statement a search starts after its plan's share read
-// (searchBM25ProjectShares), and where fail is set it cancels the search's context as that read
-// starts, so the plan fails there.
+// searchPlanShareKey marks the context of the one search a searchPlanShareTracer watches, so the
+// statements it records are that search's own and not the server's background work, whose
+// related-item check reads the same fill progress.
+type searchPlanShareKey struct{}
+
+// searchPlanShareTracer records every statement the marked search starts after its plan's share
+// read (searchBM25ProjectShares), and where fail is set it cancels the search's context as that
+// read starts, so the plan fails there.
 type searchPlanShareTracer struct {
 	fail   bool
 	mu     sync.Mutex
@@ -1365,6 +1370,9 @@ type searchPlanShareTracer struct {
 }
 
 func (s *searchPlanShareTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(searchPlanShareKey{}) == nil {
+		return ctx
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -1397,8 +1405,10 @@ func TestAMeaningSearchWhosePlanFailedReadsNoFillProgress(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			trace := &searchPlanShareTracer{fail: fail}
-			_, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
-			ctx, cancel := context.WithCancel(t.Context())
+			// The embedder answers the page's vector set (runMeaningSearch reads its identity), which
+			// only a search whose plan answered reaches.
+			_, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace, embedder: &fakeEmbedder{}})
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), searchPlanShareKey{}, true))
 			defer cancel()
 			trace.mu.Lock()
 			trace.cancel = cancel
