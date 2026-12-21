@@ -31,6 +31,7 @@ import {
   agentStreamSubagentToEvict,
   capAgentStreamList,
   capAgentStreamSubagents,
+  readAgentStreamSubagentIds,
 } from "@legion/contracts/agent-stream-tools";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import { type AgentStreamToolDescriber, frameDescriber } from "./agent-stream-describer";
@@ -179,6 +180,9 @@ export interface AgentStreamPublisherDeps {
    *  says the journal holds it; a record the host hands over before that stands where its commit
    *  would place it now, and no later row stands after it until then. */
   readonly journalOrder?: boolean;
+  /** The host streams the card of an Envoy delivery that names a person's Dispatch message as a
+   *  `message` frame naming that message, which each replay says (`dispatchCards`). */
+  readonly dispatchCards?: true;
   /** The runtime adapter's table of kinds: what each call and result says beyond its name and
    *  text. A publisher with none sends calls as an older publisher does. */
   readonly describeTools?: AgentStreamToolDescriber;
@@ -313,6 +317,15 @@ function fitPlan(
     omitted += 1;
   }
   return fitted();
+}
+
+/** Whether the events `host` and `other` show the same words and name the same subagents, in the
+ *  same order (`readAgentStreamSubagentIds`). */
+function showsSame(host: HostMessage, other: HostMessage): boolean {
+  if (JSON.stringify(host.content) !== JSON.stringify(other.content)) return false;
+  const ids = readAgentStreamSubagentIds(host.subagentIds) ?? [];
+  const otherIds = readAgentStreamSubagentIds(other.subagentIds) ?? [];
+  return ids.length === otherIds.length && ids.every((id, index) => id === otherIds[index]);
 }
 
 const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
@@ -992,12 +1005,12 @@ export class AgentStreamPublisher {
   }
 
   /**
-   * The runtime's later record of the event `id` it gave changes what the event shows: `event` is
-   * what it shows now, absent where the runtime now shows no row for it, such as an attempt a later
-   * retry superseded. A changed event goes out again under its id and place, under a new `seq`.
-   * One the runtime no longer shows leaves the ring, and since no frame removes a single row the
-   * conversation is replaced as a branch move replaces it (`#withdraw`). Nothing happens while the
-   * ring holds no such event.
+   * The runtime's later record of the event `id` it gave changes what the event shows or which
+   * subagents it names: `event` is what it shows now, absent where the runtime now shows no row for
+   * it, such as an attempt a later retry superseded. A changed event goes out again under its id
+   * and place, under a new `seq`. One the runtime no longer shows leaves the ring, and since no
+   * frame removes a single row the conversation is replaced as a branch move replaces it
+   * (`#withdraw`). Nothing happens while the ring holds no such event.
    */
   reviseEvent(subject: string, id: string, event?: AgentStreamEvent): void {
     const key = `m:${AGENT_STREAM_EVENT_ID_PREFIX}${id}`;
@@ -1010,7 +1023,7 @@ export class AgentStreamPublisher {
     const slot = readSlot(event, previous.at);
     if (slot === null || slot.key !== key) return;
     const host = detachedEvent(slot.message.host);
-    if (JSON.stringify(host.content) === JSON.stringify(previous.message.host.content)) return;
+    if (showsSame(host, previous.message.host)) return;
     this.#showAgain(subject, { ...previous, message: { ...slot.message, host } });
   }
 
@@ -1656,7 +1669,14 @@ export class AgentStreamPublisher {
     sessionID: string,
     stateFrames: readonly AgentStreamStateFrameName[] = []
   ): AgentStreamReplay {
-    if (!this.watched) return { frames: [], session_id: sessionID, v: AGENT_STREAM_PROTOCOL };
+    if (!this.watched) {
+      return {
+        frames: [],
+        session_id: sessionID,
+        v: AGENT_STREAM_PROTOCOL,
+        ...(this.#deps.dispatchCards && { dispatchCards: true as const }),
+      };
+    }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
     return this.#replay(sessionID, history, stateFrames);
   }
@@ -1731,6 +1751,7 @@ export class AgentStreamPublisher {
       ...(this.#conversation === undefined ? {} : { conversation: this.#conversation }),
       ...(earlier === undefined ? {} : { earlier }),
       ...(unwatchedThrough === undefined ? {} : { unwatchedThrough }),
+      ...(this.#deps.dispatchCards && { dispatchCards: true as const }),
     };
   }
 

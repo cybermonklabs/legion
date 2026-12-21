@@ -25,6 +25,8 @@ export interface Work {
   readonly apart: boolean;
   /** The call whose work its run is: the one that started it, else the newest that resumed it. */
   toolCallId: string;
+  /** The call that started it, which no resume moves: the one a `subagents` frame names. */
+  readonly startedBy: string;
   /** Whether it is a child; else it is a job. */
   readonly child: boolean;
   /** The child whose end ends this job too. */
@@ -60,6 +62,9 @@ export interface Work {
   later?:
     | { readonly at: number; readonly state: AgentWorkEnd; readonly message?: string }
     | undefined;
+  /** When the host cancelled the job of a later run of it, a wake's, before any record read that
+   *  run (`AgentWork.laterRunCancelled`): a record of that run's start (`restarted`) ends it then. */
+  laterCancel?: number;
   /** Its own session's last record, where that is a reply that ended a turn (`AgentWork.replied`):
    *  when, and how it stopped. */
   lastReply?: { readonly at: number; readonly state: AgentWorkEnd } | undefined;

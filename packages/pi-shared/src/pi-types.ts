@@ -37,9 +37,10 @@ export interface HostModel {
 /**
  * The release's session storage, as far as these plugins read it (`SessionStorage`,
  * `session/session-storage.ts:474-910` at v18.18.6-sami.20261219-064046): a key is a path, a file
- * under file storage and a row under SQL storage. Each read here is asynchronous, so none needs
- * the key loaded first; under SQL each reads the database, other processes' appends included
- * (`session/indexed-session-storage.ts:1529-1542`, `:1898-1945`).
+ * under file storage and a row under SQL storage. Each read of a key here is asynchronous, so none
+ * needs the key loaded first; under SQL each reads the database, other processes' appends included
+ * (`session/indexed-session-storage.ts:1529-1542`, `:1898-1945`). The listing of a folder is
+ * synchronous, so under SQL it reads that folder's keys as `refresh` last loaded them.
  */
 export interface HostSessionStorage {
   /** The whole text at `path` (`:655-665`). */
@@ -51,6 +52,12 @@ export interface HostSessionStorage {
   ) => Promise<{ readonly text: string; readonly size: number }>;
   /** The size the storage holds at `path`, read afresh (`:528-533`). */
   readonly readStoredSize?: (path: string) => Promise<number>;
+  /** The keys directly inside the folder `dir` whose names match `pattern`, such as `*.jsonl`;
+   *  none for a folder it holds nothing in (`:534-540`). */
+  readonly listFilesSync: (dir: string, pattern: string) => string[];
+  /** Loads what other processes wrote under `scope`'s folders since the storage loaded them, for
+   *  `listFilesSync`; file storage reads the live state and has none (`:550-560`). */
+  readonly refresh?: (scope?: { readonly dirs?: readonly string[] }) => Promise<void>;
 }
 
 export interface SessionContext {

@@ -2312,13 +2312,14 @@ test("the session takes its control subject as it starts", () => {
   live.runner.stop()
 })
 
-test("a replay before any viewer attached answers an empty history", async () => {
+test("a replay before any viewer attached answers an empty history that says the host streams Dispatch messages' cards", async () => {
   const live = running()
   live.mod.push(prompt("row-1", "what is 391?"))
   await settle()
 
   await live.control(SESSION, replayRequest, "_INBOX.first")
   expect(live.answered("_INBOX.first")).toEqual({
+    dispatchCards: true,
     frames: [],
     session_id: SESSION,
     v: AGENT_STREAM_PROTOCOL,
@@ -2587,7 +2588,7 @@ test("queued controls from a replaced connection or a cleared session cannot sto
     swapped.emit(cleared, JSON.stringify(replayRequest), "_INBOX.unarmed")
     await settle()
     expect(swapped.repliesOn("_INBOX.unarmed").map((answer) => JSON.parse(answer))).toEqual([
-      { frames: [], session_id: CLEARED, v: AGENT_STREAM_PROTOCOL },
+      { dispatchCards: true, frames: [], session_id: CLEARED, v: AGENT_STREAM_PROTOCOL },
     ])
     stop.report({ running: true, turn: TURN })
     swapped.emit(cleared, JSON.stringify(replayRequest), "_INBOX.reset")

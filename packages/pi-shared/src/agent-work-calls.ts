@@ -5,7 +5,6 @@ import {
 } from "@legion/contracts/agent-stream-tools";
 import { REMEMBERED } from "./agent-work-remembered";
 import { openCount, type Work } from "./agent-work-state";
-import { rememberBounded } from "./bounded-set";
 
 /** The work one call started. */
 export interface CallWork {
@@ -34,27 +33,18 @@ export function runningIn(call: CallWork): number {
   return call.counts.pending + call.counts.running;
 }
 
-/** The key of the call `toolCallId` that a resume moved the child `id` away from. */
-function movedKey(toolCallId: string, id: string): string {
-  return JSON.stringify([toolCallId, id]);
-}
-
 /**
  * The work each call of a session started, for `AgentWork`, by the call, in the order the module
  * first heard of each: how many of its pieces stand in each state and when each ended, so the
- * call's status and end come from its work, the children a resume moved away from it, and the
- * calls the current event changed, for the adapter to draw again (`takeMoved`).
+ * call's status and end come from its work, and the calls the current event changed, for the
+ * adapter to draw again (`takeMoved`).
  */
 export class CallsWork {
   readonly #calls = new Map<string, CallWork>();
-  /** Each call a resume moved a child's run away from, with that child (`movedKey`), the newest
-   *  `REMEMBERED`: kept apart from the call's own record, which is let go of past its bound while
-   *  the call's result can still be drawn. */
-  readonly #movedAway = new Set<string>();
-  /** Each call the current event changed the work of, with its status before the event. */
-  readonly #touched = new Map<string, AgentStreamToolStatus | undefined>();
-  /** Each call the current event lists again whatever its status: a resume moved a child's run
-   *  away from it, or the end of its work moved. */
+  /** Each call the current event changed the work of, with its status and end before the event,
+   *  as `JSON.stringify` writes the pair. */
+  readonly #touched = new Map<string, string>();
+  /** Each call the current event lists again whatever its status: the end of its work moved. */
   readonly #relisted = new Set<string>();
 
   get size(): number {
@@ -80,15 +70,14 @@ export class CallsWork {
   /** Forgets every call, as a conversation's clear does, which names none to draw again. */
   clear(): void {
     this.#calls.clear();
-    this.#movedAway.clear();
     this.#touched.clear();
     this.#relisted.clear();
   }
 
-  /** Notes, before the current event changes the work of the call `toolCallId`, the status the
-   *  call had. */
+  /** Notes, before the current event changes the work of the call `toolCallId`, the status and
+   *  end the call had. */
   touch(toolCallId: string): void {
-    if (!this.#touched.has(toolCallId)) this.#touched.set(toolCallId, this.status(toolCallId));
+    if (!this.#touched.has(toolCallId)) this.#touched.set(toolCallId, this.#shown(toolCallId));
   }
 
   /** Lists the call `toolCallId` again for the current event, whose status may stay as it was. */
@@ -96,11 +85,11 @@ export class CallsWork {
     this.#relisted.add(toolCallId);
   }
 
-  /** The calls whose status the current event changed, then those it listed again, each once,
-   *  and starts the next event afresh. */
+  /** The calls whose status or end the current event changed, then those it listed again, each
+   *  once, and starts the next event afresh. */
   takeMoved(): string[] {
     const moved = [...this.#touched].flatMap(([toolCallId, before]) =>
-      this.status(toolCallId) === before ? [] : [toolCallId]
+      this.#shown(toolCallId) === before ? [] : [toolCallId]
     );
     for (const toolCallId of this.#relisted) {
       if (!moved.includes(toolCallId)) moved.push(toolCallId);
@@ -108,6 +97,11 @@ export class CallsWork {
     this.#touched.clear();
     this.#relisted.clear();
     return moved;
+  }
+
+  /** The status and end the result of the call `toolCallId` shows, as one key. */
+  #shown(toolCallId: string): string {
+    return JSON.stringify([this.status(toolCallId) ?? null, this.endedAt(toolCallId) ?? null]);
   }
 
   /** Counts new `work` in its call's. Past the bound, lets go of the oldest call no work of which
@@ -161,16 +155,11 @@ export class CallsWork {
     if (work.child) call.forgottenRunning += openCount(work.state);
   }
 
-  /** A later call resumed the child `id`, whose run the call `toolCallId` ran before. */
-  moveAway(toolCallId: string, id: string): void {
+  /** A later call resumed a child whose run the call `toolCallId` ran before
+   *  (`AgentWork.resumed`): the call no longer holds that piece of its work by id. */
+  handedOver(toolCallId: string): void {
     const before = this.#calls.get(toolCallId);
     if (before !== undefined) before.held -= 1;
-    rememberBounded(this.#movedAway, movedKey(toolCallId, id), REMEMBERED);
-  }
-
-  /** Whether a later call resumed the child `id`, whose run the call `toolCallId` ran before. */
-  movedAway(toolCallId: string, id: string): boolean {
-    return this.#movedAway.has(movedKey(toolCallId, id));
   }
 
   /** The status of the call `toolCallId` by its work (`AgentWork.callStatus`). */

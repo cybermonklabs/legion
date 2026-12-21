@@ -14,6 +14,9 @@ interface Facts {
   readonly title: string;
 }
 
+/** A session whose turns these rows do not follow: every child left out stays pinned. */
+const NO_TURN = { turnStartedAt: () => undefined } as const;
+
 type Step =
   | {
       readonly child: string;
@@ -45,12 +48,10 @@ interface Row {
   readonly returned?: readonly unknown[];
   readonly calls: Readonly<Record<string, AgentStreamToolStatus | undefined>>;
   readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
-  /** The call each kept child's run is the work of. */
+  /** The call each kept child names in the frame: the one that started it. */
   readonly under?: Readonly<Record<string, string>>;
   /** When each call's work ended (`callEndedAt`). */
   readonly ends?: Readonly<Record<string, number | undefined>>;
-  /** Each call's result: the children it names, then those it lists of them (`listedChildren`). */
-  readonly listed?: Readonly<Record<string, readonly [readonly string[], readonly string[]]>>;
   readonly kept?: readonly string[];
   readonly omitted?: number;
   readonly runningOmitted?: number;
@@ -349,7 +350,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "work a record ended that the ended process ran again after reads incomplete",
+    "work a record ended that the ended process ran again after reads incomplete at that process's end",
     {
       steps: [
         { processGone: 10 },
@@ -360,11 +361,11 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [false, true, true, true, false],
       calls: { A: "incomplete" },
-      states: { c1: { startedAt: 1, state: "incomplete" } },
+      states: { c1: { endedAt: 10, startedAt: 1, state: "incomplete" } },
     },
   ],
   [
-    "work that ran on when the process ended stays incomplete through an undated run of the ended process",
+    "work that ran on when the process ended ends with it and stays incomplete through an undated run of the ended process",
     {
       steps: [
         { at: 1, call: "A", child: "c1" },
@@ -375,7 +376,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [true, true, false, true, false],
       calls: { A: "incomplete" },
-      states: { c1: { startedAt: 1, state: "incomplete" } },
+      states: { c1: { endedAt: 10, startedAt: 1, state: "incomplete" } },
     },
   ],
   [
@@ -394,7 +395,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "a record of the ended process read after its end leaves the work it ended incomplete",
+    "a record of the ended process read after its end leaves the work it ended incomplete at that end",
     {
       steps: [
         { at: 1, call: "A", child: "c1" },
@@ -404,7 +405,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [true, true, false, false],
       calls: { A: "incomplete" },
-      states: { c1: { startedAt: 1, state: "incomplete" } },
+      states: { c1: { endedAt: 10, startedAt: 1, state: "incomplete" } },
     },
   ],
   [
@@ -426,12 +427,12 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "a child a record of the ended process starts, read after its end, ends at once and stays ended",
+    "a child a record of the ended process starts, read after its end, ends at once at that end and stays ended",
     {
       steps: [{ processGone: 10 }, { at: 5, call: "A", child: "c1" }, { at: 6, running: "c1" }],
       returned: [false, true, false],
       calls: { A: "incomplete" },
-      states: { c1: { startedAt: 5, state: "incomplete" } },
+      states: { c1: { endedAt: 10, startedAt: 5, state: "incomplete" } },
     },
   ],
   [
@@ -445,7 +446,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       returned: [false, true, true],
       calls: { J: "incomplete", K: "in_progress" },
       states: {
-        j1: { startedAt: 5, state: "incomplete" },
+        j1: { endedAt: 10, startedAt: 5, state: "incomplete" },
         j2: { startedAt: 12, state: "running" },
       },
     },
@@ -472,8 +473,8 @@ const ROWS: readonly (readonly [string, Row])[] = [
       returned: [false, false, true, true, true],
       calls: { A: "incomplete", J: "incomplete", K: "in_progress" },
       states: {
-        c1: { startedAt: 15, state: "incomplete" },
-        j1: { startedAt: 20, state: "incomplete" },
+        c1: { endedAt: 20, startedAt: 15, state: "incomplete" },
+        j1: { endedAt: 20, startedAt: 20, state: "incomplete" },
         j2: { startedAt: 21, state: "running" },
       },
     },
@@ -591,7 +592,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "a call that resumes an ended child that idled runs it as that call's work from the resume, the call that started it keeps the end its run had and lists it no more, and both results are drawn again",
+    "a call that resumes an ended child that idled runs it as that call's work from the resume, the call that started it keeps the end its run had and stays the one its frame entry names, and only the resuming call is drawn again",
     {
       steps: [
         { at: 1, call: "A", child: "c1" },
@@ -602,14 +603,13 @@ const ROWS: readonly (readonly [string, Row])[] = [
       returned: [true, true, true, true],
       calls: { A: "completed", B: "completed" },
       states: { c1: { endedAt: 20, startedAt: 10, state: "completed" } },
-      under: { c1: "B" },
-      moved: [["A"], ["A"], ["B", "A"], ["B"]],
+      under: { c1: "A" },
+      moved: [["A"], ["A"], ["B"], ["B"]],
       ends: { A: 5, B: 20 },
-      listed: { A: [["c1"], []], B: [["c1"], ["c1"]] },
     },
   ],
   [
-    "a call lists each child it started that runs under it again, a link lists a child it did not start, and a second resume moves the listing on",
+    "a second resume moves the child's run on to the later call, and each call before keeps the end its run had",
     {
       steps: [
         { at: 1, call: "A", child: "c1" },
@@ -621,17 +621,9 @@ const ROWS: readonly (readonly [string, Row])[] = [
         { at: 20, ended: "c1", state: "completed" },
         { at: 30, call: "C", resumed: "c1" },
       ],
-      calls: { A: "in_progress", B: "completed", C: "in_progress", L: undefined },
-      under: { c1: "C", c2: "A" },
-      listed: {
-        A: [["c1", "c2"], ["c2"]],
-        B: [["c1"], []],
-        C: [["c1"], ["c1"]],
-        L: [
-          ["c1", "c2"],
-          ["c1", "c2"],
-        ],
-      },
+      calls: { A: "in_progress", B: "completed", C: "in_progress" },
+      under: { c1: "A", c2: "A" },
+      ends: { A: undefined, B: 20, C: undefined },
     },
   ],
   [
@@ -669,7 +661,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "a resume dated at or before the process's end leaves the child incomplete under the resuming call, and a later one runs it",
+    "a resume dated at or before the process's end leaves the child incomplete under the resuming call at that end, and a later one runs it",
     {
       steps: [
         { at: 1, call: "A", child: "c1" },
@@ -681,8 +673,8 @@ const ROWS: readonly (readonly [string, Row])[] = [
       returned: [true, true, false, true, true],
       calls: { A: "completed", B: "incomplete", C: "in_progress" },
       states: { c1: { startedAt: 12, state: "running" } },
-      under: { c1: "C" },
-      ends: { A: 3, B: undefined, C: undefined },
+      under: { c1: "A" },
+      ends: { A: 3, B: 10, C: undefined },
     },
   ],
   [
@@ -723,7 +715,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "a resumed child forgotten past the limit keeps the end its first call had, and its run under the resuming call ends with the process",
+    "a resumed child forgotten past the limit keeps the end its first call had, and its run under the resuming call ends at the process's end",
     {
       limit: 1,
       steps: [
@@ -735,7 +727,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [true, true, true, true, true],
       calls: { A: "completed", B: "incomplete", C: "incomplete" },
-      states: { c1: { startedAt: 3, state: "incomplete" } },
+      states: { c1: { endedAt: 10, startedAt: 3, state: "incomplete" } },
       kept: ["c2"],
       omitted: 1,
     },
@@ -751,7 +743,6 @@ const ROWS: readonly (readonly [string, Row])[] = [
         ...Array.from({ length: 4_095 }, (_, index) => ({ call: `J${index}`, job: `j${index}` })),
       ],
       calls: { A: undefined, B: "completed" },
-      listed: { A: [["c1"], []], B: [["c1"], ["c1"]] },
     },
   ],
   [
@@ -825,6 +816,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   test.each(ROWS)("%s", (_name, row) => {
     const moved: string[][] = [];
     const work = new AgentWork<Facts>({
+      ...NO_TURN,
       callsMoved: (calls) => void moved.push([...calls]),
       ...(row.limit === undefined ? {} : { limit: row.limit }),
     });
@@ -858,16 +850,6 @@ describe("the state of a session's work, from its lifecycle events", () => {
               Object.keys(row.ends).map((call) => [call, work.callEndedAt(call)])
             ),
           }),
-      ...(row.listed === undefined
-        ? {}
-        : {
-            listed: Object.fromEntries(
-              Object.entries(row.listed).map(([call, [names]]) => [
-                call,
-                [names, work.listedChildren(call, names)],
-              ])
-            ),
-          }),
       ...(row.open === undefined ? {} : { open: work.open() }),
       ...(row.returned === undefined ? {} : { returned }),
       ...(row.moved === undefined ? {} : { moved }),
@@ -880,7 +862,6 @@ describe("the state of a session's work, from its lifecycle events", () => {
       ...(row.kept === undefined ? {} : { kept: row.kept }),
       ...(row.under === undefined ? {} : { under: row.under }),
       ...(row.ends === undefined ? {} : { ends: row.ends }),
-      ...(row.listed === undefined ? {} : { listed: row.listed }),
       ...(row.open === undefined ? {} : { open: row.open }),
       ...(row.returned === undefined ? {} : { returned: row.returned }),
       ...(row.moved === undefined ? {} : { moved: row.moved }),
@@ -890,6 +871,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   test("the module lets the adapter go of what it holds for each child it forgets, and keeps the facts of the rest", () => {
     const forgotten: string[] = [];
     const work = new AgentWork<Facts>({
+      ...NO_TURN,
       forget: (id, facts) => void forgotten.push(`${id}:${facts.title}`),
       limit: 1,
     });
@@ -903,7 +885,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a scoped process end ends the child itself and reaches late descendants, but no unrelated work", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.child("other", "O", () => ({ title: "other" }), { at: 2 });
     work.processGone(20, "parent");
@@ -921,7 +903,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child's own process end ends the child and the work below it at that end, a late read's work too, but no child whose state is newer news, and an end its own record gives, before or after it, replaces it", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     work.child("grand", "G", () => ({ title: "grand" }), { at: 2, scope: ["kid"] });
     work.jobStarted("job", "J", { at: 3, scope: ["kid"] });
@@ -945,7 +927,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a record that says a child runs but not since when gives it no start, and is still older news than its end", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 5, startKnown: false });
     work.child("wait", "W", () => ({ title: "wait" }), { at: 5, state: "pending" });
     work.running("wait", 6, { startKnown: false });
@@ -959,7 +941,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child's own session's first record dates its first run, in place of a start an event gave, once a pending child runs, and never a later run", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 7 });
     work.child("wait", "W", () => ({ title: "wait" }), { at: 1, state: "pending" });
     work.child("again", "A", () => ({ title: "again" }), { at: 2 });
@@ -978,7 +960,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a run an event starts takes its child's own session's first record as its start where that record was read, before the event or after it, but for a later run", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     for (const id of ["before", "after", "later"]) {
       work.child(id, id, () => ({ title: id }), { at: 1, state: "pending" });
     }
@@ -994,7 +976,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a take-up ends the missing work the serving process never saw start, and the work below it read then or later, and leaves the work it saw start and a listed child's descendants", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kept", "K", () => ({ title: "kept" }), { at: 1 });
     work.child("lost", "L", () => ({ title: "lost" }), { at: 2 });
     work.child("known", "A", () => ({ title: "known" }), { at: 3, scope: ["lost"] });
@@ -1022,7 +1004,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a take-up leaves pending and undated work under a call the serving process saw start, whatever its date, and ends the rest", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("old", "O", () => ({ title: "old" }), { at: 5, state: "pending" });
     work.child("new", "N", () => ({ title: "new" }), { at: 1, state: "pending" });
     work.child("blank", "B", () => ({ title: "blank" }), { state: "pending" });
@@ -1037,7 +1019,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a take-up that ends a child leaves the work below it the serving process saw start, read then or later, and ends the rest", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("A", "T", () => ({ title: "A" }), { at: 1 });
     work.child("H", "G", () => ({ title: "H" }), { at: 5, scope: ["A"] });
     work.child("X", "X", () => ({ title: "X" }), { at: 6, scope: ["A"] });
@@ -1058,7 +1040,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a run an event starts again after its end has the event's start, and no end of a process before keeps it ended", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     work.ended("kid", { at: 5, state: "completed" });
     work.processGone(6);
@@ -1072,7 +1054,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child's recorded completion is no process end for its background child", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.child("nested", "N", () => ({ title: "nested" }), { at: 2, scope: ["parent"] });
     work.ended("parent", { at: 3, state: "completed" });
@@ -1082,7 +1064,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a scoped branch clear removes its old job and omitted children, leaving a sibling and the process boundary", () => {
-    const work = new AgentWork<Facts>({ limit: 2 });
+    const work = new AgentWork<Facts>({ ...NO_TURN, limit: 2 });
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.child("sibling", "S", () => ({ title: "sibling" }), { at: 2 });
     work.jobStarted("old", "J", { at: 3, scope: ["parent"] });
@@ -1100,7 +1082,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("work a child's records name before the first of two ends of its process ends at that first end, also where a clear of those records reads it again", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     const grand = () =>
       work.child("grand", "G", () => ({ title: "grand" }), {
@@ -1121,7 +1103,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("scoped replacement removes omitted counts after child ids and ended calls pass memory, preserving a sibling scope", () => {
-    const work = new AgentWork<Facts>({ limit: 2 });
+    const work = new AgentWork<Facts>({ ...NO_TURN, limit: 2 });
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.child("sibling", "S", () => ({ title: "sibling" }), { at: 2 });
     for (let index = 0; index < 4_100; index += 1) {
@@ -1139,7 +1121,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("past the bound of scopes a forgotten child's count moves to its parent scope, so a move of that parent's file still takes it out, and a kept sibling's count stays its own", () => {
-    const work = new AgentWork<Facts>({ limit: 3 });
+    const work = new AgentWork<Facts>({ ...NO_TURN, limit: 3 });
     work.child("A", "PA", () => ({ title: "A" }), { at: 1 });
     work.child("S", "PS", () => ({ title: "S" }), { at: 2 });
     work.child("y", "Y", () => ({ title: "y" }), { at: 3, scope: ["S"] });
@@ -1159,7 +1141,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child's process end ends its running children whose ids passed memory and counts them out of the running left out, leaving a sibling's", () => {
-    const work = new AgentWork<Facts>({ limit: 1 });
+    const work = new AgentWork<Facts>({ ...NO_TURN, limit: 1 });
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.child("sibling", "S", () => ({ title: "sibling" }), { at: 2 });
     for (let index = 0; index < 4_100; index += 1) {
@@ -1177,7 +1159,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("past the bound of process ends a kept child's end stays, so a late read of its file runs nothing that process ran", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kept", "K", () => ({ title: "kept" }), { at: 1 });
     work.processGone(10, "kept");
     for (let index = 0; index < 4_100; index += 1) work.processGone(10, `gone${index}`);
@@ -1186,7 +1168,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("the open scopes are worked out once for each change of the work, so a pass over unchanged work walks none of it", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     work.jobStarted("job", "J", { at: 2, scope: ["parent"] });
     const open = work.openScopes();
@@ -1197,7 +1179,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a process end that ends only work whose ids passed memory leaves no scope open", () => {
-    const work = new AgentWork<Facts>({ limit: 1 });
+    const work = new AgentWork<Facts>({ ...NO_TURN, limit: 1 });
     work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
     for (let index = 0; index < 4_100; index += 1) {
       work.child(`run${index}`, "N", () => ({ title: "run" }), { at: 3, scope: ["parent"] });
@@ -1211,7 +1193,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a take-up that lists a job's id leaves the job that holds it and ends an earlier process's job kept apart under it", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.jobStarted("bg", "B", { at: 5 });
     work.jobStarted("bg", "A", { at: 1 });
     work.takeUp(["bg"], 10, () => false);
@@ -1219,7 +1201,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   /** The process serving the session began its serving at 100, and served it in none before. */
-  const SERVING_AT_100 = { served: () => ({ earlier: [], start: 100 }) };
+  const SERVING_AT_100 = { ...NO_TURN, served: () => ({ earlier: [], start: 100 }) };
 
   test("a take-up after a read again ends an earlier process's job at the newest record before the serving's start, a record of the serving's own counting for neither", () => {
     const work = new AgentWork<Facts>(SERVING_AT_100);
@@ -1301,7 +1283,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child waiting on its running grandchild when the earlier process was killed ends with it at the newest record of any of the session's files, not at its own pause", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("p1", "T", () => ({ title: "p1" }), { at: 0 });
     work.recorded(0);
     work.takeUp([], 200, () => false);
@@ -1315,7 +1297,10 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
   test("a child's own record read after a take-up ended it moves its call's end with its own, and names that call for a redraw", () => {
     const moved: string[][] = [];
-    const work = new AgentWork<Facts>({ callsMoved: (calls) => void moved.push([...calls]) });
+    const work = new AgentWork<Facts>({
+      ...NO_TURN,
+      callsMoved: (calls) => void moved.push([...calls]),
+    });
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     work.recorded(10);
     work.takeUp([], 20, () => false);
@@ -1332,12 +1317,29 @@ describe("the state of a session's work, from its lifecycle events", () => {
     ]);
   });
 
+  test("a child's own end that replaces a process's end at another time, in the same state, moves its call's end and names that call for a redraw", () => {
+    const moved: string[][] = [];
+    const work = new AgentWork<Facts>({
+      ...NO_TURN,
+      callsMoved: (calls) => void moved.push([...calls]),
+    });
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.running("kid", 1);
+    work.processGone(10);
+    const before = moved.length;
+    work.ended("kid", { at: 15, ran: true, state: "incomplete" });
+    expect([work.result("K", { status: "completed" }), moved.slice(before)]).toEqual([
+      { endedAt: 15, status: "incomplete" },
+      [["K"]],
+    ]);
+  });
+
   test("an exit the session's process recorded ends its open work then, a late read's work too, and moves an earlier take-up's ends on to it", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.jobStarted("a", "A", { at: 1 });
     work.processExited(20);
     work.jobStarted("late", "L", { at: 5 });
-    const later = new AgentWork<Facts>();
+    const later = new AgentWork<Facts>(NO_TURN);
     later.jobStarted("b", "B", { at: 1 });
     later.recorded(10);
     later.takeUp([], 100, () => false);
@@ -1350,16 +1352,64 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("work a process end ends takes no take-up's end where a take-up at that time leaves it", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.processGone(20);
     work.recorded(15);
     work.takeUp(["late"], 20, () => false);
     work.jobStarted("late", "L", { at: 5 });
-    expect(work.state("late")).toEqual({ startedAt: 5, state: "incomplete" });
+    expect(work.state("late")).toEqual({ endedAt: 20, startedAt: 5, state: "incomplete" });
+  });
+
+  test("a child left out past the limit that ended leaves the count the frame pins at the turn after the one that took its end, as a kept one leaves the frame, and one that runs stays in it", () => {
+    let turn: number | undefined;
+    const work = new AgentWork<Facts>({ limit: 1, turnStartedAt: () => turn });
+    work.child("c1", "A", () => ({ title: "c1" }), { at: 1 });
+    work.ended("c1", { at: 5, state: "completed" });
+    work.child("c2", "B", () => ({ title: "c2" }), { at: 6 });
+    work.child("c3", "C", () => ({ title: "c3" }), { at: 7 });
+    expect([work.omitted, work.runningOmitted]).toEqual([2, 1]);
+    turn = 3;
+    expect(work.omitted).toBe(2);
+    turn = 10;
+    expect(work.omitted).toBe(1);
+    work.ended("c2", { at: 12, state: "completed" });
+    expect([work.omitted, work.runningOmitted]).toEqual([1, 0]);
+    turn = 20;
+    expect(work.omitted).toBe(0);
+  });
+
+  test("an earlier process's end at a known time dates the work it ended then, its call's end with it, so the next turn leaves a child it ended", () => {
+    let turn: number | undefined;
+    const work = new AgentWork<Facts>({ limit: 1, turnStartedAt: () => turn });
+    work.processGone(99);
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 50 });
+    work.child("next", "N", () => ({ title: "next" }), { at: 120 });
+    expect([work.state("kid"), work.callEndedAt("K")]).toEqual([
+      { endedAt: 99, startedAt: 50, state: "incomplete" },
+      99,
+    ]);
+    turn = 90;
+    expect(work.omitted).toBe(1);
+    turn = 100;
+    expect(work.omitted).toBe(0);
+  });
+
+  test("a job its owner's end ended incomplete, as the owner ended or started after that end, runs again by no undated record, as work the end of a process ended, and a record dated after that end runs it", () => {
+    const work = new AgentWork<Facts>(NO_TURN);
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.jobStarted("before", "B", { at: 2, owner: "kid" });
+    work.ended("kid", { at: 5, state: "failed" });
+    work.jobStarted("after", "A", { at: 3, owner: "kid" });
+    expect([work.running("before"), work.running("after")]).toEqual([false, false]);
+    expect([work.state("before"), work.state("after")]).toEqual([
+      { endedAt: 5, startedAt: 2, state: "incomplete" },
+      { endedAt: 5, startedAt: 3, state: "incomplete" },
+    ]);
+    expect(work.running("before", 6)).toBe(true);
   });
 
   test("a cut ends a child with no end as the end of its process does, with the work below it, and the child's own end, an aborted one too, replaces that end, which no later cut, take-up or exit moves, and reaps that work then", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     work.jobStarted("job", "J", { at: 2, scope: ["kid"] });
     work.jobsCancelled(10);
@@ -1380,7 +1430,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("the host's cancel of a job or of a child's later run keeps its own newest record, so its own end dated before the cancel and read after it replaces the cancel's end, and only a record dated after the cancel runs it again", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.jobStarted("done", "D", { at: 1 });
     work.jobStarted("held", "H", { at: 1 });
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
@@ -1399,7 +1449,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("the host's cancel of a child's later run gives way to the end its own last reply or its process gives that run, read after the cancel", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     for (const id of ["replied", "gone"]) {
       work.child(id, id, () => ({ title: id }), { at: 1 });
       work.ended(id, { at: 2, state: "completed" });
@@ -1415,7 +1465,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child's reply of an earlier run, read again after a later run started, replaces neither the take-up's end of that run nor its job's cancel", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     for (const id of ["taken", "cancelled"]) {
       work.child(id, id, () => ({ title: id }), { at: 1 });
       work.replied(id, { at: 5, state: "completed" });
@@ -1435,7 +1485,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
   test("a child whose last record is a reply that ended a turn while work of its own ran was paused on that work, so a take-up ends it as its process's end, read before or after the reply, and a child with no such work at that reply", () => {
     const reads = (replyFirst: boolean) => {
-      const work = new AgentWork<Facts>();
+      const work = new AgentWork<Facts>(NO_TURN);
       work.child("paused", "P", () => ({ title: "paused" }), { at: 1 });
       work.jobStarted("job", "J", { at: 2, scope: ["paused"] });
       work.child("done", "D", () => ({ title: "done" }), { at: 1 });
@@ -1459,7 +1509,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
   test("a record of an earlier serving of the serving process is no earlier process's, its work no record ended ends as the move left that serving, and each stretch between servings keeps its own newest record", () => {
     const served = { earlier: [{ end: 200, start: 100 }], start: 500 };
-    const work = new AgentWork<Facts>({ served: () => served });
+    const work = new AgentWork<Facts>({ ...NO_TURN, served: () => served });
     work.jobStarted("bg_0", "b0", { at: 40 });
     work.recorded(50);
     work.jobStarted("bg_c", "bc", { at: 150 });
@@ -1472,7 +1522,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
   test("a pending child a record of an earlier serving named, with no record of its own yet, ends as the move left that serving, not at an earlier process's newest record", () => {
     const served = { earlier: [{ end: 200, start: 100 }], start: 500 };
-    const work = new AgentWork<Facts>({ served: () => served });
+    const work = new AgentWork<Facts>({ ...NO_TURN, served: () => served });
     work.recorded(50);
     work.child("kid", "K", () => ({ title: "kid" }), {
       at: 150,
@@ -1485,12 +1535,12 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
   test("an exit read off the order of the records ends the open work the serving process did not see start at that exit and moves a take-up's end on to it, while work the serving process saw start runs on", () => {
     const served = { earlier: [], start: 100 };
-    const work = new AgentWork<Facts>({ served: () => served });
+    const work = new AgentWork<Facts>({ ...NO_TURN, served: () => served });
     work.jobStarted("bg_1", "b1", { at: 50 });
     work.recorded(90);
     work.jobStarted("bg_2", "b2", { at: 102 });
     work.lateExit(105, (_ids, rootCall) => rootCall === "b2");
-    const later = new AgentWork<Facts>({ served: () => served });
+    const later = new AgentWork<Facts>({ ...NO_TURN, served: () => served });
     later.jobStarted("bg_1", "b1", { at: 50 });
     later.recorded(90);
     later.takeUp([], 101, () => false);
@@ -1505,7 +1555,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
   });
 
   test("a child whose last record is an aborted reply ended then though work of its own ran, so a take-up's end gives way to it, and the work below it ends with it", () => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     work.jobStarted("job", "J", { at: 2, scope: ["kid"] });
     work.recorded(50);
@@ -1519,7 +1569,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
   test("a child's end a later record gives takes the time of the child's own last reply in that run, read before or after it, and a reply of an earlier run gives a later run's end nothing", () => {
     const reads = (replyFirst: boolean) => {
-      const work = new AgentWork<Facts>();
+      const work = new AgentWork<Facts>(NO_TURN);
       work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
       const reply = () => work.replied("kid", { at: 10, state: "completed" });
       if (replyFirst) reply();
@@ -1568,7 +1618,7 @@ describe("the status and end of a call's result", () => {
   ];
 
   test.each(rows)("%s", (_name, steps, expected) => {
-    const work = new AgentWork<Facts>();
+    const work = new AgentWork<Facts>(NO_TURN);
     for (const step of steps) apply(work, step);
     expect(work.result("A", own)).toEqual(expected);
   });

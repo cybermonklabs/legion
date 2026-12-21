@@ -6,16 +6,24 @@ import type { Work } from "./agent-work-state";
 const ENDS_KEPT = 8;
 
 /** Whether work is the process serving the session's own, which it saw start: `ids` are the
- *  children whose own records started it, root first, with its own id for a child, and
- *  `rootCall` the session's call it hangs under (`AgentWork.takeUp`). */
-export type AgentWorkOwned = (ids: readonly string[], rootCall: string | undefined) => boolean;
+ *  children whose own records started it, root first, with its own id for a child, which `child`
+ *  names too, and `rootCall` the session's call it hangs under (`AgentWork.takeUp`). */
+export type AgentWorkOwned = (
+  ids: readonly string[],
+  rootCall: string | undefined,
+  child?: string
+) => boolean;
 
 /** The times the process serving a session served it, which tell its own records from those of
  *  the processes before it: the start of its current serving, `Infinity` for a session it does not
- *  serve now, and each earlier serving, from its start to the move that left it, oldest first. */
+ *  serve now, and each earlier serving, from its start to the move that left it, oldest first.
+ *  `ran` says whether it ran the child `id` at or after `since`, the end of one of those servings:
+ *  that child's own records dated after that end are its own too, since it ran the child on
+ *  across the time it did not serve the session, or began running it then. */
 export interface AgentWorkServed {
   readonly start: number;
   readonly earlier: readonly { readonly start: number; readonly end: number }[];
+  readonly ran?: (id: string, since: number) => boolean;
 }
 
 /** The newest end of a process that ran a piece of work, and what ended: the session's process,
@@ -155,12 +163,19 @@ export class ProcessEnds {
     this.#takenUp = { at, owned, present: new Set(present) };
   }
 
-  /** A record dated `at` of one of the session's files was read: one dated in no serving of the
-   *  serving process is an earlier process's, which ran until then. Whether it is newer than any
-   *  read before of its stretch. */
-  recordRead(at: number): boolean {
-    const place = placeOf(this.#served(), at);
-    return place.own === undefined && this.#raise(place.after, at);
+  /** A record dated `at` of one of the session's files, the child `child`'s own where it names
+   *  one, was read: one dated in no serving of the serving process, and of no child that process
+   *  ran in the stretch it lies in, is an earlier process's, which ran until then. Whether it is
+   *  newer than any read before of its stretch. */
+  recordRead(at: number, child?: string): boolean {
+    const served = this.#served();
+    const place = placeOf(served, at);
+    if (place.own !== undefined) return false;
+    const carried =
+      child !== undefined &&
+      place.after !== Number.NEGATIVE_INFINITY &&
+      served?.ran?.(child, place.after) === true;
+    return !carried && this.#raise(place.after, at);
   }
 
   /** An earlier process's exit, recorded at `at`, was read where the records are not read along:
@@ -213,7 +228,8 @@ export class ProcessEnds {
     const root = work.scope[0];
     return owned(
       work.child ? [...work.scope, work.id] : work.scope,
-      root === undefined ? work.toolCallId : this.#rootCall(root)
+      root === undefined ? work.toolCallId : this.#rootCall(root),
+      work.child ? work.id : undefined
     );
   }
 

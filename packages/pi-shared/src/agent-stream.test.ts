@@ -92,6 +92,24 @@ function assistant(timestamp: number, content: unknown[]) {
 }
 
 describe("AgentStreamPublisher", () => {
+  test("a replay says the host streams the card of a delivery that names a Dispatch message only where the publisher's deps say so, before a viewer too", () => {
+    const replayed = (watched: boolean, dispatchCards?: true) => {
+      const publisher = new AgentStreamPublisher({
+        ...(dispatchCards && { dispatchCards }),
+        now: () => 1_000,
+        publish: () => undefined,
+      });
+      if (watched) publisher.noteViewer();
+      return publisher.replay("s1").dispatchCards;
+    };
+    expect([replayed(true, true), replayed(false, true), replayed(true), replayed(false)]).toEqual([
+      true,
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
   test("a streamed assistant reply is one message the viewer can key by id", () => {
     const startAt = 1_000;
     const interval = AGENT_STREAM_LIMITS.snapshotIntervalMs;
@@ -2890,6 +2908,35 @@ describe("a reply Oh My Pi ended in an error", () => {
     ]);
     expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(held));
   });
+});
+
+// A runtime can learn which subagents a notice is about after the notice went out: Claude Code's
+// notice of a subagent's own subagent can be read before the rows that start that subagent.
+test("a notice revised only to name its subagents goes out again under its id and place, live and in a replay", () => {
+  const { published, publisher } = failureHarness();
+  const notice = {
+    content: 'Agent "grandchild-g" finished',
+    id: "n1",
+    origin: "Claude Code task notification",
+    role: "event",
+    timestamp: 70,
+  } satisfies AgentStreamEvent;
+  publisher.record(SUBJECT, user(60, "Go on."), false);
+  publisher.record(SUBJECT, notice, false);
+  publisher.record(SUBJECT, user(80, "And now?"), false);
+  publisher.reviseEvent(SUBJECT, "n1", { ...notice, subagentIds: ["a1"] });
+
+  const notices = published.flatMap((frame) =>
+    frame.kind === "message" && frame.message.id === "e:n1" ? [frame] : []
+  );
+  expect(notices.map(({ message }) => message.subagentIds)).toEqual([undefined, ["a1"]]);
+  expect(notices[1]?.message.at).toBe(notices[0]?.message.at);
+  expect((notices[1]?.seq ?? 0) > (notices[0]?.seq ?? Infinity)).toBe(true);
+  expect(replayedRows(publisher)).toEqual(heldRows(published));
+
+  const sent = published.length;
+  publisher.reviseEvent(SUBJECT, "n1", { ...notice, subagentIds: ["a1"] });
+  expect(published).toHaveLength(sent);
 });
 
 /** The brief a session launcher has its claimer publish to the new agent's role. Its opening,

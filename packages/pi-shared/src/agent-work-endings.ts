@@ -1,18 +1,24 @@
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream-tools";
 import type { ProcessBoundary, ProcessEnds } from "./agent-work-ends";
 import { REMEMBERED } from "./agent-work-remembered";
-import { type AgentWorkEnd, endingReply, type Work } from "./agent-work-state";
+import { type AgentWorkEnd, endingReply, older, type Work } from "./agent-work-state";
 import { rememberBounded } from "./bounded-set";
 
 /** What ended work with no record of how (`WorkEndings.endBy`): the end of a process or a take-up
- *  (`ProcessBoundary`), the host's cancel of a job, or a later job that took its id. */
-export type EndedBy = ProcessBoundary["by"] | "cancel" | "replaced";
+ *  (`ProcessBoundary`), the host's cancel of a job, a later job that took its id, or the end of the
+ *  child that owns it, which says nothing of how its job went. */
+export type EndedBy = ProcessBoundary["by"] | "cancel" | "replaced" | "owner";
 
 /** What the rules of `WorkEndings` read and change of one session's work (`AgentWork`). */
 export interface EndingsHost {
   readonly ends: ProcessEnds;
   /** Every child and job the work knows. */
   known(): Work[];
+  /** The child or job that holds the id `id`. */
+  work(id: string): Work | undefined;
+  /** Ends the work of each call the work no longer knows by id whose scope `ran` names, as the
+   *  end of the process that ran it does (`endRan`). Whether any of it had no end. */
+  endForgotten(ran: (scope: readonly string[]) => boolean): boolean;
   /** The children whose own records started work that has no end (`AgentWork.openScopes`). */
   openScopes(): ReadonlySet<string>;
   /** Ends `work` as `end` at `at`, recorded where `recorded` says so (`AgentWork.#end`). */
@@ -30,9 +36,10 @@ export interface EndingsHost {
 
 /**
  * How the end of a process, a take-up and the end of a child's own run end the work they ran,
- * for `AgentWork`: with no record of how (`endBy`), at a child's own last reply where that ended
- * its run (`endWithReply`), and the work a child's run end reaps (`reapAt`, `reapedAt`); and how
- * a later read moves the end a take-up or an exit gave (`moveTakenUpEnds`, `moveToFirstExit`).
+ * for `AgentWork`: all the work a process ran (`endRan`, `childProcessGone`), each piece with no
+ * record of how (`endBy`) or at a child's own last reply where that ended its run
+ * (`endWithReply`), and the work a child's run end reaps (`reapAt`, `reapedAt`); and how a later
+ * read moves the end a take-up or an exit gave (`moveTakenUpEnds`, `moveToFirstExit`).
  */
 export class WorkEndings {
   readonly #host: EndingsHost;
@@ -47,17 +54,16 @@ export class WorkEndings {
   /**
    * Ends `work` `incomplete` with no record of how, as `by` ends it, and no record dated at or
    * before `at`, nor an undated one, runs it again (`goneAt`): a take-up as it ends work whose
-   * newest record is dated `newest` (`ProcessEnds.takenUpEnd`); a child's process, the session's
-   * recorded exit, the host's cancel of a job and a later job that takes its id at `at`; the
-   * session's process with no exit at no known time. The work keeps the time of its own newest
-   * record: a record of its own end dated after it is no older news than any of these ends, since
-   * the work may have ended first, and an exit read later moves a take-up's end to the first exit
-   * after it (`moveToFirstExit`).
+   * newest record is dated `newest` (`ProcessEnds.takenUpEnd`); the session's process, at the
+   * latest it ran (`at`) or at no known time, a child's process, the session's recorded exit, the
+   * host's cancel of a job, a later job that takes its id and the end of the job's owner at `at`.
+   * The work keeps the time of its own newest record: a record of its own end dated after it is no
+   * older news than any of these ends, since the work may have ended first, and an exit read later
+   * moves a take-up's end to the first exit after it (`moveToFirstExit`).
    */
   endBy(work: Work, by: EndedBy, at: number | undefined, newest: number | undefined): void {
     const stateAt = work.stateAt;
-    const endedAt =
-      by === "takeUp" ? this.#host.ends.takenUpEnd(newest) : by === "session" ? undefined : at;
+    const endedAt = by === "takeUp" ? this.#host.ends.takenUpEnd(newest) : at;
     this.#host.end(work, "incomplete", endedAt, undefined, false);
     work.stateAt = stateAt;
     work.takenUp = by === "takeUp";
@@ -72,7 +78,7 @@ export class WorkEndings {
   }
 
   /** Where a take-up ends `work` now: from its own newest record, else, for a child still
-   *  pending, from the record that named it, as the take-up dated it (`AgentWork.#endRan`). */
+   *  pending, from the record that named it, as the take-up dated it (`endRan`). */
   takenUpEnd(work: Work): number | undefined {
     return this.#host.ends.takenUpEnd(work.stateAt ?? work.namedAt);
   }
@@ -106,6 +112,57 @@ export class WorkEndings {
       moved = true;
     }
     return moved;
+  }
+
+  /** Ends what the process of the child `id` ran, that process having ended at `at`
+   *  (`AgentWork.processGone`): the child and the work below it with no end, and those an end of
+   *  the session's process or a take-up as late or later ended with no record of how, since the
+   *  child's process ended by then, as a read of the child's own file after the session's shows,
+   *  so a later exit of the session moves none of them. Whether any of it had no end. */
+  childProcessGone(id: string, at: number | undefined): boolean {
+    const child = this.#host.work(id);
+    const own =
+      child?.child === true &&
+      (agentStreamSubagentEnded(child.state) ? this.endedSince(child, at) : !older(child, at));
+    if (own && !this.endWithReply(child, at ?? Number.POSITIVE_INFINITY)) {
+      this.endBy(child, "child", at, undefined);
+    }
+    for (const below of this.#host.known()) {
+      if (below.scope.includes(id) && this.endedSince(below, at)) {
+        this.endBy(below, "child", at, undefined);
+      }
+    }
+    const changed = this.endRan("child", at, (path) => path.includes(id), [id]);
+    return own || changed;
+  }
+
+  /**
+   * Ends what a process that ended at `at` ran, as `by` says it ended (`endBy`): each child and
+   * job with no end, kept or forgotten, that `ran` names by its scope or itself, and each call's
+   * work the module no longer knows by id whose scope `ran` names. Work with no record of its own
+   * state yet, a child still pending, is dated by the record that named it. With `at`, keeps the
+   * end of each child of `scopes`, whose process this is, so a record of it read later ends what
+   * it starts; an undated end keeps none, so it ends nothing that runs after it. Whether any work
+   * had no end.
+   */
+  endRan(
+    by: ProcessBoundary["by"],
+    at: number | undefined,
+    ran: (scope: readonly string[], work?: Work) => boolean,
+    scopes: readonly string[] = []
+  ): boolean {
+    if (at !== undefined) {
+      for (const scope of scopes) this.#host.ends.scopeGone(scope, at, by === "takeUp");
+    }
+    let changed = false;
+    for (const work of this.#host.known()) {
+      if (agentStreamSubagentEnded(work.state) || !ran(work.scope, work)) continue;
+      if (!this.endWithReply(work, at ?? Number.POSITIVE_INFINITY)) {
+        this.endBy(work, by, at, work.stateAt ?? work.namedAt);
+      }
+      changed = true;
+    }
+    return this.#host.endForgotten((scope) => ran(scope)) || changed;
   }
 
   /** Forgets the jobs let go of, as a conversation's clear does. */
