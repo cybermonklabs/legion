@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 62e6ef86af..129ac3b58f 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -131,7 +131,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
+       read: () => {
+         const query = cache.get(hash);
+         if (query?.state.data === undefined) return false;
+-        return query.state.isInvalidated || owesRefresh(client, query);
++        return owesRefresh(client, query);
+       },
+       subscribe: (changed: () => void) => {
+         const stopHearing = subscribeHeardRefreshes(client, hash, changed);

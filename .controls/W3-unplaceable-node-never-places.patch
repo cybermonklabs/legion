@@ -1,0 +1,33 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index d4c73d05a8..8edce133bd 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1013,7 +1013,7 @@ function earlyDecisionOf(
+   const retirement = retirementOf(readiness);
+   if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
+   const node = readinessNode(readiness);
+-  if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
++  if (node === undefined) return { kind: retirement === undefined ? "waiting" : "unreadable" };
+   if (retirement === "unknown") return { kind: "unreadable" };
+   if (!ownerRead) return { kind: "waiting" };
+   const served = servedAskOfBlock(
+@@ -1363,9 +1363,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+   // A decision whose block holds the footer it received is neither: that footer stays its block's
+   // whatever its readiness reads now.
+   const fresh = keptFooter === undefined && earlyItem !== item && lateItem !== item;
+-  if (decision !== undefined && blockFound === true && fresh) {
+-    setLateItem(item);
+-  }
+   // A block the live editor has drawn draws its own card, however early the readiness answered.
+   // Once that editor has drawn the whole document, the early form draws no more: where the block
+   // is not there, the base draws the document with no card, and so does the column, even over an
+@@ -1395,8 +1392,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+   // owner's closed state: its readiness says whether the question takes the base's fall-back or
+   // completes as a retired one with no room, so neither that fall-back nor a result comes before
+   // they are in.
+-  const fallsBack =
+-    !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
++  const fallsBack = false;
+   // Where the column stood as the fall-back's first render began: its commit takes the document
+   // away, and the browser has clamped the column to what is left before any effect can read it.
+   const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);

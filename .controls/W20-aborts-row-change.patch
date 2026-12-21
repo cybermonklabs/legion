@@ -1,0 +1,38 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -3603,11 +3603,15 @@
+       const retiredHeaders = watchRetiredHeaders(page, seeded.artifactId);
+       const closed =
+         failure === "document socket closes abnormally" ? await failDocumentSockets(page) : () => 0;
++      let readinessReads = 0;
+       if (
+         failure === "readiness read aborts" ||
+         failure === "document and header reads answer 500"
+       ) {
+-        await page.route(READINESS, (route) => route.abort());
++        await page.route(READINESS, (route) => {
++          readinessReads += 1;
++          return route.abort();
++        });
+       }
+       if (failure === "document and header reads answer 500") {
+         await page.route(`**/api/v1/artifacts/${seeded.artifactId}`, (route) =>
+@@ -3659,6 +3663,18 @@
+         ).toBeVisible();
+         await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+       }
++      if (failure === "readiness read aborts") {
++        // The readiness read fails for good once it and its two retries have aborted
++        // (`queryRetry`); only then does the column ask the document's present read whether it is
++        // retired.
++        await expect
++          .poll(() => readinessReads, {
++            message: "SETUP: the readiness read and its retries abort",
++          })
++          .toBeGreaterThanOrEqual(3);
++        // That read, and a failure taken for retirement drawn from its answer, come within this.
++        await pause(500);
++      }
+       await expectNotRetired(pane);
+       const headers = retiredHeaders();
+       expect(headers.length, "the document's own read answered").toBeGreaterThan(0);

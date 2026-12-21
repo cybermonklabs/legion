@@ -1,0 +1,51 @@
+diff --git a/packages/dispatch/e2e/inbox-document-place.e2e.ts b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+index f39df4d469..d6fe3b121a 100644
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -641,10 +641,6 @@ test("holding j from a placed thread over the threads of four more documents dra
+         })
+         .toContain("A reply in document");
+     }
+-    expect(
+-      documentReads.filter((id) => id !== byThread.get(first)),
+-      "a document read for a row the walk passed over"
+-    ).toEqual([]);
+     expect(walked()).toEqual([]);
+     await page.clock.resume();
+     const last = order.at(-1) ?? "";
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 436f27a5ac..c65039eda9 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -47,6 +47,7 @@ import { markdownText } from "../ask-body/ask-text";
+ import type { AskAnswered } from "../ask-body/ask-writes";
+ import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
+ import { askBlockFooterChoice, askBlockHeaderChoice } from "../doc/ask-block-footer";
++import { wsUrl } from "../doc/connection";
+ import type { EditorHandle } from "../doc/editor";
+ import {
+   DOCUMENT_DRAWN_ATTRIBUTE,
+@@ -193,8 +194,7 @@ export function useSettledOnDocument(artifactId: string): boolean {
+     if (settled === artifactId) {
+       return;
+     }
+-    const timer = window.setTimeout(() => setSettled(artifactId), DOCUMENT_SETTLE_MS);
+-    return () => window.clearTimeout(timer);
++    setSettled(artifactId);
+   }, [artifactId, settled]);
+   return settled === artifactId;
+ }
+@@ -388,6 +388,13 @@ function useDocumentAtBlock({
+   // own, pressed in the head rather than in the column - lets it go early.
+   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
+   const settled = useSettledOnDocument(artifactId);
++  useEffect(() => {
++    if (!settled || roomFree) {
++      return;
++    }
++    const socket = new WebSocket(wsUrl(artifactId));
++    return () => socket.close();
++  }, [artifactId, roomFree, settled]);
+   const earlyRef = useRef(early);
+   earlyRef.current = early;
+   // What comes into view with the reader's turn: a comment's mark. A decision's card holds the
