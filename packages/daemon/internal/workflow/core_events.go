@@ -22,11 +22,8 @@ type CoreEvents interface {
 	// own pull request. tells says that a head other than the commit of the implementer's held
 	// completion is told to the architect. before is the head the record held for pr before the fact
 	// moved it ("" where the fact moved no head): the core's state reads pr at it, as the state stood
-	// before the event, so the core sees the move (the yes/no approval's resetBy compares the two
-	// heads). newWork says that the head the handler moved pr to brought a commit that is no merge of
-	// main (INFRA-3570 spec v117, R13; the event's NewWork), which resets the approval. cause names
-	// the fact, the summary of a notice of the review round it settles (S3: byPush, byDraft, byMerge,
-	// byMergeState...). at is GitHub's clock of the fact, the event's source time.
+	// before the event, so the core sees the move. cause names the observation; use
+	// the core's Cause constants where it reads the cause by name. at is the source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
 	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
 	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it

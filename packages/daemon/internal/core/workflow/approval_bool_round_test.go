@@ -9,19 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The round obligation is open only while the round runs unanswered (INFRA-6532 spec R7, revised
-// 2026-12-19; the Lean copy's openRound, clearRound, endRound, waitOnGitHub and rejoinAttester). The
-// reviewer's completion whose round answers nothing asks the round effect only where the round does
-// not wait on GitHub's merge state, and the task keeps its id (Task.Round). The completion clears
-// it: the composed route closes that episode on the report. Where the round comes to wait on GitHub,
-// a decision at the head moves or returns the task, or the attestations' rejoin sends the task back
-// to its first attesting place, the core moots the open episode (kind round, NoLongerWanted) and
-// clears it. A round still running unanswered keeps it.
-//
-// Each case is one event through Step. It compares rView: the Round of the case's task (a unless the
-// case names another) and the effects of the round obligation (the round effect, a Moot of kind
-// round, the merge-state read, and that task's join, which the rejoin's moot must precede), so a case
-// fails on the rule and not on the rest of the round, which S3's own tests cover.
+// Each case checks the raw step's round episode and the order of its obligation effects,
+// merge-state reads, and rejoins.
 
 const rSubject = "LEG-7/a/" + Reviewer + "/round"
 
@@ -40,8 +29,8 @@ func rViewOf(s State, effects []Effect, task string) rView {
 		v.Round = s.Tasks[ti].Round
 	}
 	for _, e := range effects {
-		if e.Kind == EffectRound || e.Kind == EffectReadMergeState || e.Kind == EffectMoot && e.Moot.Kind == "round" ||
-			e.Kind == EffectJoin && e.Join.Task == task {
+		if e.Kind == EffectOpen && e.Open.Kind == "round" || e.Kind == EffectClose && e.Close.Kind == "round" ||
+			e.Kind == EffectMoot && e.Moot.Kind == "round" || e.Kind == EffectReadMergeState || e.Kind == EffectJoin && e.Join.Task == task {
 			v.Effects = append(v.Effects, e)
 		}
 	}
@@ -56,8 +45,10 @@ func rShow(v rView) string {
 	}
 	for _, e := range v.Effects {
 		switch e.Kind {
-		case EffectRound:
-			fmt.Fprintf(&b, "  %d round for %s, task %s at %d, entry %d\n", e.ID, e.Owe.Claim, e.Owe.Task, e.Owe.Place, e.Owe.Entry)
+		case EffectOpen:
+			fmt.Fprintf(&b, "  %d open %+v\n", e.ID, e.Open)
+		case EffectClose:
+			fmt.Fprintf(&b, "  %d close %+v\n", e.ID, e.Close)
 		case EffectMoot:
 			fmt.Fprintf(&b, "  %d moot %+v\n", e.ID, e.Moot)
 		case EffectJoin:
@@ -91,6 +82,27 @@ func TestStepRoundObligation(t *testing.T) {
 			}
 			rCheck(t, c, got, effects)
 		})
+	}
+}
+
+func TestStepRoundObligationReopensBeforeClosing(t *testing.T) {
+	t.Parallel()
+	start := lastEffect(rCompleted(pull(nil)), 1)
+	next, effects := Step(start, again("reviewer-2", 300))
+	wantOpen := core.Open{Kind: "round", Subject: rSubject, Episode: next.Tasks[0].Round, Owner: owner, WorkLimit: core.StartBound}
+	wantClose := core.Close{Kind: "round", Subject: rSubject, Episode: 1, Outcome: core.Answered}
+	openAt, closeAt := -1, -1
+	for i, e := range effects {
+		if e.Kind == EffectOpen && e.Open == wantOpen && e.Open.Episode == int64(e.ID) && e.Open.Episode > wantClose.Episode {
+			openAt = i
+		}
+		if e.Kind == EffectClose && e.Close == wantClose {
+			closeAt = i
+		}
+	}
+	if openAt < 0 || closeAt <= openAt || closeAt != len(effects)-1 {
+		t.Fatalf("the next round must open before the answered close of episode 1, with close last; got open index %d, close index %d, effects %+v",
+			openAt, closeAt, effects)
 	}
 }
 
@@ -223,19 +235,19 @@ func rCases() []rCase {
 		start:   trConflicting(),
 		event:   NewReport(200, reviewerReport()),
 		want:    rView{Effects: []Effect{rRead(3, trRepo, 42)}},
-		control: "a round that waits on GitHub's merge state asks no round effect, and only the read (openRound's guard)",
+		control: "a round that waits on GitHub's merge state emits no open, only the read",
 	}, {
 		name:    "b_a_completion_that_answers_nothing_keeps_the_round_episode",
 		start:   unanswered,
 		event:   NewReport(200, reviewerReport()),
-		want:    rView{Round: 2, Effects: []Effect{roundAsked(2, "a", 4)}},
-		control: "the round effect's id is kept as the task's Round (openRound's episode)",
+		want:    rView{Round: 2, Effects: []Effect{roundAsked(2, "a")}},
+		control: "the open effect's id is kept as the task's Round",
 	}, {
-		name:    "c_the_completion_clears_the_open_round",
+		name:    "c_the_completion_answers_the_open_round",
 		start:   approvedOpen,
 		event:   NewReport(200, reviewerReport()),
-		want:    rView{},
-		control: "the reviewer's completion clears the open episode, which the composed route closes on that report (clearRound)",
+		want:    rView{Effects: []Effect{roundAnswered(6, "a", 2)}},
+		control: "a report that moves on closes the old episode as answered rather than mooting it",
 	}, {
 		name:    "d_the_round_comes_to_wait_on_github_moot",
 		start:   behind,
@@ -246,7 +258,7 @@ func rCases() []rCase {
 		name:    "e_a_decision_that_moves_the_task_moots_the_round",
 		start:   clean,
 		event:   rPerson(clean, DecisionApproved),
-		want:    rView{Effects: []Effect{rMoot(5, 1)}},
+		want:    rView{Effects: []Effect{rMoot(6, 1)}},
 		control: "a decision at the head that moves the task out of its round moots the open round (endRound: roundStands false)",
 	}, {
 		name:    "f_a_decision_that_returns_the_task_moots_the_round",
@@ -279,8 +291,15 @@ func rCases() []rCase {
 		task:    "d",
 		start:   rGap(0, ReviewDecision{State: DecisionApproved, Head: "h2"}),
 		event:   NewReport(200, rGapReport()),
-		want:    rView{Task: "d", Effects: []Effect{roundAsked(1, "d", 1), rMootOf(3, "d", 1), rJoin(4)}},
+		want:    rView{Task: "d", Effects: []Effect{roundAsked(1, "d"), rMootOf(3, "d", 1), rJoin(4)}},
 		control: "a round the completion opens, in the same step as the settle rejoins the task, is mooted again before the join (TestRoundHeadGap's state)",
+	}, {
+		name:    "i2_the_answered_close_follows_the_rejoin",
+		task:    "d",
+		start:   lastEffect(rGap(1, ReviewDecision{State: DecisionApproved, Head: "h2"}), 1),
+		event:   NewReport(200, rGapReport()),
+		want:    rView{Task: "d", Effects: []Effect{roundAsked(2, "d"), rMootOf(4, "d", 2), rJoin(5), roundAnswered(6, "d", 1)}},
+		control: "the close of the prior episode follows the settle, and the rejoin moots only the newly opened episode",
 	}, {
 		name:    "j_a_rejection_that_returns_the_input_moots_the_round",
 		task:    "c",

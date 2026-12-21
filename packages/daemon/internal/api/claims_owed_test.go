@@ -557,6 +557,62 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	})
 }
 
+func TestClaimOwedNamesTheActiveReviewerRerunWhileItsTaskStaysAtTheMerge(t *testing.T) {
+	const key = "LEGION-208"
+	h, engine := newOwedHarness(t)
+	seedIssueAt(t, h, key, phase.Merging)
+	seedEntry(t, h, key, claim.RoleReviewer, 1)
+	seedEntry(t, h, key, claim.RoleMerger, 1)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
+			Number: 42, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: headSHA, Approval: &record.Approval{Yes: true, Head: headSHA}})
+	})
+	reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+	takeTask(t, h, reviewer.token, "outbox:77", "review the first entry", 1, 1)
+	reviewer.owesNothing(t)
+	merger := newLiveClaim(t, h, key, claim.RoleMerger)
+	takeTask(t, h, merger.token, "outbox:78", "merge the approved head", 1, 1)
+	merger.owes(t, "the merging phase of LEGION-208")
+
+	oweReviewerRerunAfterHeadMove(t, h, engine, key)
+	row, start := queuedStart(t, h, key, claim.RoleReviewer)
+	if start.Phase != phase.Reviewing || start.Entry <= 1 {
+		t.Fatalf("a stale head queued %+v, want a new reviewing entry while the task stays at its merge", start)
+	}
+	// The same claim still serves its old entry until it takes the new task.
+	reviewer.owesNothing(t)
+	reviewer.worksTask(t, supervise.RequestDeliver{ID: fmt.Sprintf("outbox:%d", row), Task: start.Task,
+		Phase: start.Phase, Entry: start.Entry, Generation: start.Generation})
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		run, found, err := records.RunOfClaim(ctx, tx, key, start.Generation, reviewer.token)
+		if err != nil {
+			return err
+		}
+		if !found || run.Entry.Entry != start.Entry || run.Mark != record.RunOpen {
+			return fmt.Errorf("the reviewer has run %+v, want the new entry %d open", run, start.Entry)
+		}
+		return nil
+	})
+	reviewer.owes(t, "the reviewing phase of LEGION-208")
+}
+
+// oweReviewerRerunAfterHeadMove makes the tester and reviewer stale, then passes the tester so
+// the reviewer is next in line while the issue remains at the merge.
+func oweReviewerRerunAfterHeadMove(t *testing.T, h *harness, engine *workflow.Engine, key string) {
+	t.Helper()
+	applyEntryFact(t, h, engine, "head-moved", intake.PullRequestSynchronized{
+		Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(key), Base: "main", Before: headSHA, HeadSHA: pushedSHA,
+		UpdatedAt: time.Now(), Commits: &intake.HeadCommits{From: headSHA, To: pushedSHA, NewWork: true},
+	})
+	assertIssuePhase(t, h, phase.Merging)
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	row, start := queuedStart(t, h, key, claim.RoleTester)
+	tester.worksTask(t, supervise.RequestDeliver{ID: fmt.Sprintf("outbox:%d", row), Task: start.Task,
+		Phase: start.Phase, Entry: start.Entry, Generation: start.Generation})
+	completion(t, h.complete(completionOf(t, tester, "test", pushedSHA, 1)))
+	assertIssuePhase(t, h, phase.Merging)
+}
+
 // forwardSHA is the head the implementer's merge of main forward onto headSHA leaves on #42.
 const forwardSHA = "f0d0000000000000000000000000000000000aa1"
 

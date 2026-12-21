@@ -52,7 +52,7 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				pr := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 42, Branch: "legion/LEGION-208", Base: "legion/LEGION-207", HeadSHA: "head",
 					CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{},
-					Approval: &record.Approval{Yes: true}}
+					Approval: &record.Approval{Yes: true, Head: "head"}}
 				if at.phase == phase.Merging {
 					// The merger entered the merge with the approval reading yes at head.
 					pr.Approval.MergerTold = "merge@head"

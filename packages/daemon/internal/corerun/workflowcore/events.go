@@ -45,15 +45,9 @@ func NewEvents(runner EventsRunner, c Core) Events {
 // core reads are the record's even where the handler's write changed nothing (a write onto a merged
 // row writes nothing: record.PutPullRequest), and the loader reads the same row as the task's own.
 // A pull request the record does not hold is an error. tells says that a head other than the
-// commit of the implementer's held completion is told to the architect. before is the head the
-// record held for pr before the handler moved it ("" for no move): the state this event applies to
-// reads pr at it (priorHead), since the handler wrote the new head before the event, and the copy's
-// state is the one before the event, whose own pull request's head resetBy compares with the
-// event's. newWork is the event's NewWork: the head the handler moved pr to brought a commit that is
-// no merge of main (INFRA-3570 spec v117, R13). cause names the fact (S3's widened event: the summary
-// a notice of the round it settles carries); the core reads any cause as a change of the pull
-// request, at implementing as the implementing gate's own event and elsewhere as its review round's.
-// at is GitHub's clock of the fact that observed pr, the event's source time.
+// commit of the implementer's held completion is told to the architect.
+// before is the head the record held before the handler's write. The core loads the state at
+// that head so it can see the move. at is the observation's source time, not its delivery time.
 func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
@@ -67,6 +61,9 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if before != "" && before != stored.HeadSHA {
 		ctx = context.WithValue(ctx, priorHeadKey{}, before)
 	}
+	if cause == workflow.CauseDeferredReviewExpired && !pr.Linked {
+		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
+	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
 		Tells: tells, Cause: cause, NewWork: newWork}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
@@ -79,7 +76,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // configured rename that names it. A pull request the record holds under neither is an error.
 func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (record.PullRequest, error) {
 	stored, err := ghrepo.Under(c.flow.RepositoryRenames(), pr.Repo, func(name string) (*record.PullRequest, error) {
-		return c.store.PullRequestByNumber(ctx, tx, name, pr.Number)
+		return c.store.PullRequestRowByNumber(ctx, tx, name, pr.Number)
 	})
 	if err != nil {
 		return record.PullRequest{}, err
@@ -102,6 +99,10 @@ func priorHead(ctx context.Context) (string, bool) {
 	return head, ok
 }
 
+// reviewRoundPullKey carries the non-linked pull request observed by a review or an expired
+// review read. It can supply the round's own pull request when the task's run names none.
+type reviewRoundPullKey struct{}
+
 // Review applies the core's widened pull_request event of a review of pr under key to issue (cause
 // review, INFRA-3570 S3): review is the review as the engine decoded it, task the task of the
 // scope pr is read on. The event carries the row the record holds for pr (storedPullRequest), as
@@ -115,6 +116,9 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 	stored, err := e.core.storedPullRequest(ctx, tx, pr)
 	if err != nil {
 		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
+	}
+	if !pr.Linked {
+		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
 	}
 	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, stored), Cause: workflow.CauseReview, Review: review}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
@@ -145,7 +149,7 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 	if err != nil {
 		return "", err
 	}
-	if err := e.core.subjectOf(ctx, tx, stood, stored, task, &s); err != nil {
+	if err := e.core.subjectOf(ctx, tx, stood, stored, task, nil, &s); err != nil {
 		return "", err
 	}
 	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil

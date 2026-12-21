@@ -21,22 +21,17 @@ const (
 	byPush             = "a push"
 )
 
-// mergeMayWords tells the merger the head it may merge, which the approval reads yes at (R13 v117
-// and A8).
 func mergeMayWords(pr PullRequest, head string) string {
 	return fmt.Sprintf("The approval of pull request %s reads yes at head %s: merge that head only.", prName(pr.Repo, pr.Number), head)
 }
 
-// mergeHoldWords tells the merger to hold while the approval reads no, or a stale step runs again
-// (S3: A8).
 func mergeHoldWords(pr PullRequest, why string) string {
 	return fmt.Sprintf("Do not merge pull request %s now: %s.", prName(pr.Repo, pr.Number), why)
 }
 
-// rerunWords tells the agent of a step that runs again in place at the merge why (S3).
 func rerunWords(t Task, why string) string {
-	return fmt.Sprintf("Task %s waits at its merge, and its approval was reset: %s. Your step's pass went stale: it runs again in "+
-		"place at the task's head, and the merger merges once it passed again (INFRA-3570 R13).", t.ID, why)
+	return fmt.Sprintf("Task %s waits at its merge: %s. Your step's pass went stale. Run the step again at the task's head; "+
+		"the merger can merge once the stale steps pass again.", t.ID, why)
 }
 
 func prName(repo string, number int64) string {
@@ -106,13 +101,4 @@ func setAsideWords(approved string, pr PullRequest) string {
 
 func stuckRoleMessageWords(reason string) string {
 	return "The round you approved is stuck: " + reason + "."
-}
-
-// roundWords is what the work point of the obligation of task's review round at place would tell
-// its reviewer (openRound): neutral, so it is right for an approval waiting on GitHub too. No
-// obligation is opened on the round, so nobody sends it.
-func roundWords(task string, place int64) string {
-	return fmt.Sprintf("task %s's review round at place %d has answered nothing: no task moved and none returned. "+
-		"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. "+
-		"The architect is told if the round stays open.", task, place)
 }

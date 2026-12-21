@@ -95,12 +95,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		pool, engine, asked = rig(t)
 		mustSpend(t, "the push of the branch", applyFacts(t, pool, engine)("push", intake.Push{
 			Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Pusher: "a-writer", Sender: "a-writer"}))
-		// The engine asks the read of each open pull request on the branch; the workflow core asks
-		// the read of the task's own again at each widened event the push hands it while the round
-		// waits on GitHub (waitOnGitHub, INFRA-3570 S3), so the set read is the assertion.
-		read := slices.Clone(*asked)
-		slices.Sort(read)
-		if want := []string{"sjawhar/legion#42", "sjawhar/legion#43"}; !slices.Equal(slices.Compact(read), want) {
+		if want := []string{"sjawhar/legion#42", "sjawhar/legion#43"}; !slices.Equal(*asked, want) {
 			t.Errorf("the push of %s asked the merge-state reads %v; want each of %v, its two open pull requests, #42 and #43: a push names a branch and no number",
 				sharedBranch, *asked, want)
 		}

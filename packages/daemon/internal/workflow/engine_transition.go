@@ -35,26 +35,6 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 	return nil
 }
 
-// bindApproval binds the slot of s's issue to the approval of pr at head, the decision the
-// reviewer's row holds, where the slot rule binds past the review (SlotRule.BindsPastReview): the
-// entry the approval was of is the one the reviewer's run stands on where the task stands
-// (entryRunOn), and the binding is owed (oweSlot). It binds nothing with no pull request or no head.
-// The workflow core decides the approval; this carries it where the core moved the task on from its
-// review step on that approval (BindApproval), as the engine's own move on an approved round did
-// before S3.
-func (e *Engine) bindApproval(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, head string) error {
-	if pr == nil || head == "" || !e.cfg.SlotRule.OrMain().BindsPastReview {
-		return nil
-	}
-	reviewed, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	binding := record.SlotBinding{Tree: s.issue.Tree, Generation: s.issue.Generation, Task: s.walk.Task,
-		PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: head, ApprovedAt: e.now()}
-	return e.oweSlot(ctx, tx, &s.issue, binding)
-}
-
 // transitionSnapshot is the snapshot a transition of a task standing at at (TaskScope.at) looks
 // its walk's row up with, pr that task's pull-request row: the one builder transition and
 // signOffAccepts share, so the judgement of whether a sign-off accepts reads the row the
@@ -174,12 +154,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		if !ready {
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
 		}
-	}
-	if trigger == TriggerReviewApproved && handoff.Decision != nil {
-		if err := e.bindApproval(ctx, tx, &s, pr, handoff.Decision.Head); err != nil {
-			return err
-		}
-		issue = s.issue
 	}
 	// Every move back to an earlier phase counts the task a pass: the tester's fail, a review's
 	// request for changes and a worker's backward move. The pass tells each pass through a phase

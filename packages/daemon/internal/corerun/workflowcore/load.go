@@ -201,12 +201,16 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), nil, &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
+		var reviewFallback *record.PullRequest
+		if e.PullRequest.Cause == workflow.CauseReview || e.PullRequest.Cause == workflow.CauseDeferredReviewExpired {
+			reviewFallback, _ = ctx.Value(reviewRoundPullKey{}).(*record.PullRequest)
+		}
+		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, reviewFallback, &s); err == nil {
 			// The handler wrote the head it moved the pull request to before this event: the state
 			// reads the task's own pull request at the head it stood at before (Events.PullRequest's
 			// before), as the copy's state stands before its event, so the core sees the move.
@@ -216,7 +220,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s.Tasks); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, nil, &s)
 		}
 	}
 	if err != nil {
@@ -413,11 +417,16 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer.
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+// issue's linked pull requests beside it, and the claim of its implementer. Only a review round
+// can take its observed, non-linked pull request when no own row was read for the task. The
+// completion and implementing gate need the run's explicit absence, not a substitute row.
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, reviewFallback *record.PullRequest, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
+	}
+	if pr == nil {
+		pr = reviewFallback
 	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
@@ -733,7 +742,8 @@ func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.
 // Phase, the phase its start recorded (record.Run.Phase); Given says its entry holds the task its
 // start wrote (record.RunEntry.Task); Reviewed is the head it proves a review read
 // (Engine.ProvenReview); ReviewType that its start kept a step of the type review; BeforeWait that
-// it started before the issue began to wait on its children (issues.children_waited_at).
+// it started before the issue began to wait on its children (issues.children_waited_at). The run's
+// pull request can differ from the task's preferred pull request, which is not evidence of what ran.
 func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
 	if run.Ref.Generation() != issue.Generation {
 		return workflow.Run{}, false
@@ -743,14 +753,15 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		return workflow.Run{}, false
 	}
 	ran, _ := run.Phase()
+	var pull int64
+	if run.PullRequest != nil {
+		pull = int64(run.PullRequest.Number)
+	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		// The run's start moment is when its entry was raised (record.RunEntry), 0 where the record
-		// holds none: a person's review submitted more than ten seconds before it is of an earlier run
-		// (S3; R27).
-		RaisedAt: raisedAt(run)}, true
+		RaisedAt:   raisedAt(run), PullRequest: pull}, true
 }
 
 // raisedAt is when run's entry was raised: its start moment where its start raised an entry
@@ -845,7 +856,7 @@ func approvalOf(a *record.Approval) (approval workflow.Approval, resetWhy, merge
 	if a == nil {
 		return workflow.Approval{}, "", ""
 	}
-	return workflow.Approval{Yes: a.Yes}, a.ResetWhy, a.MergerTold
+	return workflow.Approval{Yes: a.Yes, Head: a.Head}, a.ResetWhy, a.MergerTold
 }
 
 // reviewsOf is each claim's review read of a phases row, by claim; nil for none.

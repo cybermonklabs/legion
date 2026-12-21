@@ -3,6 +3,7 @@ package admit
 import (
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,5 +117,145 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 	if start := starts[0]; start.Generation != 2 || start.Phase != phase.Testing || !strings.Contains(start.Task, kept) {
 		t.Fatalf("task b of re-admitted orphan %s started at generation %d in %q with task %q; want generation 2 in testing, telling the report its start kept, %q",
 			child, start.Generation, start.Phase, start.Task, kept)
+	}
+}
+
+func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		reruns    []int64
+		wantPhase phase.Phase
+		wantRole  string
+		wantTask  string
+	}{
+		{name: "a held tester rerun", reruns: []int64{2, 3}, wantPhase: phase.Testing, wantRole: "tester", wantTask: "Task b waits at its merge"},
+		{name: "an ordinary merge wait", wantPhase: phase.Merging, wantRole: "merger", wantTask: "Merge the widget at the recorded head."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			const root, child, repo = "LEGION-208", "LEGION-209", "acme/widgets"
+			const branch = "legion/LEGION-209.b"
+			oldRoot := record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+				Tree: root, Project: testProject, Title: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress"}
+			member := record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Parent: new(root),
+				Project: testProject, Title: child, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}
+			version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
+				GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
+			first, merge := record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPlace{Kind: record.PlaceMerge}
+			inTx(t, pool, func(tx pgx.Tx) {
+				for _, err := range []error{
+					seedPut(ctx, tx, records, oldRoot),
+					recordtest.WriteIssue(ctx, tx, records, member),
+					records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "artifact-root", LatestVersion: 2, ApprovedVersion: new(2)}),
+					records.PutPlan(ctx, tx, version, []record.PlanTask{
+						{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test the dependency.", State: record.TaskWaiting},
+						{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Build the widget.", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting},
+					}, []record.PlanStep{
+						{Issue: child, Generation: 1, Task: "a", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
+						{Issue: child, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+						{Issue: child, Generation: 1, Task: "b", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+						{Issue: child, Generation: 1, Task: "b", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer"},
+					}),
+				} {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, id := range []string{"a", "b"} {
+					if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, child, 1, id)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, err := range []error{
+					records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, "a"), first, record.TaskRunning),
+					records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, "b"), merge, record.TaskRunning),
+					records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-before",
+						State: record.PullRequestOpen, Approval: &record.Approval{Yes: true, Head: "head-before", MergerTold: "merge@head-before"}}),
+					seedIssueAt(ctx, tx, records, member, phase.Testing),
+				} {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if len(tc.reruns) != 0 {
+				// a holds the tester agent when the new head makes both of b's passes stale.
+				result, err := applyRankedFact(t, ctx, pool, "github", "new-head", intake.PullRequestSynchronized{
+					Repo: repo, Number: 43, Before: "head-before", HeadSHA: "head-after", UpdatedAt: fixedNow,
+					Commits: &intake.HeadCommits{From: "head-before", To: "head-after", NewWork: true},
+				}, engine)
+				if err != nil || result.Refusal != nil || result.Unspent {
+					t.Fatalf("apply the new head: %+v, %v", result, err)
+				}
+				var wait int
+				if err := pool.QueryRow(ctx, `select count(*) from plan_tasks t join core_live_obligations o
+					on o.issue = t.issue and o.generation = t.generation and o.episode = t.agent_wait_effect
+					where t.issue = $1 and t.generation = 1 and t.task = 'b' and t.step_wait = 'agent'
+					and o.core = 'workflow' and o.kind = 'start' and o.subject = $2`,
+					child, child+"/b/2/tester/agent-wait").Scan(&wait); err != nil || wait != 1 {
+					t.Fatalf("before the hand-over, b has %d live tester rerun waits (%v), want one", wait, err)
+				}
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if len(tc.reruns) == 0 {
+					if err := records.SetStepWait(ctx, tx, child, 1, "b", record.StepWaitAgent, &fixedNow); err != nil {
+						t.Fatal(err)
+					}
+					if err := records.KeepWaitedStart(ctx, tx, child, 1, "b", record.WaitedStart{StepWaitFrom: phase.Reviewing, StartTask: tc.wantTask}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Remove the old occupant without applying an intervening fact that could release the wait.
+				if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, "a"), first, record.TaskDone); err != nil {
+					t.Fatal(err)
+				}
+				current, err := records.Issue(ctx, tx, child)
+				if err != nil || current == nil {
+					t.Fatalf("read the task's issue before the hand-over: %+v, %v", current, err)
+				}
+				if err := seedIssueAt(ctx, tx, records, *current, phase.Merging); err != nil {
+					t.Fatal(err)
+				}
+				until := fixedNow.Add(-time.Minute)
+				oldRoot.Phase, oldRoot.Status, oldRoot.LingerUntil = phase.Done, "done", &until
+				if err := seedPut(ctx, tx, records, oldRoot); err != nil {
+					t.Fatal(err)
+				}
+				if err := records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
+					t.Fatal(err)
+				}
+			})
+
+			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
+				Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+			if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
+				t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
+			}
+			var starts []record.SuperviseRequest
+			for _, e := range effects(t, pool) {
+				if start, ok := e.payload.(record.SuperviseRequest); ok && e.issue == child && start.Op == "start" && start.PlanTask == "b" && start.Generation == 2 {
+					starts = append(starts, start)
+				}
+			}
+			if len(starts) != 1 || starts[0].Phase != tc.wantPhase || string(starts[0].Role) != tc.wantRole || !strings.Contains(starts[0].Task, tc.wantTask) {
+				t.Fatalf("task b's generation 2 starts = %+v, want only the %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				stored, err := records.Plan(ctx, tx, child, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if b, ok := stored.TaskOf("b"); !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.reruns) {
+					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.reruns)
+				}
+			})
+		})
 	}
 }

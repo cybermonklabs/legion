@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -27,9 +28,7 @@ import (
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
-// (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
-// readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
-// remember the mark.
+// (clearMergeForward), and the answer to a queued pre-upgrade forward-merge read.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
 // The four exceptions write the row through the store themselves, and each says why where it
@@ -47,9 +46,9 @@ import (
 // record.Store.PutPullRequest and no engine at the delivered end of an ask's row, and which changes
 // the merge forward alone, a field the test below leaves out. The fourth is GitHub's draft flag
 // (writeDraft, record.Store.SetPullRequestDraft), which carries its own observation clock as its
-// fence, a column PutPullRequest neither reads nor writes; the flag marks no issue moved, since
-// what it changes is the review round, and the round's re-ask moves the issue where the round ends
-// (recordDraft, reaskRound). A new write site that only records a read belongs with the first three;
+// fence, a column PutPullRequest neither reads nor writes. The draft flag marks no issue moved
+// on its own; settling the review round marks any resulting move (recordDraft).
+// A new write site that only records a read belongs with the first three;
 // every write that changes what the record knows of the pull request belongs here.
 //
 // The moment is the engine's clock, as every other site's is: the fact is being applied now,
@@ -79,6 +78,12 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	// move no head.
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
+	}
+	// Do not let a queued comparison become current again after a head or target changes
+	// and returns to its old value. Check the observation too: callers hold pr by value.
+	if read := pr.ForwardRead; read != nil && (read.Head != pr.HeadSHA || read.BaseBranch != pr.Base ||
+		recorded != nil && (recorded.HeadSHA != pr.HeadSHA || recorded.Base != pr.Base)) {
+		pr.ForwardRead = nil
 	}
 	// A pull request new to the record is a new pull request of its issue, and it ends the slot
 	// binding of an approval of another pull request (endsSlotBinding). A row found is this pull
@@ -298,12 +303,9 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 // its newest forward-merge observation and answer (ForwardRead). A read that writes or releases
 // the first read writes GitHub's verdict with it, which is named above whenever it changed, and
 // the confirmation writes the head the daemon holds conflicting, which is named too; the ask is
-// the daemon's own act on a conflict it already recorded, its landing and a pending forward-merge
-// read (readForwardMerge) ride on the synchronize or reopen that moved the head, which is named
-// above, its clearing rides on a move of the issue or its leave, each a movement of its own, and a
-// recorded forward-merge answer (forwardMergeComputed) and the end of a second read that decided
-// nothing (workflow's conflictConfirmDone) are notes the daemon leaves itself, as clearing
-// BaseMoved is.
+// the daemon's own act on a conflict it already recorded, and its landing rides on the head move.
+// A forward-merge answer, a second conflict read that found no change, and clearing BaseMoved
+// are bookkeeping alone.
 //
 // A field added to record.PullRequest later is not news to this test until it is named here. The
 // direction that costs something is this one — an unnamed field that is news leaves a tree
@@ -408,8 +410,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
-		// The approval is the workflow core's record (INFRA-3570 S3, R13 v117), which no handler
-		// writes: a reopen keeps it as it stood, and the core decides what the reopen's move does to it.
+		// Keep the core's approval record so the core can decide what the reopen changes.
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen, pr.Approval = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen, recorded.Approval
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
@@ -421,8 +422,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.MergeForward = recorded.MergeForward
-		// A close does not end the forward-read observation. A same-head reopen keeps it;
-		// readForwardMerge replaces it if the reopen observes a changed head in merging.
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
 	}
@@ -465,14 +464,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		kind = "reopened"
 	}
 	// A reopen at another head than the record held (the head the core last saw, a close that moved
-	// it having told the core that move) hands the core the move, classified from the read of its
-	// commits as a synchronize's is (newWorkOf; R13 v117).
+	// it having told the core that move) hands the core the same classification as a synchronize.
 	var move headMove
 	if reopened && pr.HeadSHA != recorded.HeadSHA {
 		move.before = recorded.HeadSHA
-		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, recorded.HeadSHA, pr.HeadSHA); err != nil {
-			return intake.Result{}, err
-		}
+		move.newWork = newWorkOf(fact.Commits, move.before, pr.HeadSHA)
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, pr, !fact.ForCompletion, move, byPush, fact.UpdatedAt)
 }
@@ -594,33 +590,24 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	// The workflow core alone takes the change into the review round and the approval (INFRA-3570
-	// S3): a linked pull request's decision taken back where it no longer stands at the head, the
-	// approval of the task's own pull request reset where the move brought new work (newWorkOf), the
-	// round settled with the fact's summary. The engine writes no review decision (LEGION's Q5). The
-	// synchronize is the event that brings the new head to the core, so it carries NewWork (the
-	// yes/no approval note's finding 3: a later event would find the head already moved).
+	// The first fact that records the new head must carry the comparison; a later fact
+	// would see no move and could not tell the core that any pass went stale.
 	cause, move := "", headMove{}
 	switch {
 	case moved:
 		cause, move.before = byPush, prior.HeadSHA
-		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, prior.HeadSHA, pr.HeadSHA); err != nil {
-			return intake.Result{}, err
-		}
+		move.newWork = newWorkOf(fact.Commits, move.before, pr.HeadSHA)
 	case draftMoves:
-		cause = byDraft
+		cause = coreworkflow.CauseDraft
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, move, cause, fact.UpdatedAt)
 }
 
 // baseEdited records the base an edit of a pull request names where it moved (GitHub's
 // pull_request action edited: a title, body or base edit, naming the base it stands on now). A
-// change of the base resets nothing of the approval of a task's own pull request (INFRA-3570 spec
-// v117, R13: "A change of the base branch resets nothing"), so it hands the workflow core nothing:
-// the core reads the base from the record at its next event, and the commit read of a moved head
-// compares on it. An edit of a pull request the record does not hold or holds merged, one that
-// leaves the base where it was, and one older than the newest lifecycle event applied
-// (classify.LateLifecycle, whose base was the newer) record nothing.
+// change of the target alone does not reset approval. An edit of a pull request the record does
+// not hold or holds merged, one that leaves the target where it was, and one older than the newest
+// lifecycle event applied (classify.LateLifecycle) record nothing.
 func (e *Engine) baseEdited(ctx context.Context, tx pgx.Tx, fact intake.PullRequestBaseEdited) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged || pr.Base == fact.Base || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -632,32 +619,10 @@ func (e *Engine) baseEdited(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
 }
 
-// newWorkOf says whether the commits a move of a pull request of s's task from the head from to the
-// head to brought are new work for the approval of the task's own pull request (INFRA-3570 spec
-// v117, R13; the owner's answer to D7, and "of course merging main doesn't reset an approval"):
-// commits nobody read are (the merger merges only a head the core holds yes at, so an unread move
-// must not keep yes), and so is a read of another move than this one (HeadCommits.From and To: the
-// record moved between the read and this fact); else a commit the base lacks that is no merge of main
-// (HeadCommits.NewWork), or a commit of the issue's reviewer, merge or not, by the claim its
-// Omp-Session trailer's session belongs to (record.Store.SessionClaim).
-func (e *Engine) newWorkOf(ctx context.Context, tx pgx.Tx, s TaskScope, commits *intake.HeadCommits, from, to string) (bool, error) {
-	if commits == nil || commits.From != from || commits.To != to || commits.NewWork {
-		return true, nil
-	}
-	project, err := claim.ProjectToken(s.issue.Project)
-	if err != nil {
-		return false, err
-	}
-	for _, session := range commits.Sessions {
-		found, ok, err := e.store.SessionClaim(ctx, tx, project, session)
-		if err != nil {
-			return false, err
-		}
-		if ok && found.Role == claim.RoleReviewer && found.Issue == s.issue.Key {
-			return true, nil
-		}
-	}
-	return false, nil
+// A read is valid only for the exact move it classified. A missing or mismatched read counts as
+// new work.
+func newWorkOf(commits *intake.HeadCommits, from, to string) bool {
+	return commits == nil || commits.From != from || commits.To != to || commits.NewWork
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) on every open pull
@@ -700,7 +665,7 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 		if !ok {
 			continue
 		}
-		if err := e.roundChanged(ctx, tx, s, "push:"+fact.Before+".."+fact.After, pr, causePush); err != nil {
+		if err := e.roundChanged(ctx, tx, s, "push:"+fact.Before+".."+fact.After, pr, coreworkflow.CausePush); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -741,16 +706,13 @@ func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	return intake.Result{}, err
 }
 
-// recordDraft writes GitHub's draft flag of the pull request number of repo (writeDraft) and, where
-// that can move the pull request into or out of its task's review round, hands the workflow core the
-// change (the widened pull_request event, cause causeDraft; INFRA-3570 S3), which alone settles the
-// round.
+// recordDraft hands the change to the core only if it can change which pull requests the round reads.
 func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, error) {
 	pr, s, moves, err := e.writeDraft(ctx, tx, repo, number, draft, at)
 	if err != nil || !moves {
 		return pr, err
 	}
-	return pr, e.raisePullRequest(ctx, tx, s, "draft", *pr, false, headMove{}, causeDraft, at)
+	return pr, e.raisePullRequest(ctx, tx, s, "draft", *pr, false, headMove{}, coreworkflow.CauseDraft, at)
 }
 
 // writeDraft writes GitHub's draft flag of the pull request number of repo, observed at at, and
@@ -804,11 +766,7 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
-// headMove is how one fact moved a pull request's head, as the approval of a task's own pull request
-// reads it (INFRA-3570 spec v117, R13): before, the head the record held before the fact moved it
-// ("" where it moved none), and newWork, whether the new head brought a commit that is no merge of
-// main (the event's NewWork). The core's state reads the pull request at before (CoreEvents'
-// PullRequest), so the core sees the move.
+// headMove gives the core the prior head so it can apply the move against its previous state.
 type headMove struct {
 	before  string
 	newWork bool
@@ -830,11 +788,10 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 				if r.move.before == "" {
 					held.raises[i].move.before = move.before
 				}
-				// Of the batch's causes the raise keeps the one the core reads most of: a change of the
-				// pull request over the gate's own event (no cause), and that over a fact only the
-				// round reads (raiseRank), so a fact the round alone reads never takes the gate's
-				// event away at implementing.
-				if raiseRank(by) > raiseRank(r.by) {
+				// The merge is terminal; its event keeps GitHub's merge clock even in a batch.
+				if kind == "merged" {
+					held.raises[i].kind, held.raises[i].by, held.raises[i].at = kind, by, at
+				} else if r.kind != "merged" && raiseRank(by) > raiseRank(r.by) {
 					held.raises[i].by = by
 				}
 				return nil
@@ -846,15 +803,12 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, move.before, move.newWork, by, at)
 }
 
-// raiseRank orders the causes of the held raises of one task's pull request (raisePullRequest): a
-// fact only the review round reads (causeMergeState, causeMergeStateUnread, causeDraft, causePush)
-// lowest, then the gate's own event (no cause), then any other change, which the core reads as the
-// gate's at implementing and names in the round's notice elsewhere.
+// Round-only causes rank lowest so a batch cannot hide a head move from the implementing gate.
 func raiseRank(by string) int {
-	switch by {
-	case causeMergeState, causeMergeStateUnread, causeDraft, causePush:
+	if coreworkflow.RoundOnly(by) {
 		return 0
-	case "":
+	}
+	if by == "" {
 		return 1
 	}
 	return 2
@@ -876,6 +830,7 @@ type heldRaise struct {
 // heldRaises is what settleRoundsAfter holds while one fact's observations are recorded.
 type heldRaises struct {
 	raises []heldRaise
+	after  []func(context.Context) error
 }
 
 type heldRaisesKey struct{}
@@ -905,6 +860,11 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 			return err
 		}
 	}
+	for _, after := range held.after {
+		if err := after(ctx); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -927,9 +887,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
-// request does: the review round is asked again (reaskRound) and the
-// wait of the issue's merge is judged again (judgeMergeWait), and it opens no production check of
-// its own, since its change reaches the default branch only through the merge of that branch. Any
+// request does: the review round settles and the issue's merge wait is judged again
+// (judgeMergeWait). It opens no production check of its own, since its change reaches the default
+// branch only through the merge of that branch. Any
 // other merge there takes no merge, here or at a later move into merging (mergeClosesAtMove),
 // moves no phase and settles no review round. A task's own pull request that the issue also links
 // is the task's own (D2), so its merge is read as the task's merge with no link: merged there, it
@@ -1000,8 +960,10 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
 		return intake.Result{}, err
 	}
+	var move headMove
 	if fact.HeadSHA != "" {
 		if fact.HeadSHA != pr.HeadSHA {
+			move = headMove{before: pr.HeadSHA, newWork: newWorkOf(fact.Commits, pr.HeadSHA, fact.HeadSHA)}
 			*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
 		}
 		pr.Pushes = nil
@@ -1053,17 +1015,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	}
-	// A merge holds no completion. It reaches the workflow core as its pull_request event in every
-	// phase (raisePullRequest), and the core alone judges whether it is the task's own and the task
-	// stands in implementing: then the implementer's completion held at the merged head applies, and
-	// one held at another head ends as the refusal it would have had at its own time, its implementer
-	// owed again with the words that name the merged head. The event is the implementing gate's own
-	// (no cause), which the core reads off implementing only to tell a merger of an open pull
-	// request; the review round reads the merge through its own event below (roundChanged), after
-	// the architect is told of it.
-	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, headMove{}, "", fact.MergedAt); err != nil {
-		return intake.Result{}, err
-	}
 	if pr.MergedIntoIssueBase {
 		var path stackedCheckPath
 		if issue.Phase != phase.Done && !pr.Linked {
@@ -1076,10 +1027,10 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
 			return intake.Result{}, err
 		}
+		if err := e.raiseMergedPullRequest(ctx, tx, s, *pr, move); err != nil {
+			return intake.Result{}, err
+		}
 		if pr.Linked {
-			if err := e.roundChanged(ctx, tx, s, "merged", *pr, byMerge); err != nil {
-				return intake.Result{}, err
-			}
 			if _, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
 				return intake.Result{}, err
 			}
@@ -1087,7 +1038,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	if !own {
-		if err := e.mergedNotOwn(ctx, tx, s, pr); err != nil {
+		if err := e.mergedNotOwn(ctx, tx, s, pr, move); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
@@ -1135,20 +1086,35 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	// The task that merges awaits its merge where it stands in merging, held from it included
 	// (TaskScope.awaitsMerge).
-	if s.awaitsMerge() {
-		if _, err := e.closeMerged(ctx, tx, s, pr, pr); err != nil {
-			return intake.Result{}, err
-		}
-	} else {
+	awaitsMerge := s.awaitsMerge()
+	if !awaitsMerge {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
 			Reason: fmt.Sprintf("pull request %s of %s merged while its task %q was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, s.Task(), s.at())}); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.roundChanged(ctx, tx, s, "merged", *pr, byMerge); err != nil {
+	}
+	if err := e.raiseMergedPullRequest(ctx, tx, s, *pr, move); err != nil {
+		return intake.Result{}, err
+	}
+	if awaitsMerge {
+		if _, batched := ctx.Value(heldRaisesKey{}).(*heldRaises); !batched {
+			s, err = e.scopeAgain(ctx, tx, s)
+			if err != nil {
+				return intake.Result{}, err
+			}
+		}
+		if _, err := e.closeMerged(ctx, tx, s, pr, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// raiseMergedPullRequest hands the core one observation at GitHub's merge time, once the merged
+// row, any own merge snapshot and any architect notice are recorded. The same event reaches the
+// implementing gate and the review round; neither needs a second observation of the merge.
+func (e *Engine) raiseMergedPullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, move headMove) error {
+	return e.raisePullRequest(ctx, tx, s, "merged", pr, false, move, byMerge, pr.MergedAt)
 }
 
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
@@ -1516,6 +1482,23 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	if !s.awaitsMerge() {
 		return nil, nil
 	}
+	if held, ok := ctx.Value(heldRaisesKey{}).(*heldRaises); ok {
+		// A merge in the batch can owe reruns. Wait until the core has seen the batch.
+		held.after = append(held.after, func(ctx context.Context) error {
+			current, err := e.scopeAgain(ctx, tx, s)
+			if err != nil {
+				return err
+			}
+			_, err = e.closeMerged(ctx, tx, current, pr, applied)
+			return err
+		})
+		return nil, nil
+	}
+	if s.plan != nil {
+		if task, ok := s.plan.TaskOf(s.walk.Task); ok && len(task.Reruns) != 0 {
+			return nil, nil
+		}
+	}
 	return e.takeMerge(ctx, tx, s, pr, applied)
 }
 
@@ -1679,33 +1662,26 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	}
 	pr.State = record.PullRequestClosed
 	pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil || repeated {
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil || repeated && !moved {
 		return intake.Result{}, err
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	// A close holds no completion (a reopen is a new pull request). It reaches the workflow core as
-	// its pull_request event in every phase (raisePullRequest), and the core alone judges whether it
-	// is the task's own and the task stands in implementing: then the implementer's completion it
-	// held ends as the refusal it would have had at its own time, closed without merging, its
-	// implementer owed again with those words. The event is the implementing gate's own (no cause),
-	// which the core reads off implementing only to tell a merger of an open pull request, and so a
-	// close changes no review round. A close at another head than the record held hands the core that
-	// move instead, as a change the round reads (byClose), classified from the read of its commits as
-	// a synchronize's is (newWorkOf; R13 v117), so the head the core last saw is the one a later
-	// reopen moves from, and no move escapes the approval's resets.
+	// A repeated lifecycle observation can still supply a different head. The approval must
+	// see that move even when the architect has already been told the pull request closed.
 	var move headMove
 	cause := ""
 	if moved {
 		move.before, cause = priorHead, byClose
-		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, priorHead, pr.HeadSHA); err != nil {
-			return intake.Result{}, err
-		}
+		move.newWork = newWorkOf(fact.Commits, move.before, pr.HeadSHA)
 	}
 	if err := e.raisePullRequest(ctx, tx, s, "closed", *pr, false, move, cause, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
 		return intake.Result{}, err
+	}
+	if repeated {
+		return intake.Result{}, nil
 	}
 	issue := s.issue
 	others, held, err := e.openOthers(ctx, tx, issue, *pr)

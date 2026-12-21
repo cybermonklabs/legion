@@ -859,7 +859,7 @@ func (st *stepping) waitAttestation(ti int) {
 // no failed input of its run's entry and join attempt claims nothing (false): it falls to
 // returnPlace, which enters the step the report names or runs the attester's own step again. A
 // failed input still at work holds the wait, which that input's own pass releases.
-func (st *stepping) returnAttested(ti int, carried Handoff) bool {
+func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
 		return false
@@ -879,6 +879,11 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
+	reviewBody := row.Decision.Body
+	if carried == (Handoff{}) {
+		// A linked rejection's words need not be on the attester's own decision row.
+		reviewBody = reason
+	}
 	for _, id := range failed {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
@@ -886,7 +891,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		if !revocable(input) || place == 0 {
 			continue
 		}
-		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: reviewBody}
 		st.returnInput(ii, place, why, carried)
 	}
 	return true
@@ -1087,10 +1092,19 @@ func (st *stepping) settlePass() {
 		if writer != row.Role {
 			word = ""
 		}
-		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
-		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+		// Only the absence of a run permits using the task's preferred pull request.
+		pull := t.PullNumber
+		if ran {
+			pull = entry.PullRequest
+		}
+		var approvedHead string
+		if step.Phase == Reviewing && !rejected && row.Decision.State == DecisionApproved && pull > 0 {
+			approvedHead = row.Decision.Head
+		}
+		st.moveOnWithApproval(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, approvedHead, pull)
 	}
 }
 
@@ -1181,7 +1195,7 @@ func (st *stepping) rejoinAttester(ti int) {
 	// The open round episode ends with the round the rejoin leaves (the copy's rejoinAttester;
 	// INFRA-6532 R7 revised 2026-12-19), before the join.
 	if t.Round != 0 {
-		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationRound, Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
 			By: core.NoLongerWanted}})
 	}
 	// The join is a return out of wherever the task stood, so a task that stood at its merge leaves its

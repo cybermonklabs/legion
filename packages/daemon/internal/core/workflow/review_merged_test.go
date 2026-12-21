@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// S3's paths after the Lean head 27e3cc70 (CHECK's s3-for-go.md, "A linked review at an old head
-// keeps the marks it consumed", LEGION 22:53Z; "Merged work is never sent back by S3's paths", Main
-// 23:5xZ applying LEGION 22:52Z, 07:39Z and 15:32Z). Each case states what the rule leaves, field by
-// field, and fails on the code before the change.
-
 // refusalOf is the code and words of the first refusal among effects, "" where none.
 func refusalOf(effects []Effect) string {
 	for _, e := range effects {
@@ -52,29 +47,28 @@ func mergedAtMerge() State {
 	})
 }
 
-// A person's request for changes after the round, at the merge, on work already on main sends
-// nothing back (S1's merged-never-back over S3; LEGION 22:52Z): the reviewer is told the failure is
-// main's, by the prompt main's engine sent at a review (EffectTell), the task stays at its merge,
-// and no step ends failed.
 func TestARequestForChangesAtTheMergeOnWorkOnMainSendsNothingBack(t *testing.T) {
 	t.Parallel()
-	start := mergedAtMerge()
-	next, effects := Step(start, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: CauseReview,
-		Review: Review{Repo: "o/r", Number: 7, ID: 31, State: DecisionChangesRequested, Head: "h2", Author: "person", CanWrite: true,
-			Submitted: 350, Body: "fix it"}}))
-	task := next.Tasks[0]
-	if task.At != 6 || task.State != TaskRunning || endsFailed(effects) {
-		t.Fatalf("after a request for changes on merged work the task is at %d, %s, emitting %v; want it running at its merge (6) and no step ended failed",
-			task.At, task.State, effectKinds(effects))
-	}
-	if !slices.Contains(effectKinds(effects), EffectTell) {
-		t.Fatalf("after a request for changes on merged work the effects are %v, want the reviewer told the failure is main's", effectKinds(effects))
-	}
+	review := abPerson(31, DecisionChangesRequested, "h2")
+	t.Run("no standing round", func(t *testing.T) {
+		assertReviewChangesNothing(t, mergedAtMerge(), review)
+	})
+	t.Run("reviewer rerun still stands", func(t *testing.T) {
+		start := abRerunOwed()
+		start.Tasks[0].PullState = PullRequestMerged
+		next, effects := Step(start, abReview(start, review))
+		task := next.Tasks[0]
+		if task.At != 6 || task.State != TaskRunning || endsFailed(effects) {
+			t.Fatalf("after a request for changes on merged work the task is at %d, %s, emitting %v; want it running at its merge (6) and no step ended failed",
+				task.At, task.State, effectKinds(effects))
+		}
+		if !slices.Contains(effectKinds(effects), EffectTell) {
+			t.Fatalf("the standing rerun's rejection emitted %v, want a notice that the failure is on main", effectKinds(effects))
+		}
+	})
 }
 
-// A tester that runs again at the merge, on work already on main, and reports a fail passes its run
-// (LEGION 15:32Z: "its step passes" at a rerun means that run passes): the run ends passed, the task
-// stays at its merge, and the place leaves its reruns.
+// A failing tester rerun on merged work passes its run without returning work that's on main.
 func TestAFailingRerunAtTheMergeOnWorkOnMainPassesTheRun(t *testing.T) {
 	t.Parallel()
 	start := with(mergedAtMerge(), func(s *State) {

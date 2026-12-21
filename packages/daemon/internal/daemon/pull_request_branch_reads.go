@@ -91,7 +91,7 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 			// A pull request the record holds at another head is a reopen whose move the workflow
 			// core classifies from the commits it brought (recordedHeadCommits; R13 v117).
 			if r.recordedHeadCommits != nil {
-				if opened.Commits, err = r.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA, pull.Base.Ref); err != nil {
+				if opened.Commits, err = r.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA); err != nil {
 					failed, lastErr = append(failed, fmt.Sprintf("%s: the commits of #%d: %v", branch, pull.Number, err)), err
 					continue
 				}

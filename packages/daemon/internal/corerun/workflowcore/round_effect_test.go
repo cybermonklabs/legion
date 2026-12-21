@@ -1,27 +1,34 @@
 package workflowcore_test
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A review round's obligation request (workflow.EffectRound, LEGION 2026-12-17 23:07Z) sends nothing
-// at once: the runner neither carries it as a message nor keeps it, so an approval waiting on GitHub
-// stays quiet. The composed route (core/daemon's coreEffect) turns it into the Open of its round
-// obligation in the same step, so no round effect reaches the runner from the composed step at all.
+// A round open goes to the obligation table, not to a message carrier.
 func TestARoundIsNotSentAtOnce(t *testing.T) {
 	t.Parallel()
-	round := workflow.Effect{ID: 7, Kind: workflow.EffectRound, Message: workflow.Message{To: "LEG-7/reviewer", Role: workflow.Reviewer, Body: "b"}}
-	if view := (workflowcore.Core{}).Effect(round); view.Carry || view.Keep {
-		t.Errorf("the runner's view of round is %+v; want neither carried nor kept", view)
+	round := workflow.Effect{ID: 7, Kind: workflow.EffectOpen, Open: core.Open{Kind: "round", Subject: roundSubject,
+		Episode: 7, Owner: "LEG-7/architect", WorkLimit: core.StartBound}}
+	if view := (workflowcore.Core{}).Effect(round); view.Carry || !view.Keep {
+		t.Errorf("the runner's view of the round open is %+v; want kept for composition, not carried", view)
 	}
 }
 
@@ -82,8 +89,8 @@ func TestARoundThatAnswersNothingTellsItsOwnerAtTheStartLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range workflowEffects(got.Effects) {
-		if f.Kind == workflow.EffectRound {
-			t.Fatalf("the round effect reached the runner: %+v", got.Effects)
+		if f.Kind == workflow.EffectOpen && f.Open.Kind == "round" || f.Kind == workflow.EffectRoleMessage {
+			t.Fatalf("the round open reached the runner or sent the reviewer a message: %+v", got.Effects)
 		}
 	}
 	entry := roundEntry(t, r)
@@ -139,9 +146,88 @@ func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	}
 }
 
-// An effect kind the runner has no rule for is not lost: the runner's view carries it, and its
-// carry refuses it with an error that names the kind, so the apply fails. The round above is the
-// control: a kind the runner drops by name stays uncarried.
+func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
+	t.Parallel()
+	for _, anotherPull := range []bool{false, true} {
+		name := "the reviewed pull request is still preferred"
+		if anotherPull {
+			name = "another pull request now ranks first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, report := roundRig(t)
+			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, Number: 42, Base: "main", HeadSHA: "c3",
+				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			completed := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
+			r.apply(completed.Key, workflow.NewReport(0, completed))
+			records := record.NewStore()
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				// Ended runs keep their pull request when the task's preferred row changes.
+				tag, err := tx.Exec(ctx, `update step_starts set run = 'ended', end_commit = 'c3'
+					where issue = $1 and generation = 7 and task = 'default' and role = 'reviewer' and pr_number = 42`, issueKey)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("ended %d review runs naming PR #42, want one", tag.RowsAffected())
+				}
+				return nil
+			})
+			wantRanked := 42
+			if anotherPull {
+				r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, Number: 41, Base: "main", HeadSHA: "other"})
+				wantRanked = 41
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				plan, err := records.Plan(ctx, tx, issueKey, 7)
+				if err != nil {
+					return err
+				}
+				task, ok := plan.TaskOf("default")
+				if !ok {
+					return fmt.Errorf("the plan has no default task")
+				}
+				ranked, err := records.PullRequestRowOfTask(ctx, tx, task.ID)
+				if err != nil {
+					return err
+				}
+				runPull, ran, err := records.PullRequestRowOfLatestRun(ctx, tx, task.ID, task.Place)
+				if err != nil {
+					return err
+				}
+				if ranked == nil || ranked.Number != wantRanked || !ran || runPull == nil || runPull.Number != 42 {
+					return fmt.Errorf("preferred pull = %+v, run pull = %+v (run found %v); want #%d and #42", ranked, runPull, ran, wantRanked)
+				}
+				return nil
+			})
+			r.clock.Advance(time.Second)
+			flow := engine.New(records, engine.Config{Project: rigProject, Clock: r.clock.Now}, slog.New(slog.DiscardHandler), workflowtest.Core)
+			result, err := intake.ApplyFact(t.Context(), r.facts, "github", "person-approves-42", intake.PullRequestReview{
+				Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: "c3", HeadSHA: "c3",
+				Author: "maintainer", AuthorCanWrite: true, SubmittedAt: r.clock.Now(),
+			}, flow)
+			if err != nil || result.Refusal != nil {
+				t.Fatalf("apply approval of PR #42: result %+v, error %v", result, err)
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := records.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				if issue == nil || issue.Phase != phase.Accepting {
+					return fmt.Errorf("approval of PR #42 did not move the issue to accepting: %+v", issue)
+				}
+				bound := issue.LiveSlotBinding()
+				if bound == nil || bound.Task != "default" || bound.PullRequest != 42 || bound.Head != "c3" || bound.ReviewEntry != 1 {
+					return fmt.Errorf("approval bound the slot to %+v, want task default, PR #42 at c3, entry 1", bound)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// An effect with no rule is carried, and the carry fails with an error naming the kind.
 func TestAnEffectKindWithNoRuleFailsItsCarry(t *testing.T) {
 	t.Parallel()
 	unlisted := workflow.Effect{ID: 9, Kind: "unlisted"}

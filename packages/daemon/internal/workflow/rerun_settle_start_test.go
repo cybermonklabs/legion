@@ -53,31 +53,18 @@ func (g *settleStartGuard) SettleStart(ctx context.Context, tx pgx.Tx, issue, ke
 	return g.CoreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
 }
 
-// No SettleStart is raised for a place its task does not stand at unless the workflow core owes or
-// holds a start there (CHECK's S3OnMain item D, the copy's HandOffCarried site): the settle before a
-// start ends the runs of that place that are over, so one raised for a stale step's place at the
-// merge with nothing owed there would leave that rerun with no owe, no held start and no open run,
-// the lost-rerun stall. The one start off its task's place is a rerun's, owed at the reviewer's
-// place while the task stands at its merge; in Go its settle is startStep's, through the core's
-// carrier (StartRerunStep, startWith: an owed start is no hand-off). The test drives that rerun (a
-// dismissal at the merge) through the engine with every SettleStart checked, wants at least one
-// raised off the task's place, each with its start owed, and logs each with the function that
-// raised it. Its plant, s3-d-plant-startstep.patch, has startStep also settle the place before its
-// own, where nothing is owed; s3-d-plant.patch, the same in giveStarts, stays green, since no hand-off
-// starts the rerun.
+// A settle before a start can end the runs at that place. Off the task's standing place,
+// the settle must find a start the core owes or holds there, or the stale step could lose
+// both its old run and its replacement.
 func TestNoSettleStartOffItsTasksPlaceWithoutAStartThere(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	r := approvedAtItsMerge(t, key)
 	guard := &settleStartGuard{CoreEvents: r.engine.coreEvents}
 	r.engine.coreEvents = guard
-	r.at(time.Hour)
-	if result := r.apply("dismissal", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 999, State: "dismissed",
-		Author: "a-person", SubmittedAt: r.engine.Now()}); result.Refusal != nil {
-		t.Fatalf("the dismissal was refused: %+v", result.Refusal)
-	}
-	if task := taskOf(t, r.pool, r.engine, key); len(task.Reruns) != 1 {
-		t.Fatalf("premise: task a after the dismissal has reruns %v, want the reviewer's one", task.Reruns)
+	moveHeadAtMerge(t, r)
+	if task := taskOf(t, r.pool, r.engine, key); len(task.Reruns) != 1 || task.Reruns[0] != 2 {
+		t.Fatalf("after the head move task a has reruns %v, want the reviewer's one at step 2", task.Reruns)
 	}
 	t.Logf("SettleStart raised off its task's place: %v", guard.checked)
 	if len(guard.checked) == 0 {
@@ -86,4 +73,14 @@ func TestNoSettleStartOffItsTasksPlaceWithoutAStartThere(t *testing.T) {
 	if len(guard.bad) != 0 {
 		t.Fatalf("SettleStart raised off its task's place with no start owed or held there: %v", guard.bad)
 	}
+}
+
+// moveHeadAtMerge delivers a non-forward head move for the approved pull request in approvedAtItsMerge.
+func moveHeadAtMerge(t *testing.T, r *retroRig) {
+	t.Helper()
+	r.at(time.Hour)
+	mustTake(t, "the non-forward head move at the merge", r.apply("synchronize", intake.PullRequestSynchronized{
+		Repo: "sjawhar/legion", Number: 42, Base: "main", Before: headOne, HeadSHA: headTwo, UpdatedAt: r.engine.Now(),
+		Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true},
+	}))
 }

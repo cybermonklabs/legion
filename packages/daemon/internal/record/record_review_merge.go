@@ -66,18 +66,14 @@ type ReviewDecision struct {
 	Stuck  []string `json:"stuck,omitempty"`
 }
 
-// Approval is the one record of the approval of a task's own pull request, which the workflow core
-// writes and no fact handler does (INFRA-3570 S3; spec v117, R13 and design row 13, with the owner's
-// answer to D7; LEGION's Q5; workflow.Approval): Yes while it reads yes, ResetWhy why it last reset
-// (workflow.PullRequest.ResetWhy), and MergerTold the merger's told mark, `<status>@<head>`
-// (workflow.PullRequest.MergerTold). It stores no commit and no approver: Legion reads no earlier
-// approval, and no reset reads who approved. The store keeps it as the jsonb of
-// pull_requests.approval (migration 20261221053235), null for none, and a new generation clears it
-// with the decision.
+// Approval is written by the workflow core, not by the handlers that record GitHub facts.
+// Head keeps the exact commit the review approved, even after a forward merge moves the
+// pull request's head. MergerTold is the last instruction's status and head.
 type Approval struct {
 	Yes        bool   `json:"yes"`
-	ResetWhy   string `json:"reset_why,omitempty"`
-	MergerTold string `json:"merger_told,omitempty"`
+	Head       string `json:"head,omitempty"`
+	ResetWhy   string `json:"resetWhy,omitempty"`
+	MergerTold string `json:"mergerTold,omitempty"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting
@@ -119,16 +115,6 @@ const (
 type ReviewOrder struct {
 	SubmittedAt time.Time
 	ID          int64
-}
-
-// After is whether o was submitted after other. Submission times decide when both reviews have one
-// and they differ; otherwise the ids do, so a review without a time is ordered by id against any
-// other, rather than losing to every review that has one.
-func (o ReviewOrder) After(other ReviewOrder) bool {
-	if !o.SubmittedAt.IsZero() && !other.SubmittedAt.IsZero() && !o.SubmittedAt.Equal(other.SubmittedAt) {
-		return o.SubmittedAt.After(other.SubmittedAt)
-	}
-	return o.ID > other.ID
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and

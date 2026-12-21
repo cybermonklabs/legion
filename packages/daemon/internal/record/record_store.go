@@ -1205,13 +1205,6 @@ type Store interface {
 	// SetTaskReruns writes the places of the task's steps that run again in place at its merge
 	// (PlanTask.Reruns; INFRA-3570 S3), nil for none. The workflow core alone writes them.
 	SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64) error
-	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
-	// place as taken, with the step a failed report named to return to where it is earlier than the
-	// one the join kept.
-	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
-	// RetractJoinedReport takes back the report of the step at a place of the join at a running
-	// task's place, and writes the step the join returns to in place of the one it kept.
-	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error

@@ -493,26 +493,21 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
-	// The retry hands the workflow core the review round where the reviewer's step runs: in
-	// reviewing, and at a join whose reviewer's step runs (TaskScope.reviewOpen). The core alone
-	// settles the round on the task's own pull request as the record holds it (roundChanged,
-	// INFRA-3570 S3), and may move the task; where it did, the retry ends at the phase the task
-	// stands in now, and at a join it goes on where the task still stands at the join, starting the
-	// steps that have not reported.
 	stuck := ""
-	if s.reviewOpen() && pr != nil {
-		if err := e.roundChanged(ctx, tx, s, "retry", *pr, byRetry); err != nil {
-			return "", err
+	if s.reviewOpen() {
+		if pr != nil {
+			if err := e.roundChanged(ctx, tx, s, "retry", *pr, byRetry); err != nil {
+				return "", err
+			}
+			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+				return "", err
+			}
+			if s.at() != from || !s.walk.joins() && !s.reviewOpen() {
+				return e.phaseNow(ctx, tx, issue)
+			}
 		}
-		if s, err = e.scopeAgain(ctx, tx, s); err != nil {
-			return "", err
-		}
-		if s.at() != from || !s.walk.joins() && !s.reviewOpen() {
-			return e.phaseNow(ctx, tx, issue)
-		}
-		// A round the core left stuck is stuck the way the owner was told at the completion: the
-		// retry tells the owner nothing more, and tells the restarted reviewer why (the core's
-		// reason, StuckReason), so it submits the decision rather than reviewing afresh.
+		// A round with only linked pull requests can also be stuck. Read its reason without
+		// sending the owner a second notice, so the reviewer can submit the missing decision.
 		why, err := e.coreEvents.StuckReason(ctx, tx, issue.Key, s.taskID.String())
 		if err != nil {
 			return "", err

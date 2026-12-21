@@ -107,3 +107,41 @@ func TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold(t *testing.T) {
 		t.Fatalf("the plant that loads a left task as no state: faults %v, want %v", got, want)
 	}
 }
+
+func TestLoadedReviewingStepBelongsToReviewer(t *testing.T) {
+	t.Parallel()
+	stored := &record.StoredPlan{
+		Tasks: []record.PlanTask{{Task: "a"}},
+		Steps: map[string][]record.PlanStep{
+			"a": {
+				{Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+				{Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+				{Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer"},
+			},
+		},
+	}
+	loaded, err := linesOf(stored)[0].lineSteps("LEGION", "LEGION-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("tester_loads_as_testing", func(t *testing.T) {
+		if len(loaded) < 2 || loaded[1].Phase != workflow.Testing || loaded[1].Role != workflow.Tester {
+			t.Fatalf("loaded line = %+v; want place 2 to be the tester in testing", loaded)
+		}
+	})
+	t.Run("reviewing_belongs_to_reviewer", func(t *testing.T) {
+		found := false
+		for i, step := range loaded {
+			if step.Phase != workflow.Reviewing {
+				continue
+			}
+			found = true
+			if step.Role != workflow.Reviewer {
+				t.Errorf("place %d loads in reviewing with role %q, want reviewer", i+1, step.Role)
+			}
+		}
+		if !found {
+			t.Fatalf("loaded line has no reviewing entry: %+v", loaded)
+		}
+	})
+}

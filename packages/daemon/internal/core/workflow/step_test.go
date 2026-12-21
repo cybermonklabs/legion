@@ -68,11 +68,8 @@ func TestStep(t *testing.T) {
 	}
 }
 
-// The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
-// episode never opened, so every close and every moot this core emits must name an obligation it
-// opened: one of this run of events, or, for a task the start state already owes, the open that owed
-// it. This walks the effects of every case of every event-sequence table, as the core emits them,
-// rather than a list written beside them.
+// Every close or moot must name an episode opened in the events being replayed or already
+// held in the starting state.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
 	for _, c := range allSequences() {
@@ -85,6 +82,11 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {
 					opened[episodeOf("start", fmt.Sprintf("%s/%s/%d/%s/agent-wait", c.start.Issue, w.Task, w.Place, w.Role), int64(w.Episode))] = true
+				}
+			}
+			for _, task := range c.start.Tasks {
+				if task.Round != 0 {
+					opened[episodeOf(ObligationRound, RoundSubject(c.start.Issue, task.ID), task.Round)] = true
 				}
 			}
 			s := c.start
@@ -167,11 +169,8 @@ func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
 	}
 }
 
-// The composed step holds every obligation this core opens until the core closes or withdraws it,
-// so the core opens only the two it ends: the step obligation of an owed task and the start
-// obligation of a busy agent's held start. No step stops a task, so the core opens no notice
-// obligation. This walks the effects of every case of every table, as the core emits them.
-func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
+// Replay the tables to check that every kind in the inventory is opened and no unlisted kind is.
+func TestTheCoreOpensOnlyItsDeclaredObligationKinds(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
 	for _, c := range allSequences() {
@@ -1379,11 +1378,9 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 4
-				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-					Entry: 2, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/5/implementer/2", 1),
-					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""), reviewerEnd(4, ResultPassed, 0)}},
+					s.Owed = []Owed{{Effect: 2, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 5
+				}), retroOwed()},
 			},
 		},
 		{
@@ -1397,15 +1394,16 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 6
+					s.Owed = []Owed{{Effect: 4, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 7
 				}), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
-					{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+					bindApproval(3, "a", "h2", 1, 7),
+					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
 						Entry: 2, Report: reviewHandoff()}},
-					openStep(4, "LEG-7/a/5/implementer/2", 3),
-					finished(5, "a", 4, Reviewer, Reviewing, "reviewed", ""),
-					reviewerEnd(6, ResultPassed, 0),
+					openStep(5, "LEG-7/a/5/implementer/2", 4),
+					finished(6, "a", 4, Reviewer, Reviewing, "reviewed", ""),
+					reviewerEnd(7, ResultPassed, 0),
 				}},
 				{NewDelivered(250, 1), with(reviewingOwed, func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -1413,8 +1411,8 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 6
+					s.Owed = []Owed{{Effect: 4, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 7
 				}), nil},
 			},
 		},
@@ -1431,15 +1429,16 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 4
+					s.Owed = []Owed{{Effect: 2, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 5
 				}), []Effect{
-					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+					bindApproval(1, "a", "h2", 1, 7),
+					{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
 						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
 							Summary: "reviewed", Body: reviewBody}}},
-					openStep(2, "LEG-7/a/5/implementer/2", 1),
-					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""),
-					reviewerEnd(4, ResultPassed, 0),
+					openStep(3, "LEG-7/a/5/implementer/2", 2),
+					finished(4, "a", 4, Reviewer, Reviewing, "reviewed", ""),
+					reviewerEnd(5, ResultPassed, 0),
 				}},
 			},
 		},
@@ -1456,7 +1455,7 @@ func sequences() []sequence {
 					s.LastEffect = 2
 				}), "a", 2), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a")}},
 			},
 		},
 		{
@@ -1472,7 +1471,7 @@ func sequences() []sequence {
 					s.LastEffect = 2
 				}), "a", 2), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     undecidedPrefix + "h2" + undecidedSuffix,
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a")}},
 			},
 		},
 		{

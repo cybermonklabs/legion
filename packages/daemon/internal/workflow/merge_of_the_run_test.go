@@ -1,14 +1,17 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -429,6 +432,118 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				merges = append(merges, merge(number))
 			}
 			checkOfEachMerge(t, pool, tc.key, "the leave of "+tc.key, merges...)
+		})
+	}
+}
+
+type mergeDoorObservation struct {
+	issue, key, pull, cause string
+	at                      time.Time
+	snapshot                record.Merge
+	notices                 int
+}
+
+type reviewingMergeDoor struct {
+	CoreEvents
+	store        record.Store
+	observations []mergeDoorObservation
+}
+
+func (d *reviewingMergeDoor) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest,
+	tells bool, before string, newWork bool, cause string, at time.Time,
+) error {
+	recorded, err := d.store.Issue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if recorded == nil {
+		return fmt.Errorf("read %s at the core door: issue missing", issue)
+	}
+	var notices int
+	if err := tx.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'
+		and payload->>'kind' = 'pr-merged' and payload->>'role' = 'architect'`, issue).Scan(&notices); err != nil {
+		return err
+	}
+	d.observations = append(d.observations, mergeDoorObservation{issue: issue, key: key, pull: prName(pr.Repo, pr.Number),
+		cause: cause, at: at, snapshot: recorded.Merge, notices: notices})
+	return d.CoreEvents.PullRequest(ctx, tx, issue, key, task, pr, tells, before, newWork, cause, at)
+}
+
+// Unlike a link read, a direct merge delivery reaches the handler without a batch to combine its
+// raises. The core must see the issue's merge and the architect's notice in the fact's transaction,
+// not merely as committed state after it. A linked pull request's merge writes no own snapshot.
+func TestADirectMergeWhileReviewingAppliesOnceAfterItsWrites(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		linked bool
+	}{
+		{name: "own pull request"},
+		{name: "non-owned linked pull request", linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
+			bootBefore(t, pool, engine)
+
+			merge := ownMergedFact()
+			if tc.linked {
+				linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
+				merge = deployMerged
+			}
+			merge.Base, merge.MergedAt = "main", stepClock.Add(-time.Minute)
+			var wantSnapshot record.Merge
+			if !tc.linked {
+				wantSnapshot = record.Merge{Number: merge.Number, Head: merge.HeadSHA, SHA: merge.MergeSHA,
+					Base: merge.Base, Repo: merge.Repo, MergedAt: merge.MergedAt}
+			}
+
+			door := &reviewingMergeDoor{CoreEvents: engine.coreEvents, store: engine.store}
+			engine.coreEvents = door
+			deliver := func(id string) {
+				t.Helper()
+				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, merge, engine, admissionStub{})
+				if err != nil {
+					t.Fatalf("apply merge delivery %s: %v", id, err)
+				}
+				mustSpend(t, id, result)
+			}
+
+			deliver("merged")
+			if len(door.observations) != 1 {
+				t.Errorf("direct merge reached the core door %d times, want one: %+v", len(door.observations), door.observations)
+			}
+			for _, got := range door.observations {
+				if want := prName(merge.Repo, merge.Number); got.issue != root.Key || got.pull != want {
+					t.Errorf("core observation %s is of %s on %s, want %s on %s", got.key, got.pull, got.issue, want, root.Key)
+				}
+				if got.cause != byMerge || !got.at.Equal(merge.MergedAt) {
+					t.Errorf("core observation %s has cause %q at %s, want %q at GitHub's merge time %s", got.key, got.cause, got.at, byMerge, merge.MergedAt)
+				}
+				got.snapshot.MergedAt = got.snapshot.MergedAt.UTC()
+				if got.snapshot != wantSnapshot || got.notices != 1 {
+					t.Errorf("core observation %s reads snapshot %+v and %d merge notices, want %+v and one notice",
+						got.key, got.snapshot, got.notices, wantSnapshot)
+				}
+			}
+
+			// A new delivery ID bypasses the intake's duplicate-delivery check.
+			before := len(door.observations)
+			deliver("merged-again")
+			if again := door.observations[before:]; len(again) != 0 {
+				t.Errorf("redelivery raised more core observations: %+v", again)
+			}
+			var sourceTimes []int64
+			if err := pool.QueryRow(t.Context(), `select coalesce(array_agg(source_at order by source_at), array[]::bigint[])
+				from core_events where core = $1 and subject = $2 and key like 'pull_request:merged:%'`,
+				workflowcore.Name, root.Key).Scan(&sourceTimes); err != nil {
+				t.Fatal(err)
+			}
+			if want := []int64{merge.MergedAt.UnixMilli()}; !slices.Equal(sourceTimes, want) {
+				t.Errorf("applied merge observations' source times (Unix milliseconds) = %v, want %v", sourceTimes, want)
+			}
 		})
 	}
 }

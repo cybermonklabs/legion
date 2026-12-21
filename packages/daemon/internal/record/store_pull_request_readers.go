@@ -598,18 +598,18 @@ func PullRequestRecorded(ctx context.Context, tx pgx.Tx, repo string, number int
 	return recorded, nil
 }
 
-// RecordedHead is the head and base the record holds for the pull request of repo by number, as
-// PullRequestRecorded looks it up, found false for none: the head a moved head is compared from
-// before its fact is applied (intake's readHeadCommits), the head the workflow core last saw.
-func RecordedHead(ctx context.Context, tx pgx.Tx, repo string, number int) (head, base string, found bool, err error) {
-	err = tx.QueryRow(ctx, `select head_sha, base from pull_requests where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&head, &base)
+// RecordedHead returns an empty head for an unrecorded pull request.
+func RecordedHead(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
+	var head string
+	err := tx.QueryRow(ctx, `select head_sha from pull_requests
+		where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&head)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
+		return "", nil
 	}
 	if err != nil {
-		return "", "", false, fmt.Errorf("read the recorded head of %s#%d: %w", repo, number, err)
+		return "", fmt.Errorf("read the recorded head of %s#%d: %w", repo, number, err)
 	}
-	return head, base, true, nil
+	return head, nil
 }
 
 // OpenPullRequests is every open pull request of the Dispatch project's issues, by issue key, with
