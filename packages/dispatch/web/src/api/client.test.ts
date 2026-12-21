@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { runningPage } from "../__tests__/running-page";
@@ -273,6 +273,37 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   }
   expect(received).toBe(bytes.length);
   expect(last).toBe(37);
+});
+
+test("a hidden Inbox tab downloads an attachment without waiting for timers", async () => {
+  const bytes = new Uint8Array(2 * 1024 * 1024 + 1).fill(43);
+  const api = createApiClient(
+    scriptedFetch([
+      () =>
+        new Response(bytes, {
+          headers: {
+            "Content-Disposition": "attachment",
+            "Content-Type": "application/octet-stream",
+          },
+        }),
+    ]).fetch
+  );
+  const visible = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  const setTimer = window.setTimeout;
+  const timer = spyOn(window, "setTimeout").mockImplementation((handler, delay, ...args) => {
+    if (delay === 0) throw new Error("a hidden page cannot depend on a zero-delay timer");
+    return setTimer(handler, delay, ...args);
+  });
+  try {
+    const answer = await api.getArtifactVersion("artifact-1", 1);
+    if (!("blob" in answer)) throw new Error("expected an attachment");
+    expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
+  } finally {
+    timer.mockRestore();
+    if (visible === undefined) Reflect.deleteProperty(document, "visibilityState");
+    else Object.defineProperty(document, "visibilityState", visible);
+  }
 });
 
 test("aborting a read stops forwarding slices already buffered by the browser", async () => {

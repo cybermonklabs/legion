@@ -1232,7 +1232,8 @@ function watchBody(
       async pull(toReader) {
         try {
           signal?.throwIfAborted();
-          if (bytesThisTask >= BODY_BYTES_PER_TASK) {
+          const canPaint = globalThis.document?.visibilityState !== "hidden";
+          if (canPaint && bytesThisTask >= BODY_BYTES_PER_TASK) {
             const { promise, resolve } = Promise.withResolvers<void>();
             window.setTimeout(resolve, 0);
             await promise;
@@ -1254,14 +1255,15 @@ function watchBody(
             bytes += value.byteLength;
             if (quiet === undefined) arrived?.();
           }
-          const room = BODY_BYTES_PER_TASK - bytesThisTask;
+          // Hidden tabs cannot paint input, and their zero-delay timers can wait minutes.
+          const room = canPaint ? BODY_BYTES_PER_TASK - bytesThisTask : Number.POSITIVE_INFINITY;
           if (value.byteLength > room) {
             remaining = value.subarray(room);
             value = value.subarray(0, room);
           } else {
             remaining = undefined;
           }
-          bytesThisTask += value.byteLength;
+          bytesThisTask = canPaint ? bytesThisTask + value.byteLength : 0;
           toReader.enqueue(value);
         } catch (error) {
           remaining = undefined;
