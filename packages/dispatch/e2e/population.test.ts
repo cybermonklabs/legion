@@ -9,11 +9,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { verifiedGithubSpecs } from "../configurations";
-import { specFiles } from "../no-browser-rows";
+import { verifiedGithubSpecs } from "./configurations";
+import { specFiles } from "./no-browser-rows";
 
 /** packages/dispatch, the directory the index names paths from. */
-const packageDir = fileURLToPath(new URL("../..", import.meta.url));
+const packageDir = fileURLToPath(new URL("..", import.meta.url));
 
 /** The index as the rule writes it, beside this package in the target's copy. */
 type Population = {
