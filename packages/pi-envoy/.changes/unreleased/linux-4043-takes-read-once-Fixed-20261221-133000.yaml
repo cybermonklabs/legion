@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A long session no longer blocks for seconds at each model request while the extension checks
+    which of the people's Dispatch messages it took: it reads each entry's tag and card details
+    back from Oh My Pi's session store once per process instead of on every request, and reads
+    entries it has not read yet a slice at a time before the request goes out. On a session shaped
+    like a 1.6 GB one (334,000 entries, 22,000 stored cards) a request blocked 2.3 s to 3.3 s; it
+    now blocks under 0.5 s.
+time: 2026-12-21T13:30:00Z
+custom:
+    Issue: LINUX-4043

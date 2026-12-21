@@ -1065,6 +1065,9 @@ export interface SessionAnswersRequest {
    *  when a list it carries prints a targeted message, and when an older copy's failure line ends
    *  the request (`placedLegacy`). A record that cannot be read proves no take. */
   readonly takes: () => SessionTakes;
+  /** Reads that record ahead of `takes`, a slice at a time, so that `takes` reads nothing back
+   *  from the session store while the request decides (`readWrittenMessages`). */
+  readonly readTakes?: () => Promise<void>;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one
    *  that resumed the session, rebuilds it where it went with the bytes it carried. Called at
@@ -1321,7 +1324,8 @@ async function withAnswersContext(
 /**
  * `messages` for a request that read, decided in its turn among the session's requests: it starts
  * `request.read` at once, and decides once both that read and `earlier`, the decision of the
- * session's request before it (`deciding`), have settled, whichever settles first, with the branch
+ * session's request before it (`deciding`), have settled, whichever settles first, and the record
+ * its takes come from has been read ahead (`request.readTakes`), with the branch
  * read again then; with `entries`, the branch as the request began, when the second read gives
  * undefined because the host is on another session. A read that throws still waits on `earlier`
  * before this decision fails with its error, so the request after it never decides ahead of the
@@ -1338,6 +1342,7 @@ async function decidedInTurn(
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
+  await request.readTakes?.();
   const compacting = previous === "cut" || request.compacting();
   const branch = () => request.branch() ?? entries;
   return decide(messages, branch, read.value, request, compacting, older);
@@ -1388,7 +1393,7 @@ async function placedLegacy(
       const unsafe = { unsafeLegacy: true, alongOlder: true };
       return (await withAnswersContext(clean, request, unsafe)) ?? clean;
     }
-  } else if (withdrawn.size > 0 || newInputMessages(clean, request.takes()).size > 0) {
+  } else if (withdrawn.size > 0 || newInputMessages(clean, await preparedTakes(request)).size > 0) {
     return (await withAnswersContext(clean, request, { unsafeLegacy, alongOlder: true })) ?? clean;
   }
   const recorded = conversions.get(request.session);
@@ -1407,4 +1412,10 @@ async function placedLegacy(
   };
   const along = { unsafeLegacy: false, alongOlder: true };
   return decide(clean, () => request.branch() ?? [], carried, request, compacting, along);
+}
+
+/** `request.takes()`, once its record has been read ahead (`SessionAnswersRequest.readTakes`). */
+async function preparedTakes(request: SessionAnswersRequest): Promise<SessionTakes> {
+  await request.readTakes?.();
+  return request.takes();
 }

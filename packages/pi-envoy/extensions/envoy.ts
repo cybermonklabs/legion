@@ -375,6 +375,7 @@ import {
   MESSAGE_TAKEN_ENTRY,
   messageTaken,
   NO_TAKES,
+  readWrittenMessages,
   type SessionTakes,
   sessionTakes,
 } from "../src/untaken-messages";
@@ -7585,13 +7586,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // What the durable record of `session`, the session whose list a request reads, proves it took
-  // of the people's targeted Dispatch messages (`sessionTakes`): every entry of that session's
-  // file, read off its live session manager, which is `own`'s, the request's, for the session the
-  // request was built from (`ownID`), and the host roster's for a `task` subagent's parent. No
-  // other session's file stands in: an unreadable record proves no local take. Explicit final
-  // command outcomes still count, and every untargeted item stays. The failure is logged once
-  // until the record can be read again. It awaits nothing and asks the network nothing.
+  // Every entry of `session`'s file, the durable record of the session whose list a request reads,
+  // read off its live session manager, which is `own`'s, the request's, for the session the request
+  // was built from (`ownID`), and the host roster's for a `task` subagent's parent; else why it
+  // cannot be read. No other session's file stands in.
+  const answersRecord = (
+    session: string,
+    own: SessionContext["sessionManager"],
+    ownID: string
+  ): { readonly entries: readonly unknown[] } | { readonly unread: string } => {
+    let entries: unknown;
+    if (session !== ownID) {
+      // The host's declared roster surface leaves `getEntries` out, as it does the compaction
+      // getters `liveSessionCompacting` reads.
+      const parent = liveAgentSession(session)?.sessionManager;
+      if (parent !== undefined && "getEntries" in parent) {
+        entries = typeof parent.getEntries === "function" ? parent.getEntries() : undefined;
+      }
+    } else if (own.getSessionId() === session) {
+      entries = own.getEntries();
+    } else {
+      return { unread: "the host moved to another session while the request waited on the read" };
+    }
+    return Array.isArray(entries)
+      ? { entries }
+      : { unread: "no live session in this process holds its file" };
+  };
+
+  // What that record proves `session` took of the people's targeted Dispatch messages
+  // (`sessionTakes`): an unreadable record proves no local take. Explicit final command outcomes
+  // still count, and every untargeted item stays. The failure is logged once until the record can
+  // be read again. It awaits nothing and asks the network nothing.
   const takesUnread = new Set<string>();
   const answersTakes = (
     session: string,
@@ -7599,26 +7624,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ownID: string
   ): SessionTakes => {
     if (session === "") return NO_TAKES;
-    let entries: unknown;
-    let unread = "no live session in this process holds its file";
+    let unread: string;
     try {
-      if (session !== ownID) {
-        // The host's declared roster surface leaves `getEntries` out, as it does the compaction
-        // getters `liveSessionCompacting` reads.
-        const parent = liveAgentSession(session)?.sessionManager;
-        if (parent !== undefined && "getEntries" in parent) {
-          entries = typeof parent.getEntries === "function" ? parent.getEntries() : undefined;
-        }
-      } else if (own.getSessionId() === session) {
-        entries = own.getEntries();
-      } else {
-        unread = "the host moved to another session while the request waited on the read";
-      }
-      if (Array.isArray(entries)) {
-        const takes = sessionTakes(entries, session);
+      const record = answersRecord(session, own, ownID);
+      if ("entries" in record) {
+        const takes = sessionTakes(record.entries, session);
         takesUnread.delete(session);
         return takes;
       }
+      unread = record.unread;
     } catch (error) {
       unread = messageFor(error);
     }
@@ -7629,6 +7643,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     }
     return NO_TAKES;
+  };
+
+  // Reads that record a slice at a time before `answersTakes` reads it (`readWrittenMessages`). An
+  // unreadable record is `answersTakes`'s to report.
+  const readAnswersTakes = async (
+    session: string,
+    own: SessionContext["sessionManager"],
+    ownID: string
+  ): Promise<void> => {
+    if (session === "") return;
+    try {
+      const record = answersRecord(session, own, ownID);
+      if ("entries" in record) await readWrittenMessages(record.entries);
+    } catch {}
   };
 
   if (atStart.dispatch.enabled || inbound) {
@@ -7700,6 +7728,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         read: async () => sessionAnswersText(await resolveAnswersSession()),
         withdrawals: () => answersBranch?.(),
         takes: () => answersTakes(answersSession, context.sessionManager, id),
+        readTakes: () => readAnswersTakes(answersSession, context.sessionManager, id),
         legacySnapshot: async (text, reason) => {
           await resolveAnswersSession();
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
