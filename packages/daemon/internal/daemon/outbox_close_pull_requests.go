@@ -124,6 +124,8 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	path := fmt.Sprintf("/pulls/%d", head.Number)
+	// readAt is GitHub's clock (its Date header) at the last read, zero where GitHub sent none.
+	var readAt time.Time
 	read := func(inFlight bool) (githubrest.PullRequest, error) {
 		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			if inFlight {
@@ -143,9 +145,11 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			return githubrest.PullRequest{}, err
 		}
 		var pull githubrest.PullRequest
-		if err := github.Get(ctx, path, &pull); err != nil {
+		headers, err := github.GetHeaders(ctx, path, &pull)
+		if err != nil {
 			return pull, err
 		}
+		readAt, _ = http.ParseTime(headers.Get("Date"))
 		if pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) ||
 			pull.Head.SHA == "" || (pull.State != "open" && pull.State != "closed") {
 			return pull, fmt.Errorf("GitHub did not return the state and head of %s#%d", head.Repo, head.Number)
@@ -196,7 +200,7 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		if !saved {
 			return settle(nil)
 		}
-		prior, updatedAt := before, live.UpdatedAt
+		prior, updatedAt, attemptAt := before, live.UpdatedAt, readAt
 		var closed githubrest.PullRequest
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, &closed)
 		var refusal *githubrest.Answer
@@ -241,9 +245,21 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			// one a person reopened in the same second. Retry only if the events show no close.
 			if refusal != nil && refusal.Status >= 500 && refusal.Status < 600 &&
 				live.Head.SHA == head.Head && revision == 0 && before == prior &&
-				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) &&
-				r.siblingLifecycle(ctx, github, repo, head, updatedAt) == lifecycleUnchanged {
-				return errors.Join(writeErr, r.clearSiblingCloseCheckpoint(ctx, row, head))
+				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) {
+				// The attempt began at GitHub's clock of the read before the write. An event in
+				// that second may be older than the attempt when the pull request's own clock is
+				// in that second too.
+				since := attemptAt.Truncate(time.Second)
+				if since.Before(updatedAt) {
+					since = updatedAt
+				}
+				if r.siblingLifecycle(ctx, github, repo, head, since, !updatedAt.Before(since)) == lifecycleUnchanged {
+					retried, err := r.retrySiblingClose(ctx, row, head, renames, revision, before)
+					if err != nil || retried {
+						return errors.Join(writeErr, err)
+					}
+					return errors.Join(writeErr, fmt.Errorf("%s#%d changed while Legion read its events; read GitHub again", head.Repo, head.Number))
+				}
 			}
 			unconfirmedOpen = payload.ClosedAt == nil
 			return settle(&live)
@@ -277,11 +293,23 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		}
 		// GitHub's clocks count whole seconds, so a person's reopen and close in the second of
 		// Legion's close look the same. Undo only a close the events show as Legion's own.
-		switch r.siblingLifecycle(ctx, github, repo, head, *payload.ClosedAt) {
+		switch r.siblingLifecycle(ctx, github, repo, head, *payload.ClosedAt, false) {
 		case lifecycleOwnClose:
-		case lifecyclePerson:
+			// A close webhook or a change of the record that came while the events were read is
+			// newer than the list, so the list no longer authorizes the reopen.
+			same, err := r.siblingAttemptUnchanged(ctx, row, head, renames, revision, before)
+			if err != nil {
+				return err
+			}
+			if !same {
+				return fmt.Errorf("%s#%d changed while Legion read its events; read GitHub again", head.Repo, head.Number)
+			}
+		case lifecyclePersonClose:
 			personClose = true
 			return settle(&live)
+		case lifecyclePersonReopen:
+			// The events end in a reopen, newer than the read that found the pull request closed.
+			return fmt.Errorf("%s#%d was reopened after Legion read it closed; read GitHub again", head.Repo, head.Number)
 		default:
 			heldClose = true
 			return settle(&live)
@@ -327,20 +355,22 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 type lifecycleAnswer int
 
 const (
-	// lifecycleUnknown: the read failed, the events may run past its one page, or they leave
-	// Legion's part unclear.
+	// lifecycleUnknown: the read failed, the events may run past its one page, an event lacks its
+	// actor, id or clock, or the events leave Legion's part unclear.
 	lifecycleUnknown lifecycleAnswer = iota
 	// lifecycleUnchanged: no close or reopen since.
 	lifecycleUnchanged
 	// lifecycleOwnClose: only the implement App's bot closed or reopened it since, and its close
 	// came last.
 	lifecycleOwnClose
-	// lifecyclePerson: another actor closed or reopened it since.
-	lifecyclePerson
+	// lifecyclePersonClose: another actor closed or reopened it since, and a close came last.
+	lifecyclePersonClose
+	// lifecyclePersonReopen: another actor closed or reopened it since, and a reopen came last.
+	lifecyclePersonReopen
 )
 
 func (l lifecycleAnswer) String() string {
-	return [...]string{"unknown", "unchanged", "Legion's own close", "another actor"}[l]
+	return [...]string{"unknown", "unchanged", "Legion's own close", "another actor's close", "another actor's reopen"}[l]
 }
 
 // pullLifecycleEvent is one entry of GitHub's list of a pull request's issue events.
@@ -355,9 +385,12 @@ type pullLifecycleEvent struct {
 
 // siblingLifecycle reads the close and reopen events of the pull request since since, to the
 // second, with one bounded request: the first page of its issue events, a hundred, oldest first.
-// Legion's own events name the bot of the implement App lease that wrote the close.
+// Legion's own events name the bot of the implement App lease that wrote the close. With unsure
+// set, an event in since's own second may be older than the attempt, so it leaves the answer
+// unknown.
 func (r *outbox) siblingLifecycle(ctx context.Context, github githubrest.Client, repo ghrepo.Repository,
-	head record.CloseTaskHead, since time.Time) lifecycleAnswer {
+	head record.CloseTaskHead, since time.Time, unsure bool) lifecycleAnswer {
+	since = since.Truncate(time.Second)
 	answer, seen, err := lifecycleUnknown, []string(nil), error(nil)
 	defer func() {
 		r.log.Info("outbox read the close and reopen events of a sibling pull request", "repo", head.Repo, "pullRequest", head.Number,
@@ -383,24 +416,34 @@ func (r *outbox) siblingLifecycle(ctx context.Context, github githubrest.Client,
 	var people int
 	var last string
 	for _, event := range page.Items {
-		if (event.Event != "closed" && event.Event != "reopened") || event.CreatedAt.Before(since.Truncate(time.Second)) {
+		if event.Event != "closed" && event.Event != "reopened" {
+			continue
+		}
+		at := event.CreatedAt.Truncate(time.Second)
+		if !at.IsZero() && at.Before(since) {
 			continue
 		}
 		actor := ""
 		if event.Actor != nil {
 			actor = event.Actor.Login
 		}
-		seen = append(seen, fmt.Sprintf("%d %s by %s", event.ID, event.Event, actor))
+		seen = append(seen, fmt.Sprintf("%d %s by %s at %s", event.ID, event.Event, actor, at.Format(time.RFC3339)))
+		if actor == "" || event.ID == 0 || at.IsZero() || unsure && at.Equal(since) {
+			err = fmt.Errorf("event %d does not show who acted or whether it came after the attempt", event.ID)
+			return answer
+		}
 		if actor != bot {
 			people++
 		}
 		last = event.Event
 	}
 	switch {
-	case people > 0:
-		answer = lifecyclePerson
 	case last == "":
 		answer = lifecycleUnchanged
+	case people > 0 && last == "closed":
+		answer = lifecyclePersonClose
+	case people > 0:
+		answer = lifecyclePersonReopen
 	case last == "closed":
 		answer = lifecycleOwnClose
 	}
@@ -434,6 +477,50 @@ func (r *outbox) clearSiblingCloseCheckpoint(ctx context.Context, row record.Out
 		current.ConfirmedClosed, current.CommentFailure, current.CloseRevision = false, "", 0
 	})
 	return err
+}
+
+// retrySiblingClose clears the checkpoint for another close only if, under the fact lock, the
+// attempt is still as the read after the write found it (siblingAttemptAsRead).
+func (r *outbox) retrySiblingClose(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead, renames ghrepo.Renames,
+	revision int64, before record.SiblingCloseBaseline) (bool, error) {
+	var cleared bool
+	err := serializedTx(ctx, r.pool, "serialize the sibling close retry", func(ctx context.Context, tx pgx.Tx) error {
+		current, same, err := r.siblingAttemptAsRead(ctx, tx, row, head, renames, revision, before)
+		if err != nil || !same {
+			return err
+		}
+		current.ClosingHead, current.ClosedAt, current.ClosedHead = nil, nil, ""
+		current.ConfirmedClosed, current.CommentFailure, current.CloseRevision = false, "", 0
+		cleared = true
+		return record.WriteSiblingClose(ctx, tx, row.ID, current)
+	})
+	return cleared, err
+}
+
+// siblingAttemptUnchanged is siblingAttemptAsRead in a transaction of its own, under the fact lock.
+func (r *outbox) siblingAttemptUnchanged(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead, renames ghrepo.Renames,
+	revision int64, before record.SiblingCloseBaseline) (bool, error) {
+	var same bool
+	err := serializedTx(ctx, r.pool, "serialize the sibling close check", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		_, same, err = r.siblingAttemptAsRead(ctx, tx, row, head, renames, revision, before)
+		return err
+	})
+	return same, err
+}
+
+// siblingAttemptAsRead reads the leased checkpoint of head and says whether no close webhook arrived
+// and the recorded pull request did not change since the read whose revision and baseline these are.
+func (r *outbox) siblingAttemptAsRead(ctx context.Context, tx pgx.Tx, row record.OutboxRow, head record.CloseTaskHead,
+	renames ghrepo.Renames, revision int64, before record.SiblingCloseBaseline) (record.TaskPullRequestsClose, bool, error) {
+	current, held, err := record.ReadSiblingClose(ctx, tx, row.Issue, row.ID, row.LeaseToken)
+	if err != nil || !held || current.ClosingHead == nil || *current.ClosingHead != head || current.CloseRevision != revision {
+		return current, false, err
+	}
+	pr, err := ghrepo.Under(renames, head.Repo, func(repo string) (*record.PullRequest, error) {
+		return r.records.PullRequestRowByNumber(ctx, tx, repo, head.Number)
+	})
+	return current, err == nil && record.SiblingCloseBaselineOf(pr) == before, err
 }
 
 func (r *outbox) editSiblingCloseCheckpoint(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead,

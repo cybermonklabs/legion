@@ -297,13 +297,18 @@ webhook or a separate read:
   cleanup back to prove the head again, and a read's proof made against the old tip does not count.
   Legion checks the head again after closing. If it changed, Legion reads the pull request's close
   and reopen events once, because GitHub's clocks count whole seconds. It reopens the pull request
-  only if the events show the close as Legion's own. It never undoes a person's close or reopen.
+  only if the events show the close as Legion's own. It never undoes a person's close or reopen:
+  if the newest event is a person's reopen, Legion reads the pull request again.
   If the events do not show who closed it, Legion leaves the pull request closed, keeps the issue
   in verifying while that close stands, and tells the architect once for that head.
   A lost close response and a fresh read that shows the pull request open do not by themselves
   authorize another close. After a server error (5xx) followed by a read with the same head and
   clock, Legion reads the events once. It closes again only if they show no close since the
-  attempt began. Otherwise it keeps the issue open and tells the architect once.
+  attempt began, which GitHub's clock at the read before the write marks. Otherwise it keeps the
+  issue open and tells the architect once.
+  Before it reopens or closes again on what the events show, Legion checks that no close webhook
+  arrived and the recorded pull request did not change while it read them; if either did, it
+  reads GitHub again.
   A write that answers 404 does not settle the pull request unless a new read confirms its absence.
   Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
   settlement must read GitHub again. The comment does not hold the issue open.

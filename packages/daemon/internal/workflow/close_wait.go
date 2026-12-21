@@ -1362,25 +1362,22 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 
 func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, heads, unconfirmed, unattributed []record.CloseTaskHead) error {
 	for _, head := range heads {
-		key := record.TaskHeadWaitKey(issue, head)
-		first, err := e.store.MarkProcessed(ctx, tx, "close-unmerged-task-head", key)
-		if err != nil {
-			return err
-		}
-		if !first {
-			continue
-		}
 		pull := prName(head.Repo, head.Number)
 		if head.Repo != "" && head.Number > 0 {
 			pull = fmt.Sprintf("[%s](https://github.com/%s/pull/%d)", pull, head.Repo, head.Number)
 		}
+		// Each hold kind keeps a key of its own, so an earlier notice of a missing proof does not
+		// silence the notice that Legion will not close or reopen the pull request again.
+		key := record.TaskHeadWaitKey(issue, head)
 		var reason string
 		switch {
 		case slices.Contains(unconfirmed, head):
+			key += "/unconfirmed-close"
 			reason = fmt.Sprintf("%s cannot close while task %q's pull request %s is open at %q after a close Legion could not confirm. "+
 				"Legion will not try to close it again at this head. Merge or explicitly close the pull request to finish the issue.",
 				issue.Key, head.Task, pull, head.Head)
 		case slices.Contains(unattributed, head):
+			key += "/unattributed-close"
 			reason = fmt.Sprintf("%s cannot close while task %q's pull request %s stays closed at %q, a head not proved on the default branch. "+
 				"It was closed in the same second as Legion's own close, and GitHub's events do not show who closed it. "+
 				"Legion will not reopen it. If its work is still needed, reopen the pull request. "+
@@ -1389,6 +1386,13 @@ func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue rec
 			reason = fmt.Sprintf("%s cannot close while task %q has open pull request %s at head %q without proof on the default branch. "+
 				"Register a plan version with a tester for this head or a task that carries it into a merge. "+
 				"Or explicitly close the pull request if the work is no longer needed.", issue.Key, head.Task, pull, head.Head)
+		}
+		first, err := e.store.MarkProcessed(ctx, tx, "close-unmerged-task-head", key)
+		if err != nil {
+			return err
+		}
+		if !first {
+			continue
 		}
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-unmerged-task-head", Role: claim.RoleArchitect, Reason: reason}); err != nil {
 			return err

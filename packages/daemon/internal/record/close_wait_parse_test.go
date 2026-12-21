@@ -128,10 +128,10 @@ func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 	}
 }
 
-// The published fixture is also checked against the renderer. Run the reader
-// test unchanged on legion-v30.35.0 to exercise the released parser and its
-// own heading list, not a copy. It skips Pull requests items but rejects any
-// new heading before it can return the next change.
+// The published fixture is also checked against the renderer. To exercise the released parser and
+// its own heading list, not a copy, run the published and unknown_heading subtests on
+// legion-v30.35.0: it skips Pull requests items but rejects any other new heading before it can
+// return the next change. The draft-heading cases pass only with the current parser.
 const (
 	taskHeadWaitOpenItems = "- acme/widgets#44, task `revise`, head `abc123` not proved on `main`, since 2026-12-05 09:00:00 UTC\n" +
 		"- acme/widgets#45, task `export`, open at `bcd234` after an unconfirmed close, since 2026-12-05 09:00:00 UTC\n" +
