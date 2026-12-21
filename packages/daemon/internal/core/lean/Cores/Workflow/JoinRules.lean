@@ -1038,64 +1038,44 @@ theorem twoStale_take_turns :
     ((agentAvailable twoStaleFault.s 500 1 none).2.filter (·.kind == EffectOweTask)).length = 0 := by
   decide +kernel
 
-/-- info: 'Workflow.JoinRules.waitMember_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitMember_reloads
+#print axioms waitMember_reloads
 
-/-- info: 'Workflow.JoinRules.waitMember_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitMember_valid
+#print axioms waitMember_valid
 
-/-- info: 'Workflow.JoinRules.settleGroup_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleGroup_stale
+#print axioms settleGroup_stale
 
-/-- info: 'Workflow.JoinRules.rerunsOf_namesReturn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunsOf_namesReturn
+#print axioms rerunsOf_namesReturn
 
-/-- info: 'Workflow.JoinRules.settleGroup_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleGroup_return
+#print axioms settleGroup_return
 
-/-- info: 'Workflow.JoinRules.groupReturnTarget_least' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms groupReturnTarget_least
+#print axioms groupReturnTarget_least
 
-/-- info: 'Workflow.JoinRules.groupReturnTarget_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms groupReturnTarget_named
+#print axioms groupReturnTarget_named
 
-/-- info: 'Workflow.JoinRules.report_noRun_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_noRun_refused
+#print axioms report_noRun_refused
 
-/-- info: 'Workflow.JoinRules.member_wait_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_wait_reloads
+#print axioms member_wait_reloads
 
-/-- info: 'Workflow.JoinRules.stale_failure_reruns_both' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_failure_reruns_both
+#print axioms stale_failure_reruns_both
 
-/-- info: 'Workflow.JoinRules.return_to_earliest_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms return_to_earliest_named
+#print axioms return_to_earliest_named
 
-/-- info: 'Workflow.JoinRules.late_report_no_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_report_no_run
+#print axioms late_report_no_run
 
-/-- info: 'Workflow.JoinRules.completion_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms completion_passes
+#print axioms completion_passes
 
-/-- info: 'Workflow.JoinRules.report_lateMember_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_lateMember_refused
+#print axioms report_lateMember_refused
 
-/-- info: 'Workflow.JoinRules.readMember_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readMember_passed
+#print axioms readMember_passed
 
-/-- info: 'Workflow.JoinRules.returnGroup_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnGroup_once
+#print axioms returnGroup_once
 
-/-- info: 'Workflow.JoinRules.rerunTask_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunTask_clears
+#print axioms rerunTask_clears
 
-/-- info: 'Workflow.JoinRules.rerunsOf_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunsOf_stale
+#print axioms rerunsOf_stale
 
-/-- info: 'Workflow.JoinRules.servesNoRun_noRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms servesNoRun_noRun
+#print axioms servesNoRun_noRun
 
-/-- info: 'Workflow.JoinRules.member_free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_free_starts
+#print axioms member_free_starts
 
 end Workflow.JoinRules

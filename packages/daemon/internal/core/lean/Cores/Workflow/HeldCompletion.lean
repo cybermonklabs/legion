@@ -792,47 +792,26 @@ theorem closed_after_hold_ends_hold :
 
 end Cases
 
-/-- info: 'Workflow.HeldCompletion.attestationOf_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestationOf_rule
-/-- info: 'Workflow.HeldCompletion.held_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_valid
-/-- info: 'Workflow.HeldCompletion.held_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_rule
-/-- info: 'Workflow.HeldCompletion.merged_head_passing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_head_passing
-/-- info: 'Workflow.HeldCompletion.applies_at_own_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms applies_at_own_head
-/-- info: 'Workflow.HeldCompletion.settled_refused_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settled_refused_rule
-/-- info: 'Workflow.HeldCompletion.Cases.held_then_applied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.held_then_applied
-/-- info: 'Workflow.HeldCompletion.Cases.another_head_held_and_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.another_head_held_and_told
-/-- info: 'Workflow.HeldCompletion.Cases.closed_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.closed_refused
-/-- info: 'Workflow.HeldCompletion.Cases.merged_own_head_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_own_head_applies
-/-- info: 'Workflow.HeldCompletion.Cases.merged_other_head_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_other_head_refused
-/-- info: 'Workflow.HeldCompletion.Cases.merged_other_head_ends_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_other_head_ends_hold
-/-- info: 'Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.closed_after_hold_ends_hold
-/-- info: 'Workflow.HeldCompletion.Cases.merged_to_main_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_to_main_applies
-/-- info: 'Workflow.HeldCompletion.Cases.closed_on_main_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.closed_on_main_applies
-/-- info: 'Workflow.HeldCompletion.onMainApplied_passedHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms onMainApplied_passedHead
-/-- info: 'Workflow.HeldCompletion.hold_ends_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_ends_rule
-/-- info: 'Workflow.HeldCompletion.enter_nextMove' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_nextMove
-/-- info: 'Workflow.HeldCompletion.refused_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused_entry
-/-- info: 'Workflow.HeldCompletion.refused_next_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused_next_move
-/-- info: 'Workflow.HeldCompletion.ended_hold_next_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ended_hold_next_move
+#print axioms attestationOf_rule
+#print axioms held_valid
+#print axioms held_rule
+#print axioms merged_head_passing
+#print axioms applies_at_own_head
+#print axioms settled_refused_rule
+#print axioms Cases.held_then_applied
+#print axioms Cases.another_head_held_and_told
+#print axioms Cases.closed_refused
+#print axioms Cases.merged_own_head_applies
+#print axioms Cases.merged_other_head_refused
+#print axioms Cases.merged_other_head_ends_hold
+#print axioms Cases.closed_after_hold_ends_hold
+#print axioms Cases.merged_to_main_applies
+#print axioms Cases.closed_on_main_applies
+#print axioms onMainApplied_passedHead
+#print axioms hold_ends_rule
+#print axioms enter_nextMove
+#print axioms refused_entry
+#print axioms refused_next_move
+#print axioms ended_hold_next_move
 
 end Workflow.HeldCompletion

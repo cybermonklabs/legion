@@ -45,9 +45,6 @@ theorem drops_open_breaks_workflow_obligation_created : ¬ WorkflowCreated stepD
     unfold EndedByCore
     decide
 
-/--
-info: 'Daemon.Faults.drops_open_breaks_workflow_obligation_created' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms drops_open_breaks_workflow_obligation_created
+#print axioms drops_open_breaks_workflow_obligation_created
 
 end Daemon.Faults

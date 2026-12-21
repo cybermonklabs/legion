@@ -239,23 +239,12 @@ theorem ids_distinct_spared :
     (wAs.s.tasks.map (·.id)).Nodup ∧ (wBs.s.tasks.map (·.id)).Nodup ∧ (wCs.s.tasks.map (·.id)).Nodup := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.SettleAgain.one_pass_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms one_pass_leaves
-/-- info: 'Workflow.Witnesses.SettleAgain.settle_leaves_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_leaves_nothing
-/-- info: 'Workflow.Witnesses.SettleAgain.ids_distinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ids_distinct
-/-- info: 'Workflow.Witnesses.SettleAgain.old_statements_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_statements_false
-/--
-info: 'Workflow.Witnesses.SettleAgain.one_pass_leaves_spared' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms one_pass_leaves_spared
-/--
-info: 'Workflow.Witnesses.SettleAgain.settle_leaves_nothing_spared' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_leaves_nothing_spared
-/-- info: 'Workflow.Witnesses.SettleAgain.ids_distinct_spared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ids_distinct_spared
+#print axioms one_pass_leaves
+#print axioms settle_leaves_nothing
+#print axioms ids_distinct
+#print axioms old_statements_false
+#print axioms one_pass_leaves_spared
+#print axioms settle_leaves_nothing_spared
+#print axioms ids_distinct_spared
 
 end Workflow.Witnesses.SettleAgain

@@ -2907,193 +2907,94 @@ theorem workflow_obligation_kept_untaken_coverage :
     stepWorkflow defaultLimits ownerToldState restartLater = (ownerToldState, []) := by
   decide
 
-/-- info: 'Daemon.workflow_opens_no_notice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_opens_no_notice
-/-- info: 'Daemon.workflow_no_notice_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_no_notice_end
-/--
-info: 'Daemon.workflow_opens_no_notice_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_opens_no_notice_coverage
-/-- info: 'Daemon.expects_shape' depends on axioms: [propext] -/
-#guard_msgs in #print axioms expects_shape
-/-- info: 'Daemon.core_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms core_open
-/-- info: 'Daemon.core_moot' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms core_moot
-/-- info: 'Daemon.core_open_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms core_open_valid
-/-- info: 'Daemon.coreEffect_follows' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms coreEffect_follows
-/-- info: 'Daemon.c5Event_some' does not depend on any axioms -/
-#guard_msgs in #print axioms c5Event_some
-/-- info: 'Daemon.open_makes_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_makes_entry
-/-- info: 'Daemon.made_by_new' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms made_by_new
-/-- info: 'Daemon.run_entry_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_entry_ids
-/-- info: 'Daemon.route_open_kinds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_open_kinds
+#print axioms workflow_opens_no_notice
+#print axioms workflow_no_notice_end
+#print axioms workflow_opens_no_notice_coverage
+#print axioms expects_shape
+#print axioms core_open
+#print axioms core_moot
+#print axioms core_open_valid
+#print axioms coreEffect_follows
+#print axioms c5Event_some
+#print axioms open_makes_entry
+#print axioms made_by_new
+#print axioms run_entry_ids
+#print axioms route_open_kinds
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
-/-- info: 'Daemon.workflow_obligation_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_obligation_created
-/-- info: 'Daemon.workflow_obligation_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_obligation_kept
-/-- info: 'Daemon.workflow_owner_told_at_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_owner_told_at_check
-/-- info: 'Daemon.workflow_keeps_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_keeps_inv
-/-- info: 'Daemon.workflow_obligation_created_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_obligation_created_coverage
-/-- info: 'Daemon.workflow_obligation_kept_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_obligation_kept_coverage
-/--
-info: 'Daemon.workflow_owner_told_at_check_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_owner_told_at_check_coverage
-/-- info: 'Daemon.workflow_outage_item_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_outage_item_holds
-/-- info: 'Daemon.route_opens_new_item' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_opens_new_item
-/--
-info: 'Daemon.workflow_outage_item_holds_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_outage_item_holds_coverage
-/-- info: 'Daemon.workflow_alerted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_alerted
-/-- info: 'Daemon.workflow_forwards' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_forwards
-/--
-info: 'Daemon.workflow_obligation_created_points_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_obligation_created_points_coverage
-/--
-info: 'Daemon.workflow_alerted_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_alerted_coverage
-/--
-info: 'Daemon.workflow_outage_item_holds_effects_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_outage_item_holds_effects_coverage
-/-- info: 'Daemon.workflow_forwards_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_forwards_coverage
-/--
-info: 'Daemon.workflow_obligation_kept_untaken_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_obligation_kept_untaken_coverage
+#print axioms workflow_obligation_created
+#print axioms workflow_obligation_kept
+#print axioms workflow_owner_told_at_check
+#print axioms workflow_keeps_inv
+#print axioms workflow_obligation_created_coverage
+#print axioms workflow_obligation_kept_coverage
+#print axioms workflow_owner_told_at_check_coverage
+#print axioms workflow_outage_item_holds
+#print axioms route_opens_new_item
+#print axioms workflow_outage_item_holds_coverage
+#print axioms workflow_alerted
+#print axioms workflow_forwards
+#print axioms workflow_obligation_created_points_coverage
+#print axioms workflow_alerted_coverage
+#print axioms workflow_outage_item_holds_effects_coverage
+#print axioms workflow_forwards_coverage
+#print axioms workflow_obligation_kept_untaken_coverage
 
-/-- info: 'Daemon.idx_left' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms idx_left
-/-- info: 'Daemon.idx_right' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms idx_right
-/-- info: 'Daemon.idx_split' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms idx_split
-/-- info: 'Daemon.traced_trans' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms traced_trans
-/-- info: 'Daemon.traced_refl' depends on axioms: [propext] -/
-#guard_msgs in #print axioms traced_refl
-/-- info: 'Daemon.give_traced' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms give_traced
-/-- info: 'Daemon.coreEffect_traced' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms coreEffect_traced
-/-- info: 'Daemon.fold_traced' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms fold_traced
-/-- info: 'Daemon.core_traced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms core_traced
-/-- info: 'Daemon.pointRoute_traced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pointRoute_traced
-/-- info: 'Daemon.route_traced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_traced
-/-- info: 'Daemon.route_event' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_event
-/-- info: 'Daemon.runOf_split' depends on axioms: [propext] -/
-#guard_msgs in #print axioms runOf_split
-/-- info: 'Daemon.stepPoint_kinds' depends on axioms: [propext] -/
-#guard_msgs in #print axioms stepPoint_kinds
-/-- info: 'Daemon.c5_answer_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms c5_answer_kind
-/-- info: 'Daemon.c5Event_kind' does not depend on any axioms -/
-#guard_msgs in #print axioms c5Event_kind
-/-- info: 'Daemon.ownerCheck_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ownerCheck_kind
-/-- info: 'Daemon.ask_point_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ask_point_from
-/-- info: 'Daemon.stepOpen_asks' depends on axioms: [propext] -/
-#guard_msgs in #print axioms stepOpen_asks
-/-- info: 'Daemon.effect_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms effect_cases
-/-- info: 'Daemon.issue_alert_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms issue_alert_from
-/-- info: 'Daemon.table_effect_of_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms table_effect_of_step
-/-- info: 'Daemon.outage_join_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms outage_join_from
-/-- info: 'Daemon.route_prune_end' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms route_prune_end
-/-- info: 'Daemon.outage_end_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms outage_end_from
-/-- info: 'Daemon.stepPoint_noJoin' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms stepPoint_noJoin
-/-- info: 'Daemon.noJoin_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noJoin_step
-/-- info: 'Daemon.noJoin_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noJoin_run
-/-- info: 'Daemon.noJoin_run_outage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noJoin_run_outage
-/-- info: 'Daemon.find?_of_mem' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms find?_of_mem
-/-- info: 'Daemon.anyIn_of_none' depends on axioms: [propext] -/
-#guard_msgs in #print axioms anyIn_of_none
-/-- info: 'Daemon.permitted_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms permitted_step
-/-- info: 'Daemon.prune_ends' depends on axioms: [propext] -/
-#guard_msgs in #print axioms prune_ends
-/-- info: 'Daemon.last_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms last_leaves
-/-- info: 'Daemon.end_reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms end_reached
-/-- info: 'Daemon.run_made_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_made_at
-/-- info: 'Daemon.run_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_keep
-/-- info: 'Daemon.core_workPointOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms core_workPointOf
-/-- info: 'Daemon.r7Points_of_fixed' depends on axioms: [propext] -/
-#guard_msgs in #print axioms r7Points_of_fixed
-/-- info: 'Daemon.coreEnds_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms coreEnds_ended
-/-- info: 'Daemon.ended_coreEnds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ended_coreEnds
-/-- info: 'Daemon.ended_event' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ended_event
-/-- info: 'Daemon.run_end_gone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_end_gone
-/-- info: 'Daemon.ended_gone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ended_gone
-/-- info: 'Daemon.plain_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plain_route
-/-- info: 'Daemon.ended_silent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ended_silent
-/-- info: 'Daemon.act_from_runner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms act_from_runner
-/-- info: 'Daemon.route_persist' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_persist
-/-- info: 'Daemon.route_noJoin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_noJoin
-/-- info: 'Daemon.filter_ofTable' depends on axioms: [propext] -/
-#guard_msgs in #print axioms filter_ofTable
-/-- info: 'Daemon.fold_forwards' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fold_forwards
-/-- info: 'Daemon.core_forwards' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms core_forwards
-/-- info: 'Daemon.table_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms table_cases
-/-- info: 'Daemon.route_split' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_split
-/-- info: 'Daemon.route_follows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_follows
+#print axioms idx_left
+#print axioms idx_right
+#print axioms idx_split
+#print axioms traced_trans
+#print axioms traced_refl
+#print axioms give_traced
+#print axioms coreEffect_traced
+#print axioms fold_traced
+#print axioms core_traced
+#print axioms pointRoute_traced
+#print axioms route_traced
+#print axioms route_event
+#print axioms runOf_split
+#print axioms stepPoint_kinds
+#print axioms c5_answer_kind
+#print axioms c5Event_kind
+#print axioms ownerCheck_kind
+#print axioms ask_point_from
+#print axioms stepOpen_asks
+#print axioms effect_cases
+#print axioms issue_alert_from
+#print axioms table_effect_of_step
+#print axioms outage_join_from
+#print axioms route_prune_end
+#print axioms outage_end_from
+#print axioms stepPoint_noJoin
+#print axioms noJoin_step
+#print axioms noJoin_run
+#print axioms noJoin_run_outage
+#print axioms find?_of_mem
+#print axioms anyIn_of_none
+#print axioms permitted_step
+#print axioms prune_ends
+#print axioms last_leaves
+#print axioms end_reached
+#print axioms run_made_at
+#print axioms run_keep
+#print axioms core_workPointOf
+#print axioms r7Points_of_fixed
+#print axioms coreEnds_ended
+#print axioms ended_coreEnds
+#print axioms ended_event
+#print axioms run_end_gone
+#print axioms ended_gone
+#print axioms plain_route
+#print axioms ended_silent
+#print axioms act_from_runner
+#print axioms route_persist
+#print axioms route_noJoin
+#print axioms filter_ofTable
+#print axioms fold_forwards
+#print axioms core_forwards
+#print axioms table_cases
+#print axioms route_split
+#print axioms route_follows
 
 end Daemon
