@@ -535,7 +535,7 @@ decides it (`report_releases`): its round is judged again on the row it complete
 `Close.ReviewRoundOpen` (row "Review round"). -/
 theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hrev : phaseAt t = Reviewing)
     (hT : Taken s r) :
-    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
+    step s (NewReport «at» r) = finishTaken s «at» r (afterTaken s «at» r) ∧
       Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r := by
   rw [step_report]
