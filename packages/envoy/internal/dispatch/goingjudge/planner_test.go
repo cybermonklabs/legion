@@ -14,34 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// These are the test adapter's inputs and observations, not a second planner.
-// Replace the bindings with direct calls to the real planner and its mapping
-// when they exist. Nil is an explicit red, never a skipped or simulated plan.
-type plannerPorts struct {
-	decide         func(context.Context, agentloop.DecideRequest) (agentloop.DecideResult, error)
-	readCandidates func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, error)
-	readType       func(context.Context, string) (agentwire.CallAnswer, error)
-	prose          func(context.Context, agentloop.Request) (agentloop.Result, error)
-}
-
-type binding struct{ kind, tool string }
-
-var (
-	planUnderTest     func(context.Context, string, plannerPorts, float64) (*agentwire.PlanProposal, []string, error)
-	bindingsUnderTest func([]goingtools.Tool) []binding
-)
-
 const (
 	splitWords = `Split INFRA-9 into two child issues titled "Server" and "Web" and move all its sub-issues under the appropriate new issue.`
 	draftWords = `Split INFRA-9 into a server issue (draft a short title for it) and a child issue titled "Web". Move all its sub-issues under the appropriate new issue.`
-	noMatch    = "no-match"
 	children   = `{"key":"INFRA-9","title":"Exports","project":"INFRA","status":"todo","children":[
 		{"key":"INFRA-10","title":"Server API","status":"todo"},
 		{"key":"INFRA-11","title":"Server worker","status":"todo"},
 		{"key":"INFRA-12","title":"Web toolbar","status":"todo"},
 		{"key":"INFRA-13","title":"Web download","status":"todo"}]}`
-	issueSchema = `{"type":"issue","fields":[{"name":"key","type":"string","required":true},
-		{"name":"title","type":"string","required":true},{"name":"project","type":"string","required":true}],
+	issueSchema = `{"type":"issue","fields":[{"name":"issue","type":"string","required":true},
+		{"name":"title","type":"string"},{"name":"parent","type":"string"}],
 		"relations":[{"kind":"child_of","to":"issue"}]}`
 )
 
@@ -168,10 +150,7 @@ func TestEveryOperationOfTheMappingHasARoute(t *testing.T) {
 	if len(inventory) == 0 {
 		t.Fatal("the pinned E1 write inventory is empty")
 	}
-	if bindingsUnderTest == nil {
-		t.Fatal("J1a: bind the real operation mapping")
-	}
-	mapped := bindingsUnderTest(inventory)
+	mapped := operationBindings()
 	for _, want := range []binding{{"issue", "dispatch_issue"}, {"issue", "dispatch_issue_update"}} {
 		if !slices.Contains(mapped, want) {
 			t.Errorf("missing split binding %+v in %v", want, mapped)
@@ -260,14 +239,83 @@ func assertJSON(t *testing.T, got, want json.RawMessage) {
 
 func runSplit(t *testing.T, words string, rig *splitRig, threshold float64) (*agentwire.PlanProposal, []string) {
 	t.Helper()
-	if planUnderTest == nil {
-		t.Fatal("J1a: bind the real typed planner entry point")
-	}
-	plan, choices, err := planUnderTest(t.Context(), words, plannerPorts{rig.decide, rig.readCandidates, rig.readType, rig.prose}, threshold)
+	plan, ask, err := Plan(t.Context(), Input{Words: words}, rig.ports(), threshold)
 	if err != nil {
 		t.Fatalf("plan split: %v", err)
 	}
-	return plan, choices
+	if ask != nil {
+		if plan != nil || ask.Question == "" {
+			t.Fatalf("inconsistent clarification: plan=%+v ask=%+v", plan, ask)
+		}
+		return nil, ask.Choices
+	}
+	return plan, nil
+}
+
+func TestSplitRequiresCompletePersonBoundChildren(t *testing.T) {
+	rig := newSplit(t)
+	rig.incomplete = true
+	plan, ask, err := Plan(t.Context(), Input{Words: draftWords}, rig.ports(), .8)
+	if plan != nil || ask != nil || err == nil || !rig.readChildren || rig.batch != 2 || rig.proseCalls != 0 {
+		t.Fatalf("unattested children must refuse before target judgment or prose: plan=%+v ask=%+v err=%v batches=%d", plan, ask, err, rig.batch)
+	}
+}
+
+func TestSplitRequiresTheInstalledChildRelation(t *testing.T) {
+	rig := newSplit(t)
+	ports := rig.ports()
+	ports.ReadType = func(ctx context.Context, kind string) (agentwire.CallAnswer, error) {
+		answer, err := rig.readType(ctx, kind)
+		answer.Body = []byte(`{"type":"issue","fields":[{"name":"issue","type":"string"},{"name":"title","type":"string"},{"name":"parent","type":"string"}],"relations":[{"kind":"blocked_by","to":"issue"}]}`)
+		return answer, err
+	}
+	plan, ask, err := Plan(t.Context(), Input{Words: splitWords}, ports, .8)
+	if plan != nil || ask != nil || err == nil || !rig.readSchema || rig.batch != 1 || rig.readChildren {
+		t.Fatalf("missing child relation must refuse before operation judgment or candidate reads: plan=%+v ask=%+v err=%v batches=%d", plan, ask, err, rig.batch)
+	}
+}
+
+func TestSplitOccurrencesUseSourceOrderAndKeepDuplicates(t *testing.T) {
+	input := Input{
+		Words:     `Split this issue into three child issues titled "Client and API", "Client and API", and "Worker"; move all its children under the corresponding new issues.`,
+		PageIssue: "OPS-42",
+	}
+	key, slots := splitOccurrences(input)
+	want := []createSlot{
+		{ID: "client-and-api", Subject: "Client and API", Title: "Client and API"},
+		{ID: "client-and-api-2", Subject: "Client and API", Title: "Client and API"},
+		{ID: "worker", Subject: "Worker", Title: "Worker"},
+	}
+	if key != "OPS-42" || !slices.Equal(slots, want) {
+		t.Fatalf("got key %q and slots %+v, want OPS-42 and %+v", key, slots, want)
+	}
+	input.Words = `Split OPS-42 into three child issues titled "Client" and "Worker"; move all its children under the corresponding new issues.`
+	if key, slots := splitOccurrences(input); key != "" || len(slots) != 0 {
+		t.Fatalf("an incomplete list of occurrences must not be used: %q %+v", key, slots)
+	}
+}
+
+func TestNoulDistinguishesZeroFromMissingAndTies(t *testing.T) {
+	for _, tc := range []struct {
+		answer agentloop.Decision
+		want   verdict
+	}{
+		{noul(0), no},
+		{agentloop.Decision{Type: "noul"}, uncertain},
+		{noul(.5), uncertain},
+		{noul(.05), no},
+		{noul(.45), uncertain},
+		{noul(.95), yes},
+	} {
+		d := decisions{
+			questions: map[string]question{"kind": yesNo("Does it concern this kind?")},
+			answers:   map[string]agentloop.Decision{"kind": tc.answer},
+			threshold: .8,
+		}
+		if got := d.noul("kind"); got != tc.want {
+			t.Errorf("decision %+v: got %v, want %v", tc.answer, got, tc.want)
+		}
+	}
 }
 
 type splitRig struct {
@@ -275,10 +323,23 @@ type splitRig struct {
 	batch          int
 	readSchema     bool
 	readChildren   bool
+	incomplete     bool
 	proseCalls     int
 	swap           bool
 	editPlacements func(map[string]agentloop.Decision)
 	draft          *agentloop.Result
+}
+
+func (r *splitRig) ports() Ports {
+	return Ports{
+		Decide: r.decide, ReadType: r.readType, ReadCandidates: r.readCandidates,
+		ReadCompleteChildren: r.readCompleteChildren, Prose: r.prose,
+	}
+}
+
+func (r *splitRig) readCompleteChildren(ctx context.Context, tool string, args json.RawMessage) (agentwire.CallAnswer, bool, error) {
+	answer, err := r.readCandidates(ctx, tool, args)
+	return answer, !r.incomplete, err
 }
 
 func newSplit(t *testing.T) *splitRig { return &splitRig{t: t} }
