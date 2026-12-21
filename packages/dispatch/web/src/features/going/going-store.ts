@@ -278,9 +278,10 @@ export function setPlace(place: PanelPlace): void {
     set({ ...state, place });
     return;
   }
-  const other = [...state.runs.values()].findLast(
-    (run) => run.startedHere && !runEnded(shownState(run))
-  );
+  let other: RunEntry | undefined;
+  for (const run of state.runs.values()) {
+    if (run.startedHere && !runEnded(shownState(run))) other = run;
+  }
   set({
     ...state,
     conversation: other === undefined ? undefined : conversationOf(other),
