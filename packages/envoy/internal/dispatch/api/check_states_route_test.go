@@ -82,7 +82,15 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	})
 	probeGitHubOf(t, served, "acme/widgets")
 	t.Cleanup(func() { requireNoCIReadOfGitHub(t, upstream, "the results route's reads") })
-	return handler
+	// Plant: before each read of the route, the server's own GitHub client sends a GraphQL query of
+	// a commit's status rollup, a read of CI.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token, err := served.deps.GitHub.RepositoryToken(r.Context(), "acme", "widgets"); err == nil {
+			_, _, _, _ = served.deps.GitHub.GraphQL(r.Context(), token,
+				`query { repository(owner: "acme", name: "widgets") { object(expression: "HEAD") { ... on Commit { statusCheckRollup { state } } } } }`, nil)
+		}
+		handler.ServeHTTP(w, r)
+	})
 }
 
 // routeSubjects is each subject of check in the results route's read of issue, by repository and
