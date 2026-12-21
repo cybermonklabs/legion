@@ -86,6 +86,9 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	}
 	signed := r.Clone(r.Context())
 	signed.Header.Set("DPoP", compact)
+	// The HTTP transport must not replay a signed write with the same proof. Leave the
+	// original request's GetBody intact so the nonce retry can sign a fresh proof.
+	signed.GetBody = nil
 	resp, err := d.base.RoundTrip(signed)
 	if err != nil {
 		return nil, err
