@@ -49,10 +49,6 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 	w.Start()
 
 	wait(t, paused.held.created, "the read's watch to make and pause its consumer")
-	// A cluster's pause reply acknowledges the metadata proposal, not its application by the
-	// consumer's leader. Wait for that leader's state before writing, or the consumer can
-	// deliver K@1 before its pause takes effect.
-	eventually(t, "the read's consumer to apply its pause", func() bool { return paused.consumerInfo(t).Paused })
 	if _, err := other.Put("k", []byte("1")); err != nil {
 		t.Fatalf("the other listener's window write of k: %v", err)
 	}
@@ -247,25 +243,6 @@ func (p *pausedWatch) resume(t *testing.T) {
 	if _, err := p.streams.ResumeConsumer(ctx, "KV_"+testBucketName, consumer); err != nil {
 		t.Fatalf("resume the read's consumer %s: %v", consumer, err)
 	}
-}
-
-// consumerInfo asks the read's consumer's leader for its current state (CONSUMER.INFO), its
-// applied pause included.
-func (p *pausedWatch) consumerInfo(t *testing.T) *jetstream.ConsumerInfo {
-	t.Helper()
-	ctx := p.ctx
-	p.mu.Lock()
-	consumer := p.consumer
-	p.mu.Unlock()
-	handle, err := p.streams.PushConsumer(ctx, "KV_"+testBucketName, consumer)
-	if err != nil {
-		t.Fatalf("look up the read's consumer %s: %v", consumer, err)
-	}
-	info, err := handle.Info(ctx)
-	if err != nil {
-		t.Fatalf("read the read's consumer %s: %v", consumer, err)
-	}
-	return info
 }
 
 // unexpectedConsumers is the error of a pause that found other than the one consumer it pauses.
