@@ -60,8 +60,9 @@ export interface Expect {
 
 // recordWrite makes one step or plan write as the daemon and checks the record it must append: one
 // row of the events log that no issue owns, its payload the route's answer and (for a step) the steps
-// read's record plus changed, published once on the record family and on no issue subject, and the
-// issue's sequence unmoved. A write that sets nothing appends no row and publishes nothing.
+// read's record plus changed, but for plan_document, which the steps read fills from the plan in
+// force and the event carries as null, published once on the record family and on no issue subject,
+// and the issue's sequence unmoved. A write that sets nothing appends no row and publishes nothing.
 export async function recordWrite(
   label: string,
   key: string,
@@ -122,10 +123,19 @@ export async function recordWrite(
   );
   if (expect.type === "step.recorded") {
     const read = await stepRecord(key, expect.node);
+    // The steps read states the run's plan in force (plan_document); the write reads no plan, so the
+    // event carries null there, and the record is compared without that field.
+    const { plan_document: published, ...payload } = withoutChanged(row.payload);
+    const { plan_document: _planInForce, ...record } = read ?? {};
     check(
-      `${label}: payload less changed is the steps read's record`,
-      Bun.deepEquals(withoutChanged(row.payload), read, true),
+      `${label}: payload less changed and plan_document is the steps read's record`,
+      read !== undefined && Bun.deepEquals(payload, record, true),
       { payload: row.payload, read }
+    );
+    check(
+      `${label}: payload's plan_document is null`,
+      published === null,
+      `plan_document ${JSON.stringify(published)}`
     );
   }
   check(

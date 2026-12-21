@@ -51,8 +51,9 @@ import (
 // acts for a person cannot, a personal agent token
 // among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
 // only while it holds legion-status. A write that sets a field appends one step.recorded in the
-// write's own transaction, carrying the record the read of the issue's steps answers and the fields
-// that write set (model.StepRecordedEventPayload); a write that sets no field appends none. The
+// write's own transaction, carrying the record the read of the issue's steps answers, but for its
+// plan_document, which is null since the write does not read the plan, and the fields that write
+// set (model.StepRecordedEventPayload); a write that sets no field appends none. The
 // event is a row no issue owns, which the outbox publishes on the record family alone
 // (contracts.DispatchRecordSubject): it never moves the issue's last_seq, so no expected_sequence
 // fence and no unread mark sees it, no issue event list holds it, and no Legion daemon receives
