@@ -1420,6 +1420,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
+// From recordFieldsContract, whose band takes the key off below it, to below the
+// tree-closes-after-retros entry, the caller is served `lingerUntil` on each root at done
+// (withLegacyLingerUntil).
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
 	if contract < entryNumber(p0BoundContract) {
@@ -1465,6 +1468,10 @@ func servedShape(want map[string]any, contract int) {
 		if reason, held := issue["holdReason"].(string); held && contract < OwnerPlanContract &&
 			(reason == string(record.HoldTaskStopped) || reason == "children") {
 			delete(issue, "holdReason")
+		}
+		if contract >= recordFieldsContract && contract < entryNumber(treeClosesAfterRetrosContract) &&
+			issue["key"] == issue["tree"] && issue["phase"] == "done" {
+			issue["lingerUntil"] = "1970-01-01T00:00:00Z"
 		}
 		if belowNoRoundCount {
 			workers, _ := issue["workers"].(map[string]any)

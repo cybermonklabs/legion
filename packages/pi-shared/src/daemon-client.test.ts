@@ -10,7 +10,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type AnswerRow, daemonApiRecords } from "@legion/contracts/daemon-api-records";
+import {
+  type AnswerRow,
+  daemonApiRecords,
+  entryFixtures,
+} from "@legion/contracts/daemon-api-records";
 import * as legionApi from "@legion/contracts/legion-api";
 import { LegionReadyRequest } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -2176,9 +2180,21 @@ const clientParseSites = once(() => parseSites(clientSource()));
 
 /** What the table census finds wrong between the client and the table of the build whose daemon
  * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
- * parse site of the client parses. */
+ * parse site of the client parses. A route an entry fixture removes is left off every row: the
+ * daemon answers every call of it with its refusal, so no parse site of this build parses a body of
+ * it, while the frozen row of the contract that answered it keeps it. */
 function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+  const retired = new Set(
+    entryFixtures(path.join(fixtureDir, "contracts"), true).flatMap((file) =>
+      file.fixture.routes
+        .filter((change) => change.change === "remove")
+        .map((change) => change.route)
+    )
+  );
+  const rows = daemonApiRecords(fixtureDir).answers.map((row) => ({
+    ...row,
+    routes: row.routes.filter((route) => !retired.has(route)),
+  }));
   const unmatched = new Map<string, AnswerRow[]>();
   for (const row of rows) {
     const key = answerKey(row.noBody, row.routes);

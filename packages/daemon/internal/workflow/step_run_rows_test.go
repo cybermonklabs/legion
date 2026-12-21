@@ -387,7 +387,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
 	// The deploy's Migrate applies the step runs and every migration after them, the owner of a
 	// wait on open children (20261209072212_children_wait_owner) and the release of that wait
-	// (20261219223719_children_holds) among them, and nothing else.
+	// (20261221061117_children_holds) among them, and nothing else.
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}

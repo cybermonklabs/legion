@@ -27,7 +27,7 @@
 --   from issues i left join issues root on root.key = tree_key
 --   where i.key = issue_key
 -- $$;
--- delete from schema_version where version = 20261219224228;
+-- delete from schema_version where version = 20261221061118;
 -- commit;
 update outbox set next_at = now()
 where kind = 'linger_close' and not (payload ? 'retrosEnded') and next_at > now();

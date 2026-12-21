@@ -1,4 +1,4 @@
--- 20261219223719_children_holds.up.sql — the holds open children kept on their parents' work, released.
+-- 20261221061117_children_holds.up.sql — the holds open children kept on their parents' work, released.
 --
 -- This release holds no start, retro or sign-off for open Dispatch children: only a parent's close
 -- waits for them. Each task of an issue's current generation that the release before held for its
@@ -52,7 +52,7 @@
 --   generation bigint not null check (generation >= 0),
 --   told_at timestamptz not null,
 --   primary key (issue, tree, generation));
--- delete from schema_version where version = 20261219223719;
+-- delete from schema_version where version = 20261221061117;
 -- commit;
 
 alter table issues drop constraint issues_children_wait_shape;

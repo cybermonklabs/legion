@@ -269,7 +269,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, childrenHoldsVersion, childrenHoldsRelease), wayBackOf(t, failedClaimHoldsVersion, failedClaimHoldsRelease),
+		execAll(t, store, wayBackOf(t, noLingerVersion, noLingerRelease), wayBackOf(t, childrenHoldsVersion, childrenHoldsRelease), wayBackOf(t, failedClaimHoldsVersion, failedClaimHoldsRelease),
 			wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
 			wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
@@ -289,7 +289,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, wayBackOf(t, childrenHoldsVersion, childrenHoldsRelease), wayBackOf(t, failedClaimHoldsVersion, failedClaimHoldsRelease))
+	execAll(t, store, wayBackOf(t, noLingerVersion, noLingerRelease), wayBackOf(t, childrenHoldsVersion, childrenHoldsRelease), wayBackOf(t, failedClaimHoldsVersion, failedClaimHoldsRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))

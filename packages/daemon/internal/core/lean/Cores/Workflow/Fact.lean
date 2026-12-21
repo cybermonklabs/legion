@@ -534,7 +534,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
                                                                    stopCause := StopLostRole }) [] []
   /-- The boot's release of a task that a release before INFRA-3570's hold removal left held for its children at its
   merge. The record row is `plan_tasks` `state = 'held'`, `hold_reason = 'children'`, `running_kind = 'merge'`, the
-  one row shape migration `20261219223719_children_holds` leaves. The loader reads such a row while it is unconverted
+  one row shape migration `20261221061117_children_holds` leaves. The loader reads such a row while it is unconverted
   as held, of an unknown stop cause (`StopUnknown`; LEGION and Main, 2026-12-20). The engine writes the row running at
   the same place, its step waiting for nothing, in the boot's transaction. That transaction then applies
   `EventConvertLegacyMerge` of that task and place, which gives the start the write leaves to the fact (`pendAfter`).

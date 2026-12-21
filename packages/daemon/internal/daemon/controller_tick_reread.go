@@ -82,8 +82,8 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, err
 // so the mirror row it writes is the child's own project's (blockers.Mirror.put). A child of this
 // project in that list is left to readWaited, which reads it from the project's listing. A child
 // of another project reaches the daemon so within one wake interval, and so do its close, its move
-// to icebox and its move to another parent, since every such child the mirror holds open under a
-// started parent is also among keys (waitedOn) and read singly there. A child the list shows done
+// to icebox and its move to another parent, since every such child the mirror holds open under one
+// of parents is also among keys (blockers.WaitedOn) and read singly there. A child the list shows done
 // or in icebox and the mirror already holds closed (closedInMirror) holds nothing and is not read
 // again: its parent can stand for days while the list keeps naming it. Its reopening shows in the
 // list, and it is read at that tick.
@@ -184,7 +184,7 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 // repeat up to blockers.ReadFanout requests on nearly every turn of a project at work. A child
 // filed and not released reaches the daemon so within one wake interval, and so does its close,
 // its move to icebox and its move to another parent, since every child the mirror already holds
-// under a started parent is among keys (waitedOn). That branch takes the keys and the children
+// open under one of parents is among keys (blockers.WaitedOn). That branch takes the keys and the children
 // alone, not the whole listing, so a turn writes the mirror rows of what it waits on and of those
 // children and no others.
 //

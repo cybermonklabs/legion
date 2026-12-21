@@ -89,7 +89,7 @@ func (state TaskState) StepsPassed() bool { return state == TaskPassed || state 
 // does not know (StopUnknown), which no reader takes from the stop's reason text. A cause is known
 // only where a writer of this release wrote it with the stop it names (StopTask, PutPlan, and
 // CarryPlan's copy); a stop the release before wrote, or rewrote, is unknown (store migration
-// 20261219212319_task_stop_cause).
+// 20261221061115_task_stop_cause).
 type StopCause string
 
 // The causes of a stop. StopOwner and StopLostRole are the words plan_tasks.stop_cause stores;
@@ -1454,7 +1454,7 @@ func (s *planTaskScan) task() (PlanTask, error) {
 
 // unknownHeld says whether task is the legacy merge row held for its children, which the boot
 // converts: an unknown stop, with an episode of its own (store migration
-// 20261219212319_task_stop_cause).
+// 20261221061115_task_stop_cause).
 func unknownHeld(task PlanTask) bool {
 	return task.State == TaskHeld && task.HoldReason == HoldReason("children") && task.Place.Kind == PlaceMerge
 }
@@ -1476,7 +1476,7 @@ func stopCauseOf(task PlanTask, stamp int64) StopCause {
 }
 
 // unknownStops is the predicate of the stops whose cause the record does not know, as the partial
-// index plan_tasks_unknown_stops states it (store migration 20261219212319_task_stop_cause), so the
+// index plan_tasks_unknown_stops states it (store migration 20261221061115_task_stop_cause), so the
 // scan reads every row stopCauseOf reads as StopUnknown.
 const unknownStops = `((plan_tasks.state = 'stopped' and (coalesce(plan_tasks.stop_cause, '') not in ('owner', 'lost_role')
 		or plan_tasks.stop_cause_stamp is distinct from plan_tasks.stop_episode or coalesce(plan_tasks.stop_episode, 0) <= 0))

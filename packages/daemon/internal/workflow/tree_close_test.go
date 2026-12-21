@@ -183,7 +183,7 @@ func TestNoMoveOfAMemberOfAClosedTreeIsRefusedTreeLingering(t *testing.T) {
 			},
 			func(t *testing.T, member record.Issue) intake.Fact {
 				return intake.DefectReport{Issue: member.Key, Role: claim.RoleArchitect, By: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-					Text: "The page is blank after a save.", Head: "head-43"}
+					Text: "The page is blank after a save.", Head: "4343434343434343434343434343434343434343"}
 			}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

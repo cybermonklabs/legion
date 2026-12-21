@@ -11,7 +11,7 @@ body: |-
   `plan_tasks.stop_cause` records why a task stopped (`owner` or `lost_role`) where this release's
   writer names it, and `plan_tasks.stop_episode` names each stop: every write of a task's state or
   stopped reason that leaves it stopped takes a fresh episode, and a cause is trusted only with the
-  episode it was written with. Store migration `20261219212319_task_stop_cause` adds both, and
+  episode it was written with. Store migration `20261221061115_task_stop_cause` adds both, and
   reads every stop recorded before it, and every stop an earlier daemon writes after it, as of
   unknown cause; no cause is read from a stop's reason. A carried plan keeps each stop's cause and
   episode, and the mark that the controller was told of an unknown stop. While an earlier daemon

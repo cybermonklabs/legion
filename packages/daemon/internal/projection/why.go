@@ -111,6 +111,11 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	for _, row := range state.Admission.Held {
 		causes[row.Issue] = row
 	}
+	// Each record by key, which the cycle of a held child is read over (linkAbove).
+	byKey := make(map[string]record.Issue, len(own))
+	for _, issue := range own {
+		byKey[issue.Key] = issue
+	}
 	for _, issue := range own {
 		view, projected := state.Issues[issue.Key]
 		if !projected || !record.InWorkflow(issue) {
@@ -147,13 +152,19 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			}
 			why = &api.WhyView{State: api.WhyWaiting, Reason: reason}
 		case held:
-			// The held word's sentence where heldSentences serves the word under `blocked`, then
-			// the links: heldSentences states the rule.
+			// The cycle first, then the held word's sentence where heldSentences serves the word
+			// under `blocked`, then the links: heldSentences states the rule.
+			links := blockers.Holds(rows, issue)
+			if above := linkAbove(issue, links, byKey); above != "" {
+				why = &api.WhyView{State: api.WhyBlocked,
+					Reason: fmt.Sprintf("A blocked_by link holds it under %s, which stands above it in its own tree.", above)}
+				break
+			}
 			if reason, serves := heldReason(api.WhyBlocked, causes[issue.Key], facts.Gates); serves {
 				why = &api.WhyView{State: api.WhyBlocked, Reason: reason}
 				break
 			}
-			why = &api.WhyView{State: api.WhyBlocked, Reason: linkReason(blockers.Holds(rows, issue))}
+			why = &api.WhyView{State: api.WhyBlocked, Reason: linkReason(links)}
 		default:
 			// Neither the line nor `blocked` names it, so this arm reads out the kinds that
 			// are working now before it names the rest, and reads the close of a merged issue
@@ -268,6 +279,31 @@ func linkReason(waitsOn []string) string {
 	return fmt.Sprintf("It waits on %s, which are not done.", englishIssues(waitsOn))
 }
 
+// linkAbove is the issue above issue in its own tree that one of its unfinished blocked_by links
+// names (links, blockers.Holds), "" where none does: the nearest such ancestor on the records'
+// Parent chain, then the tree's root, which stands above every member of its tree. Such a link is
+// never met: the issue above closes only once every open child below it has, and the child
+// starts only once that issue is done.
+func linkAbove(issue record.Issue, links []string, byKey map[string]record.Issue) string {
+	if len(links) == 0 || issue.Key == issue.Tree {
+		return ""
+	}
+	for at, steps := issue, 0; at.Parent != nil && steps < len(byKey); steps++ {
+		parent, recorded := byKey[*at.Parent]
+		if !recorded || parent.Tree != issue.Tree {
+			break
+		}
+		if slices.Contains(links, parent.Key) {
+			return parent.Key
+		}
+		at = parent
+	}
+	if slices.Contains(links, issue.Tree) {
+		return issue.Tree
+	}
+	return ""
+}
+
 // atWorkInSlotlessPhase says whether an issue is working where its rule keeps no slot for it.
 // Under the daemon's own rule, such an issue stands in accepting, retro or merging with no
 // live binding, so it holds none of the cap's slots there (record.SlotRule.KeepsSlotAt).
@@ -292,10 +328,10 @@ func linkReason(waitsOn []string) string {
 //
 // The tree is this arm's own term: running is the roots whose trees run (record.RunningRoots,
 // over record.TreeRuns), and nothing of a tree that does not run is being worked on, whatever
-// phase its members stand in. A root a person parked is the shape that proves it: its linger
-// suspends every claim of its members while their Dispatch status stands, so the record holds
+// phase its members stand in. A root a person parked is the shape that proves it: its park
+// stops every claim of its members while their Dispatch status stands, so the record holds
 // them in the workflow (record.InWorkflow) and whyStates reads them, and nothing of them runs
-// again until the root is admitted afresh. A parked member that reaches this arm reads
+// again until the root is put back at todo. A parked member that reaches this arm reads
 // `unlisted` with its held word's sentence because its tree does not run. Parking returns every
 // member's slot (record.NeedsSlot), so a parked member can reach this arm from any phase.
 //
@@ -331,15 +367,18 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // word is the one exception to the table's sentence: a tree whose root holds a step on an
 // ancestor's approval reads basisGateReason instead.
 //
-// The arms. A blocked issue (api.WhyBlocked) reads one of two sentences, in this order. An issue
-// whose word this table serves under `blocked` reads that sentence rather than the sentence of the
-// links that hold it: closing those would not free it while that word stands, so `why` and
-// `admission.held` name one cause. Those served there are the words the ladder reads before
-// dispatch_blocker (record.HeldBefore) that a blocked issue can carry, and a test holds the two
-// lists equal: label_off and ancestry are the ladder's words for a root the line leaves behind,
-// and `admission.blocked` names a root only from the line (blockers.Blocked), so no blocked issue
-// carries either. Else — the word is dispatch_blocker or a later one, or the issue has no held row
-// — it reads linkReason, whose own text names the links.
+// The arms. A blocked issue (api.WhyBlocked) reads one of three sentences, in this order. First,
+// a child whose own unfinished blocked_by link names an issue above it in its tree (linkAbove)
+// reads the cycle sentence, whatever its held word: nothing else in the state says the issue it
+// waits on cannot close before it does, and `admission.held` still names the held word beside it.
+// Else, an issue whose word this table serves under `blocked` reads that sentence rather than the
+// sentence of the links that hold it: closing those would not free it while that word stands, so
+// `why` and `admission.held` name one cause. Those served there are the words the ladder reads
+// before dispatch_blocker (record.HeldBefore) that a blocked issue can carry, and a test holds the
+// two lists equal: label_off and ancestry are the ladder's words for a root the line leaves
+// behind, and `admission.blocked` names a root only from the line (blockers.Blocked), so no
+// blocked issue carries either. Else — the word is dispatch_blocker or a later one, or the issue
+// has no held row — it reads linkReason, whose own text names the links.
 //
 // An issue the record holds in the workflow that stands in none of the three lists that place
 // one (api.WhyUnlisted) reads its word's sentence under `unlisted`. Every word but

@@ -5,7 +5,7 @@ import Cores.Workflow.Progress
 # The boot's conversion of a merge held for its children (INFRA-6532 t-g1-ho)
 
 A release before INFRA-3570's hold removal held a task for its children at its merge: `plan_tasks` holds it
-`state = 'held'`, `hold_reason = 'children'`, `running_kind = 'merge'`. Migration `20261219223719_children_holds`
+`state = 'held'`, `hold_reason = 'children'`, `running_kind = 'merge'`. Migration `20261221061117_children_holds`
 converts every other row held for children and leaves these rows (`and t.running_kind <> 'merge'`). Main and LEGION
 agreed the merge's conversion is a boot event (2026-12-20): each boot, and each later fact of the issue, takes every
 such row of the issue's current generation, per row, in its own transaction:

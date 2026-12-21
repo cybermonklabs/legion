@@ -66,9 +66,7 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 	const defaultSpec = "The issue's change, as its owner states it.\n"
 	create := func(key, title, spec, parent, status string, approve bool) *rigDispatchIssue {
 		r.t.Helper()
-		if key != doneByChecksIssue {
-			r.setRigIssueNumber(key)
-		}
+		r.setRigIssueNumber(key)
 		fields := map[string]any{"project": r.cfg.Project, "title": title, "spec": spec, "force": true}
 		if parent != "" {
 			fields["parent"] = parent
@@ -383,7 +381,7 @@ func fakeMomentFile(name string) rigWorldFile {
 		file.Moment = "reviewing"
 	case "retro-closed", "retro-merged":
 		file.Moment = name
-		file.Parent = doneByChecksProject + "-0"
+		file.Parent = rigStackedIssue
 		if name == "retro-closed" {
 			file.RootIssue = doneByChecksProject + "-89"
 		}
