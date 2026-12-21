@@ -10,12 +10,6 @@ import (
 // through everything before it whatever lands beside it.
 const heldForVersion = 20261125223008
 
-// storedCauses is the row of token as SQL holds it: failure_cause, pending_cause and held_for.
-func storedCauses(t *testing.T, store *Store, token string) []string {
-	t.Helper()
-	return rowsAsText(t, store, `select row(failure_cause, pending_cause, held_for)::text from claims where token = '`+token+`'`)
-}
-
 // 20261125223008 moves `cyber_policy` out of the two cause columns: each becomes `provider_error`,
 // a word the release before knows, and that row's held_for holds `cyber_policy`. A row with any
 // other cause, provider_error itself and none at all among them, keeps its causes and an empty

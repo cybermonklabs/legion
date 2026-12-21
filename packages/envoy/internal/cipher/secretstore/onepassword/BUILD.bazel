@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags onepasswordlive
+
 go_library(
     name = "onepassword",
     srcs = [

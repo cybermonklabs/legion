@@ -100,6 +100,44 @@ func givenPlan(issue string, generation uint64, by claim.Token, artifactID strin
 
 var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 
+func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
+	w := newPlanWorld(t, true)
+	tester := dispatch.DocumentBlock{ID: "tester", Type: plan.RoleBlockType,
+		Attributes: map[string]string{"type": "implementation"}, Text: "Implement the change."}
+	w.h.handoffs.givePlan(childDoc, 1, tester, taskBlock("a", "implementer tester"))
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("the redefined tester's plan returned %d, want 409: %s", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	if refusal.Code != "PLAN_REFUSED" {
+		t.Fatalf("the redefined tester's refusal code = %q, want PLAN_REFUSED", refusal.Code)
+	}
+	if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
+		t.Fatalf("the refused plan recorded versions %+v and tasks %v", versions, tasks)
+	}
+
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer"))
+	answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the implementer's plan returned %d: %s", answer.Code, answer.Body)
+	}
+	if versions := w.versionsOf(t, 1); !reflect.DeepEqual(versions, []versionRow{ownersVersion(2, w.root)}) {
+		t.Fatalf("recorded plan versions = %+v, want version 2", versions)
+	}
+	var count int
+	var role, typ string
+	err := w.h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(min(role), ''), coalesce(min(type), '')
+		from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'a'`).Scan(&count, &role, &typ)
+	if err != nil {
+		t.Fatalf("read the recorded steps: %v", err)
+	}
+	if count != 1 || role != "implementer" || typ != "implementation" {
+		t.Fatalf("recorded steps: count %d, role %q, type %q; want one implementing step of the implementer", count, role, typ)
+	}
+}
+
 // register_plan takes a plan from the architect of the issue's tree alone, at a version Dispatch
 // has, and answers each cause of a plan this release does not carry out with its own reason
 // (plan.Supported) and a role nobody defines with plan.Validate's: both checks run, so a plan
