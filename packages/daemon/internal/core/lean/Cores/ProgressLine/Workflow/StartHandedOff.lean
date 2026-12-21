@@ -125,7 +125,11 @@ end StartHandedOff
 #guard_msgs in #print axioms StartHandedOff.free_starts
 /-- info: 'ProgressLine.Workflow.StartHandedOff.busy_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartHandedOff.busy_waits
-/-- info: 'ProgressLine.Workflow.StartHandedOff.busy_twice_opens_one_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StartHandedOff.busy_twice_opens_one_wait' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms StartHandedOff.busy_twice_opens_one_wait
 /-- info: 'ProgressLine.Workflow.StartHandedOff.owed_not_checked_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartHandedOff.owed_not_checked_again

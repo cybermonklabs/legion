@@ -712,7 +712,11 @@ theorem eventKeeps_pullRequest_of
 
 /-- info: 'ProgressLine.Workflow.ProgressEvents.awaitAgent_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms awaitAgent_keeps_of
-/-- info: 'ProgressLine.Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms eventKeeps_pullRequest_of
 /-- info: 'ProgressLine.Workflow.ProgressEvents.standing_merging' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms standing_merging

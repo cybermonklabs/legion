@@ -440,7 +440,9 @@ theorem done_only_through_attestation_coverage :
 /-- info: 'ProgressLine.Workflow.done_only_through_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms done_only_through_attestation
 /--
-info: 'ProgressLine.Workflow.done_only_through_attestation_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.done_only_through_attestation_coverage' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms done_only_through_attestation_coverage
 
