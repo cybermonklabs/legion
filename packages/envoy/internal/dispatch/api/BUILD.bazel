@@ -971,6 +971,20 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# The tests of release 1, which makes every post of Dispatch a comment: the inventories of the
+# post writers and readers, the release-1 capture and the tests each later task of release 1
+# adds, with the two projection tests. They run in api_release_one_test alone, so a round's run of
+# release 1 runs them without api_test's slow legs: api_test skips them, and a group part whose
+# group holds one leaves it out of its -test.run.
+RELEASE_ONE = [
+    "TestAProjectionRowCommitsOnlyWithItsNode",
+    "TestEveryPostReaderIsListed",
+    "TestEveryPostWriterIsInTheReleaseOneCapture",
+    "TestEveryReaderOfAMovedPostReadsItsComment",
+    "TestNoProjectionRowIsWrittenWithoutTheStore",
+    "TestReleaseOneWritesNoMessage",
+]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
 # (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
@@ -1633,6 +1647,8 @@ go_test(
         "post_deleted_version_reads_test.go",
         "post_edited_retry_race_test.go",
         "post_history_test.go",
+        "post_readers_test.go",
+        "post_writers_test.go",
         "premortem_convert_test.go",
         "premortem_own_check_test.go",
         "premortem_pointer_test.go",
@@ -1756,6 +1772,8 @@ go_test(
         "related_terms_refresh_test.go",
         "related_terms_test.go",
         "related_trees_test.go",
+        "release_one_capture_test.go",
+        "release_one_statements_test.go",
         "removal_indexed_check_test.go",
         "removed_block_visibility_test.go",
         "removed_in_batch_test.go",
@@ -2084,11 +2102,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
-    # that need no database, the dispatch command's test and the access-plan check, each a part of
-    # its own below.
+    # that need no database, the dispatch command's test, the access-plan check and the tests of
+    # release 1, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + RELEASE_ONE + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2354,15 +2372,16 @@ go_test(
     ],
 )
 
-# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
+# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test, api_release_one_test and
+# api_dispatch_cli_test, which start their own Postgres or take api_test's and run at or under 600 s
+# uncached in .github/ci/test-times.json: api_test's without slow, which is only for a test above
+# 600 s. A part gives these in place of the tags it would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
 # Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
-# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
+# test, the access-plan check and the tests of release 1 out of its -test.run list wherever its
+# group puts them, and names no -test.skip: go test keeps
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
 # matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
@@ -2373,7 +2392,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI + ACCESS_PLAN]),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI + ACCESS_PLAN + RELEASE_ONE]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -2395,7 +2414,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN]),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN + RELEASE_ONE]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -2421,6 +2440,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ACCESS_PLAN),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
+    tags = _API_PART_TAGS,
+)
+
+# The tests of release 1 (RELEASE_ONE) in the race build, on a Postgres of their own (api_test's
+# postgres service, which a part inherits), with api_test's tags without slow (_API_PART_TAGS).
+# keep
+go_test_part(
+    name = "api_release_one_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(RELEASE_ONE),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -2534,9 +2569,10 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
-# (bazel/postgres:server_pg_stat, whose URL its service gives as DISPATCH_PG_STAT_DATABASE_URL).
-# The target's env names that variable as its server's (storetest's DatabaseURLFromEnv).
+# The priorities read's bounds, and the statements release 1 sends (release_one_statements_test.go),
+# on the Postgres of their own that preloads pg_stat_statements (bazel/postgres:server_pg_stat,
+# whose URL its service gives as DISPATCH_PG_STAT_DATABASE_URL). The target's env names that
+# variable as its server's (storetest's DatabaseURLFromEnv).
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2544,6 +2580,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestReleaseOneSendsNoStatementThatNamesAMessageTable",
             "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
             "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",

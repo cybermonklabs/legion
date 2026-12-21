@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "releaseonepin",
+    srcs = [
+        "base_payload_reader.go",
+        "base_payload_schema.go",
+        "pin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/releaseonepin",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# TestTheFrozenBaseCopiesNameThePin reads each copied file at RELEASE_ONE_BASE_COMMIT with git, from
+# the history of the live checkout (testcheckout), outside the sandbox; a blobless clone fetches
+# the pin's blobs from origin. Its file inputs are the copies, the frozen schema and the pin, and
+# the commit's files never change, so its result keeps.
+go_test(
+    name = "releaseonepin_test",
+    srcs = ["frozen_copies_test.go"],
+    data = [
+        "//packages/contracts:fixtures/base-dispatch-frame-schema.json",  # keep
+        "//packages/envoy/scripts:dispatch-build-pins.txt",  # keep
+    ],
+    embed = [":releaseonepin"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)

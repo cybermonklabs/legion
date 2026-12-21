@@ -983,6 +983,13 @@ filegroup(
     ],
 )
 
+# TestTheFrozenBaseCopiesNameThePin reads the pin of the frozen copies, RELEASE_ONE_BASE_COMMIT.
+# keep
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//packages/envoy/internal/dispatch/releaseonepin:__pkg__"],
+)
+
 # The runner of each two-build scenario's public test (dispatch_build_test, defs.bzl).
 exports_files(
     ["dispatch-build-test.sh"],

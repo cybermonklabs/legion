@@ -1276,10 +1276,253 @@ const LOOSER: readonly Sample[] = [
   },
 ];
 
-const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER];
+/** The session every direct post below is a post of, and the one target each names. */
+const DIRECT_SESSION = "ses_direct";
+const DIRECT_TARGET = `session:${DIRECT_SESSION}`;
+const REVIEWER = { kind: "system", id: "dispatch-reviewer" };
+
+/** One direct post, as the frame that delivers it to its session carries it. */
+interface DirectPost {
+  readonly id: string;
+  readonly author: Frame;
+  readonly body: string;
+  readonly mode: (typeof DELIVERY_CAPABILITIES)[number];
+  readonly createdAt: string;
+  /** The header: the stored comment.created event's, or, where no stored event heads the frame,
+   *  id and seq 0 and no notify. */
+  readonly header: {
+    readonly id: number;
+    readonly seq: number;
+    readonly notify: boolean;
+    readonly createdAt: string;
+  };
+  /** The root of the conversation a reply is in. */
+  readonly root?: string;
+  readonly broadcastId?: string;
+  /** Whether the post has an attempt: a Define side question has none. */
+  readonly attempted: boolean;
+}
+
+/**
+ * A direct post's targeted frame as release 1's contract writes it: a comment.created event that
+ * names no project, issue or document, a payload of the comment's keys alone marked by
+ * `direct_session_id`, one mention of the session, and a comment's delivery line to it.
+ */
+function directPostFrame(post: DirectPost): Frame {
+  return {
+    event: {
+      id: post.header.id,
+      issue_key: null,
+      artifact_id: null,
+      project: "",
+      seq: post.header.seq,
+      type: "comment.created",
+      actor: post.author,
+      notify: post.header.notify,
+      created_at: post.header.createdAt,
+      payload: {
+        id: post.id,
+        issue_key: null,
+        artifact_id: null,
+        artifact_name: "",
+        direct_session_id: DIRECT_SESSION,
+        broadcast_id: post.broadcastId ?? null,
+        author: post.author,
+        body: post.body,
+        reply_to: post.root ?? null,
+        answers: post.root ?? null,
+        ask_id: null,
+        ...(post.root === undefined ? {} : { thread_root_id: post.root }),
+        created_at: post.createdAt,
+        edited_at: null,
+        deleted_at: null,
+        deleted_by: null,
+        mentions: [{ target: DIRECT_TARGET, delivery: post.mode, session_id: DIRECT_SESSION }],
+        deliveries: post.attempted
+          ? [
+              {
+                comment_id: post.id,
+                target: DIRECT_TARGET,
+                attempt: 1,
+                delivery: post.mode,
+                session_id: DIRECT_SESSION,
+                envelope_id: null,
+                state: "pending",
+                error: null,
+                resolve_error: null,
+                reply_id: null,
+                created_at: `${post.createdAt.slice(0, -1)}.5Z`,
+              },
+            ]
+          : [],
+        reply_block: null,
+      },
+    },
+    delivery: { attempt: 1, mode: post.mode, comment_id: post.id, target: DIRECT_TARGET },
+  };
+}
+
+const DIRECT_POST_ROOT = "33333333-3333-4333-8333-333333333333";
+
+/** The frame of each of the six kinds that deliver a direct post, by the frames fixture's names. */
+const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
+  "direct post": directPostFrame({
+    id: DIRECT_POST_ROOT,
+    author: USER,
+    body: "Look at the build.",
+    mode: "steer",
+    createdAt: "2026-12-21T00:00:00Z",
+    header: { id: 61, seq: 2, notify: true, createdAt: "2026-12-21T00:00:01Z" },
+    attempted: true,
+  }),
+  "reply in a direct conversation": directPostFrame({
+    id: "44444444-4444-4444-8444-444444444444",
+    author: USER,
+    body: "And the deploy after it.",
+    mode: "steer",
+    createdAt: "2026-12-21T00:01:00Z",
+    header: { id: 62, seq: 3, notify: true, createdAt: "2026-12-21T00:01:01Z" },
+    root: DIRECT_POST_ROOT,
+    attempted: true,
+  }),
+  "broadcast copy": directPostFrame({
+    id: "55555555-5555-4555-8555-555555555555",
+    author: USER,
+    body: "The release goes out at noon.",
+    mode: "steer",
+    createdAt: "2026-12-21T00:02:00Z",
+    header: { id: 63, seq: 4, notify: true, createdAt: "2026-12-21T00:02:01Z" },
+    broadcastId: "66666666-6666-4666-8666-666666666666",
+    attempted: true,
+  }),
+  "Ask Rewrite side question": directPostFrame({
+    id: "77777777-7777-4777-8777-777777777777",
+    author: REVIEWER,
+    body: "Which of the two readings of the question do you mean?",
+    mode: "btw",
+    createdAt: "2026-12-21T00:03:00Z",
+    header: { id: 64, seq: 5, notify: false, createdAt: "2026-12-21T00:03:01Z" },
+    attempted: true,
+  }),
+  "Define side question": directPostFrame({
+    id: "88888888-8888-4888-8888-888888888888",
+    author: REVIEWER,
+    body: "What does the word mean where you wrote it?",
+    mode: "btw",
+    createdAt: "2026-12-21T00:04:00Z",
+    header: { id: 0, seq: 0, notify: false, createdAt: "0001-01-01T00:00:00Z" },
+    attempted: false,
+  }),
+  "carried direct post": directPostFrame({
+    id: "99999999-9999-4999-8999-999999999999",
+    author: USER,
+    body: "Sent before the release.",
+    mode: "steer",
+    createdAt: "2026-12-20T23:00:00Z",
+    header: { id: 0, seq: 0, notify: false, createdAt: "2026-12-20T23:00:00Z" },
+    attempted: true,
+  }),
+};
+
+/** Each direct post's frame, read as a host reads its parts: the event, the payload and the line. */
+function directPostSamples(): Sample[] {
+  return Object.entries(DIRECT_POST_BASES).flatMap(([kind, frame]) => {
+    const event = frame.event as Frame;
+    return [
+      { parser: "event", name: `the ${kind}'s event`, frame: event },
+      { parser: "targetedComment", name: `the ${kind}'s payload`, frame: event.payload },
+      { parser: "targetedDelivery", name: `the ${kind}'s delivery`, frame: frame.delivery },
+    ];
+  });
+}
+
+const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER, ...directPostSamples()];
 
 /** How many samples this file holds; stated so a sample lost to an edit is a failure. */
-const SAMPLE_COUNT = 538;
+const SAMPLE_COUNT = 556;
+
+/** The values a frame takes from a closed set or as a mark of no stored event, which a recorded
+ *  frame must hold as its base does; every other string names or dates the post. */
+const FIXED_VALUES: ReadonlySet<unknown> = new Set<unknown>([
+  "",
+  "comment.created",
+  "0001-01-01T00:00:00Z",
+  "user",
+  "session",
+  "system",
+  "pending",
+  "sent",
+  "queued",
+  "failed",
+  0,
+  ...DELIVERY_CAPABILITIES,
+]);
+
+/**
+ * Where `recorded` differs from `base`, in words; null when it holds the same members at every
+ * depth with the same values, but for the ids, times, texts and numbers that name the post, which
+ * may differ as long as one value of the base is one value of the recording throughout (`names`).
+ */
+function unlikeBase(
+  base: unknown,
+  recorded: unknown,
+  names: Map<unknown, unknown>,
+  at = "frame"
+): string | null {
+  if (Array.isArray(base)) {
+    if (!Array.isArray(recorded) || recorded.length !== base.length) {
+      return `${at} is ${JSON.stringify(recorded)}, where the base holds ${base.length} entries`;
+    }
+    for (const [index, entry] of base.entries()) {
+      const found = unlikeBase(entry, recorded[index], names, `${at}[${index}]`);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  if (base !== null && typeof base === "object") {
+    if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded)) {
+      return `${at} is ${JSON.stringify(recorded)}, where the base holds an object`;
+    }
+    const baseKeys = Object.keys(base).sort();
+    const recordedKeys = Object.keys(recorded).sort();
+    if (JSON.stringify(baseKeys) !== JSON.stringify(recordedKeys)) {
+      return `${at} holds the members ${recordedKeys.join(", ")}, where the base holds ${baseKeys.join(", ")}`;
+    }
+    for (const key of baseKeys) {
+      const found = unlikeBase(
+        (base as Frame)[key],
+        (recorded as Frame)[key],
+        names,
+        `${at}.${key}`
+      );
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  if (base === null || typeof base === "boolean" || FIXED_VALUES.has(base)) {
+    return recorded === base
+      ? null
+      : `${at} is ${JSON.stringify(recorded)}, where the base holds ${JSON.stringify(base)}`;
+  }
+  if (typeof recorded !== typeof base) {
+    return `${at} is ${JSON.stringify(recorded)}, where the base holds a ${typeof base}`;
+  }
+  if (!names.has(base)) names.set(base, recorded);
+  return names.get(base) === recorded
+    ? null
+    : `${at} is ${JSON.stringify(recorded)}, where the base's ${JSON.stringify(base)} is ${JSON.stringify(names.get(base))} elsewhere`;
+}
+
+/** The frames release 1 sent for a direct post, as the capture of TestReleaseOneWritesNoMessage
+ *  writes them; empty until that capture runs. */
+const recordedDirectPostFrames = JSON.parse(
+  await Bun.file(
+    new URL(
+      "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json",
+      import.meta.url
+    )
+  ).text()
+) as readonly { readonly kind: string; readonly withheld?: boolean; readonly frame: unknown }[];
 
 /** Where the two parsers disagree on `sample`, in words; empty when they agree. */
 function disagreement(sample: Sample): string | null {
@@ -1313,6 +1556,19 @@ describe("the inbound parsers read every recorded frame as they did", () => {
       expect(samples.map(disagreement).filter((found) => found !== null)).toEqual([]);
     });
   }
+
+  test("each recorded frame of a direct post is its kind's base, but for what names the post", () => {
+    const found = recordedDirectPostFrames
+      .filter((entry) => entry.withheld !== true)
+      .map(({ kind, frame }) => {
+        const base = DIRECT_POST_BASES[kind];
+        if (base === undefined)
+          return `a recorded frame of kind "${kind}", which is none of the six`;
+        const unlike = unlikeBase(base, frame, new Map());
+        return unlike === null ? null : `${kind}: ${unlike}`;
+      });
+    expect(found.filter((unlike) => unlike !== null)).toEqual([]);
+  });
 });
 
 test("released and current bus readers take a message whose delivery carries withdrawn_at", () => {
