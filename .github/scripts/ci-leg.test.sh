@@ -2488,7 +2488,7 @@ check "writes docker-plugin=true where ENVOY_INFRA_DOCKER_PLUGIN is declared, an
   "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output-plugin")" "uv=false
 docker-plugin=true")"
 select_leg test-x86_64 1 '["//packages/daemon:worker_image"]' '[]' \
-  '.legs["test-x86_64"]["1"].env_inherit = ["ACTIONS_RESULTS_URL", "ACTIONS_RUNTIME_TOKEN"]'
+  '.legs["test-x86_64"]["1"].env_inherit = ["WORKER_IMAGE_CACHE_ENV"]'
 GITHUB_OUTPUT="$temp/output-worker-image" leg restores test-x86_64 1
 check "the worker image leg asks for the Actions cache environment" \
   "$(has "$(cat "$temp/output-worker-image")" "worker-image-cache=true")"

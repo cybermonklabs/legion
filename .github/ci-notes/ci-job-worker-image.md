@@ -341,18 +341,20 @@ Run 37187574912 confirmed the metadata logging even with `provenance: false` and
 
 ## Why only main writes the layer cache
 
-BuildKit stores the image's layers in the GitHub Actions cache under `worker-image`. The default
-branch's publishing build updates this scope using `mode=max`, which also keeps intermediate
-layers such as the tar build and suite, the Go dependency compile and the toolchain. The exporter
-uses the same scope and content-addressed blobs as its importer; it does not publish a second copy
-of the image or read a registry cache tag. `ignore-error=true` keeps an export failure from failing
-an image publication; a validation build with no matching layers builds them normally.
+BuildKit stores the image's layers in the GitHub Actions cache under `worker-image-max`. The
+default branch's publishing build exports every stage, including intermediate layers such as the
+tar build, Go dependency compile and toolchain. The first export builds cold: if it imported
+the old `worker-image` index, which kept final image layers only, BuildKit could skip intermediate
+stages without having their layers to export. This uses the Actions cache quota documented in
+[CI cache sizes](ci-caches.md#the-cache-footprint-on-main-and-the-storage-limit). `ignore-error=true` keeps an export
+failure from failing a publication; validation builds any layer the cache does not have.
 
-`ci.yaml` gives the cache service endpoint and a masked token to the Bazel test only in the leg
-that selects `worker_image`. The leg uses `cache-mode: read`, and the test's Buildx command has
-`--cache-from` but no `--cache-to`. An off-main dispatch of `worker-image.yaml` also imports but
-never exports. GitHub lets a branch or merge group read the default branch's cache, but does not
-let the default branch read caches written in other refs.
+`ci.yaml` creates a mode-0600 file with the endpoint and token only in the leg that runs
+`worker_image`. Bazel receives the file path but not the token, because it records its client
+environment in the uploaded build events. The test reads the file and gives its contents to
+Buildx. The leg uses `cache-mode: read`, and its Buildx command imports but does not export.
+An off-main dispatch of `worker-image.yaml` also imports but does not export. GitHub lets a
+branch or merge group read the default branch's cache, but not the other way round.
 The scheduled run does not import this cache. It rebuilds from the live package archives so it can
 catch changes that a warm Debian or PostgreSQL package layer would hide.
 

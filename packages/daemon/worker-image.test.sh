@@ -28,8 +28,9 @@
 #   7. in a directory that is no checkout, it exits 1 naming LEGION_REVISION;
 #   8. with no command, it exits 2;
 #   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged.
-#  10. with the cache service endpoint and token, it adds a cache import but no export;
-#  11. with a token but no endpoint, it names the missing endpoint and does not run the build.
+#  10. with the cache settings file, it passes its contents in the build's environment and adds
+#      a cache import but no export;
+#  11. with no token in the file, it names the missing token and does not run the build.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -49,7 +50,7 @@ export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
 export GIT_CEILING_DIRECTORIES="$work"
 unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION
-unset ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL
+unset WORKER_IMAGE_CACHE_ENV ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL
 
 passed=0
 failed=0
@@ -72,6 +73,8 @@ printf '%s\n' "$@" >"$DOCKER_LOG"
 printf 'dir=%s\nLEGION_REVISION=%s\nLEGION_CONTRACT_ORDER=%s\nPI_LEGION_VERSION=%s\nPI_ENVOY_VERSION=%s\n' \
   "$PWD" "${LEGION_REVISION-unset}" "${LEGION_CONTRACT_ORDER-unset}" \
   "${PI_LEGION_VERSION-unset}" "${PI_ENVOY_VERSION-unset}" >"$DOCKER_ENV"
+printf 'ACTIONS_RESULTS_URL=%s\nACTIONS_RUNTIME_TOKEN=%s\n' \
+  "${ACTIONS_RESULTS_URL-unset}" "${ACTIONS_RUNTIME_TOKEN-unset}" >>"$DOCKER_ENV"
 exit "${DOCKER_STATUS:-0}"
 EOF
 chmod +x "$work/bin/docker"
@@ -237,16 +240,21 @@ check "LEGION_REVISION and LEGION_CONTRACT_ORDER are still HEAD and its stamp" \
   "got $(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)"
 
 echo "case 10: a CI leg reads the worker cache without exporting to it"
-run ci "$work/whole" ACTIONS_RUNTIME_TOKEN=fixture-token ACTIONS_RESULTS_URL=https://cache.example.invalid/ -- "${build[@]}"
+printf 'https://cache.example.invalid/\nfixture-token\n' >"$work/cache-env"
+run ci "$work/whole" WORKER_IMAGE_CACHE_ENV="$work/cache-env" -- "${build[@]}"
 check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"
 check "buildx receives the read-only cache flag and no token on its command line" \
-  "$(is "$(cat "$work/ci.log")" "$(printf '%s\n' buildx build --cache-from type=gha,scope=worker-image,version=2 "${build[@]:3}")")" \
+  "$(is "$(cat "$work/ci.log")" "$(printf '%s\n' buildx build --cache-from type=gha,scope=worker-image-max,version=2 "${build[@]:3}")")" \
   "docker got $(tr '\n' ' ' <"$work/ci.log")"
+check "buildx receives the endpoint and token only in its environment" \
+  "$(is "$(gave ci 'ACTIONS_RESULTS_URL=https://cache.example.invalid/') $(gave ci 'ACTIONS_RUNTIME_TOKEN=fixture-token')" 'true true')" \
+  "buildx did not get the cache settings"
 
 echo "case 11: an incomplete cache environment fails before a cold build"
-run broken-cache "$work/whole" ACTIONS_RUNTIME_TOKEN=fixture-token -- "${build[@]}"
+printf 'https://cache.example.invalid/\n' >"$work/broken-cache-env"
+run broken-cache "$work/whole" WORKER_IMAGE_CACHE_ENV="$work/broken-cache-env" -- "${build[@]}"
 check "exits 1" "$(is "$status" 1)" "exit $status"
-check "names the missing endpoint" "$(holds "$err" "ACTIONS_RESULTS_URL")" "stderr $err"
+check "names the missing token" "$(holds "$err" "ACTIONS_RUNTIME_TOKEN")" "stderr $err"
 check "the command does not run" "$(is "$(ran broken-cache)" false)" "docker ran"
 
 if [ "$failed" -eq 0 ]; then

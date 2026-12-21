@@ -1182,7 +1182,7 @@ fast_only() {
 
 # The tools and service settings ci.yaml supplies only to legs whose tests declare them.
 # Each entry is <restores output>=<variable declared in env_inherit>.
-VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-image-cache=ACTIONS_RESULTS_URL)
+VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-image-cache=WORKER_IMAGE_CACHE_ENV)
 
 cmd_restores() {
   local empty=false whole=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
