@@ -357,6 +357,10 @@ func fieldRowBuildDeploy(t *testing.T, env *identifierCaseEnv, entry identifierI
 				fieldRowGitHubRepo, prog, sent)
 		}
 	}
+	// A new deploy owes the deploy.recorded events a worker appends after the answer, so B marks
+	// the answer's audience unknown (partialWriteRecipients, api/results_deploys.go:194-200 at
+	// 58d974a3); each form's program is its own, so its deploy is new.
+	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }
 
@@ -482,6 +486,19 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 			fieldRowAwaitBroadcastDeliveries(t, stack, out.ID)
 			fieldRowAssertWarningRowExists(t, stack, `SELECT COUNT(*) FROM broadcasts WHERE id = $1::uuid`, out.ID)
 		}
+	}
+	// The live session is the one recipient a session store read finds; the form's value names
+	// no session, so the broadcast excludes it (resolveBroadcastTargets, api/broadcasts.go:208-231
+	// at 58d974a3). B answers once the message is committed, its delivery still pending behind
+	// the answer (:248-254; the attempt is written pending, :573), so the answer names the one
+	// message.created, a targeted message with no owner, and that attempt, of the message the write
+	// minted, which B's answer names.
+	live := liveSession
+	req.RecipientSeeds = &identifierRecipientSeeds{
+		Events:        []identifierSelectEvent{{Kind: "message.created", Targeted: true}},
+		Actor:         identifierSelectActor{Kind: "user", ID: idRefPersonEmail},
+		Deliveries:    []expectedRecipientAttempt{{Target: "session:" + liveSession, SessionID: &live, State: "pending", Delivery: "btw", Attempt: 1}},
+		MintedMessage: "recipients.0.message.id",
 	}
 	return req
 }
@@ -704,6 +721,9 @@ func fieldRowBuildInterrupt(t *testing.T, env *identifierCaseEnv, entry identifi
 			}
 		}
 	}
+	// The stop reaches the session as an agent stream frame with no event, so B marks the answer's
+	// audience unknown (partialWriteRecipients, api/agent_interrupts.go:158-161 at 58d974a3).
+	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }
 
