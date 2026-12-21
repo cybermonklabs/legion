@@ -229,6 +229,10 @@ export const importRumSDK = () => import(/* @vite-ignore */ url);`,
   },
 };
 
+const deliveryPage = fileURLToPath(
+  new URL("./src/features/delivery/DeliveryPage.tsx", import.meta.url)
+);
+
 export default defineConfig({
   root: "web",
   plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
@@ -271,7 +275,15 @@ export default defineConfig({
     // Each chunk's source map, which `hiddenSourceMaps` moves to dist/source-maps; "hidden"
     // adds no `sourceMappingURL` comment to the chunk, so a browser never fetches a map.
     sourcemap: "hidden",
-    rollupOptions: { output: sourceMapOutput },
+    rollupOptions: {
+      output: {
+        ...sourceMapOutput,
+        // Leave the modules shared with the lazy PR list out of the route's entry chunk.
+        // Otherwise their extra exports keep Rollup from using DeliveryPage as its facade.
+        onlyExplicitManualChunks: true,
+        manualChunks: (id) => (id === deliveryPage ? "DeliveryPage" : undefined),
+      },
+    },
     // The largest chunk is the entry (`index-*.js`, 1,425,376 bytes raw where `__DISPATCH_BUILD__`
     // is a 13-digit time, as in the image's build), past Vite's 500 kB default and past this
     // limit, so every build warns about it. ECharts is in `echarts-parts-*.js` (541,778 bytes),
