@@ -982,6 +982,90 @@ theorem handler_base_case :
 /-- info: 'Workflow.ReviewHandler.handler_base_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_base_case
 
+/-! ## An approval on GitHub of a step GitHub does not decide (INFRA-6532 t-g1-wom, phase 2)
+
+INFRA-3570 spec v135, "A review round": no review on GitHub decides a round or passes the step of work on main; the
+report of the step's agent alone decides it (LEGION's ruling of 2026-12-20 12:06Z). Go's
+`TestAnApprovalOfWorkOnMainPassesNoReviewBeforeTheReviewersCompletion` and the restated rows of `early_merge_test.go`
+(`workflow/`, infra-6532/t-g1-wom-p2-go b2fe64dd): an approval of `m`'s round, `m`'s own work on main and its reviewer's
+row not completed, moves nothing. -/
+
+/-- The review App's approval of `m1` for `m`'s reviewer, its own review, before it completes. -/
+def approves : ReviewFact := { changesRequested with state := DecisionApproved, body := "ship it" }
+
+/-- `m`'s own pull request open at `m1`, at a merge state GitHub would merge from (`MergeStateClean`): a standing
+approval of `m1` that no person gave ends the round there (`pullRound`, `mergeOutcomeOf`). -/
+def cleanPull : PullRequest := { reviewing.pullRequest with mergeState := MergeStateClean }
+
+/-- `m` at its review, its passed head `m1` recorded, and the base of its branch holding it (the record's
+`passed_head_on_base`, the copy's `passedHeadOnMain`): its own work is on main (R7), by the way that names no merge of
+its own pull request. -/
+def reviewerOnBase : Task := { reviewer with passedHead := "m1", passedHeadOnMain := true }
+
+/-- The control's `m`: the same passed head, with no answer of the read of the base. -/
+def reviewerOffBase : Task := { reviewer with passedHead := "m1" }
+
+/-- An attesting plan, `m`'s own pull request open at a merge state GitHub would merge from, `m`'s own work on main,
+its reviewer's row not written. -/
+def approvalOnBase : State := { reviewing with pullRequest := cleanPull, tasks := [inputA, reviewerOnBase] }
+
+/-- The control: the same round, `m`'s work not on main. -/
+def approvalOffBase : State := { reviewing with pullRequest := cleanPull, tasks := [inputA, reviewerOffBase] }
+
+/-- `m`'s own pull request merged at `m1` as the issue's work (`early_merge_test.go`'s approvals of a merged pull
+request's head). -/
+def approvalMerged : State :=
+  { reviewing with pullRequest := { reviewing.pullRequest with state := PullRequestMerged },
+                   tasks := [inputA, { reviewer with pullState := PullRequestMerged }] }
+
+/-- `m`'s reviewer row completed at `m1`: its report's commit and record (`PhaseRow.Completed`). -/
+def reportedRow : Row :=
+  { (default : Row) with task := "m", place := 1, role := Reviewer, claim := "LEG-9/reviewer", commit := "m1",
+                         record := "rec-rev" }
+
+/-- `approvalOnBase` after the reviewer's completion. -/
+def approvalReported : State := { approvalOnBase with rows := [reportedRow] }
+
+/-- **The case** (Go `settleReview`, `roundApproved`, `workflow/review.go:1827-1838` at b2fe64dd): `m`'s own work on
+main, its reviewer's row not completed, the review App's approval of `m1` for its reviewer moves nothing. On a plan
+that does not attest, the base of `m`'s branch holding its passed head, `m` is as it was, no one is told, and the
+approval stands on its reviewer's row; on an attesting plan the approval attests nothing either: no pass of `a` by `m`
+is written; and so with `m`'s own pull request merged as the issue's work. Before the guard the approval passed the
+step on GitHub: `m` moved on to its merge. The control is `handler_approval_off_main`. -/
+theorem handler_approval_on_main :
+    ((reviewHandler { approvalOnBase with attests := false } 200 approves).1.tasks.getD 1 default) =
+      reviewerOnBase ∧
+    (reviewHandler { approvalOnBase with attests := false } 200 approves).2 = [] ∧
+    (rowAt (reviewHandler { approvalOnBase with attests := false } 200 approves).1.rows "m" 1 Reviewer).decision.state =
+      DecisionApproved ∧
+    ((reviewHandler approvalOnBase 200 approves).1.tasks.getD 1 default) = reviewerOnBase ∧
+    (reviewHandler approvalOnBase 200 approves).1.evidence = [] ∧
+    (reviewHandler approvalOnBase 200 approves).2 = [] ∧
+    ((reviewHandler approvalMerged 200 approves).1.tasks.getD 1 default) =
+      { reviewer with pullState := PullRequestMerged } ∧
+    (reviewHandler approvalMerged 200 approves).1.evidence = [] ∧
+    ((reviewHandler { approvalMerged with attests := false } 200 approves).1.tasks.getD 1 default) =
+      { reviewer with pullState := PullRequestMerged } := by
+  decide +kernel
+
+/-- info: 'Workflow.ReviewHandler.handler_approval_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handler_approval_on_main
+
+/-- **The control and the guard's reading of the completion.** `m`'s work not on main: GitHub decides its step, and the
+same approval moves `m` on to its merge, on a plan that does not attest and on one that does, where it writes the pass
+of `a` by `m`. `m`'s own work on main and its reviewer's row completed (`reportedRow`): the guard reads the completion
+first (Go `!row.Completed()`), so the approval moves `m` on as before. -/
+theorem handler_approval_off_main :
+    ((reviewHandler { approvalOffBase with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
+    ((reviewHandler approvalOffBase 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
+    (evidenceOf (reviewHandler approvalOffBase 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass ∧
+    ((reviewHandler { approvalReported with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
+    ((reviewHandler approvalReported 200 approves).1.tasks.getD 1 default).«at» = 2 := by
+  decide +kernel
+
+/-- info: 'Workflow.ReviewHandler.handler_approval_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handler_approval_off_main
+
 end ReviewHandler
 
 end Workflow

@@ -8385,6 +8385,16 @@
       "test": "TestLean_ReviewHandler_handler_base_case"
     },
     {
+      "name": "Workflow.ReviewHandler.handler_approval_on_main",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_approval_on_main"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_approval_off_main",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_approval_off_main"
+    },
+    {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request"
