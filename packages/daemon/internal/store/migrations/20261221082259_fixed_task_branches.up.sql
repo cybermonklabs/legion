@@ -2,8 +2,13 @@
 --
 -- begin;
 -- update outbox set payload = payload - 'allocation' where kind = 'task_branch' and payload ? 'allocation';
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'task-ref-kept';
+-- delete from processed_events where source = 'task-ref-kept';
+-- drop table if exists plan_task_removals;
 -- alter table cleared_pull_requests drop column if exists retired_task;
+-- drop table if exists task_ref_merges;
 -- drop table if exists task_ref_starts;
+-- alter table plan_tasks drop column if exists readded_refs;
 -- alter table plan_tasks drop column if exists branch_allocation;
 -- drop sequence if exists task_branch_allocation;
 -- alter table plan_branches add column if not exists one_task boolean not null default false;
@@ -29,6 +34,20 @@ alter table plan_branches drop column one_task;
 
 create sequence task_branch_allocation;
 alter table plan_tasks add column branch_allocation bigint not null default 0;
+alter table plan_tasks add column readded_refs jsonb;
+
+create table plan_task_removals (
+    issue text not null,
+    generation bigint not null,
+    task text not null,
+    version integer not null,
+    branch text not null,
+    head text not null,
+    started boolean not null,
+    run_steps integer[] not null,
+    pull_requests integer[] not null,
+    primary key (issue, task, generation, version)
+);
 
 create table task_ref_starts (
     allocation bigint not null,
@@ -38,5 +57,14 @@ create table task_ref_starts (
     written boolean not null default false,
     primary key (allocation, branch)
 );
+
+create table task_ref_merges (
+    sha text primary key,
+    issue text not null,
+    branch text not null,
+    joins_need boolean not null,
+    first_need_head text not null default ''
+);
+create index task_ref_merges_issue on task_ref_merges (issue);
 
 alter table cleared_pull_requests add column retired_task boolean not null default false;

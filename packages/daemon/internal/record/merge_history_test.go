@@ -434,7 +434,8 @@ func TestMergeHistoryReadsTheNamedMergingTasksPullRequest(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, `alter table cleared_pull_requests drop column retired_task;
 			alter table plan_tasks drop column branch_allocation;
-			drop table task_ref_starts`)
+			drop table task_ref_starts;
+			drop table task_ref_merges`)
 		must(t, err)
 		legacy, err := records.MergeHistoryOf(ctx, tx, issue.Key)
 		must(t, err)

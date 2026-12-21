@@ -40,8 +40,7 @@ func copyRemovals(t *testing.T, pool *pgxpool.Pool) []record.TaskCopyRemove {
 // on the issue's own branch, b, a reviewer's, stopped on its own branch, and w waits, never
 // started, with no branch. Version 2 removes a, b and w: one row removes b's working copy, and
 // none names a's or w's. a held the issue's own branch, whose working copy is the issue's own and
-// goes only with the issue's removal; w never started, so it has none. Version 3 adds b back: b
-// starts on its own branch again, and its start queues no removal.
+// goes only with the issue's removal; w never started, so it has none.
 //
 // The fault it catches is the working copy of a removed task left on the daemon's host for ever
 // (its control: writeVersion without queueTaskCopyRemovals, so the count of rows fails), and the
@@ -77,15 +76,6 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 	}
 	if tasks := tasksOf(t, pool, engine, root.Key); len(tasks) != 2 {
 		t.Fatalf("the tasks of %s after version 2 = %+v, want k and z", root.Key, tasks)
-	}
-
-	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "b", "", []string{"reviewer:b"}), kBlock, zBlock)))
-	if again := tasksOf(t, pool, engine, root.Key)["b"]; again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b" {
-		t.Fatalf("task b added back = %+v, want a new task running on legion/LEGION-208.b", again)
-	}
-	if removals := copyRemovals(t, pool); !reflect.DeepEqual(removals, want) {
-		t.Fatalf("the rows that remove a task's working copy after version 3 added b back = %+v, want version 2's one %+v alone", removals, want)
 	}
 }
 

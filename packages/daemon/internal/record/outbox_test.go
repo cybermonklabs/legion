@@ -1880,6 +1880,7 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 // by kind, rather than to validating: the validation refuses a field that is missing, and a field
 // the publish changes instead of dropping is one it takes.
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
@@ -1995,6 +1996,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "LEGION-208 links acme/gadgets#7, whose head is in a fork, so it is no pull request of LEGION-208."},
 		{Kind: TaskJoinFailedNotice, Role: claim.RoleArchitect,
 			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
+		{Kind: TaskRefKeptNotice, Role: claim.RoleArchitect,
+			Reason: "The new task is starting on legion/LEGION-208.d at c0de without resetting that ref. It keeps these commits: c0de."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},

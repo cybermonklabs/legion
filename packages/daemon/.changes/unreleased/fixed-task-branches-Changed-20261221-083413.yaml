@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
     Legion now assigns task branches by id, not by start order. Only `default` gets `legion/<KEY>`; a task such as `parser` gets `legion/<KEY>.parser`. Tasks that already have a branch keep it.
+    Legion refuses a plan that re-adds a task id while its earlier work has no disposition. If a push arrives after registration and a reset would drop its commits, the task starts with those commits and Legion tells the architect.
 time: 2026-12-21T08:34:13Z
 custom:
     Issue: INFRA-3570

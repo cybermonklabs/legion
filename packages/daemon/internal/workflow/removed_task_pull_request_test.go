@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,20 +66,13 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 
 // A task that a later version removes closes its pull request by number, and its row goes in the
 // version's transaction. Task a runs its tester's step on the issue's branch the fixture gives it,
-// b stopped at its implementer's step with its open pull request #2 on its own branch, and z, the
+// b stopped before its first step with its open pull request #2 on its own branch, and z, the
 // task that merges, waits on both. Version 2 removes b: one row closes #2 with the comment
-// `Task b was removed from the plan.`, and the record holds no row of #2. Version 3 adds b back:
-// b is a new task, which starts on its same branch, legion/LEGION-208.b. GitHub's close of #2,
-// which the row asked for, finds no row, before b's implementer opens #3 there and after it: it
-// moves no task, and writes no row of b and no outbox row; and once #3 is open, b's row holds #3.
-// A reopen of #2 also writes no pull request row.
+// `Task b was removed from the plan.`, and the record holds no row of #2. Version 3 cannot
+// re-add b until its work has a disposition. A late close or reopen of #2 moves no task.
 //
-// The fault it catches is a removed task's pull request left open on GitHub with its row in the
-// record (its control: writeVersion without closeRemovedPullRequests, so no row closes #2 and #2's
-// row stands). A task's row must hold a pull request's branch for the pull request to be its own
-// (record.PullRequest.Task). The new b holds the same branch, but a fact of retired #2 still
-// cannot reach it. The issue's branch is exercised separately
-// (TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks).
+// Without closing and retiring #2 during removal, it stays on the record or its reopen writes
+// it back. Without saving the pull request number, the re-add cannot tell the owner about #2.
 func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -86,7 +80,7 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
 	var bBranch string
@@ -112,17 +106,17 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 		t.Fatalf("the record holds %d rows of b's pull request #2 after version 2 removed b, want none", rows)
 	}
 
-	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))))
-	closeOf2 := func(id string, at time.Time, standing *record.PullRequest) {
+	requireReaddRefused(t, apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))), bBranch, "pull request #2")
+	closeOf2 := func(id string, at time.Time) {
 		t.Helper()
 		tasks, rows := tasksOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key)
 		mustTake(t, "the close of #2", apply(id, intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 2, HeadSHA: "head-b", UpdatedAt: at}))
 		if now := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(now, tasks) {
 			t.Fatalf("the tasks of %s after the close of #2:\n %+v\nwant them as they stood:\n %+v", root.Key, now, tasks)
 		}
-		if ofB := recordedPullRequestOf(t, pool, root.Key, "b"); !reflect.DeepEqual(ofB, standing) {
-			t.Fatalf("b's pull request after the close of #2 = %+v, want it as it stood, %+v", ofB, standing)
+		if _, found := tasks["b"]; found {
+			t.Fatal("the refused plan re-added task b")
 		}
 		if got := pullRequestRows(t, pool, 2); got != 0 {
 			t.Fatalf("the record holds %d rows of #2 after its close, want none", got)
@@ -131,13 +125,7 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 			t.Fatalf("%s holds %d outbox rows after the close of #2, want the %d it held before", root.Key, now, rows)
 		}
 	}
-	closeOf2("closed-2", time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC), nil)
-	again := tasksOf(t, pool, engine, root.Key)["b"]
-	if again.State != record.TaskRunning || again.Branch != bBranch {
-		t.Errorf("task b added back = %+v, want a new task running on %s", again, bBranch)
-		// Exercise the event fence in the control even when the old allocator picks a suffix.
-		seedTaskBranch(t, pool, root.Key, "b", bBranch)
-	}
+	closeOf2("closed-2", time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC))
 	mustTake(t, "the reopen of the retired #2", apply("reopened-2", intake.PullRequestOpened{
 		Repo: "sjawhar/legion", Number: 2, Branch: bBranch, Base: "main", HeadSHA: "head-b",
 		Reopened: true, UpdatedAt: time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC),
@@ -145,13 +133,59 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	if rows := pullRequestRows(t, pool, 2); rows != 0 {
 		t.Errorf("the record holds %d rows of retired pull request #2 after its reopen, want none", rows)
 	}
-	mustTake(t, "the open of #3", apply("opened-3", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 3, Branch: bBranch,
-		Base: "main", HeadSHA: "head-b2", UpdatedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}))
-	opened := recordedPullRequestOf(t, pool, root.Key, "b")
-	if opened == nil || opened.Number != 3 || opened.State != record.PullRequestOpen {
-		t.Fatalf("the pull request of b added back = %+v, want the open #3", opened)
+	closeOf2("closed-2-again", time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC))
+}
+
+// A removal must not erase a run or a started place. The run has no started place;
+// the started place has no run, so neither evidence source can stand in for the other.
+func TestRegisterPlanChecksTheWorkOfARemovedTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		work string
+	}{
+		{name: "step run", work: "run of step 1"},
+		{name: "started place without a run", work: "started"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Testing)
+			a := planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)}
+			b := planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped}
+			if tc.name == "started place without a run" {
+				b.place = stepPlace(1)
+			}
+			z := planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting}
+			seedTasks(t, pool, root.Key, root.Generation, a, b, z)
+			if tc.name == "step run" {
+				seedRun(t, pool, root.Key, root.Generation, "b", 1, wakeTokenOf(t, root.Key, claim.RoleImplementer), false)
+			}
+			apply := applyFacts(t, pool, engine)
+			aBlock := keyed(t, "a", "", a.steps)
+			mustTake(t, "remove b", apply("remove-b", laterVersion(t, root.Key, root.Generation, 2,
+				aBlock, keyed(t, "z", "", z.steps, "a"))))
+			fact := laterVersion(t, root.Key, root.Generation, 3, aBlock, keyed(t, "b", "", b.steps), keyed(t, "z", "", z.steps, "a", "b"))
+			result := apply("readd-b", fact)
+			requireReaddRefused(t, result, "legion/LEGION-208.b", tc.work)
+			if _, found := tasksOf(t, pool, engine, root.Key)["b"]; found {
+				t.Fatal("the refused plan re-added task b")
+			}
+		})
 	}
-	closeOf2("closed-2-again", time.Date(2026, 11, 17, 11, 0, 0, 0, time.UTC), opened)
+}
+
+func requireReaddRefused(t *testing.T, result intake.Result, branch, work string) {
+	t.Helper()
+	if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" {
+		t.Fatalf("re-add returned %+v, want PLAN_REFUSED", result)
+	}
+	for _, want := range []string{"task b", branch, work, "refs/tags/legion-cancelled/<work-id>/<head>", "transfer"} {
+		if !strings.Contains(result.Refusal.Message, want) {
+			t.Errorf("refusal %q does not name %q", result.Refusal.Message, want)
+		}
+	}
 }
 
 func TestAnUnassignedTaskDoesNotClaimAnOldPullRequestOnItsPredictedBranch(t *testing.T) {

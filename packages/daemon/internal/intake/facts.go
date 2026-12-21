@@ -2419,6 +2419,16 @@ type PlanGiven struct {
 	GivenBy    claim.Token
 	Held       HeldPlan
 	Adopting   string
+	Readded    map[string]PlanRefRead
+}
+
+type PlanRefRead struct {
+	record.ReaddedRef
+	Unread       bool
+	Unkept       []string
+	OpenPulls    []int
+	RetiredPulls []int
+	Repository   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }

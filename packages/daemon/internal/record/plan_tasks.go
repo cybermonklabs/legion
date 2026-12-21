@@ -69,7 +69,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	// The issue_branch row writes legion/<KEY> at each generation's start, so only a give of it in
 	// this generation makes a reuse.
 	if _, err := tx.Exec(ctx, `update plan_tasks set branch = $4, branch_allocation = case
-		when not $5::boolean and exists (select from plan_branches where issue = $1 and branch = $4
+		when readded_refs ? $4 or not $5::boolean and exists (select from plan_branches where issue = $1 and branch = $4
 			and (generation = $2 or generation < $2 and $4 <> $6))
 		then nextval('task_branch_allocation') else 0 end
 		where issue = $1 and generation = $2 and task = $3`,
@@ -103,6 +103,100 @@ func ReadmittedTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generati
 		return "", nil
 	}
 	return branch, err
+}
+
+func ReaddTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) ([]string, error) {
+	branch, err := ReadmittedTaskBranch(ctx, tx, issue, generation, task)
+	if err != nil {
+		return nil, err
+	}
+	if branch == "" {
+		branch = plan.TaskBranch(issue, task)
+	}
+	if len(needs) > 1 {
+		return []string{branch, branch + claim.JoinBranchSuffix}, nil
+	}
+	return []string{branch}, nil
+}
+
+type RemovedPlanTask struct {
+	Branch       string
+	Head         string
+	Started      bool
+	RunSteps     []int
+	PullRequests []int
+}
+
+// A removal clears the task and pull request rows but does not dispose of their work.
+func KeepTaskRemoval(ctx context.Context, tx pgx.Tx, task PlanTask, version int, branch, head string, pulls []int) error {
+	if pulls == nil {
+		pulls = []int{}
+	}
+	_, err := tx.Exec(ctx, `with runs as (
+		select place, starts, started_at, coalesce(nullif(end_commit, ''), nullif(start_commit, '')) as head
+		from step_starts where issue = $1 and generation = $2 and task = $3 and kind = 'step'
+			and plan_version >= coalesce((select max(version) from issue_plans
+				where issue = $1 and generation = $2 and $3 = any(added)), 0)
+	)
+	insert into plan_task_removals (issue, generation, task, version, branch, head, started, run_steps, pull_requests)
+	select $1, $2, $3, $4, $5,
+		coalesce(nullif($6, ''), (select head from runs where head is not null order by started_at desc nulls last, starts desc limit 1), ''),
+		$7, array(select distinct place from runs order by place), $8`,
+		task.Issue, int64(task.Generation), task.Task, version, branch, head, task.Place.Started(), pulls)
+	return err
+}
+
+func RemovedPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []string) (map[string]RemovedPlanTask, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `with removed as (
+		select distinct on (task) task, branch, head, started, run_steps, pull_requests
+		from plan_task_removals where issue = $1 and generation <= $2 and task = any($3)
+		order by task, generation desc, version desc
+	), older as (
+		select task, max(branch) as branch, array_agg(distinct place order by place) as run_steps
+		from step_starts where issue = $1 and generation = $2 and task = any($3) and kind = 'step'
+		group by task
+	), prior as (
+		select distinct t.task from issue_plans p cross join lateral unnest(p.added) t(task)
+		where p.issue = $1 and p.generation = $2 and t.task = any($3)
+	)
+	select ids.task, coalesce(removed.branch, older.branch, ''), coalesce(removed.head, ''),
+		coalesce(removed.started, false), coalesce(removed.run_steps, older.run_steps, '{}'),
+		coalesce(removed.pull_requests, '{}')
+	from (select task from removed union select task from older union select task from prior) ids
+	left join removed using (task) left join older using (task)`, issue, int64(generation), ids)
+	if err != nil {
+		return nil, err
+	}
+	tasks := make(map[string]RemovedPlanTask)
+	var id string
+	var task RemovedPlanTask
+	_, err = pgx.ForEachRow(rows, []any{&id, &task.Branch, &task.Head, &task.Started, &task.RunSteps, &task.PullRequests}, func() error {
+		tasks[id] = task
+		task = RemovedPlanTask{}
+		return nil
+	})
+	return tasks, err
+}
+
+type ReaddedRef struct {
+	Head  string `json:"head"`
+	Start string `json:"start"`
+}
+
+func KeepReaddedRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, refs map[string]ReaddedRef) error {
+	_, err := tx.Exec(ctx, `update plan_tasks set readded_refs = $4::jsonb where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, refs)
+	return err
+}
+
+func ReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (map[string]ReaddedRef, error) {
+	var refs map[string]ReaddedRef
+	err := tx.QueryRow(ctx, `select readded_refs from plan_tasks where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task).Scan(&refs)
+	return refs, err
 }
 
 // legacyStarted is PlanTask.unstarted negated, in SQL over the plan_tasks row named row.
@@ -154,6 +248,37 @@ func CheckTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch 
 func FinishTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) error {
 	_, err := tx.Exec(ctx, `update task_ref_starts set written = true where allocation = $1 and branch = $2 and not written`, allocation, branch)
 	return err
+}
+
+type TaskRefMerge struct {
+	Branch        string
+	JoinsNeed     bool
+	FirstNeedHead string
+}
+
+// KeepTaskRefMerge records only a commit GitHub returned from the daemon's merge, not a ref read later.
+func KeepTaskRefMerge(ctx context.Context, tx pgx.Tx, issue, sha string, merge TaskRefMerge) error {
+	if !IsCommitID(sha) {
+		return fmt.Errorf("record merge on %s: %q is not a full commit id", merge.Branch, sha)
+	}
+	_, err := tx.Exec(ctx, `insert into task_ref_merges (sha, issue, branch, joins_need, first_need_head)
+		values ($1, $2, $3, $4, $5) on conflict (sha) do nothing`, sha, issue, merge.Branch, merge.JoinsNeed, merge.FirstNeedHead)
+	return err
+}
+
+func TaskRefMerges(ctx context.Context, tx pgx.Tx, issue string) (map[string]TaskRefMerge, error) {
+	rows, err := tx.Query(ctx, `select sha, branch, joins_need, first_need_head from task_ref_merges where issue = $1`, issue)
+	if err != nil {
+		return nil, err
+	}
+	var sha string
+	var merge TaskRefMerge
+	merges := make(map[string]TaskRefMerge)
+	_, err = pgx.ForEachRow(rows, []any{&sha, &merge.Branch, &merge.JoinsNeed, &merge.FirstNeedHead}, func() error {
+		merges[sha] = merge
+		return nil
+	})
+	return merges, err
 }
 
 // GitHub can reopen a closed pull request on a reused ref even if its original webhook was lost.
