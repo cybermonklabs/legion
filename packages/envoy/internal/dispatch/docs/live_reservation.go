@@ -133,8 +133,10 @@ func (r *LiveWriteReservations) flushAndReserve(ctx context.Context, q store.Que
 	if err != nil {
 		return err
 	}
-	if err := r.order[0].service.roomQueries.flushRooms(ctx, q, rooms, reads); err != nil {
-		return err
+	for index, room := range rooms {
+		if _, _, _, err := r.order[0].service.roomQueries.askRead(ctx, reads[index], room, roomQueryFlush); err != nil {
+			return err
+		}
 	}
 	for _, reservation := range r.order {
 		if err := reservation.reserve(ctx); err != nil {
