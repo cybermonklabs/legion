@@ -138,6 +138,17 @@ func r4PreparedObserveAnswer(obs *r4Observation, name, method string, answer htt
 	obs.Answers[name] = identifierObservedAnswer{Method: method, Status: answer.status, Header: answer.header, Body: answer.body, Window: win}
 }
 
+// r4PreparedObserveFramedAnswer is r4PreparedObserveAnswer for an answer whose framing a
+// comparison judges from its own written bytes (verifyWrittenFramings), keeping the
+// Transfer-Encoding it came with: past net/http's buffer an answer is chunked and has no
+// Content-Length.
+func r4PreparedObserveFramedAnswer(obs *r4Observation, name, method string, answer httpAnswer, transferEncoding []string, win identifierTimeWindow) {
+	r4PreparedObserveAnswer(obs, name, method, answer, win)
+	observed := obs.Answers[name]
+	observed.TransferEncoding = transferEncoding
+	obs.Answers[name] = observed
+}
+
 // r4PreparedObserveSent keeps on obs's answer name the request s sent for it, under route pattern
 // (identifierRoleStack.sentRequest): a keyed write's stored request_digest is recomputed from it.
 func r4PreparedObserveSent(obs *r4Observation, name string, s *r4PreparedStack, req identifierBuiltRequest, pattern string) {
@@ -1924,6 +1935,15 @@ func (s *r4PreparedStack) windowedCall(t *testing.T, kind identifierCredentialKi
 	window := beginR4Window(t, s.Pool, s.Role+" "+method)
 	answer := s.call(t, kind, method, path, body, extra)
 	return answer, r4WindowRoute(window.end(t), method, path)
+}
+
+// windowedCallFramed is windowedCall that also gives the Transfer-Encoding the answer came with
+// (r4PreparedObserveFramedAnswer).
+func (s *r4PreparedStack) windowedCallFramed(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, []string, *identifierRequestEffectDelta) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+method)
+	answer, transferEncoding := doHTTPRequestWithTE(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, s.callHeader(t, kind, method, path, extra), body)
+	return answer, transferEncoding, r4WindowRoute(window.end(t), method, path)
 }
 
 // windowedCallExchanged is callExchanged inside an R4 request window, as windowedCall is call.
