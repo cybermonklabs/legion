@@ -11,7 +11,10 @@ registry_test_files(
         "inputs.bzl",
         "inputs.py",
     ],
-    registry = ":all_files",
+    registry = glob(
+        ["*/**"],
+        allow_empty = True,
+    ),
 )
 
 # The repository rule reads CI's selection before the sandbox runs. The test reads only its

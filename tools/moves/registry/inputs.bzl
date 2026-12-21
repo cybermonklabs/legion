@@ -55,7 +55,7 @@ def _registry_test_files_impl(ctx):
 registry_test_files = rule(
     implementation = _registry_test_files_impl,
     attrs = {
-        "registry": attr.label(mandatory = True, doc = "The registry Bazel's test selector tracks without putting working-tree maps in the test's runfiles."),
+        "registry": attr.label_list(allow_files = True, doc = "Map inputs the test selector tracks without putting working-tree maps in the runfiles."),
         "srcs": attr.label_list(allow_files = True),
     },
 )
