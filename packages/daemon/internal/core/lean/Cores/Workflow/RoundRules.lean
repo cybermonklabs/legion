@@ -195,7 +195,7 @@ theorem roundWaits_iff (d : ReviewDecision) (pr : PullRequest) (own : Bool) :
 theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Option PullRequest) (own : Bool) :
     ((pullRound t row d pr? own).outcome, (pullRound t row d pr? own).cause) = pullRule t row d pr? own := by
   have hCompleted : (!(row.completed != 0 && row.commit != "")) = true ↔ ¬ Completed row := by
-    simp [Completed, Bool.eq_false_iff]
+    by_cases hz : row.completed = 0 <;> simp [Completed, hz]
   have hDecided : (!completionDecided row d) = true ↔ ¬ CompletionDecides row d := by
     rw [← completionDecided_iff]
     simp
@@ -211,7 +211,8 @@ theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : O
     completionDecided_iff, approvalStands_iff, approvalSetAside_iff, and_assoc]
   cases pr? <;> dsimp only <;> (repeat' split) <;> first
     | rfl
-    | (exfalso; simp_all [Completed, Bool.eq_false_iff, completionDecided_iff, roundWaits_iff])
+    | (exfalso; simp_all only [hCompleted, hDecided, hWaits, hTold, Bool.not_eq_true', Bool.and_eq_true,
+        Bool.or_eq_true, beq_iff_eq, bne_iff_ne, not_true_eq_false, not_false_eq_true, and_assoc])
 
 /-! ## The round of a task -/
 
@@ -278,7 +279,8 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
       (RoundStands T ∧ CurrentRerunDecision s T row) by
     simp only [Bool.and_eq_true, roundStands_iff, reviewRerunDecisionCurrent_iff]
   by_cases hs : RoundStands T ∧ CurrentRerunDecision s T row
-  · simpa only [h.mpr hs, hs, bne_iff_ne, ↓reduceIte, not_true_eq_false] using
+  · rw [if_pos (h.mpr hs), if_neg (fun hn => hn hs)]
+    simpa only [bne_iff_ne] using
       judged_pull t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true
   · have hfalse := Bool.eq_false_iff.mpr (fun ht => hs (h.mp ht))
     simp [hs, hfalse] <;> rfl

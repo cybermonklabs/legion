@@ -81,8 +81,11 @@ theorem fires :
 
 /-- CLOSED: `SettleKeepsMerge` refuses a settle that moves a task off its merge while a rerun is owed. -/
 theorem refutes : ¬ SettleKeepsMerge settleRound := fun h => by
-  obtain ⟨h1, h2, h3, -, -, h6, h7⟩ := fires
-  rcases h merged 0 row byCompletion 300 default default default h1 h2 h3 with hm | hr
+  obtain ⟨_, h2, h3, -, -, h6, h7⟩ := fires
+  have loaded : Rows.Contract merged.s := by
+    unfold Rows.Contract Rows.ImplementsAtSteps
+    decide +kernel
+  rcases h merged 0 row byCompletion 300 default default default loaded h2 h3 with hm | hr
   · exact h6 hm
   · rw [h7] at hr
     exact absurd hr (by decide)

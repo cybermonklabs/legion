@@ -1210,7 +1210,7 @@ instance : Mark Effect where
 #guard_msgs in #print axioms attestationRead_get_put
 /-- info: 'Workflow.pullRequestEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRequestEvent_get_put
-/-- info: 'Workflow.approval_get_put' depends on axioms: [propext] -/
+/-- info: 'Workflow.approval_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms approval_get_put
 /-- info: 'Workflow.review_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms review_get_put

@@ -519,6 +519,13 @@ theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
         exact checkMergerApproval_tasks st _
       · exact Or.inl rfl
 
+theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
+    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (afterEntry st t step).s.tasks := by
+  rcases afterEntry_tasks st t step with h | h
+  · exact Frame.of_eq h
+  · rw [h]
+    exact Frame.put rfl
+
 /-- S3: a reset writes the reruns of the task at `ti` alone, where the approval read yes and the task stood at its merge
 (Go 095e77b9); anywhere else it writes no task. -/
 theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
@@ -798,6 +805,17 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
             (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
           mb c reason ended false default (by rw [hself])
         rw [hself] at this
-        rw [afterEntry_tasks]; exact this
+        have hpost := afterEntry_frame
+          (enterReady st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+            (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+              (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
+            (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+              (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
+            mb c reason ended false default)
+          (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
+        rw [this.taskIndex, hself] at hpost
+        exact this.trans hpost
 
 end Workflow.Rows

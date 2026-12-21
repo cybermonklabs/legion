@@ -500,6 +500,29 @@ func TestLean_ReviewCompletion_allFailuresRejoinRefuted(t *testing.T) {
 	reviewCompletion.Check(t, "Workflow.Witnesses.Round.all_failures_rejoin_refuted")
 }
 
+var reviewReturnControls = [...]string{
+	"saved_vote_queues_only_reviewer", "wrong_review_role_refuted", "second_review_rerun_refuted",
+	"review_rerun_off_merge_refuted", "saved_vote_refutes_no_reruns",
+	"return_queues_only_at_merge", "return_to_merge_refutes_empty", "return_wrong_role_refuted",
+	"return_second_rerun_refuted", "return_rerun_off_merge_refuted",
+}
+
+var reviewReturnProofs = func() *leanlink.Theorems {
+	names := make([]string, len(reviewReturnControls))
+	for i, name := range reviewReturnControls {
+		names[i] = "Workflow.Witnesses.Round." + name
+	}
+	return leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Round", names...)
+}()
+
+func TestLean_ReviewReturnControls(t *testing.T) {
+	for _, name := range reviewReturnControls {
+		t.Run(name, func(t *testing.T) {
+			reviewReturnProofs.Check(t, "Workflow.Witnesses.Round."+name)
+		})
+	}
+}
+
 func TestLean_ReviewCompletion_firstVerdictStands(t *testing.T) {
 	reviewCompletion.Check(t, "Workflow.Witnesses.Round.first_verdict_stands")
 }

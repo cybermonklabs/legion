@@ -5409,6 +5409,59 @@ func TestOnMainReviewFailureNoticeAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestFailedReviewRerunDefaultReturnAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, implements := range []bool{false, true} {
+		t.Run(fmt.Sprintf("earlier implementation: %t", implements), func(t *testing.T) {
+			line := []workflow.LineStep{
+				{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Type: workflow.TypeReview},
+				{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+			}
+			review := int64(1)
+			if implements {
+				line = append([]workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer,
+					Claim: genClaim(workflow.Implementer), Implements: true}}, line...)
+				review = 2
+			}
+			link := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/lib", Number: 9, Head: "l1", MergeState: workflow.MergeStateClean}
+			start := workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3,
+				PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/app", Number: 7,
+					Head: "h2", MergeState: workflow.MergeStateClean, Approval: workflow.Approval{Yes: true, Head: "h2"}},
+				Linked: []workflow.PullRequest{link},
+				Tasks:  []workflow.Task{{ID: "a", At: review + 1, Line: line, State: workflow.TaskRunning, Reruns: []int64{review}}},
+				Runs:   []workflow.Run{caseRun("a", review, workflow.Reviewer, 1)},
+				Rows: []workflow.Row{{Task: "a", Place: review, Role: workflow.Reviewer, Completed: 200, Commit: "h2", Verdict: workflow.VerdictFail,
+					Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Entry: 1}}},
+			}
+			events := []workflow.Event{workflow.NewPullRequest(400, workflow.PullRequestEvent{
+				Task: "a", Cause: workflow.CauseMergeState, PullRequest: link,
+			})}
+			states, effects := goAnswers(start, events)
+			task := states[0].Tasks[0]
+			wantAt, wantReruns := review+1, []int64{review}
+			if implements {
+				wantAt, wantReruns = 1, nil
+			}
+			owedReview := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectOweTask && e.Owe.Role == workflow.Reviewer && e.Owe.Place == review
+			})
+			if task.At != wantAt || task.Pass != 1 || task.State != workflow.TaskRunning ||
+				!slices.Equal(task.Reruns, wantReruns) || owedReview == implements {
+				t.Fatalf("default return left task %+v, review owed=%t; want at %d reruns %v",
+					task, owedReview, wantAt, wantReruns)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
 func TestSavedReviewApprovalNeedsACompletionAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

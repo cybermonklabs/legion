@@ -431,6 +431,53 @@ theorem review_rerun_off_merge_refuted :
   unfold SavedVoteQueuesOnlyReviewer
   decide +kernel
 
+/-- The return has no explicit target. `step.go:460–467,801–807` returns to the merge if
+the plan has no implementation. `workflowcore/line.go:30–43,174` creates the merge and assigns
+implementation only by step type; `load.go:241–250` allows this running, nonwaiting task. -/
+def reviewRerunReturn (withImplementation : Bool) : State :=
+  let steps := if withImplementation then line else [reviewer, merger]
+  let place := if withImplementation then 2 else 1
+  let t := { task "a" steps (place + 1) with reruns := [place] }
+  let row := { priorReview VerdictFail with place, decision.state := DecisionChangesRequested }
+  { issue [t] [run "a" place Reviewer 1] with
+    pullRequest := { pull "h2" MergeStateClean with approval := { yes := true, head := "h2" } },
+    rows := [row], linked := [{ pull "l1" MergeStateClean with repo := "acme/lib", number := 9 }] }
+
+def linkedObservationOfReturn : Event :=
+  NewPullRequest 400 { task := "a", cause := CauseMergeState,
+    pullRequest := { pull "l1" MergeStateClean with repo := "acme/lib", number := 9 } }
+
+def ReturnQueuesOnlyAtMerge (next : State → Event → State × List Effect) : Prop :=
+  let own := (next (reviewRerunReturn false) linkedObservationOfReturn).1.tasks.getD 0 default
+  let away := (next (reviewRerunReturn true) linkedObservationOfReturn).1.tasks.getD 0 default
+  own.pass = 1 ∧ standing own = Merging ∧ own.state = TaskRunning ∧
+    own.reruns = [rolePlace own Reviewer] ∧ (stepAt own (rolePlace own Reviewer)).1.role = Reviewer ∧
+    away.pass = 1 ∧ standing away = Implementing ∧ away.reruns = []
+
+theorem return_queues_only_at_merge : ReturnQueuesOnlyAtMerge step := by
+  unfold ReturnQueuesOnlyAtMerge
+  decide +kernel
+
+theorem return_to_merge_refutes_empty :
+    ((step (reviewRerunReturn false) linkedObservationOfReturn).1.tasks.getD 0 default).reruns = [1] := by
+  decide +kernel
+
+theorem return_wrong_role_refuted :
+    ¬ ReturnQueuesOnlyAtMerge (queuesWrongReview fun t => { t with reruns := [2] }) := by
+  unfold ReturnQueuesOnlyAtMerge
+  decide +kernel
+
+theorem return_second_rerun_refuted :
+    ¬ ReturnQueuesOnlyAtMerge (queuesWrongReview fun t => { t with reruns := [1, 1] }) := by
+  unfold ReturnQueuesOnlyAtMerge
+  decide +kernel
+
+theorem return_rerun_off_merge_refuted :
+    ¬ ReturnQueuesOnlyAtMerge (queuesWrongReview fun t =>
+      if standing t == Merging then t else { t with reruns := [rolePlace t Reviewer] }) := by
+  unfold ReturnQueuesOnlyAtMerge
+  decide +kernel
+
 theorem unbacked_approval_cleared : UnbackedApprovalCleared discardUnbackedApproval := by
   unfold UnbackedApprovalCleared
   decide +kernel

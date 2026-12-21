@@ -10265,13 +10265,17 @@ def RerunPassesFrom (B : Stepping) (i : Nat) (p : Int64) (w : StepRecord) (pre :
       Rows.rerunTakes B i w = true ∧
         pre.s.tasks = putTask (putTask B.s.tasks i (Rows.passedRerun B i))
           (taskIndex (putTask B.s.tasks i (Rows.passedRerun B i)) (Rows.passedRerun B i).id).1
-          { Rows.passedRerun B i with state := TaskVerifying }) ∧
+          { Rows.passedRerun B i with state := TaskVerifying } ∨
+      pre.s.tasks = putTask B.s.tasks i { Rows.passedRerun B i with
+        reruns := joinReruns (Rows.passedRerun B i) [rolePlace (Rows.passedRerun B i) Reviewer] }) ∧
     ∃ l, Same pre.effects (B.effects ++ endStepOf { w with result := ResultPassed } :: l)) ∧
   ((B.s.tasks.getD i default).reruns.head? ≠ some p → pre.s.tasks = B.s.tasks ∧ B.effects <+: pre.effects)
 
-/-- What a stale step's fail at the merge leaves: its task returned out of the merge owing no rerun (LEGION's Q2: "that
-return leaves the merge"). -/
-def RerunReturns (i : Nat) (pre : Stepping) : Prop := (pre.s.tasks.getD i default).reruns = []
+/-- A rerun return leaves no reruns off the merge. A return to the merge may owe just its selected reviewer. -/
+def RerunReturns (i : Nat) (pre : Stepping) : Prop :=
+  let t := pre.s.tasks.getD i default
+  t.reruns = [] ∨ standing t = Merging ∧ t.reruns = [rolePlace t Reviewer] ∧
+    (stepAt t (rolePlace t Reviewer)).1.role = Reviewer
 
 /-- R5 (LEGION 2026-12-17 23:31Z, point 2: a stale step runs again in place at its task's merge, and the merger merges
 once it passed again; LEGION's Q2: "that return leaves the merge"; 2026-12-18 15:32Z: at a rerun on work on main a
@@ -10295,7 +10299,7 @@ def RerunOutcomeWith (S : Stepping → State × List Effect → Prop) (s : State
     ((phaseOf s r = Testing ∨ phaseOf s r = StepPhase) → r.verdict = VerdictFail → onMain (Case.task s r) = true →
       RerunPassesFrom (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r) pre) ∧
     ((phaseOf s r = Testing ∨ phaseOf s r = StepPhase) → r.verdict = VerdictFail → onMain (Case.task s r) = false →
-      (s.tasks.map (·.id)).Nodup → RerunReturns (Case.index s r) pre) ∧
+      Rows.Contract s → RerunReturns (Case.index s r) pre) ∧
     ((phaseOf s r = Planning ∨ phaseOf s r = Retro) →
       RerunPassesFrom (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r) pre) ∧
     (phaseOf s r = Implementing →
@@ -10315,7 +10319,7 @@ def RerunOutcomeWith (S : Stepping → State × List Effect → Prop) (s : State
           RerunPassesFrom X (Case.index s r) (rolePlace T Reviewer) (worked s t r) pre) ∧
       (reviewRerun T = true → rd.outcome = .roundRejected → onMain T = false →
         (reviewRejects s t r).1 = true →
-        (s.tasks.map (·.id)).Nodup → RerunReturns (Case.index s r) pre) ∧
+        Rows.Contract s → RerunReturns (Case.index s r) pre) ∧
       (reviewRerun T = true → rd.outcome = .roundRejected → onMain T = false →
         (reviewRejects s t r).1 = false →
         RoundSet (takenSt s t r).s.tasks pre.s.tasks (Case.index s r)) ∧
@@ -10342,13 +10346,21 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
       simp [Rows.rerunEnded, emit_eq, unId, endStepOf, List.map_append, Rows.forgetRunningAgent_effects]
     by_cases htk : Rows.rerunTakes B i w = true
     · simp only [htk, ↓reduceIte] at ht he
-      refine ⟨Or.inr ⟨htk, ?_⟩, ?_⟩
+      refine ⟨Or.inr (Or.inl ⟨htk, ?_⟩), ?_⟩
       · rw [ht, Rows.takeMerge_tasks, Rows.rerunEnded_tasks]
       · obtain ⟨l, hl⟩ := List.IsPrefix.trans (Rows.ext_takeMerge _ _ _ _ _ (List.prefix_refl _)) he
         exact hsame l hl
     · simp only [htk, Bool.false_eq_true, ↓reduceIte] at ht he
-      refine ⟨Or.inl ?_, ?_⟩
-      · rw [ht, Rows.tellMerger_tasks, Rows.oweRerun_tasks, Rows.rerunEnded_tasks]
+      refine ⟨?_, ?_⟩
+      · rw [ht]
+        have hi := Rows.rerunPassed_lt (st := B) (ti := i) (place := p) (by rw [hc]; decide)
+        have hget : (putTask B.s.tasks i (Rows.passedRerun B i)).getD i default = Rows.passedRerun B i := by
+          simp [putTask, List.getD_eq_getElem?_getD, hi]
+        rcases Rows.tellMerger_tasks (oweRerun (Rows.rerunEnded B i w) i (Rows.rerunEnded B i w).s.pullRequest.resetWhy) i with h | h
+        · rw [Rows.oweRerun_tasks, Rows.rerunEnded_tasks] at h
+          exact Or.inl h
+        · rw [Rows.oweRerun_tasks, Rows.rerunEnded_tasks, hget] at h
+          exact Or.inr (Or.inr (by simpa only [putTask, List.set_set] using h))
       · obtain ⟨l, hl⟩ := List.IsPrefix.trans
           (Rows.ext_tellMerger _ i (Rows.ext_oweRerun _ i _ (List.prefix_refl _))) he
         exact hsame l hl
@@ -10378,6 +10390,13 @@ theorem endRound_reruns (X : Stepping) (ti : Nat) :
     ((endRound X ti).s.tasks.getD ti default).reruns = (X.s.tasks.getD ti default).reruns := by
   obtain ⟨y, hy⟩ := (endRound_tasks X ti).getD ti
   rw [hy]
+
+theorem endRound_rerunReturns (X : Stepping) (ti : Nat) (h : RerunReturns ti X) :
+    RerunReturns ti (endRound X ti) := by
+  obtain ⟨y, hy⟩ := (endRound_tasks X ti).getD ti
+  unfold RerunReturns at h ⊢
+  rw [hy]
+  exact h
 
 /-- A stale step's pass keeps the round of its task, the take of a merge already made included. -/
 theorem rerunPassed_round {B : Stepping} {i : Nat} {p : Int64} {w : StepRecord} (hi : i < B.s.tasks.length) :
@@ -10446,6 +10465,35 @@ theorem takenTask_standing (hv : Valid s r) :
   · exact (standing_round _ 0).symm.trans
       ((congrArg standing (reviewTask_eq (t := t) (takenSt_lt hv ha))).symm.trans (reviewTask_standing hv ha))
 
+private theorem contractOfPlaces {a b : State} (loaded : Rows.Contract a)
+    (places : C5Reach.Places b.tasks = C5Reach.Places a.tasks) : Rows.Contract b := by
+  have ids : b.tasks.map (·.id) = a.tasks.map (·.id) := by
+    simpa only [C5Reach.Places, List.map_map, Function.comp_def] using congrArg (List.map Prod.fst) places
+  have readLine : ∀ u ∈ b.tasks, ∃ t ∈ a.tasks, t.line = u.line := by
+    intro u hu
+    have hm : (u.id, u.«at», u.line, u.state, u.wait) ∈ C5Reach.Places b.tasks := List.mem_map_of_mem hu
+    rw [places] at hm
+    obtain ⟨t, ht, eq⟩ := List.mem_map.mp hm
+    exact ⟨t, ht, congrArg (fun p => p.2.2.1) eq⟩
+  refine ⟨by rw [ids]; exact loaded.1, ?_, ?_⟩
+  · intro u hu step hs hi
+    obtain ⟨t, ht, hl⟩ := readLine u hu
+    exact loaded.2.1 t ht step (hl.symm ▸ hs) hi
+  · intro u hu
+    obtain ⟨t, ht, hl⟩ := readLine u hu
+    rw [← hl]
+    exact loaded.2.2 t ht
+
+private theorem takenSt_contract (hc : Case.current s r = true) (loaded : Rows.Contract s) :
+    Rows.Contract (takenSt s t r).s := by
+  cases ha : s.attests
+  · refine MergeKept.contractSameTasks loaded ?_
+    unfold takenSt
+    simp only [hc, ha, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq, spend]
+  · rw [takenSt_attests hc ha]
+    exact contractOfPlaces loaded
+      (C5Reach.keepAttestations_kept (s := s) (st := taken1 s t r) ⟨rfl, rfl, rfl⟩ _ _ _).1
+
 /-- R5: the report of a stale step that runs again in place at its task's merge, on either kind of plan. -/
 theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rerun s r = true) :
     RerunOutcome s t r (report s t r) := by
@@ -10459,8 +10507,7 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
     have := congrArg List.length hids
     simp only [List.length_map] at this
     rw [this]; exact hlt
-  have hN' : ∀ (X : Stepping), X.s.tasks = (takenSt s t r).s.tasks → (s.tasks.map (·.id)).Nodup →
-      (X.s.tasks.map (·.id)).Nodup := fun X hX hN => by rw [hX, hids]; exact hN
+  have loadedTaken := takenSt_contract (s := s) (t := t) (r := r) (rerun_current hr)
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, fun hT hp => ?_, fun hT hf hm => ?_,
     fun hT hf hm hN => ?_, fun hT => ?_, fun hI hg => ?_, fun hI hg => ?_, fun hR => ?_⟩
   · have h1 : (phaseOf s r == Planning || phaseOf s r == Retro) = false := by
@@ -10488,7 +10535,8 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
     have hnp : (VerdictFail == VerdictPass) = false := by decide
     rw [afterTaken_rerun_test hl hr h1 h2 h3]
     simp only [hf, hm, hnp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
-    exact MergeKept.returnWork_cleared _ _ _ _ _ _ _ (hN' _ rerunTaken_tasks hN) (by rw [rerunTaken_tasks]; exact hlen)
+    exact MergeKept.returnWork_cleared _ _ _ _ _ _ _
+      (MergeKept.contractSameTasks (loadedTaken hN) rerunTaken_tasks) (by rw [rerunTaken_tasks]; exact hlen)
   · have h1 : (phaseOf s r == Planning || phaseOf s r == Retro) = true := by
       rcases hT with h | h <;> rw [h] <;> decide
     rw [afterTaken_rerun_plan hl hr h1]
@@ -10509,8 +10557,11 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
     have hBR : RoundSet (takenSt s t r).s.tasks (reviewBase s t r).s.tasks (Case.index s r) :=
       clearRound_tasks _ _
     have hBlen : Case.index s r < (reviewBase s t r).s.tasks.length := by rw [hBR.length]; exact hlen
-    have hNB : (s.tasks.map (·.id)).Nodup → ((reviewBase s t r).s.tasks.map (·.id)).Nodup := fun hN => by
-      rw [hBR.ids, hids]; exact hN
+    have loadedBase (loaded : Rows.Contract s) : Rows.Contract (reviewBase s t r).s := by
+      refine MergeKept.contractFrame (loadedTaken loaded) ?_
+      obtain ⟨w, hw⟩ := hBR
+      rw [hw]
+      exact Rows.Frame.put rfl
     have hrej := (rejectedAttestation_shape (reviewBase s t r)
       ((reviewBase s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)).1
     have hrt : (rejectedAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
@@ -10566,9 +10617,9 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
           (completedRow s t r)).1 = true := hj
       rw [settleRound_rerunRejected hm' hrr' ho']
       simp only [hj', ↓reduceIte]
-      unfold RerunReturns
-      rw [endRound_reruns]
-      exact MergeKept.returnWork_cleared _ _ _ _ _ _ _ (by rw [hrt]; exact hNB hN) (by rw [hrt]; exact hBlen)
+      apply endRound_rerunReturns
+      exact MergeKept.returnWork_cleared _ _ _ _ _ _ _
+        (MergeKept.contractSameTasks (loadedBase hN) hrt) (by rw [hrt]; exact hBlen)
     · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
         rw [hBT, reviewRerun_round]; exact hrr
       have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
