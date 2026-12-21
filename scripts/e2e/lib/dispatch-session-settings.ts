@@ -279,10 +279,11 @@ async function setUp(
   rig: Rig,
   services: Services,
   startOmp: StartOmp,
-  launched: Launched
+  launched: Launched,
+  onlyLateSend: boolean
 ): Promise<Context> {
   const [A, B] = rig.models;
-  const lists = await preflight(rig, startOmp);
+  const lists = onlyLateSend ? {} : await preflight(rig, startOmp);
   stage("sessions");
   const main = await startOmp("main", rig.plugin);
   const other = await startOmp("other", rig.plugin);
@@ -811,6 +812,60 @@ async function otherSessionUnchanged({ O, other, otherStart, page }: Context): P
   );
 }
 
+async function lateDirectSend({ main, page, S, services }: Context): Promise<void> {
+  const file = (await main.state()).sessionFile;
+  for (const delayed of [false, true]) {
+    const body = `Please reply once to ${delayed ? "late-send" : "fresh-send"}-${crypto.randomUUID()}.`;
+    const prior = await storedIds(services, S);
+    await idle(main);
+    if (delayed) main.signal("SIGSTOP");
+    let sent: StoredRead;
+    try {
+      await page.send(body);
+      sent = await newMessage(services, S, body, prior);
+      if (delayed) {
+        const storedAt = Date.parse(sent.message.created_at);
+        const hold = storedAt + 65_000 - Date.now();
+        if (hold > 0) await sleep(hold);
+        expect(
+          !userMessages(file).some((entry) => entry.message?.tag === sent.message.id),
+          "the session wrote the delayed Send before it resumed"
+        );
+        note(`held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.message.id}`);
+      }
+    } finally {
+      if (delayed) main.signal("SIGCONT");
+    }
+    const id = sent.message.id;
+    await until(`Send ${id} to reach the session as a user turn`, 120_000, () => {
+      if (cards(entries(file), body).length > 0) fail(`Send ${id} arrived as a card`);
+      return userMessages(file).find((entry) => entry.message?.tag === id);
+    });
+    await idle(main);
+    const delivered = (await services.thread(S)).find((read) => read.message.id === id);
+    const accepted = delivered?.message.deliveries.filter((row) => row.accepted_as === "user_turn");
+    const turns = userMessages(file).filter((entry) => entry.message?.tag === id);
+    expect(accepted?.length === 1, `Dispatch recorded ${accepted?.length ?? 0} acceptances for ${id}`);
+    expect(
+      turns.length === 1 && text(turns[0]?.message?.content).trim() === body,
+      `the session recorded ${turns.length} user turns for ${id}, want its stored body once`
+    );
+    const checkView = async () => {
+      await until(`the page to show Send ${id} as one turn`, 30_000, async () => {
+        const rows = await page.sendRows(body);
+        return rows.turns === 1 && rows.held === 0 && rows.cards === 0 ? rows : undefined;
+      });
+    };
+    await checkView();
+    if (delayed) {
+      await page.reload();
+      await checkView();
+      await page.shot("late-direct-send");
+    }
+    note(`${delayed ? "delayed" : "fresh"} Send ${id}: one accepted turn, no pending row or card`);
+  }
+}
+
 async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promise<void> {
   const before = await oracle(main);
   const shown = await page.header();
@@ -1213,6 +1268,7 @@ const checks: readonly { name: string; run: (context: Context) => Promise<void> 
   { name: "forged-switch-changes-nothing", run: forgedSwitchChangesNothing },
   { name: "agent-token-refused", run: agentTokenRefused },
   { name: "other-session-unchanged", run: otherSessionUnchanged },
+  { name: "late-direct-send", run: lateDirectSend },
   { name: "no-answer", run: noAnswer },
   { name: "resume-keeps-switch", run: resumeKeepsSwitch },
   { name: "new-session-defaults", run: newSessionDefaults },
@@ -1222,7 +1278,7 @@ const checks: readonly { name: string; run: (context: Context) => Promise<void> 
 
 // ---- the run --------------------------------------------------------------------------------------
 
-async function run(rigFile: string): Promise<void> {
+async function run(rigFile: string, onlyLateSend: boolean): Promise<void> {
   const rig = JSON.parse(readFileSync(rigFile, "utf8")) as Rig;
   const services = new Services(rig);
   const launched: Launched = { browser: undefined, omps: [] };
@@ -1234,8 +1290,9 @@ async function run(rigFile: string): Promise<void> {
   const runStarted = Date.now();
 
   try {
-    const context = await setUp(rig, services, startOmp, launched);
+    const context = await setUp(rig, services, startOmp, launched, onlyLateSend);
     for (const check of checks) {
+      if (onlyLateSend && check.run !== lateDirectSend) continue;
       begin(check.name);
       await check.run(context);
       pass();
@@ -1268,8 +1325,9 @@ async function run(rigFile: string): Promise<void> {
 }
 
 if (command === "run") {
-  if (args[0] === undefined) refuse("usage: run <rig.json>");
-  await run(args[0]);
+  if (args[0] === undefined || (args[1] !== undefined && args[1] !== "late-direct-send"))
+    refuse("usage: run <rig.json> [late-direct-send]");
+  await run(args[0], args[1] === "late-direct-send");
   // A request's or a stop's deadline timer would otherwise hold the process for minutes after the
   // last check.
   process.exit(process.exitCode ?? 0);

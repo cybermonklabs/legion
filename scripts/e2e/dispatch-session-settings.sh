@@ -35,6 +35,8 @@
 #   LEGION_TEST_PG_DSN=… ANTHROPIC_API_KEY=<gateway key> SESSION_SETTINGS_ANTHROPIC_BASE_URL=<gateway> \
 #     SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 #
+# Pass late-direct-send to run the focused browser proof without testing the provider catalog.
+#
 # Inputs, each refused when missing, naming it:
 #   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as
 #                               Dispatch's migrations need; the run creates a database of its own in
@@ -91,6 +93,12 @@ unset ANTHROPIC_API_KEY OPENAI_API_KEY
 anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
 openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
 unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
+
+case $# in
+  0) ;;
+  1) [ "$1" = late-direct-send ] || { echo 'usage: dispatch-session-settings.sh [late-direct-send]' >&2; exit 2; } ;;
+  *) echo 'usage: dispatch-session-settings.sh [late-direct-send]' >&2; exit 2 ;;
+esac
 
 # The nats-server the run builds when the caller names none: v2.15.4, the version
 # packages/envoy/go.mod pins and the clustered hub runs, as child-adoption.sh builds it. The Envoy
@@ -399,6 +407,6 @@ note "setup took $((SECONDS - started))s"
 
 # ---- the checks --------------------------------------------------------------------------------------
 check=checks
-ANTHROPIC_API_KEY=$anthropic_key OPENAI_API_KEY=$openai_key bun "$driver" run "$work/rig.json" ||
+ANTHROPIC_API_KEY=$anthropic_key OPENAI_API_KEY=$openai_key bun "$driver" run "$work/rig.json" "$@" ||
   fail "the driver failed (the failing check is named above)"
 run_end

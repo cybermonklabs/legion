@@ -170,6 +170,20 @@ export class Browser {
     await composer.getByRole("button", { name: "Send" }).click({ timeout: 60_000 });
   }
 
+  async sendRows(body: string): Promise<{ turns: number; held: number; cards: number }> {
+    return this.page.evaluate((text) => {
+      const count = (testId: string) =>
+        Array.from(document.querySelectorAll(`[data-testid="${testId}"]`)).filter((row) =>
+          row.textContent?.includes(text)
+        ).length;
+      return {
+        turns: count("agent-message-user"),
+        held: count("agent-send-held"),
+        cards: count("agent-message-event"),
+      };
+    }, body);
+  }
+
   /** The thread as the page shows it: the viewer's messages, everyone else's with the author
    *  the page names, the session's Dispatch replies, and each streamed turn's model label. */
   async thread(): Promise<{
