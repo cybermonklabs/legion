@@ -359,30 +359,29 @@ class FrontDoorBackend {
   }
 }
 
-/** Every function of omp's host this module calls, by its path in the host. */
-const HOST_FUNCTIONS = [
-  "IndexedSessionStorage",
-  "SessionWriteConflictError",
-  "SessionLeaseLostError",
-  "enoent",
-  "eexist",
-  "sessionLeaseId",
-  "sessionHeaderIdInPrefix",
-  "localBlob",
-  "warnUser",
-  "storeUnavailable",
-  "logger.warn",
-  "postmortem.register",
-] as const;
-
-/** The members of `host` this module uses that it lacks, by their paths. */
-function missingHostMembers(host: unknown): string[] {
-  const at = (path: string) =>
-    path
-      .split(".")
-      .reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], host);
-  const missing: string[] = HOST_FUNCTIONS.filter((path) => typeof at(path) !== "function");
-  if (typeof at("env") !== "object" || at("env") === null) missing.unshift("env");
+/**
+ * The members of omp's host this module uses that `host` lacks, by name. Each is read through the
+ * `Host` type, so a member renamed there fails to compile here; the names are only for the message.
+ */
+function missingHostMembers(host: Partial<Host>): string[] {
+  const functions: Record<string, unknown> = {
+    IndexedSessionStorage: host.IndexedSessionStorage,
+    SessionWriteConflictError: host.SessionWriteConflictError,
+    SessionLeaseLostError: host.SessionLeaseLostError,
+    enoent: host.enoent,
+    eexist: host.eexist,
+    sessionLeaseId: host.sessionLeaseId,
+    sessionHeaderIdInPrefix: host.sessionHeaderIdInPrefix,
+    localBlob: host.localBlob,
+    warnUser: host.warnUser,
+    storeUnavailable: host.storeUnavailable,
+    "logger.warn": host.logger?.warn,
+    "postmortem.register": host.postmortem?.register,
+  };
+  const missing = Object.entries(functions)
+    .filter(([, member]) => typeof member !== "function")
+    .map(([name]) => name);
+  if (typeof host.env !== "object" || host.env === null) missing.unshift("env");
   return missing;
 }
 
