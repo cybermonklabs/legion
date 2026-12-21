@@ -53,10 +53,12 @@ instance (s : State) (starting : Option StartPlace) (r : OpenRun) : Decidable (R
   unfold RunOver; infer_instance
 
 /-- doc.go: a move of the same step already ended `r`, writing an `end_step` of its Task and Place among the effects
-`before` the run end. A move ends only a run of the issue's Generation. -/
+`before` the run end. A move ends only a run of the issue's Generation, and its `end_step` is never stopped: a stopped
+one is an earlier run end's of the same step (INFRA-6532: a settle runs two), which ends no other run. -/
 def MoveEnded (s : State) (before : List Effect) (r : OpenRun) : Prop :=
   r.generation = s.generation ∧
-    ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place
+    ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.result ≠ ResultStopped ∧ e.step.task = r.task ∧
+      e.step.place = r.place
 
 instance (s : State) (before : List Effect) (r : OpenRun) : Decidable (MoveEnded s before r) := by
   unfold MoveEnded; infer_instance
@@ -228,21 +230,13 @@ theorem endedInStep_eq {A x : Stepping} {E : List Effect} (hx : x.s.generation =
     (he : x.effects = A.effects ++ E) (r : OpenRun) :
     endedInStep x r A.effects.length = decide (MoveEnded A.s A.effects r) := by
   unfold endedInStep MoveEnded
-  rw [he, hx, List.take_left' rfl]
-  by_cases h : r.generation = A.s.generation ∧
-      ∃ e ∈ A.effects, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place
-  · rw [decide_eq_true h]
-    obtain ⟨hg, e, hm, h1, h3, h4⟩ := h
-    simp only [hg, beq_self_eq_true, Bool.true_and, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
-    exact ⟨e, hm, ⟨h1, h3⟩, h4⟩
-  · rw [decide_eq_false h]
-    simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne, ne_eq, List.any_eq_false, Bool.and_eq_true,
-      beq_iff_eq, not_and]
-    by_cases hg : r.generation = A.s.generation
-    · right
-      intro e hm h1 h2
-      exact h ⟨hg, e, hm, h1.1, h1.2, h2⟩
-    · exact Or.inl hg
+  rw [he, hx, List.take_left' rfl, Bool.eq_iff_iff, decide_eq_true_iff]
+  simp only [Bool.and_eq_true, beq_iff_eq, List.any_eq_true, bne_iff_ne, ne_eq]
+  constructor
+  · rintro ⟨hg, e, hm, ⟨⟨h1, h2⟩, h3⟩, h4⟩
+    exact ⟨hg, e, hm, h1, h2, h3, h4⟩
+  · rintro ⟨hg, e, hm, h1, h2, h3, h4⟩
+    exact ⟨hg, e, hm, ⟨⟨h1, h2⟩, h3⟩, h4⟩
 
 theorem owedFor_pos {r : OpenRun} (h : r.entry > 0) :
     OwedFor r = fun o => o.task == r.task && o.role == r.role && o.entry == r.entry := by

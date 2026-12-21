@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+    An issue no longer stalls when its reviewer sends an input back to implementation while a tester
+    or reviewer of that input holds the agent the input's repair needs: the settle ends that stale run
+    and queues its join, which waits until the input passes again, so the agent is free for the
+    input's start (behind any earlier wait for the same agent). A tester or reviewer on another
+    agent, or of another input, keeps its run.
+time: 2026-12-20T18:57:15Z
+custom:
+    Issue: INFRA-6532

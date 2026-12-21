@@ -25,6 +25,7 @@ go_test(
     name = "leancopy_test",
     srcs = [
         "acceptance_lean_test.go",
+        "attester_agent_cycle_lean_test.go",
         "c5_helpers_lean_test.go",
         "causal_moot_lean_test.go",
         "codec_lean_test.go",

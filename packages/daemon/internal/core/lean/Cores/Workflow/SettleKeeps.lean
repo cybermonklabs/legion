@@ -424,6 +424,17 @@ theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseH
   kept_unfold [Workflow.releaseHeldRetro]
   repeat' kept_step
 
+theorem Kept.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity} (h : Kept a st) :
+    Kept a (rejoinBlockingAttesters st input identity) := by
+  kept_unfold [Workflow.rejoinBlockingAttesters]
+  repeat' kept_step
+
+/-- The release of the agents returned inputs wait for (INFRA-6532) keeps the time, the open runs and the settings: it
+only rejoins attesters. -/
+theorem Kept.releaseBlockingAttesters {st : Stepping} (h : Kept a st) : Kept a (releaseBlockingAttesters st) := by
+  kept_unfold [Workflow.releaseBlockingAttesters]
+  repeat' kept_step
+
 /-! ## The join of the carried joins -/
 
 /-- doc.go: a running task whose Wait is join, JoinUnqueued and not AgentHeldByChildren, at a place of its line, so

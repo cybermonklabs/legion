@@ -1149,6 +1149,16 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
       · exact Ph.rejoinAttester hy
       · exact hy
 
+theorem Ph.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity} (h : Ph st) :
+    Ph (rejoinBlockingAttesters st input identity) := by
+  ok_unfold [Workflow.rejoinBlockingAttesters, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' ph_step
+
+/-- The settle's release of the agents returned inputs wait for rejoins attesters through `rejoinAttester`. -/
+theorem Ph.releaseBlockingAttesters {st : Stepping} (h : Ph st) : Ph (releaseBlockingAttesters st) := by
+  ok_unfold [Workflow.releaseBlockingAttesters]
+  repeat' ph_step
+
 /-! ## Every event keeps the rule -/
 
 theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} (h : Ph st) :
@@ -1195,8 +1205,13 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
-theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
+theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) := by
+  unfold settle PhR
+  dsimp only
+  have hA := Ph.settleAttestations (ph_init s at_ h)
+  generalize settleAttestations { s, effects := [], «at» := at_ } = A at hA ⊢
+  exact Ph.endOverRuns (Ph.releaseBlockingAttesters (Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro
+    (Ph.endOverRuns hA)))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=

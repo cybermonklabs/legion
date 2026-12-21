@@ -403,7 +403,8 @@ where
 /-- `settle` (`Step.lean:1013-1016`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
+  let st := endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none))))) none
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over the gate `gate`. -/

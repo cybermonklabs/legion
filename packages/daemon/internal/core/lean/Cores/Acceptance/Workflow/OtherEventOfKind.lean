@@ -21,7 +21,7 @@ changed.
   leaves `MergerOwed` false; the plant sets it.
 
 For each: `copy_same`, the control, shows the copy answers the other event exactly as the constructor; `old_holds`
-shows the plant meets the statement read at the constructor, as it stood before; `refutes` shows the statement over
+shows the plant meets the current statement read only at the constructor; `refutes` shows the statement over
 every event of the kind refuses it (and `refutes_rule` its doc.go reading, for the report).
 -/
 
@@ -55,11 +55,12 @@ theorem junk_ne (t : Core.Time) : NewSettle t ≠ junk :=
 theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
   (step_settle_kind (s := s) (e := junk) rfl).trans (step_settle_at s 300).symm
 
-/-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. -/
+/-- The plant meets the current `SettlePassesAt` read only at `NewSettle t`: there it is the copy. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
+    ∃ A B C D E F : Stepping,
       AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+          plant s (NewSettle t) = (F.s, F.effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
@@ -68,17 +69,35 @@ theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup
 the passes leave the tester's owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
-  have hK := hA.kept
+  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h startState junk rfl (by decide)
   have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0
-  have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
-    decide +kernel
-  obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
-  rw [returnLacking_not_attests hDa, plant_at] at hS
-  have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
-  rw [hDo] at ho
+  have hB0 : B = endOverRuns { s := startState, effects := [], «at» := 300 } none :=
+    hB.trans (runsEnded_endOverRuns _ none).symm
+  subst B
+  have hC0 : C = releaseHeldRetro (endOverRuns { s := startState, effects := [], «at» := 300 } none) :=
+    HeldReleased.unique hC (heldReleased_releaseHeldRetro _ (by decide +kernel))
+  subst C
+  have hD0 : D = joinCarried
+      (releaseHeldRetro (endOverRuns { s := startState, effects := [], «at» := 300 } none)) := by
+    have hc := joinedAgain_joinCarried
+      (releaseHeldRetro (endOverRuns { s := startState, effects := [], «at» := 300 } none))
+    cases hl : (releaseHeldRetro (endOverRuns { s := startState, effects := [], «at» := 300 } none)).s.lingers
+    · exact (hD.2 hl).trans (hc.2 hl).symm
+    · exact (hD.1 hl).trans (hc.1 hl).symm
+  subst D
+  have hDa :
+      (joinCarried (releaseHeldRetro (endOverRuns { s := startState, effects := [], «at» := 300 } none))).s.attests =
+        false := by decide +kernel
+  rw [returnLacking_not_attests hDa] at hE
+  have hE0 := hE.eq_of_not_attests hDa
+  subst E
+  have hF0 : F = endOverRuns
+      (joinCarried (releaseHeldRetro (endOverRuns { s := startState, effects := [], «at» := 300 } none))) none :=
+    hF.trans (runsEnded_endOverRuns _ none).symm
+  subst F
+  rw [plant_at] at hS
+  have ho := congrArg (fun p => p.1.owed) hS
   exact absurd ho (by decide +kernel)
 
 /-- info: 'AccWf.OtherEventOfKind.AtSettle.plant_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -351,16 +351,57 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
+/-- The release's rejoin of the attesters holding an agent a returned input waits for keeps the invariant: each attester
+it rejoins waits for its join, owed nothing (`rejoin_calm`). -/
+theorem rejoinBlockingAttesters_keeps (st : Stepping) (input : String) (identity : AgentIdentity)
+    (h : AgentInv st.s) : AgentInv (rejoinBlockingAttesters st input identity).s := by
+  unfold rejoinBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  refine forIn_range_inv (fun q : Stepping => AgentInv q.s) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
+  obtain ⟨step, ok⟩ := q
+  dsimp only
+  split
+  · exact hb
+  · exact calm_keeps (rejoin_calm b ti) hb
+
+/-- The settle's release of the agents returned inputs wait for (INFRA-6532) keeps the invariant: it only rejoins
+attesters (`rejoinBlockingAttesters_keeps`). -/
+theorem releaseBlockingAttesters_keeps (st : Stepping) (h : AgentInv st.s) :
+    AgentInv (releaseBlockingAttesters st).s := by
+  unfold releaseBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) h fun w _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    · generalize taskIndex b.s.tasks w.task = q
+      obtain ⟨ui, ok⟩ := q
+      dsimp only
+      split
+      · exact hb
+      · generalize stepAt (b.s.tasks.getD ui default) (b.s.tasks.getD ui default).«at» = q
+        obtain ⟨step, ok'⟩ := q
+        dsimp only
+        split
+        · exact hb
+        · exact rejoinBlockingAttesters_keeps _ _ _ hb
+
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+release of held retros, the join of the carried joins, the return pass, the release of the agents returned inputs wait
+for and the run end after it, in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+  show AgentInv (endOverRuns (releaseBlockingAttesters (returnLacking
+    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))))
+      none).s
+  exact endOverRuns_keeps _ _ (releaseBlockingAttesters_keeps _ (returnLacking_keeps _ (joinCarried_keeps _
+    (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _ (settleAttestations_keeps_of hmove _ h))))))
 
 end StartAgentSettle
 

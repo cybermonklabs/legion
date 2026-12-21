@@ -838,6 +838,16 @@ theorem KeepsMain.joinCarried {a x : Stepping} (h : KeepsMain a x) : KeepsMain a
   ok_unfold [Workflow.joinCarried]
   repeat' kmn_step
 
+theorem KeepsMain.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
+    (h : KeepsMain a x) : KeepsMain a (rejoinBlockingAttesters x input identity) := by
+  ok_unfold [Workflow.rejoinBlockingAttesters]
+  repeat' kmn_step
+
+theorem KeepsMain.releaseBlockingAttesters {a x : Stepping} (h : KeepsMain a x) :
+    KeepsMain a (releaseBlockingAttesters x) := by
+  ok_unfold [Workflow.releaseBlockingAttesters]
+  repeat' kmn_step
+
 theorem KeepsMain.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsMain a x) :
     KeepsMain a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]
