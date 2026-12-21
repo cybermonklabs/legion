@@ -103,14 +103,8 @@ func waitsOnAnEnd(st State) bool {
 	if st.Overflowed {
 		return false
 	}
-	for _, check := range st.Checks {
-		if check.outsideCIGroups() {
-			continue
-		}
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
+	if len(st.Checks) != 0 && !terminal(st) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

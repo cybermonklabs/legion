@@ -1787,11 +1787,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	}
 	st.Checks[key] = next
 	if next.Verification && (!held || current.Verification) {
-		if verificationWakes(next, current) {
-			st.LastEventAt = s.clock.Now().UnixMilli()
-			if st.SettledEmitted {
-				rearm(st)
-			}
+		if !verificationWakes(next, current) {
+			return true
+		}
+		st.LastEventAt = s.clock.Now().UnixMilli()
+		if st.SettledEmitted {
+			rearm(st)
 		}
 		return true
 	}
@@ -2637,7 +2638,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.SettledHash = ""
 			}
-			if !sameSettlementWakeRuns(*state, published) {
+			if settlementWakeRunsChanged(*state, published) {
 				rearm(state)
 			}
 		}
@@ -2647,19 +2648,25 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	return marked, err
 }
 
-// A completed check can land while the previous settlement is being published.
-func sameSettlementWakeRuns(a, b State) bool {
-	for name, check := range a.Checks {
-		if (check.MergeWindow && b.Checks[name] != check) || verificationWakes(check, b.Checks[name]) {
-			return false
+// settlementWakeRunsChanged reports whether a window run or a waking verification run differs
+// between published and current: such a run can land while the previous settlement is being
+// published, and needs a settlement of its own.
+func settlementWakeRunsChanged(current, published State) bool {
+	for name, check := range current.Checks {
+		if !check.MergeWindow && !check.Verification {
+			continue
+		}
+		previous := published.Checks[name]
+		if (check.MergeWindow && previous != check) || verificationWakes(check, previous) {
+			return true
 		}
 	}
-	for name, check := range b.Checks {
-		if check.MergeWindow && a.Checks[name] != check {
-			return false
+	for name, check := range published.Checks {
+		if check.MergeWindow && current.Checks[name] != check {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // resettles reports whether hash is the verified snapshot retained in State.SettledHash.
