@@ -168,7 +168,7 @@ func exchange(conn io.ReadWriter, envelope *vwsv1.Envelope) (*vwsv1.Envelope, er
 // MoveBase replaces the workspace's lower layer, carrying the named upper paths. BUSY leaves
 // the old mount untouched and names its holder in Error.Message.
 func (c *Client) MoveBase(ctx context.Context, request *vwsv1.MoveBaseRequest) (*vwsv1.MoveBaseResult, error) {
-	answer, err := c.call(ctx, &vwsv1.Request{Member: &vwsv1.Request_MoveBase{MoveBase: request}})
+	answer, err := c.call(ctx, c.adminSocket(), &vwsv1.Request{Member: &vwsv1.Request_MoveBase{MoveBase: request}})
 	if err != nil {
 		return nil, err
 	}

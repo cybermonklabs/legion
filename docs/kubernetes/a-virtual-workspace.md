@@ -147,7 +147,7 @@ When the issue workspace's upper layer holds at least 10,000 entries, it asks th
 Below that threshold, jj follows main by writing changed paths into the existing upper layer.
 A checkout fallback asks for no move.
 
-The daemon grants `workspace_move` only when no role of the pod is in a turn or sending a prompt.
+The daemon grants `workspace_move` only when no role of the pod is in a turn, sending a prompt, or waiting for an acknowledged prompt to start its turn.
 It holds every role's next decision until the launcher reports `workspace_moved`.
 The launcher ends every role generation, giving each its full stop grace, before it runs `jj status` and then `jj workspace vws-status --json`.
 If `fork_point` equals `base_commit`, the base stays as it is.
