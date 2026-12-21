@@ -1,7 +1,6 @@
 //go:build modellive
 
-// This file is the package's live proof: one real model call on each protocol Run serves, one
-// real pair of Calls, and one real decision, against a model gateway an operator names. It sits
+// This file exercises Run, Call and Decide against a model gateway the operator names. It sits
 // behind the modellive build tag, so no ordinary test run and no CI job makes a model call; CI
 // vets this file and never runs it.
 //
@@ -24,9 +23,8 @@
 //
 //	go test -count=1 -tags modellive ./agentloop/ -run TestLive -v
 //
-// What the run prints is the evidence a person reads, so each test logs the reply it got, how many
-// model calls it took, what it consumed and what it cost. None of them logs the key, the gateway's
-// address or the model id.
+// The tests log evidence of the calls, such as the reply, the model and the token counts. They
+// do not log the key or the gateway address.
 
 package agentloop
 
@@ -374,6 +372,8 @@ func liveCompaction(t *testing.T, kind Kind, label string) {
 	req.Compact = &CompactRequest{}
 	if kind == OpenAIResponses {
 		req.OutputTokens = OpenAICompactionMinOutputTokens
+		req.ToolChoice = ToolChoice{Type: ToolChoiceRequired}
+		req.Final = json.RawMessage(liveFinal)
 	}
 	compacted := call("compaction")
 	block := onlyCompaction(t, compacted)
@@ -391,6 +391,7 @@ func liveCompaction(t *testing.T, kind Kind, label string) {
 	}
 
 	req.Compact, req.OutputTokens = nil, 4096
+	req.ToolChoice, req.Final = ToolChoice{}, nil
 	req.History = []Message{{Role: Assistant, Blocks: []Block{block}}}
 	req.Input = []Message{text(User, "What is the access label of crate 1? Reply with the exact label, nothing else.")}
 	answer := call("replay")

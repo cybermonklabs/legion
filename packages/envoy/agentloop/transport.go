@@ -276,12 +276,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, &ownFailure{err}
 	}
 	if t.compact != nil || len(t.compactionBlocks) > 0 {
-		if t.compactionDropsChoice {
-			// Call gave the SDK an auto choice in place of the original forced choice.
-			body = rewriteCompaction(body, t.compactionBlocks, t.compact, true)
-		} else {
-			body = withCompaction(body, t.compactionBlocks, t.compact)
-		}
+		body = rewriteCompaction(body, t.compactionBlocks, t.compact, t.compactionDropsChoice)
 		if body == nil {
 			return nil, &ownFailure{errors.New("agentloop: could not put the Anthropic compaction blocks back into the request")}
 		}
@@ -766,14 +761,10 @@ func withoutFormat(body []byte, members []jsonPart) []byte {
 	return slices.Concat(body[:members[i].start], withoutMember(config, inner, j), body[members[i].end:])
 }
 
-// withCompaction replaces the SDK's lossy compaction placeholders with the stored blocks,
+// rewriteCompaction replaces the SDK's lossy compaction placeholders with the stored blocks,
 // keeping the cache marks it placed. It edits JSON ranges instead of marshaling the request
 // again, so the other fields of the cached prefix are untouched. A mismatch returns nil rather
 // than sending a placeholder where the provider requires a signed block.
-func withCompaction(body []byte, blocks []json.RawMessage, request *CompactRequest) []byte {
-	return rewriteCompaction(body, blocks, request, false)
-}
-
 func rewriteCompaction(body []byte, blocks []json.RawMessage, request *CompactRequest, dropChoice bool) []byte {
 	if request == nil && len(blocks) == 0 {
 		return body
@@ -799,9 +790,8 @@ func rewriteCompaction(body []byte, blocks []json.RawMessage, request *CompactRe
 		if request != nil {
 			switch field.name {
 			case "tool_choice":
-				var choice struct{ Type string }
-				_ = json.Unmarshal(value, &choice)
-				remove = dropChoice || choice.Type == "any" || choice.Type == "tool"
+				// Call gave the SDK an auto choice in place of a forced choice.
+				remove = dropChoice
 			case "stop_sequences", "context_management", "compaction":
 				remove = true
 			case "output_config":

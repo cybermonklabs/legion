@@ -135,13 +135,13 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err := req.validate(); err != nil {
 		return CallResult{}, err
 	}
-	kind := req.Model.Endpoint.Kind
-	anthropicCompact := req.Compact != nil && anthropicKind(kind)
+	compacting := req.Compact != nil
 	forced := false
-	if anthropicCompact {
+	if compacting {
+		// The SDK checks the reply for a forced tool call or a Final object.
+		// A compaction reply returns neither.
 		forced = req.ToolChoice.Type == ToolChoiceRequired || req.ToolChoice.Type == ToolChoiceTool
 		if forced {
-			// The SDK validates the reply against the choice; compaction returns no tool call.
 			req.ToolChoice = ToolChoice{}
 		}
 		req.Final = nil
@@ -150,7 +150,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
-	if anthropicCompact && (plan.choice.Type == ToolChoiceTool || plan.choice.Type == ToolChoiceRequired) {
+	if compacting && (plan.choice.Type == ToolChoiceTool || plan.choice.Type == ToolChoiceRequired) {
 		forced = true
 		plan.choice = ToolChoice{}
 	}

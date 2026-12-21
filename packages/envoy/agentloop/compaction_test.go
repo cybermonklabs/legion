@@ -54,9 +54,62 @@ func TestCallCompactionOpenAI(t *testing.T) {
 	}
 }
 
+func TestCallCompactionOpenAIIgnoresNormalReplyRequirements(t *testing.T) {
+	t.Parallel()
+	fixture := sseFixture(t, "compaction-openai.sse")
+	limitToOne := func(req *CallRequest) {
+		other := req.Tools[0]
+		other.Name = "other"
+		req.Tools = append(req.Tools, other)
+		req.ToolChanges = []ToolChange{{After: 0, Allowed: []string{req.Tools[0].Name}}}
+	}
+	for _, row := range []struct {
+		name       string
+		configure  func(*CallRequest)
+		wantChoice any
+	}{
+		{"required tool", func(req *CallRequest) { req.ToolChoice = ToolChoice{Type: ToolChoiceRequired} }, "auto"},
+		{"structured reply", func(req *CallRequest) { req.Final = json.RawMessage(proseSchema) }, "auto"},
+		{"implicit forced choice", limitToOne, "auto"},
+		{"allowed tools", func(req *CallRequest) {
+			limitToOne(req)
+			req.Model.ToolChanges = true
+			req.ToolChoice = ToolChoice{Type: ToolChoiceRequired}
+		}, map[string]any{"type": "allowed_tools", "mode": "auto", "tools": []any{map[string]any{"type": "function", "name": "read"}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := newStandIn(t, fixture)
+			req := callRequest(t, s, OpenAIResponses)
+			req.Compact = &CompactRequest{}
+			req.OutputTokens = 20_000
+			row.configure(&req)
+			result, err := Call(t.Context(), req)
+			sent := s.requests()
+			if len(sent) != 1 {
+				t.Fatalf("Call: %v, fault %s: %s; sent %d requests, want one", err, result.Fault, result.Detail, len(sent))
+			}
+			body := sent[0].decoded(t)
+			if !reflect.DeepEqual(body["tool_choice"], row.wantChoice) {
+				t.Errorf("tool_choice = %v; want %v", body["tool_choice"], row.wantChoice)
+			}
+			if text, _ := body["text"].(map[string]any); text["format"] != nil {
+				t.Errorf("the compaction request carried a structured output format: %v", text["format"])
+			}
+			if got, _ := body["tools"].([]any); len(got) != len(req.Tools) {
+				t.Errorf("the compaction request offered %d tools, want %d", len(got), len(req.Tools))
+			}
+			if err != nil || result.Fault != "" {
+				t.Fatalf("Call: %v, fault %s: %s", err, result.Fault, result.Detail)
+			}
+			onlyCompaction(t, result)
+		})
+	}
+}
+
 func TestCallCompactionOpenAIOutputTokens(t *testing.T) {
 	t.Parallel()
-	s := newStandIn(t, openaiStream(openaiUsage{}, "", openaiMessage("msg_1", "response")))
+	s := newStandIn(t, openaiStream(openaiUsage{}, "", openaiMessage("msg_1", "response")),
+		openaiStream(openaiUsage{}, "max_output_tokens", openaiMessage("msg_2", "cut off")))
 	req := callRequest(t, s, OpenAIResponses)
 	req.Compact = &CompactRequest{}
 	req.OutputTokens = 19_999
@@ -76,39 +129,59 @@ func TestCallCompactionOpenAIOutputTokens(t *testing.T) {
 	if !reflect.DeepEqual(input[len(input)-1], map[string]any{"type": "compaction_trigger"}) {
 		t.Fatal("the request without a bound did not ask for compaction")
 	}
+	result, err := Call(t.Context(), req)
+	if err != nil || result.Fault != FaultLength || !strings.Contains(result.Detail, "the provider's default") {
+		t.Fatalf("Call: %v, fault %s: %s; want a length fault naming the provider's default", err, result.Fault, result.Detail)
+	}
 }
 
 func TestCallCompactionAnthropic(t *testing.T) {
 	t.Parallel()
-	t.Run("recorded", func(t *testing.T) {
-		fixture := sseFixture(t, "compaction-anthropic.sse")
-		s := newStandIn(t, fixture)
-		req := callRequest(t, s, AnthropicMessages)
-		req.Compact = &CompactRequest{}
-		req.OnText = func(delta string) error { return fmt.Errorf("compaction leaked into OnText: %q", delta) }
-		result := compactionCall(t, req)
-		block := onlyCompaction(t, result)
-		start := fixtureCompaction(t, fixture, "content_block_start", "content_block")
-		if !bytes.Equal(block.Raw, start) {
-			t.Fatal("the start-only compaction block did not match the gateway recording byte for byte")
-		}
-		var raw struct{ Content, Signature string }
-		if err := json.Unmarshal(block.Raw, &raw); err != nil || raw.Signature == "" || raw.Content == "" || raw.Content != block.Text {
-			t.Fatal("the block did not keep the fixture's signed summary")
-		}
-		if result.FinishRaw != "compaction" {
-			t.Fatalf("raw finish = %q; want compaction", result.FinishRaw)
-		}
-		if len(result.Step.Native) != 1 || !bytes.Equal(result.Step.Native[0], block.Raw) {
-			t.Fatal("the compaction block and the provider's native block were not kept together")
-		}
-		sent := s.requests()[0]
-		body := sent.decoded(t)
-		if !reflect.DeepEqual(body["compaction"], map[string]any{"type": "summarize"}) || body["context_management"] != nil {
-			t.Fatalf("compaction = %v, context_management = %v", body["compaction"], body["context_management"])
-		}
-		assertCompactionBeta(t, sent)
+	startOnly := anthropicStream("compaction", anthropicUsage{}, map[string]any{
+		"type": "compaction", "content": "The label is E28.", "encrypted_content": "opaque", "signature": "signed",
+		"tool_changes": []any{map[string]any{"type": "tool_removal", "tool_name": "inventory"}},
 	})
+	for _, row := range []struct {
+		name    string
+		fixture reply
+		request *CompactRequest
+	}{
+		{"recorded", sseFixture(t, "compaction-anthropic.sse"), &CompactRequest{}},
+		{"start only with tool changes", startOnly, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := newStandIn(t, row.fixture)
+			req := callRequest(t, s, AnthropicMessages)
+			req.Compact = row.request
+			req.OnText = func(delta string) error { return fmt.Errorf("compaction leaked into OnText: %q", delta) }
+			result := compactionCall(t, req)
+			block := onlyCompaction(t, result)
+			start := fixtureCompaction(t, row.fixture, "content_block_start", "content_block")
+			if !bytes.Equal(block.Raw, start) {
+				t.Fatal("the start-only compaction block did not match the fixture byte for byte")
+			}
+			var raw struct{ Content, Signature string }
+			if err := json.Unmarshal(block.Raw, &raw); err != nil || raw.Signature == "" || raw.Content == "" || raw.Content != block.Text {
+				t.Fatal("the block did not keep the fixture's signed summary")
+			}
+			if result.FinishRaw != "compaction" {
+				t.Fatalf("raw finish = %q; want compaction", result.FinishRaw)
+			}
+			if len(result.Step.Native) != 1 || !bytes.Equal(result.Step.Native[0], block.Raw) {
+				t.Fatal("the compaction block and the provider's native block were not kept together")
+			}
+			sent := s.requests()[0]
+			body := sent.decoded(t)
+			var want any
+			if row.request != nil {
+				want = map[string]any{"type": "summarize"}
+				assertCompactionBeta(t, sent)
+			}
+			if !reflect.DeepEqual(body["compaction"], want) || body["context_management"] != nil {
+				t.Fatalf("compaction = %v, want %v; context_management = %v", body["compaction"], want, body["context_management"])
+			}
+		})
+	}
 
 	t.Run("deltas are not prose", func(t *testing.T) {
 		fixture := anthropicStream("compaction", anthropicUsage{},
@@ -141,22 +214,6 @@ func TestCallCompactionAnthropic(t *testing.T) {
 			t.Fatalf("forced tool choice or instructions were sent incorrectly: %v, %v", body["tool_choice"], body["compaction"])
 		}
 	})
-}
-
-func TestAnthropicBlockFromStartOnly(t *testing.T) {
-	t.Parallel()
-	raw := `{"type":"compaction","content":"The label is E28.","encrypted_content":"opaque","signature":"signed","tool_changes":[{"type":"tool_removal","tool_name":"inventory"}]}`
-	var start map[string]any
-	if err := json.Unmarshal([]byte(raw), &start); err != nil {
-		t.Fatal(err)
-	}
-	s := newStandIn(t, anthropicStream("compaction", anthropicUsage{}, start))
-	result := compactionCall(t, callRequest(t, s, AnthropicMessages))
-	block := onlyCompaction(t, result)
-	assertBlockJSON(t, block.Raw, raw)
-	if block.Text != "The label is E28." {
-		t.Fatalf("start-only block text = %q", block.Text)
-	}
 }
 
 func TestReplayAnthropicCompactionBlock(t *testing.T) {
@@ -238,7 +295,7 @@ func TestCompactionPreservesUnchangedRequestBytes(t *testing.T) {
 	const before = ` { "system" : "A\u0026B", "messages" : [ { "role":"assistant", "content":[ {"type":"compaction","content":"placeholder","cache_control": { "type" : "ephemeral" }} ] } ], "output_config": { "effort" : "high", "format":{} }, "stop_sequences":["X"], "context_management":{}, "tool_choice": {"type":"none"} } `
 	const after = ` { "system" : "A\u0026B", "messages" : [ { "role":"assistant", "content":[ {"signature":"a\u003cb","type":"compaction","content":"keep", "n":1e+9,"cache_control":{ "type" : "ephemeral" }} ] } ], "output_config": { "effort" : "high" }, "tool_choice": {"type":"none"} ,"compaction":{"type":"summarize"}} `
 	raw := json.RawMessage(`{"signature":"a\u003cb","type":"compaction","content":"keep", "n":1e+9}`)
-	if got := withCompaction([]byte(before), []json.RawMessage{raw}, &CompactRequest{}); string(got) != after {
+	if got := rewriteCompaction([]byte(before), []json.RawMessage{raw}, &CompactRequest{}, false); string(got) != after {
 		t.Fatalf("body\n%s\nwant\n%s", got, after)
 	}
 }

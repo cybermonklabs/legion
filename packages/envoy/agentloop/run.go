@@ -915,6 +915,9 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 		// The provider's own reason is in the detail because more than one maps to
 		// length: Anthropic ends a reply this way both for max_tokens, the caller's own
 		// bound, and for a prompt past the model's context window.
+		if outputTokens == 0 {
+			return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s using the provider's default output token bound", reason.Raw)
+		}
 		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
 			reason.Raw, what, outputTokens)
 	case provider.FinishReasonContentFilter:
