@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -32,18 +33,22 @@ const repairSettleDelay = 2 * time.Second
 // The previous build's owner repair (meaning_vectors_repair_owner, migration 20261212052520)
 // holds its owner's source rows FOR SHARE for its whole transaction. With the previous build
 // serving and this tree's process booted beside it, the database migrated forward, a repair of the
-// previous build holds an issue's, a comment's and a message's rows. This tree's issue title PATCH,
-// comment delete and message delete each take those rows before their transaction begins and wait
-// for them outside it, holding the issue's owner meanwhile.
+// previous build holds an issue's, a comment's and a message's rows. This tree's comment delete and
+// message delete each take those rows before their transaction begins and wait for them outside it,
+// holding the issue's owner meanwhile. Its issue title PATCH takes neither the rows nor the issue's
+// meaning vector owner key: on this tree's schema a title write of an issue whose row holds a vector
+// writes no embeddings row and owes the issue its embedding (embeddings_enqueue_issue, migration
+// 20261221032447), so it answers while the repair holds them, and the issue stays owed until the
+// repair has ended (titleBesideTheRepair).
 //
-// Each write runs in a window of its own (repairWindow), the only write of this tree in it: an
+// Each delete runs in a window of its own (repairWindow), the only write of this tree in it: an
 // edit this tree serves arms its settlement of the issue's spec, the repair takes the rows, the
 // write is sent, and the settlement waits outside its transaction for the owner the write holds.
 // The repair holds the rows for 6 s from the moment that settlement queued. Meanwhile no
 // transaction of this tree's process stays open five seconds or more, a settlement's or any other,
 // and the write lands once the repair has ended. The writes take the issue's owner one at a time,
-// so in a window shared by all three only the write that took the owner first would wait for the
-// repair's rows, and the others would reach theirs only once the repair had ended.
+// so in a window shared by both only the write that took the owner first would wait for the
+// repair's rows, and the other would reach them only once the repair had ended.
 //
 // A transaction is this tree's where its backend is one of this tree's process, every connection
 // of which reaches Postgres through a relay that reads its backend's process id (connectionRelay).
@@ -87,15 +92,69 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 	if err := database.Pool.QueryRow(ctx, `select prosrc like '%pg_try_advisory_xact_lock%' from pg_proc where proname = 'meaning_vectors_repair_owner'`).Scan(&replaced); err != nil || !replaced {
 		t.Fatalf("this tree's boot replaced the repair's body %t, %v; want 20261215120225's", replaced, err)
 	}
+	t.Run("the issue's title PATCH", func(t *testing.T) {
+		titleBesideTheRepair(t, database, current, relay, issue, owners)
+	})
 	windows := []repairWindow{
-		{write: "the issue's title PATCH", method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"title":"After the repair"}`, from: "before", to: "first"},
-		{write: "the comment's delete", method: http.MethodDelete, path: "/api/v1/comments/" + comment, from: "first", to: "second"},
-		{write: "the message's delete", method: http.MethodDelete, path: "/api/v1/messages/" + message, from: "second", to: "third"},
+		{write: "the comment's delete", method: http.MethodDelete, path: "/api/v1/comments/" + comment, from: "before", to: "first"},
+		{write: "the message's delete", method: http.MethodDelete, path: "/api/v1/messages/" + message, from: "first", to: "second"},
 	}
 	for _, window := range windows {
 		t.Run(window.write, func(t *testing.T) {
 			window.run(t, database, current, relay, spec, issue, owners)
 		})
+	}
+}
+
+// titleBesideTheRepair sends this tree's title PATCH of issue while a transaction holds what the
+// previous build's repair holds: owners' source rows FOR SHARE, and the issue's meaning vector owner
+// key, which the repair's body this tree's boot wrote takes (pg_try_advisory_xact_lock). The PATCH
+// must answer while both are held, so it waited for neither, and leave the issue owed, which no
+// write of its embeddings row can settle while the repair holds that row. Then no transaction of
+// this tree stayed open 5 s or more.
+func titleBesideTheRepair(t *testing.T, database *store.Store, current *dispatchProcess, relay *connectionRelay, issue string, owners [][2]string) {
+	ctx := testwait.Context(t)
+	sampled := sampleRelayedTransactions(t, database, relay)
+	repair, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = repair.Exec(context.Background(), `rollback`)
+		repair.Release()
+	}()
+	locks := &pgx.Batch{}
+	locks.Queue(`begin`)
+	for _, owner := range owners {
+		locks.Queue(`select e.kind, e.id from public.embeddings e
+			where e.kind = $1 and ($1 = 'issue' and e.id = $2 or $1 <> 'issue' and split_part(e.id, '#', 1) = $2)
+			order by e.kind, e.id for share nowait`, owner[0], owner[1])
+	}
+	locks.Queue(`select pg_advisory_xact_lock(hashtextextended('meaning_vectors:issue/' || split_part($1, '#', 1), 0))`, issue)
+	if err := repair.SendBatch(ctx, locks).Close(); err != nil {
+		t.Fatalf("the previous build's repair's lock of its owners' rows and the issue's key: %v", err)
+	}
+	answered := make(chan error, 1)
+	sent := time.Now()
+	go func() {
+		_, err := current.tryCall(http.MethodPatch, "/api/v1/issues/"+issue, `{"title":"After the repair"}`, http.StatusOK)
+		answered <- err
+	}()
+	if err := testwait.Receive(t, "this tree's title PATCH to answer while the previous build's repair holds the issue's row and its meaning vector owner key", answered); err != nil {
+		t.Fatalf("the title PATCH beside the repair: %v", err)
+	}
+	t.Logf("the title PATCH answered %s after it was sent, the repair holding the issue's row and key", time.Since(sent))
+	var owed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from embeddings_issue_owed where issue_key = $1)`, issue).Scan(&owed); err != nil || !owed {
+		t.Fatalf("after the title PATCH beside the repair the issue is owed %t (%v), want owed: the repair holds its embeddings row", owed, err)
+	}
+	if _, err := repair.Exec(ctx, `rollback`); err != nil {
+		t.Fatal(err)
+	}
+	settled, other := sampled()
+	if settled.age >= 5*time.Second || other.age >= 5*time.Second {
+		t.Errorf("a transaction of this tree stayed open %s (a settlement's) or %s (another's) beside the earlier repair, want under 5 s: %s; %s",
+			settled.age, other.age, settled.what, other.what)
 	}
 }
 
@@ -282,20 +341,24 @@ func (r *connectionRelay) backendPIDs() []int32 {
 // The migration 20261216010614 replaces the vector trigger's functions, so with the previous build
 // serving and this tree's process booted beside it, the database migrated forward, a write of the
 // previous build runs this tree's sync. A test session holds the attach key, which both builds' index
-// passes try, so neither attaches the new project's partition meanwhile. The previous build's title
-// PATCH of an issue whose embeddings row holds a vector and no project, as a row the project-key fill
-// has not reached holds, labels it: the sync copies nothing into the default partition and queues
-// an owner repair awaiting the project's partition. The call the previous build's repair sends for
-// it (meaning_vectors_repair_owner) answers 55P03. Only the previous build runs the maintenance
-// pass, every second (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL; this tree's waits an hour): once it
-// has observed the entry, five more seconds of its passes leave the entry queued, copy nothing and
-// log no failed repair, so that build reads the answer as a busy owner. A pass of the previous
-// build that reads a transaction start it cannot see leaves every queued owner for its next pass
-// and logs a failed repair at WARN (store.ErrMeaningVectorOwnerRepairStatisticsUnavailable): the
-// backends of either process show one for a moment as their batches' transactions begin and end,
-// and this tree waits such a start out (meaningVectorOwnerUnreadableStartWait). That line is the
-// previous build's shipped answer to its own read, not to the 55P03, so it is not counted. Once the
-// attach makes the partition, a repair copies the vector there, once.
+// passes try, so neither attaches the new project's partition meanwhile. The previous build's edit of
+// a comment whose window rows hold a vector and no project, as rows the project-key fill has not
+// reached hold, writes each window's new text through embeddings_enqueue_window, which labels it: the
+// sync copies nothing into the default partition and queues an owner repair awaiting the project's
+// partition. The edit carries its block ids (base_revision and blocks), so each window keeps its id and
+// its vector. An issue's title is not the stimulus: a title write of an issue whose row holds a vector
+// writes no embeddings row on this tree's schema and owes the issue its embedding
+// (embeddings_enqueue_issue, migration 20261221032447). The call the previous build's repair sends for
+// the comment (meaning_vectors_repair_owner) answers 55P03. Only the previous build runs the
+// maintenance pass, every second (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL; this tree's waits an
+// hour): once it has observed the entry, five more seconds of its passes leave the entry queued, copy
+// nothing and log no failed repair, so that build reads the answer as a busy owner. A pass of the
+// previous build that reads a transaction start it cannot see leaves every queued owner for its next
+// pass and logs a failed repair at WARN (store.ErrMeaningVectorOwnerRepairStatisticsUnavailable): the
+// backends of either process show one for a moment as their batches' transactions begin and end, and
+// this tree waits such a start out (meaningVectorOwnerUnreadableStartWait). That line is the previous
+// build's shipped answer to its own read, not to the 55P03, so it is not counted. Once the attach
+// makes the partition, a repair copies each window's vector there, once.
 func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -323,43 +386,64 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 	}
 	project := uniqueProjectKey(t, "MVTT")
 	previous.createProject(t, project, "Meaning trigger across the migration")
-	issue, _ := previous.createIssueIn(t, project, "Before the title", "A spec.")
+	issue, _ := previous.createIssueIn(t, project, "Beside the comment", "A spec.")
+	comment := blockItemKinds[0].write(t, previous, issue, "Before the edit.")
+	const kind = "comment_block"
+	owner := "comment/" + comment
+	var blocks struct {
+		Revision *int `json:"revision"`
+		Indexed  bool `json:"indexed"`
+		Blocks   []struct {
+			ID string `json:"id"`
+		} `json:"blocks"`
+	}
+	testwait.Eventually(t, "the previous build to index the comment's blocks", func() bool {
+		answer := previous.call(t, http.MethodGet, "/api/v1/comments/"+comment+"/blocks", "", http.StatusOK)
+		return json.Unmarshal(answer, &blocks) == nil && blocks.Indexed && blocks.Revision != nil && len(blocks.Blocks) == 1
+	})
 	for _, sql := range []string{
 		`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
-			embedded_hash = content_hash, model = 'first', embedded_at = now() where kind = 'issue' and id = $1`,
-		`update embeddings set project_key = null where kind = 'issue' and id = $1`,
-		`delete from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1`,
+			embedded_hash = content_hash, model = 'first', embedded_at = now() where kind = $1 and split_part(id, '#', 1) = $2`,
+		`update embeddings set project_key = null where kind = $1 and split_part(id, '#', 1) = $2`,
+		`delete from meaning_vectors_owner_repairs where kind = $1 and owner_id = $2`,
 	} {
-		if _, err := database.Pool.Exec(ctx, sql, issue); err != nil {
-			t.Fatalf("seed the issue's vector: %v", err)
+		if _, err := database.Pool.Exec(ctx, sql, kind, owner); err != nil {
+			t.Fatalf("seed the comment's window vectors: %v", err)
 		}
 	}
-	if _, err := previous.tryCall(http.MethodPatch, "/api/v1/issues/"+issue, `{"title":"After the title"}`, http.StatusOK); err != nil {
-		t.Fatalf("the previous build's title PATCH: %v", err)
+	var windows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = $1 and split_part(id, '#', 1) = $2 and embedding is not null`,
+		kind, owner).Scan(&windows); err != nil || windows == 0 {
+		t.Fatalf("the comment has %d windows holding a vector (%v), want some", windows, err)
+	}
+	edit := jsonBody(t, map[string]any{"body": "After the edit.", "base_revision": *blocks.Revision,
+		"blocks": []map[string]any{{"id": blocks.Blocks[0].ID, "from": 0}}})
+	if _, err := previous.tryCall(http.MethodPatch, "/api/v1/comments/"+comment, edit, http.StatusOK); err != nil {
+		t.Fatalf("the previous build's comment edit: %v", err)
 	}
 	var copies, inDefault, awaiting int
-	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = 'issue' and id = $1),
-		(select count(*) from only meaning_vectors_default where project_key = $2),
-		(select count(*) from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1 and awaiting_partition = $2)`,
-		issue, project).Scan(&copies, &inDefault, &awaiting); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2),
+		(select count(*) from only meaning_vectors_default where project_key = $3),
+		(select count(*) from meaning_vectors_owner_repairs where kind = $1 and owner_id = $2 and awaiting_partition = $3)`,
+		kind, owner, project).Scan(&copies, &inDefault, &awaiting); err != nil {
 		t.Fatal(err)
 	}
 	if copies != 0 || inDefault != 0 || awaiting != 1 {
-		t.Fatalf("after the previous build's write: %d copies of the issue, %d rows of the project in the default partition, %d entries awaiting its partition; want 0, 0 and 1",
+		t.Fatalf("after the previous build's write: %d copies of the comment's windows, %d rows of the project in the default partition, %d entries awaiting its partition; want 0, 0 and 1",
 			copies, inDefault, awaiting)
 	}
-	if _, err := database.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner('issue', $1)`, issue); !store.IsLockNotAvailable(err) {
+	if _, err := database.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); !store.IsLockNotAvailable(err) {
 		t.Fatalf("the previous build's repair call for an owner whose project has no partition answered %v, want 55P03", err)
 	}
 	testwait.Eventually(t, "the previous build's maintenance pass to observe the entry", func() bool {
 		var observed bool
-		return database.Pool.QueryRow(ctx, `select exists (select 1 from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1 and seen_at is not null)`,
-			issue).Scan(&observed) == nil && observed
+		return database.Pool.QueryRow(ctx, `select exists (select 1 from meaning_vectors_owner_repairs where kind = $1 and owner_id = $2 and seen_at is not null)`,
+			kind, owner).Scan(&observed) == nil && observed
 	})
 	testwait.Span(t, 5*time.Second, "the previous build's maintenance passes keep running for this long and must copy nothing for an owner whose project has no partition; no state reports a copy that is not made")
-	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = 'issue' and id = $1),
-		(select count(*) from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1 and awaiting_partition = $2)`,
-		issue, project).Scan(&copies, &awaiting); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2),
+		(select count(*) from meaning_vectors_owner_repairs where kind = $1 and owner_id = $2 and awaiting_partition = $3)`,
+		kind, owner, project).Scan(&copies, &awaiting); err != nil {
 		t.Fatal(err)
 	}
 	var failed []string
@@ -369,7 +453,7 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 		}
 	}
 	if copies != 0 || awaiting != 1 || len(failed) > 0 {
-		t.Fatalf("after five seconds of the previous build's repair passes: %d copies of the issue, %d entries awaiting its partition, failed repairs %q; want 0, 1 and none",
+		t.Fatalf("after five seconds of the previous build's repair passes: %d copies of the comment's windows, %d entries awaiting its partition, failed repairs %q; want 0, 1 and none",
 			copies, awaiting, failed)
 	}
 	if _, err := attaches.Exec(ctx, `select pg_advisory_unlock($1)`, int64(attachKey)); err != nil {
@@ -378,14 +462,14 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "this tree's repair to copy the issue's vector into its project's partition", func() bool {
+	testwait.Eventually(t, "this tree's repair to copy the comment's window vectors into its project's partition", func() bool {
 		if _, err := store.RepairMeaningVectorOwners(ctx, database.Pool, 10, store.DefaultMeaningVectorOwnerRepairCopies); err != nil {
 			t.Fatal(err)
 		}
-		return database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = $1 and tableoid = to_regclass('public.' || meaning_vectors_partition_name($2))`,
-			issue, project).Scan(&copies) == nil && copies == 1
+		return database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2 and tableoid = to_regclass('public.' || meaning_vectors_partition_name($3))`,
+			kind, owner, project).Scan(&copies) == nil && copies == windows
 	})
-	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = $1`, issue).Scan(&copies); err != nil || copies != 1 {
-		t.Fatalf("the issue has %d copies (%v), want one", copies, err)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2`, kind, owner).Scan(&copies); err != nil || copies != windows {
+		t.Fatalf("the comment's windows have %d copies (%v), want %d, one each", copies, err, windows)
 	}
 }

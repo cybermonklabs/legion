@@ -283,7 +283,7 @@ var WritingSQLFunctions = []string{
 	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
-	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
+	"issue_resolved_recompute", "issue_spec_search_queue", "issues_issue_resolved", "issues_priority_members_delete",
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
 	"item_blocks_owe", "legion_observations_current", "meaning_vectors_embedding_clear_stmt",

@@ -55,6 +55,8 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 	near, far := nearIssue.Key, farIssue.Key
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	// Each issue's spec words reach its rows through the owed write its spec version leaves.
+	storetest.WriteOwedIssueSearch(t, database)
 	drainSearchItems(t, ctx, database)
 	nearItem, farItem := "issue "+near, "issue "+far
 	// The fixture's every match: each issue and its spec document, which holds the same words. The
