@@ -107,6 +107,22 @@ test("a redirect is refused once without sending a request to its destination", 
   }
 });
 
+// An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the read:
+// Dispatch, or a hop in front of it, may answer the same read the next time.
+test.each([408])("a read answered %i is read again", async (status) => {
+  let reads = 0;
+  const { fetch, sent } = fakeFetch(() =>
+    ++reads === 1 ? new Response("busy", { status }) : json({ markdown: "x", version: 1 })
+  );
+  const waits: number[] = [];
+  const dispatch = new ProductionDispatch(credentials, fetch, async (ms) => {
+    waits.push(ms);
+  });
+  expect((await dispatch.artifactText("art-1")).markdown).toBe("x");
+  expect(sent).toHaveLength(2);
+  expect(waits).toEqual([1000]);
+});
+
 test("a path below a git or jj checkout names the checkout; a path outside names none", () => {
   const git = dir("git-checkout");
   mkdirSync(path.join(git, ".git"));

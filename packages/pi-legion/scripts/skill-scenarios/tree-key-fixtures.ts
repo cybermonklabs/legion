@@ -1,7 +1,8 @@
 // The stand-ins in which one step of label-texts.sh's tree_key fails, which label-texts.test.ts
-// runs under label-texts.sh's build and verbs: a step tree_key gains is an entry of KEY_STEPS,
-// which that suite then runs. Beside them, the directory of links to the host's own tools that
-// it and label-features.test.ts put first on each child's PATH (hostToolsBin).
+// runs under label-texts.sh's build and verbs and label-features.test.ts under label-features.ts
+// labelTree, which keys a tree with label-texts.sh's `key` verb: a step tree_key gains is an entry
+// of KEY_STEPS, which both suites then run. Beside them, the directory of links to the host's own
+// tools that both suites put first on each child's PATH (hostToolsBin).
 import { beforeAll } from "bun:test";
 import { symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
