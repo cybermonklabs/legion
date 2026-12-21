@@ -46,10 +46,12 @@ const (
 	createOther           = "other"
 )
 
-// Why a hold ended (holdEntry.Cause): the script's release file, or the hold's limit.
+// Why a hold ended (holdEntry.Cause): the script's release file, the hold's limit, or the next
+// phase's arming, which ends a hold still under way from an earlier phase.
 const (
 	releaseObserved = "observed"
 	releaseLimit    = "limit"
+	releaseArmed    = "armed"
 )
 
 // holdEntry is one line of the relay's log. Time is wall-clock Unix nanoseconds, comparable with
@@ -115,7 +117,7 @@ func (e holdEntry) fit() string {
 		}
 	case holdRelease:
 		switch {
-		case e.Cause != releaseObserved && e.Cause != releaseLimit:
+		case e.Cause != releaseObserved && e.Cause != releaseLimit && e.Cause != releaseArmed:
 			return fmt.Sprintf("a release with cause %q", e.Cause)
 		case e.Frames < 0 || e.Held < 0:
 			return "a release with a negative count"
@@ -372,9 +374,12 @@ func (r *readholdRelay) awaitArm(ctx context.Context) {
 }
 
 // arm arms the relay for the phase the arm file names, in place of any armed before, once it has
-// removed the arm file and any release file left from before, so neither acts twice. An arm file
-// that names no phase, or a bucket the relay does not know, arms nothing: it is removed and refused
-// on stderr.
+// removed the arm file and any release file left from before, so neither acts twice. It disarms the
+// phase armed before, so no hold of it can begin while it arms, and ends a hold still under way, as
+// one of a watch that nats.go moved off the held subscription can be, with cause armed: left under
+// way it would keep the new phase from holding, and its waiting release would take the new phase's
+// release file as its own. An arm file that names no phase, or a bucket the relay does not know,
+// arms nothing: it is removed and refused on stderr.
 func (r *readholdRelay) arm() {
 	path := filepath.Join(r.cfg.control, "arm")
 	data, err := os.ReadFile(path)
@@ -397,6 +402,13 @@ func (r *readholdRelay) arm() {
 		fmt.Fprintf(os.Stderr, "readhold: refused the arm file %s: want {\"phase\":<name>,\"bucket\":<%s>}\n",
 			bytes.TrimSpace(data), strings.Join(slices.Sorted(maps.Keys(r.cfg.streams)), " or "))
 		return
+	}
+	r.mu.Lock()
+	r.phase = nil
+	leftover := r.hold
+	r.mu.Unlock()
+	if leftover != nil {
+		r.release(leftover, releaseArmed)
 	}
 	if err := os.Remove(filepath.Join(r.cfg.control, "release")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "readhold: arm nothing: remove the release file left from before: %v\n", err)
@@ -670,11 +682,7 @@ func (r *readholdRelay) awaitRelease(ctx context.Context, h *heldRead) {
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
-		if time.Since(h.began) >= r.cfg.limit {
-			r.release(h, releaseLimit)
-			return
-		}
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Stat(path); err == nil || time.Since(h.began) >= r.cfg.limit {
 			r.release(h, releaseObserved)
 			return
 		}
@@ -686,36 +694,47 @@ func (r *readholdRelay) awaitRelease(ctx context.Context, h *heldRead) {
 	}
 }
 
-// release ends h for cause: under the client connection's mutex it takes the release's time, ends
-// the hold and writes the held frames to the client in their order, then logs the release and
-// removes the release file. A hold that has run for the limit by that time is logged as reaching
-// it, whatever ended it: the judge passes an observed release, and the time between the look for
-// the release file and this one can carry the hold past its limit. The held records count as
-// passed to the bound watch while it still has the subscription h held.
-func (r *readholdRelay) release(h *heldRead, cause string) {
+// release ends h, as the release file or the next arming (ended) ends it, unless h is no longer the
+// hold under way, in one step under the client connection's mutex, in this order: it takes the
+// release's time; decides the cause, limit when the hold has run for the limit by that time and
+// ended otherwise; logs the release; removes the release file; and only then writes the held frames
+// to the client in their order. The judge passes an observed release, so a time taken before the
+// mutex, or a cause decided by which look found what, would let a stall carry a hold past its limit
+// as observed. And the first held frame can let the listener's read go on to complete, after which
+// the script judges the relay's log and arms the next phase without waiting for this goroutine, so
+// a line or a removal after the frames could be missing from the judged log, or remove the next
+// phase's release file. A hold that an arming ended is no longer under way, so its waiting release
+// logs, removes and writes nothing. The held records count as passed to the bound watch while it
+// still has the subscription h held.
+func (r *readholdRelay) release(h *heldRead, ended string) {
 	h.link.mu.Lock()
-	at := time.Now()
-	if at.Sub(h.began) >= r.cfg.limit {
-		cause = releaseLimit
-	}
+	defer h.link.mu.Unlock()
 	r.mu.Lock()
+	if r.hold != h {
+		r.mu.Unlock()
+		return
+	}
 	r.hold = nil
 	if h.phase.sid == h.sid {
 		h.phase.lastPassed = h.lastSeq
 	}
 	r.mu.Unlock()
-	for _, frame := range h.frames {
-		if _, err := h.link.toClient.Write(frame); err != nil {
-			break
-		}
+	at := time.Now()
+	cause := ended
+	if at.Sub(h.began) >= r.cfg.limit {
+		cause = releaseLimit
 	}
-	_ = h.link.toClient.Flush()
-	h.link.mu.Unlock()
 	r.write(holdEntry{Time: at.UnixNano(), Event: holdRelease, Phase: h.phase.name, Stream: h.phase.stream,
 		Cause: cause, Frames: len(h.frames), Held: at.Sub(h.began).Nanoseconds()})
 	if err := os.Remove(filepath.Join(r.cfg.control, "release")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "readhold: remove the release file: %v\n", err)
 	}
+	for _, frame := range h.frames {
+		if _, err := h.link.toClient.Write(frame); err != nil {
+			return
+		}
+	}
+	_ = h.link.toClient.Flush()
 }
 
 // write appends entry to the log as one line, and writes the same line to stderr after

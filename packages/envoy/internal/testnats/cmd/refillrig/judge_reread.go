@@ -197,8 +197,11 @@ func judgeHold(holds []holdEntry, completed int64, counted bool, firstEnd int64)
 		case holdHold:
 			held = append(held, h)
 		case holdRelease:
-			if h.Cause == releaseLimit {
+			switch h.Cause {
+			case releaseLimit:
 				return fmt.Sprintf("the relay's hold reached its limit after %s with %d frames held: no answer inside the read released it", msTenths(h.Held), h.Frames), true, ""
+			case releaseArmed:
+				return "the relay's hold ended only at the next phase's arming: no answer inside the read released it", false, ""
 			}
 			released = append(released, h)
 		}

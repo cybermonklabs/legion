@@ -242,6 +242,13 @@ func TestJudgeRereadTimesTheReleaseFromTheEarliestEndInsideTheRead(t *testing.T)
 	}
 }
 
+// A release that only the next phase's arming made is no release by an answer inside the read.
+func TestJudgeRereadIsInvalidWhenTheHoldEndedAtTheNextArming(t *testing.T) {
+	p := heldRereadPhase(t)
+	p.entry(t, holdRelease).Cause = releaseArmed
+	wantReread(t, p.judge(t, true), "ended only at the next phase's arming")
+}
+
 // A hold that reached its limit gives the limit's reason in place of any other: of a release
 // before any answer inside the read ended, and of no answer inside the read at all.
 func TestJudgeRereadIsInvalidWhenTheHoldReachedItsLimit(t *testing.T) {

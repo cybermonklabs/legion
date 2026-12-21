@@ -550,30 +550,19 @@ func wantLimited(t *testing.T, log *bytes.Buffer, limit time.Duration) {
 	}
 }
 
-// A hold that has run past its limit ends as one that reached it, cause limit, also where the
-// release file is there when the relay looks, and also where the relay saw the file before the
-// limit and releases after it: the judge makes only a limit release INVALID, so an observed
-// release with a hold past the limit would pass a phase that a pause of the machine decided.
+// A release, with its release file there, of a hold that has run past its limit is logged as
+// reaching it, cause limit: the judge makes only a limit release INVALID, so an observed release
+// with a hold past the limit would pass a phase that a pause of the machine decided.
 func TestReadholdReleasesAHoldPastItsLimitAsLimited(t *testing.T) {
 	const limit = 200 * time.Millisecond
-	for _, c := range []struct {
-		name    string
-		release func(*testing.T, *readholdRelay, *heldRead)
-	}{
-		{"a look once the hold has run past its limit", func(t *testing.T, r *readholdRelay, h *heldRead) { r.awaitRelease(testnats.Context(t), h) }},
-		{"an observed release that comes past the limit", func(_ *testing.T, r *readholdRelay, h *heldRead) { r.release(h, releaseObserved) }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			relay, held, log := lateHold(t, limit, time.Now().Add(-2*limit))
-			c.release(t, relay, held)
-			wantLimited(t, log, limit)
-		})
-	}
+	relay, held, log := lateHold(t, limit, time.Now().Add(-2*limit))
+	relay.release(held, releaseObserved)
+	wantLimited(t, log, limit)
 }
 
-// An observed release called before the limit that gets the client connection only after it, as
-// a release does behind a frame being written, is logged as reaching the limit: the release's time
-// is the time it holds the connection and writes the held frames, not the time it was called.
+// A release that begins before the limit and gets the client connection only after it, as a
+// release does behind a frame being written, is logged as reaching the limit: the release's time
+// is the time it holds the connection, not the time it was called.
 func TestReadholdTimesAReleaseOnceItHoldsTheConnection(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	began := time.Now().Add(50*time.Millisecond - limit)
@@ -596,6 +585,43 @@ func TestReadholdTimesAReleaseOnceItHoldsTheConnection(t *testing.T) {
 	held.link.mu.Unlock()
 	testwait.Receive(t, "the release to return", released)
 	wantLimited(t, log, limit)
+}
+
+// releaseOrderWriter is a client connection that, at its first write, reads whether the relay has
+// logged the release and removed the release file by then.
+type releaseOrderWriter struct {
+	log     *bytes.Buffer
+	release string
+	writes  int
+	logged  bool
+	removed bool
+}
+
+func (w *releaseOrderWriter) Write(p []byte) (int, error) {
+	if w.writes++; w.writes == 1 {
+		var entry holdEntry
+		w.logged = json.Unmarshal(w.log.Bytes(), &entry) == nil && entry.Event == holdRelease
+		_, err := os.Stat(w.release)
+		w.removed = errors.Is(err, fs.ErrNotExist)
+	}
+	return len(p), nil
+}
+
+// The release line is in the log, and the release file gone, before the first held frame reaches
+// the client: that frame lets the listener's read go on to complete, after which the script judges
+// the relay's log and arms the next phase without waiting for the goroutine that released.
+func TestReadholdLogsTheReleaseBeforeItPassesTheHeldFrames(t *testing.T) {
+	relay, held, log := lateHold(t, time.Hour, time.Now())
+	client := &releaseOrderWriter{log: log, release: filepath.Join(relay.cfg.control, "release")}
+	held.link.toClient = bufio.NewWriter(client)
+	held.frames = [][]byte{[]byte("MSG $KV.late.k1 7 2\r\nv1\r\n")}
+	relay.release(held, releaseObserved)
+	switch {
+	case client.writes == 0:
+		t.Fatal("the release wrote no held frame to the client")
+	case !client.logged || !client.removed:
+		t.Fatalf("at the first held frame the release line was logged %v and the release file removed %v, want both", client.logged, client.removed)
+	}
 }
 
 // Only a record of the bound watch's own subscription begins the hold: a record of another
@@ -645,6 +671,56 @@ func TestReadholdArmingRemovesAReleaseFileLeftFromBefore(t *testing.T) {
 	rig.next("the armed line", isEvent(holdArmed))
 	if _, err := os.Stat(filepath.Join(rig.control, "release")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the release file left from before, after the armed line: %v, want it gone", err)
+	}
+}
+
+// A hold still under way when the next phase arms, as one of a watch that nats.go moved off the
+// held subscription can be, ends before the armed line, with its own phase's release line, cause
+// armed, and its frames passed on: left under way it would keep the new phase from holding, and its
+// waiting release would take the new phase's release file as its own. Its waiting release then does
+// nothing, and leaves the new phase's file where it is.
+func TestReadholdArmingEndsAHoldStillUnderWay(t *testing.T) {
+	relay, held, log := lateHold(t, time.Hour, time.Now())
+	relay.phase, relay.cfg.streams = held.phase, map[string]string{"sessions": "KV_next"}
+	var client bytes.Buffer
+	held.link.toClient = bufio.NewWriter(&client)
+	held.frames = [][]byte{[]byte("MSG $KV.late.k1 7 2\r\nv1\r\n")}
+	if err := os.Remove(filepath.Join(relay.cfg.control, "release")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relay.cfg.control, "arm"), []byte(`{"phase":"next","bucket":"sessions"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relay.arm()
+	lines := func() []holdEntry {
+		t.Helper()
+		var entries []holdEntry
+		for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
+			var entry holdEntry
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("read the relay's log line %q: %v", line, err)
+			}
+			entries = append(entries, entry)
+		}
+		return entries
+	}
+	if got := lines(); len(got) != 2 || got[0].Event != holdRelease || got[0].Phase != "late" || got[0].Cause != releaseArmed || got[1].Event != holdArmed || got[1].Phase != "next" {
+		t.Fatalf("the relay's log after arming %+v, want the late phase's release with cause %s, then the next phase's armed line", got, releaseArmed)
+	}
+	if relay.hold != nil || client.String() != string(held.frames[0]) {
+		t.Fatalf("after arming the relay holds %v and passed %q, want no hold and the held frame passed", relay.hold, client.String())
+	}
+
+	release := filepath.Join(relay.cfg.control, "release")
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relay.awaitRelease(testnats.Context(t), held)
+	if got := lines(); len(got) != 2 {
+		t.Fatalf("the relay's log after the ended hold's waiting release %+v, want no line added", got)
+	}
+	if _, err := os.Stat(release); err != nil {
+		t.Fatalf("the next phase's release file after the ended hold's waiting release: %v, want it there", err)
 	}
 }
 
