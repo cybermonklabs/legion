@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { GraphNode } from "./dispatch-api.generated";
 import { ActorSchema, DisplayTreeSchema } from "./dispatch-api-core";
-import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools";
+import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools-constants";
 
 /**
  * The issue tree of one view at a stored version of the view's document, as
