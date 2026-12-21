@@ -55,6 +55,8 @@ func (p *Pool) RunHolding(ctx context.Context) error { return p.pool.Begin(ctx) 
 // WaitForRefusedTry waits for the lock a try was refused.
 func (p *Pool) WaitForRefusedTry(ctx context.Context) error { return p.pool.Begin(ctx) }
 
+func BeginTry(ctx context.Context, p *Pool) error { return p.pool.Begin(ctx) }
+
 // WaitForOwnerRows waits for owner rows outside any transaction.
 func (p *Pool) WaitForOwnerRows(ctx context.Context) error { return waitForOwnerRows(ctx, p) }
 
