@@ -166,6 +166,19 @@ func TestAPersonsDoneWhileADispatchBacklogStopIsPendingClosesTheRoot(t *testing.
 	}
 }
 
+// seedBacklogMember records backlogMember as a member of reconcileRunning's tree, as the stand-in
+// Dispatch shows it too, and answers the root's key.
+func seedBacklogMember(t *testing.T, rig *issueReconcileRig) string {
+	t.Helper()
+	root := reconcileRunning
+	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: backlogMember, Tree: root, Parent: &root, Project: "CAPTURE",
+		Title: backlogMember, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
+		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: backlogMember, ResolvedRepo: "acme/widgets", Title: backlogMember,
+		Status: "in_progress", Parent: &root, Rank: "C", LastSeq: 1})
+	return root
+}
+
 // A person who moves a stopped root from backlog to icebox takes it out of the workflow, and its
 // tree lingers. Dispatch then shows its members no ancestor in backlog, but their tree runs no more,
 // so a stopped member returns into none of it: it takes no slot and no start, and keeps its stopped
@@ -173,12 +186,7 @@ func TestAPersonsDoneWhileADispatchBacklogStopIsPendingClosesTheRoot(t *testing.
 func TestIceboxOnAStoppedRootReturnsNoMemberIntoItsLingeringTree(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
-	root := reconcileRunning
-	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: backlogMember, Tree: root, Parent: &root, Project: "CAPTURE",
-		Title: backlogMember, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
-		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: backlogMember, ResolvedRepo: "acme/widgets", Title: backlogMember,
-		Status: "in_progress", Parent: &root, Rank: "C", LastSeq: 1})
+	root := seedBacklogMember(t, rig)
 	// The waiting root leaves the line first, so a slot the stops free is free for the member.
 	rig.deliver(t, "waiting-icebox", statusMove(t, rig, reconcileWaiting, "icebox"))
 
@@ -248,5 +256,60 @@ func TestALinkChangeUnderAnAncestorInBacklogIsTaken(t *testing.T) {
 	}
 	if after := backlogEpisodeOf(t, rig.w.pool, reconcileRunning); after.at == nil || !after.at.Equal(*before.at) || !after.ancestor {
 		t.Fatalf("the link change moved the backlog stop of %s: before %+v, after %+v", reconcileRunning, before, after)
+	}
+}
+
+// A fact the engine consumes before it observes the backlog still records the ancestor bit it
+// carries, and the stop that bit asks for is queued. Here the fact is a stale hand-over's todo (the
+// workflow's rejectStaleHandover): a daemon-authored todo written for a closed tree whose root has
+// come back, which the engine consumes, keeping the member in its live tree. Dispatch sends the bit
+// on the event of the change that set it and on no later one, so a consumed event that dropped it
+// would leave the member at work under an ancestor in backlog, with nothing to stop it.
+func TestAConsumedStaleHandOverStillQueuesTheAncestorsBacklogStop(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	root := seedBacklogMember(t, rig)
+	handOver := func() *record.Handover {
+		t.Helper()
+		var found *record.Handover
+		seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			var err error
+			found, err = records.Handover(ctx, tx, backlogMember)
+			return err
+		})
+		return found
+	}
+	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutHandover(ctx, tx, record.Handover{Issue: backlogMember, Tree: root, Generation: 1})
+	})
+	if handOver() == nil {
+		t.Fatalf("fixture: %s holds no hand-over fence", backlogMember)
+	}
+
+	inBacklog := true
+	stale := rig.client.move(t, backlogMember, "status", func(summary *dispatch.IssueSummary) {
+		summary.Status, summary.HandedOver = "todo", true
+	})
+	// The daemon wrote this todo (a hand-over's status write), so its event is the daemon's own.
+	stale.DaemonActor, stale.PersonActor, stale.AncestorInBacklog = true, "", &inBacklog
+	if stale.Status != "todo" || !stale.HandedOver {
+		t.Fatalf("fixture: the stale hand-over's event of %s shows %s (handed over %t), want a labelled todo", backlogMember, stale.Status, stale.HandedOver)
+	}
+	rig.deliver(t, "stale-handover", stale)
+
+	// The event took the hand-over's path: the engine consumed it and deleted the fence.
+	if handOver() != nil {
+		t.Fatalf("fixture: the stale hand-over's todo left the fence of %s in place; this case proves nothing of a consumed fact", backlogMember)
+	}
+	episode := backlogEpisodeOf(t, rig.w.pool, backlogMember)
+	if !episode.ancestor || episode.at == nil || episode.stopped {
+		t.Fatalf("the consumed stale hand-over of %s carrying an ancestor in backlog leaves the episode %+v, want the bit recorded and a stop open",
+			backlogMember, episode)
+	}
+	if queued := queuedBacklogStops(t, rig.w.pool, backlogMember); len(queued) != 1 {
+		t.Fatalf("the consumed stale hand-over of %s queued %d backlog stops, want the ancestor's one", backlogMember, len(queued))
+	}
+	if got := viewOf(t, rig.w.pool, backlogMember); got.Phase != phase.Implementing {
+		t.Fatalf("%s after the consumed stale hand-over stands at %+v, want its place kept", backlogMember, got)
 	}
 }
