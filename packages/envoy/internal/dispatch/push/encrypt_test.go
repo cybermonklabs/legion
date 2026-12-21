@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -328,6 +329,30 @@ func (b *pushResponseBody) Close() error {
 type pushRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f pushRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestSendOmitsCredentialsFromNestedTransportErrors(t *testing.T) {
+	t.Parallel()
+	const endpoint = "https://push.example.com/push/secret-token?x=y"
+	const authorization = "vapid t=secret-authorization, k=test-public-key"
+	client := &http.Client{Transport: pushRoundTripper(func(req *http.Request) (*http.Response, error) {
+		return nil, &url.Error{
+			Op:  "push",
+			URL: req.URL.String(),
+			Err: errors.New("rejected " + req.Header.Get("Authorization")),
+		}
+	})}
+	status, err := webpush.Send(t.Context(), client, endpoint, nil, authorization, "ask-42")
+	if status != 0 || err == nil {
+		t.Fatal("send must return a transport error without an HTTP status")
+	}
+	text := err.Error()
+	if strings.Contains(text, "secret-token") || strings.Contains(text, "x=y") {
+		t.Error("send error contains endpoint credentials")
+	}
+	if strings.Contains(text, "secret-authorization") {
+		t.Error("send error contains the authorization credential")
+	}
+}
 
 func TestSendDrainsAtMost4KiBOfResponse(t *testing.T) {
 	t.Parallel()

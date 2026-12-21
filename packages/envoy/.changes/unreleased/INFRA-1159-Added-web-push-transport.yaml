@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch encrypts Web Push notifications for each device and signs delivery requests for the push service. It refuses invalid notification topics and does not follow push-service redirects.
+body: Dispatch encrypts Web Push notifications for each device and signs delivery requests for the push service. It refuses invalid notification topics and does not follow push-service redirects. Push delivery errors omit subscription URLs and authorization headers.
 time: 2026-12-21T03:19:46Z
 custom:
     Issue: INFRA-1159

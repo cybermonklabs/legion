@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 )
+
+var errTransportFailure = errors.New("web push transport failed")
 
 // Send posts to an endpoint that the caller has already checked against its allowlist.
 func Send(ctx context.Context, client *http.Client, endpoint string, body []byte, auth, topic string) (int, error) {
@@ -29,12 +29,11 @@ func Send(ctx context.Context, client *http.Client, endpoint string, body []byte
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := noRedirect.Do(request)
 	if err != nil {
-		// A push endpoint's path and query are credentials, not error details.
-		var requestErr *url.Error
-		if errors.As(err, &requestErr) {
-			err = requestErr.Err
+		if cause := ctx.Err(); cause != nil {
+			return 0, cause
 		}
-		return 0, fmt.Errorf("send web push: %w", err)
+		// Even nested transport errors can contain subscription or authorization credentials.
+		return 0, errTransportFailure
 	}
 	// Let the transport reuse the connection after a small response.
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
