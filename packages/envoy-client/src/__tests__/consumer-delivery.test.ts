@@ -251,12 +251,19 @@ test("an unhandled queued frame claims the relay's replacement reply token", asy
   };
   delivery.receive(relay({ seq: 1 }));
   delivery.receive(relay({ seq: 2, reply: firstReply, firstHandlingEpoch }));
-  delivery.receive(relay({ seq: 2, reply: nextReply, firstHandlingEpoch }));
+  delivery.receive(relay({ seq: 2, reply: nextReply, firstHandlingEpoch, delivered: 2 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, firstHandlingEpoch }));
+  const mismatchedReply = "_INBOX.mismatched.CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  delivery.receive(
+    relay({ seq: 2, reply: mismatchedReply, firstHandlingEpoch, storedAt: T0 + 2 * MINUTE })
+  );
   expect(seqs(handed)).toEqual([1]);
   resolve();
   await settled();
   expect(seqs(handed)).toEqual([1, 2]);
   expect(repliesTo(replies, nextReply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
+  expect(repliesTo(replies, firstReply)).toEqual(["done"]);
+  expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
 });
 
 test("a legacy frame, an earlier epoch and a card replay cannot claim first handling", () => {

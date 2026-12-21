@@ -346,7 +346,7 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
-  /** This token has not yet drawn a reply; the first reply may be the handling claim. */
+  /** The latest eligible reply subject that has not yet received the first-handling claim. */
   firstPending: string | undefined;
   stopProgress: () => void;
   settled: boolean;
@@ -559,7 +559,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (entry.settled || entry.placed) return;
     entry.placed = true;
     if (entry.firstPending !== undefined) {
-      send(entry.frame.reply, "received");
+      send(entry.firstPending, "received");
       entry.firstPending = undefined;
     }
     endEpisode("taken", entry.replies);
@@ -674,14 +674,18 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       },
       release: () => release(entry),
       claimFirstHandling: () => {
-        const token = entry.firstPending;
-        if (entry.settled || token === undefined || entry.frame.firstHandlingEpoch !== currentEpoch.id) {
+        const reply = entry.firstPending;
+        if (
+          entry.settled ||
+          reply === undefined ||
+          entry.frame.firstHandlingEpoch !== currentEpoch.id
+        ) {
           return undefined;
         }
         entry.firstPending = undefined;
         const key = crypto.randomUUID();
-        send(entry.frame.reply, `first:v1:${key}`);
-        return { token, key };
+        send(reply, `first:v1:${key}`);
+        return { token: reply.slice(reply.lastIndexOf(".") + 1), key };
       },
     };
     blocking = entry;
@@ -751,15 +755,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "nak");
       return;
     }
-    const replyToken = frame.reply.slice(frame.reply.lastIndexOf(".") + 1);
-    const firstHandlingToken =
+    const firstHandling =
       frame.firstHandlingEpoch === currentEpoch.id &&
-      frame.delivered === 1 &&
       ownsSubject(frame.subject) &&
-      /^[A-Z2-7]{26}$/.test(replyToken)
-        ? replyToken
-        : undefined;
-    if (firstHandlingToken === undefined) send(frame.reply, "received");
+      /^[A-Z2-7]{26}$/.test(frame.reply.slice(frame.reply.lastIndexOf(".") + 1));
+    if (!firstHandling) send(frame.reply, "received");
 
     if (frame.gap && !gapTold) tellGap("retention_gap");
     gapTold = false;
@@ -778,8 +778,23 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const key = `${frame.streamID}:${frame.streamSeq}`;
     const first = entries.get(key);
     if (first !== undefined) {
-      if (frame.reply === first.frame.reply && first.firstPending !== undefined) return;
-      if (firstHandlingToken !== undefined) send(frame.reply, "received");
+      if (
+        first.firstPending !== undefined &&
+        firstHandling &&
+        first.frame.firstHandlingEpoch === frame.firstHandlingEpoch &&
+        first.frame.storedAt === frame.storedAt &&
+        first.frame.subject === frame.subject &&
+        first.frame.data === frame.data
+      ) {
+        // A rewind can retire a token before the host reaches an unwritten entry. Use the
+        // replacement for the same publication, never an older reply seen out of order.
+        if (!first.replies.includes(frame.reply)) {
+          first.firstPending = frame.reply;
+          first.replies.push(frame.reply);
+        }
+        return;
+      }
+      if (firstHandling) send(frame.reply, "received");
       // A redelivery of a frame still held (the relay restarted at its ack floor): its answers go
       // to every inbox it came with.
       first.replies.push(frame.reply);
@@ -787,12 +802,14 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     }
 
     const firstPending =
-      held.get(frame.streamSeq) === frame.storedAt ||
-      troubled.has(key) ||
-      (written !== undefined && frame.streamSeq <= written)
-        ? undefined
-        : firstHandlingToken;
-    if (firstHandlingToken !== undefined && firstPending === undefined) send(frame.reply, "received");
+      firstHandling &&
+      frame.delivered === 1 &&
+      held.get(frame.streamSeq) !== frame.storedAt &&
+      !troubled.has(key) &&
+      (written === undefined || frame.streamSeq > written)
+        ? frame.reply
+        : undefined;
+    if (firstHandling && firstPending === undefined) send(frame.reply, "received");
     // Not followed (the agent subject always is), stored before its topic was followed, or
     // already written: answered done, and the resume point passes it.
     const since = followedAt(frame.subject);
