@@ -1016,17 +1016,6 @@ type AgentStreamTurn = {
   };
 };
 
-/** When a Stop reply expires: its own deadline, plus the late window while the stop's answer
- *  names withdrawals. The expiry and its timer both read this one rule. */
-function stopReplyCutoff(
-  stop: NonNullable<AgentStreamTurn["stop"]>,
-  reply: { readonly expiresAt: number }
-): number {
-  return (
-    reply.expiresAt + (stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS)
-  );
-}
-
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
   // the secrets this process holds, the backstop under the rules that name no peer's text.
@@ -4960,7 +4949,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     stop: NonNullable<AgentStreamTurn["stop"]>
   ): void => {
     const now = performance.now();
-    while (stop.replies[0] !== undefined && stopReplyCutoff(stop, stop.replies[0]) <= now) {
+    while (stop.replies[0] !== undefined && stop.replies[0].expiresAt <= now) {
       stop.replies.shift();
       logger.warn(
         "envoy: an agent stream stop reply expired",
@@ -4983,7 +4972,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         expireAgentStreamInterrupts(turn, stop);
         timeAgentStreamInterrupts(turn, stop);
       },
-      Math.max(0, Math.ceil(stopReplyCutoff(stop, next) - performance.now()))
+      Math.max(0, Math.ceil(next.expiresAt - performance.now()))
     );
   };
 
@@ -5149,18 +5138,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       stop.replies.shift();
       logger.warn("envoy: dropped the oldest agent stream stop reply", { sessionID: session });
     }
+    // Dispatch takes an answer up to its late window after its own wait, so a turn whose abort
+    // outlasts that wait still gets its answer recorded.
     stop.replies.push({
       ...reply,
-      expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
+      expiresAt:
+        performance.now() +
+        AGENT_STREAM_INTERRUPT_ANSWER_MS +
+        AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
     });
-    if (abortCalled) {
-      timeAgentStreamInterrupts(turn, stop);
-      return;
-    }
+    timeAgentStreamInterrupts(turn, stop);
+    if (abortCalled) return;
     const withdrawal = withdrawForStop(context, turn);
     stop.withdrawn.push(...withdrawal.keys());
-    // Armed once the answer's withdrawals are known, so the timer reads the cutoff it expires at.
-    timeAgentStreamInterrupts(turn, stop);
     try {
       const pending = abort.call(context);
       finishStopWithdrawal(turn, withdrawal, true);

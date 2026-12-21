@@ -2271,7 +2271,9 @@ describe("the live view's stop", () => {
       await emit("agent_start");
       const next = running();
       await interrupt(next, "expires");
-      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS - 1);
+      jest.advanceTimersByTime(
+        AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1
+      );
       await interrupt(next, "not-yet-expired");
       jest.advanceTimersByTime(1);
       expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
@@ -2284,6 +2286,26 @@ describe("the live view's stop", () => {
     } finally {
       jest.useRealTimers();
       warn.mockRestore();
+    }
+  });
+
+  test("a Stop that withdrew nothing is still answered when the turn ends after the initial deadline", async () => {
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("late-plain-stop", { abort, idle: () => false });
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    jest.useFakeTimers();
+    try {
+      await interrupt(turn, "late-plain");
+      expect(abort).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+      expect(answers("late-plain")).toEqual([]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
+      await emit("agent_end");
+      expect(answers("late-plain")).toEqual([stopped]);
+    } finally {
+      jest.useRealTimers();
     }
   });
 

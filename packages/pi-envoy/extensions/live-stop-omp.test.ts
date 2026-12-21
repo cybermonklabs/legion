@@ -1,8 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamInterruptAnswer,
   type AgentStreamTurnFrame,
@@ -79,7 +82,7 @@ interface ModelTurn {
   stream(text: string): void;
 }
 
-async function startSession() {
+async function startSession(extraExtensions: readonly string[] = []) {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
   const modelTurns: ModelTurn[] = [];
@@ -153,7 +156,7 @@ async function startSession() {
   const rpc = spawnRpc(
     binary,
     {
-      extensions: [join(import.meta.dir, "envoy.ts")],
+      extensions: [join(import.meta.dir, "envoy.ts"), ...extraExtensions],
       home,
       workspace,
       sessions,
@@ -318,13 +321,13 @@ async function startSession() {
         return frame.turnId;
       });
     },
-    async interrupt(turnId: string) {
+    async interrupt(turnId: string, limitMs = STOP_LIMIT_MS) {
       // The extension publishes its settled turn frame before answering this request. A
       // successful answer therefore bounds both settlement and the reply from the real host.
       const data = codec.encode(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
       );
-      const answer = await connection.request(control, data, { timeout: STOP_LIMIT_MS });
+      const answer = await connection.request(control, data, { timeout: limitMs });
       const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
       if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
       return parsed;
@@ -400,6 +403,57 @@ test.skipIf(skip)(
     await session.waitForIdle();
     await session.observe("the stopped turn frame", () => session.frames[2]);
     expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+  }
+);
+
+test.skipIf(skip)(
+  "a stop whose turn ends after Dispatch's 5 s wait, withdrawing nothing, is still answered within the late window",
+  async () => {
+    // A tool that ignores the abort holds the turn past the initial deadline, as a slow abort
+    // does, and the host ends the turn only when the tool returns. The hold is real time because
+    // the deadline it must outlast is Dispatch's real 5 s wait.
+    const holdMs = AGENT_STREAM_INTERRUPT_ANSWER_MS + 2_000;
+    const scratch = await mkdtemp(join(tmpdir(), "live-stop-slow-"));
+    cleanup.push(() => rm(scratch, { recursive: true, force: true }));
+    const tool = join(scratch, "slow-stop.ts");
+    await writeFile(
+      tool,
+      `export default function slowStop(pi) {
+  pi.registerTool({
+    name: "slow_stop",
+    label: "slow_stop",
+    description: "Wait, whatever the abort, then return",
+    parameters: pi.zod.object({}),
+    execute: async () => {
+      const held = Promise.withResolvers();
+      setTimeout(held.resolve, ${holdMs});
+      await held.promise;
+      return { content: [{ type: "text", text: "Done." }] };
+    },
+  });
+}
+`
+    );
+    const session = await startSession([tool]);
+    await session.send("Run the slow tool.");
+    const model = await session.nextModel("the request that calls the slow tool");
+    const turnId = await session.runningAfter(1);
+    model.reply([{ type: "tool_use", name: "slow_stop", input: {} }]);
+    await session.observe("the slow tool to start", () =>
+      session.events.find(
+        (event) =>
+          "type" in event &&
+          event.type === "tool_execution_start" &&
+          JSON.stringify(event).includes("slow_stop")
+      )
+    );
+    const pressed = performance.now();
+    const answer = await session.interrupt(
+      turnId,
+      AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS
+    );
+    expect(performance.now() - pressed).toBeGreaterThan(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+    expect(answer).toEqual(stopped);
   }
 );
 
