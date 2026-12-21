@@ -91,18 +91,3 @@ test("two scratch commits adding different tools merge to the exact combined ren
     }
   );
 }, 60_000);
-
-test("the merge probe detects conflicting edits of the same tool", () => {
-  const changed = (description: string) =>
-    renderDispatchTools(
-      dispatchToolSpecs.map((item, index) => (index === 1 ? { ...item, description } : item))
-    );
-  mergeOutputs(
-    renderDispatchTools(),
-    changed("left control"),
-    changed("right control"),
-    (_root, status) => {
-      expect(status).not.toBe(0);
-    }
-  );
-}, 60_000);

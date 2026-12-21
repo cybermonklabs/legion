@@ -476,9 +476,9 @@ const kept: Readonly<Record<string, string>> = {
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   meaning_vectors_residency:
-    "which meaning-vector partitions a prewarm pass read into shared buffers, and the epoch of the server start it read them in (migration 20261221014940): a reset leaves shared buffers as they are, and an emptied record would make every search skip the meaning-vector arms of each large project, marked meaning_partial, until the next pass reads every partition again (internal/dispatch/store/meaning_vectors_residency.go)",
+    "which meaning-vector partitions a prewarm pass read into shared buffers, and the epoch of the server start it read them in (migration 20261221080933): a reset leaves shared buffers as they are, and an emptied record would make every search skip the meaning-vector arms of each large project, marked meaning_partial, until the next pass reads every partition again (internal/dispatch/store/meaning_vectors_residency.go)",
   meaning_vectors_residency_epochs:
-    "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221014940), kept with them for the same reason",
+    "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   document_search_backfill:
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,
