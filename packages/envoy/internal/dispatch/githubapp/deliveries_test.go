@@ -134,6 +134,44 @@ func TestADeliveryPageOfAStatusListsThatStatusAloneOnEveryPage(t *testing.T) {
 	}
 }
 
+// A page link is read in its own listing: GitHub's cursor belongs to the listing that named it, so
+// the link's status filter, or its lack of one, wins over the status the caller passes. A link a
+// listing of every status named, as an older build's sweep keeps in its progress, reads every
+// status even when the caller asks for failures: here 150 attempts alternate OK and 503, and the
+// second page of the listing of every status, read with Failures, holds 50 attempts, 25 of them
+// OK, and names no status filter.
+func TestAPageLinkIsReadInItsOwnListing(t *testing.T) {
+	client, webhook := newDeliveriesClient(t)
+	base := time.Date(2026, 9, 26, 4, 0, 0, 0, time.UTC)
+	for i := range 150 {
+		code := http.StatusOK
+		if i%2 == 1 {
+			code = http.StatusServiceUnavailable
+		}
+		webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
+	}
+	first, err := client.DeliveryPage(context.Background(), "", "")
+	if err != nil {
+		t.Fatalf("the first page of every status: %v", err)
+	}
+	if first.Next == "" || strings.Contains(first.Next, "status=") {
+		t.Fatalf("the listing of every status named the next page %q, want a link with no status filter", first.Next)
+	}
+	second, err := client.DeliveryPage(context.Background(), githubapp.Failures, first.Next)
+	if err != nil {
+		t.Fatalf("the second page read with Failures: %v", err)
+	}
+	ok := 0
+	for _, attempt := range second.Attempts {
+		if attempt.StatusCode == http.StatusOK {
+			ok++
+		}
+	}
+	if len(second.Attempts) != 50 || ok != 25 {
+		t.Fatalf("the link's page read %d attempts, %d of them OK, want 50 and 25: the link of a listing of every status is read in that listing", len(second.Attempts), ok)
+	}
+}
+
 // A page link is read with the App's JWT, and a caller may have kept it since a page named it, so
 // the client takes only a link to the deliveries listing at its own API origin that names a
 // cursor: any other is refused, naming the link, before a request is sent. A link with no cursor

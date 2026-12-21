@@ -72,11 +72,12 @@ func TestAFailureGitHubLogsLateIsCaughtAndMeasured(t *testing.T) {
 // A failure a sweep has decided its delivery from is not late when a later sweep lists it again,
 // whether or not the delivery has closed: the record's seen says a sweep decided it
 // (record.decidedFrom). Here GitHub refuses the redelivery request, so the delivery stays open and
-// GitHub logs no newer attempt of it, and the sweep after lists the same failure again inside the
-// look-back. It counts nothing late. A sweep that judged lateness by the record being closed alone
-// would count the failure late on every sweep that lists it until its delivery closed. The sweeps
-// come 30 seconds apart: two minutes apart, the second's listing would end at the first's start
-// less two minutes, above the failure, and never list it again.
+// GitHub logs no newer attempt of it. The sweep after the request reads for its answer, finds none,
+// and leaves the record waiting out its backoff; the sweep after that lists the same failure again
+// inside the look-back, and counts nothing late. A sweep that judged lateness by the record being
+// closed alone would count the failure late on every sweep that lists it until its delivery
+// closed. The sweeps come 30 and 20 seconds apart: two minutes apart, a listing would end at the
+// sweep before's start less two minutes, above the failure, and never list it again.
 func TestAFailureAnOpenRecordWasDecidedFromIsNotLateAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -94,10 +95,17 @@ func TestAFailureAnOpenRecordWasDecidedFromIsNotLateAgain(t *testing.T) {
 	}
 
 	h.clock.Advance(30 * time.Second)
-	runningSweep(h.sweeper())
-	if got := h.logs.count("webhook redelivery sweep", " late_caught=0 ", " max_lateness=0s ", " complete=true"); got != 1 {
-		t.Fatalf("the sweep that listed the decided failure again carries late_caught=0 on %d summary lines, want one:\n%s", got, h.logs)
+	h.sweep()
+	if got := h.record("", "guid-late-open")["awaiting"]; got != nil {
+		t.Fatalf("the sweep after the refused request left the record awaiting %v, want its answer read", got)
 	}
+
+	h.clock.Advance(20 * time.Second)
+	runningSweep(h.sweeper())
+	if got := h.logs.count("webhook redelivery sweep", " waiting=1 ", " late_caught=0 ", " max_lateness=0s ", " complete=true"); got != 1 {
+		t.Fatalf("the sweep that listed the decided failure again, its record waiting, carries waiting=1 and late_caught=0 on %d summary lines, want one:\n%s", got, h.logs)
+	}
+	h.requireAskedFor("the sweeps over the refused delivery", late)
 }
 
 // A cursor an older build wrote carries no measured, and the records that build decided hold no
