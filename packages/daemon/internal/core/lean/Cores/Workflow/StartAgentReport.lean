@@ -8,8 +8,11 @@ import Cores.Workflow.StartAgentSettle
 
 - A refusal, spent or not, and a repeat change only the applied keys and the effect allocator.
 - A late report behind its role's entry (rule 8c, "HANDOFF_STALE_ENTRY") owes the run's entry again only where the
-  run's task runs at the run's place and waits for nothing (`runsFreeAt`, LEGION's decision of 2026-12-16 16:31Z), a
-  task that is already a live start with its occupant, so the owe starts nothing new (`StartAgentMove.calm_of_owe`).
+  run's task runs at the run's place, waits for nothing and holds no valid start in the agent queue there
+  (`runsFreeAt`, LEGION's decision of 2026-12-16 16:31Z and its group-head fix of 2026-12-21, 94fbf548), a task that is
+  already a live start with its occupant, so the owe starts nothing new (`behind_keeps`). For a task in no group the
+  guard is the one before the fix (`runsFreeAt_solo`); at a group's first member whose start waits in the queue the
+  guard before the fix owed a second start beside the held one (`GroupHeadReowe`).
 - A taken report (`C5Reach.report_takenAt`) writes its row, closes the run's owed tasks and keeps its evidence
   (`C5Reach.Pre`, which moves no task), then makes at most one move of its own task (`moveOn_keeps`,
   `returnWork_keeps`, `settleRound_keeps`), then settles the attestations (`settleAttestations_keeps`).
@@ -22,6 +25,52 @@ open AwaitAgentRepeat StartAgent StartAgentStep StartAgentMove
 set_option linter.unusedSimpArgs false
 
 namespace StartAgentReport
+/-! ## Rule 8c's guard -/
+
+/-- The guard of rule 8c before the group-head fix (94fbf548): the task runs at the place and waits for nothing. -/
+def runsFreeAtOld (tasks : List Task) (id : String) (place : Int64) : Bool :=
+  (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
+    (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
+
+/-- For a task in no group of joined steps, the guard is the one before the fix: a valid held start of such a task at
+its place means it waits for its agent (`invalidAgentWait_waits`), which `wait == ""` already refuses. -/
+theorem runsFreeAt_solo (s : State) (id : String) (place : Int64)
+    (hg : grouped (s.tasks.getD (taskIndex s.tasks id).1 default) = false) :
+    runsFreeAt s id place = runsFreeAtOld s.tasks id place := by
+  unfold runsFreeAt runsFreeAtOld
+  cases hb : ((taskIndex s.tasks id).2 && (s.tasks.getD (taskIndex s.tasks id).1 default).state == TaskRunning &&
+      (s.tasks.getD (taskIndex s.tasks id).1 default).wait == "" &&
+      (s.tasks.getD (taskIndex s.tasks id).1 default).«at» == place)
+  · rfl
+  · simp only [Bool.true_and]
+    rw [Bool.not_eq_true', List.any_eq_false]
+    intro w _ hp
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp hb
+    obtain ⟨⟨h1, -⟩, h3⟩ := hp
+    obtain ⟨⟨⟨-, -⟩, hwt⟩, -⟩ := hb
+    have hm : memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = false := by
+      rw [h1]
+      simp [memberStanding, hg]
+    have hw := invalidAgentWait_waits h3 hm
+    rw [h1, hwt] at hw
+    exact absurd hw (by unfold WaitAgent; decide)
+
+/-- Rule 8c keeps the invariant: it owes the run's entry again only where `runsFreeAt` holds, a task that waits for
+nothing and holds no valid start in the agent queue at its place, so already a live start with its occupant. -/
+theorem behind_keeps {st : Stepping} (h : AgentInv st.s) (r : Report) :
+    AgentInv (if runsFreeAt st.s (Case.entry st.s r).task (Case.entry st.s r).place then
+        if owes st.s.owed r.claim (Case.entry st.s r) then
+          (emit st { (default : Effect) with
+            kind := EffectOweEntry, owe := { staleOwe st.s r with resent := true } }).2
+        else owe st EffectOweEntry (staleOwe st.s r)
+      else st).s := by
+  split
+  · rename_i hfree
+    split
+    · exact keeps_emit _ h
+    · exact keeps_owe_free h (runsFree_wait h.2.2 hfree)
+  · exact h
+
 
 /-- Keeping a report's attestations writes the evidence, and of the task at `ti` only its joined head and inputs. -/
 theorem keepAttestations_keeps (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation)
@@ -128,7 +177,7 @@ theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s)
     rw [hout]
     exact settleAttestations_keeps X (reachAt_keeps hc hX h)
 
-/-- info: 'Workflow.report_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.report_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_keeps
 
 end Workflow

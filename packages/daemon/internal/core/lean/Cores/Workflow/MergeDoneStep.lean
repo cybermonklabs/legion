@@ -134,6 +134,34 @@ theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : Keep
       exact hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
   exact hP.1
 
+/-- A group's hand-off to its members (`handMembers`), each at a step place of the task at `ti`: each member's entry
+keeps the walk (`KeepsMain.enterMember`, no member is a merge) and writes no task (`Rows.enterMember_tasks`). -/
+theorem KeepsMain.handMembers {a : Stepping} {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (x : Stepping), KeepsMain a x →
+      (∀ p ∈ ps, isStepPlace (x.s.tasks.getD ti default) p = true) → KeepsMain a (handMembers ti start ps x)
+  | [], _, h, _ => h
+  | p :: ps, x, h, hsp => by
+    simp only [Workflow.handMembers]
+    split
+    · exact KeepsMain.handMembers ps x h fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+    · have hm := Rows.enterMember_tasks x (x.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed (hsp p List.mem_cons_self)
+      refine KeepsMain.handMembers ps _
+        (KeepsMain.enterMember h (isStepPlace_eq_true (hsp p List.mem_cons_self)).2.2) ?_
+      rw [hm]
+      exact fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+
+/-- A group's hand-off (`handGroup`) of a task that stands at a step place: its members' entries. -/
+theorem KeepsMain.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsMain a x)
+    (hsp : isStepPlace (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = true) :
+    KeepsMain a (handGroup x ti start) := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      KeepsMain a (Workflow.handMembers ti start' (groupOf (x.s.tasks.getD ti default)) { x with carry := cy }) :=
+    fun _ _ => KeepsMain.handMembers _ _ (KeepsMain.mk h rfl) fun p hp => mem_groupOf_isStepPlace hsp hp
+  unfold Workflow.handGroup
+  dsimp only
+  exact KeepsMain.mk (key _ _) rfl
+
 namespace DoneKept
 
 /-! ## What the statement reads of a step's output -/
@@ -507,8 +535,9 @@ theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine mainOut_of (t := at_) ?_
          repeat' kmn_step)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
-`AwaitAgentRepeat.awaitAgent_cases`. -/
+/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), holds it in a wait (`waitAgent`), or, at a
+task in a group, hands it to the members the group has not started (`handGroup`): `AwaitAgentRepeat.awaitAgent_cases`.
+-/
 theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.Contract s) (hm : MergeContract s) :
     MainOut s (awaitAgent s t start) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
@@ -517,11 +546,12 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
       EnterMain { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := KeepsMain.fresh_id hk start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, -, h⟩ | ⟨ti, stp, -, hg, h⟩ <;> rw [h]
   · exact mainOut_same hc hm []
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
+  · exact mainOut_of (KeepsMain.handGroup hk (isStepPlace_of_grouped hg))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/

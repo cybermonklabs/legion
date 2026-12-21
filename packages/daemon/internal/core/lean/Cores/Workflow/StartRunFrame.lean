@@ -358,9 +358,19 @@ theorem Rf.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' rf_step
 
+theorem Rf.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : Rf X G st) : Rf X G (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' rf_step
+
 theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Rf X G st) :
     Rf X G (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' rf_step
+
+theorem Rf.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : Rf X G st) : Rf X G (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' rf_step
 
 theorem Rf.spend {st : Stepping} {r : Report} (h : Rf X G st) : Rf X G (spend st r) := h
@@ -498,6 +508,44 @@ theorem Rf.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' rf_step
 
+theorem Rf.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Rf X G st) :
+    Rf X G (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' rf_step
+
+theorem Rf.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Rf X G st → Rf X G (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Rf.enterMembers (Rf.enterMember h)
+
+theorem Rf.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Rf X G st) : Rf X G (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Rf.enterMembers (Rf.mootAgentTask (rf_update h))
+
+/-- A group's hand-off to its members (`handMembers`): each member's entry (`Rf.enterMember`). -/
+theorem Rf.handMembers {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (st : Stepping), Rf X G st → Rf X G (handMembers ti start ps st)
+  | [], _, h => h
+  | _ :: ps, st, h => by
+    simp only [Workflow.handMembers]
+    split
+    · exact Rf.handMembers ps st h
+    · exact Rf.handMembers ps _ (Rf.enterMember h)
+
+/-- A group's hand-off (`handGroup`): its members' entries, with the group's reports carried, which `Rf` does not
+read. -/
+theorem Rf.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Rf X G st) : Rf X G (handGroup st ti start) := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      Rf X G (Workflow.handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) :=
+    fun _ _ => Rf.handMembers _ _ h
+  unfold Workflow.handGroup
+  dsimp only
+  exact key _ _
+
 theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Rf X G st) : Rf X G (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
@@ -547,6 +595,174 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) := by
   ok_unfold [Workflow.settleAttestations]
   repeat' rf_step
+
+/-! ### A group of joined steps -/
+
+theorem Rf.forgetMember {st : Stepping} {task : String} {place : Int64} (h : Rf X G st) :
+    Rf X G (forgetMember st task place) := by
+  unfold Workflow.forgetMember
+  split
+  · exact h
+  · exact h
+
+theorem Rf.startMemberWait {st : Stepping} {ti i : Nat} (h : Rf X G st) : Rf X G (startMemberWait st ti i) := by
+  ok_unfold [Workflow.startMemberWait]
+  repeat' rf_step
+
+theorem Rf.startWaitingMembers {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (startWaitingMembers st ti) := by
+  ok_unfold [Workflow.startWaitingMembers]
+  repeat' rf_step
+
+theorem Rf.endRunStopped {st : Stepping} {r : OpenRun} (h : Rf X G st) : Rf X G (endRunStopped st r) := by
+  ok_unfold [Workflow.endRunStopped]
+  repeat' rf_step
+
+theorem Rf.foldEndRunStopped : ∀ (l : List OpenRun) (st : Stepping), Rf X G st → Rf X G (l.foldl endRunStopped st)
+  | [], _, h => h
+  | _ :: l, _, h => Rf.foldEndRunStopped l _ (Rf.endRunStopped h)
+
+/-- The runs a rerun ends leave `OpenRuns`, so what it hands on is a sublist of a sublist. -/
+theorem Rf.endRerunRuns {st : Stepping} {task : String} {reruns : List (MemberReport × String)} (h : Rf X G st) :
+    Rf X G (endRerunRuns st task reruns) := by
+  unfold Workflow.endRerunRuns
+  dsimp only
+  have h2 := Rf.foldEndRunStopped (X := X) (G := G) (st.s.openRuns.filter _) st h
+  exact ⟨(List.filter_sublist _).trans h2.1, h2.2⟩
+
+theorem Rf.rerunEach {ti : Nat} :
+    ∀ (ms : List (MemberReport × String)) (st : Stepping), Rf X G st → Rf X G (rerunEach st ti ms)
+  | [], _, h => h
+  | _ :: ms, _, h => by
+    simp only [Workflow.rerunEach]
+    exact Rf.rerunEach ms _ (Rf.enterMember h)
+
+theorem Rf.rerunMembers {st : Stepping} {ti : Nat} {reports stale : List MemberReport} {head : String}
+    (h : Rf X G st) : Rf X G (rerunMembers st ti reports stale head) := by
+  unfold Workflow.rerunMembers
+  exact Rf.rerunEach _ _ (Rf.endRerunRuns (rf_update h))
+
+theorem Rf.enterGroupAgain {st : Stepping} {ti : Nat} {place : Int64} (h : Rf X G st) :
+    Rf X G (enterGroupAgain st ti place) := by
+  ok_unfold [Workflow.enterGroupAgain]
+  repeat' rf_step
+
+theorem Rf.endGroupRunsLoop {t : Task} {carried : MemberReport} {target : Int64} :
+    ∀ (ms : List MemberReport) (acc : Stepping × Notice × StepRecord), Rf X G acc.1 →
+      Rf X G (endGroupRunsLoop t carried target ms acc).1
+  | [], _, h => h
+  | m :: ms, (st, ended, worked), h => by
+    have ht : ∀ n, Rf X G (if ms.isEmpty then st else tellEnded st n) := fun n => by
+      split
+      · exact h
+      · exact Rf.tellEnded h
+    by_cases hp : (m.place == carried.place) = true
+    · simp only [Workflow.endGroupRunsLoop, hp, ↓reduceIte]
+      exact Rf.endGroupRunsLoop ms _ (ht _)
+    · simp only [Workflow.endGroupRunsLoop, hp, Bool.false_eq_true, ↓reduceIte]
+      exact Rf.endGroupRunsLoop ms _ (rf_emit (ht _))
+
+theorem Rf.endGroupRuns {st : Stepping} {t : Task} {reports : List MemberReport} {carried : MemberReport}
+    {target : Int64} (h : Rf X G st) : Rf X G (endGroupRuns st t reports carried target).1 :=
+  Rf.endGroupRunsLoop reports (st, default, default) h
+
+theorem Rf.endMembersHeld {t : Task} :
+    ∀ (ms : List MemberReport) (st : Stepping), Rf X G st → Rf X G (endMembersHeld t ms st)
+  | [], _, h => h
+  | _ :: ms, _, h => by
+    simp only [Workflow.endMembersHeld]
+    exact Rf.endMembersHeld ms _ (rf_emit h)
+
+theorem Rf.holdAttestedAt {st : Stepping} {ti : Nat} {place : Int64} (h : Rf X G st) :
+    Rf X G (holdAttestedAt st ti place).2.2.2 := by
+  ok_unfold [Workflow.holdAttestedAt]
+  repeat' rf_step
+
+theorem Rf.holdMembersAttested {ti : Nat} :
+    ∀ (ms : List MemberReport) (acc : Stepping × Bool × List GroupFailure), Rf X G acc.1 →
+      Rf X G (holdMembersAttested ti ms acc).1
+  | [], _, h => h
+  | m :: ms, (st, held, failures), h => by
+    by_cases hp : m.passed = true
+    · simp only [Workflow.holdMembersAttested, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      exact Rf.holdMembersAttested ms _ h
+    · simp only [Workflow.holdMembersAttested, hp, Bool.not_false, ↓reduceIte, Bool.false_eq_true]
+      exact Rf.holdMembersAttested ms _ (Rf.holdAttestedAt h)
+
+theorem Rf.returnFailedInput {st : Stepping} {task : String} {f : GroupFailure} {c : Handoff} (h : Rf X G st) :
+    Rf X G (returnFailedInput st task f c) := by
+  unfold Workflow.returnFailedInput
+  dsimp only
+  split
+  · exact h
+  · exact Rf.returnInput h
+
+theorem Rf.foldReturnFailedInput {task : String} {c : Handoff} :
+    ∀ (fs : List GroupFailure) (st : Stepping), Rf X G st →
+      Rf X G (fs.foldl (fun acc f => returnFailedInput acc task f c) st)
+  | [], _, h => h
+  | _ :: fs, _, h => Rf.foldReturnFailedInput fs _ (Rf.returnFailedInput h)
+
+theorem Rf.returnGroupAttested {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Rf X G st) :
+    Rf X G (returnGroupAttested st ti reports).2 := by
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · exact Rf.endMembersHeld reports _
+        (rf_update (Rf.foldReturnFailedInput _ _ (Rf.holdMembersAttested reports (st, false, []) h)))
+
+theorem Rf.returnGroup {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Rf X G st) :
+    Rf X G (returnGroup st ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · exact Rf.returnGroupAttested h
+  · exact Rf.returnWork (rf_update (Rf.endGroupRuns h))
+
+theorem Rf.passGroup {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Rf X G st) :
+    Rf X G (passGroup st ti reports) := by
+  unfold Workflow.passGroup
+  dsimp only
+  exact Rf.moveOn (rf_update (Rf.endGroupRuns h))
+
+theorem Rf.settleGroup {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (settleGroup st ti) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' first
+    | exact h
+    | exact Rf.startWaitingMembers h
+    | exact Rf.rerunMembers h
+    | exact Rf.enterGroupAgain h
+    | exact Rf.returnGroup h
+    | exact Rf.passGroup h
+    | split
+
+theorem Rf.memberStart {s : State} {t : Core.Time} {ti : Nat} {m : Int64} (h : Rf X G { s, effects := [], «at» := t }) :
+    Rf X G (memberStart s t ti m) := rf_update h
+
+theorem Rf.afterMemberReport {st : Stepping} {ti : Nat} {first : Int64} (h : Rf X G st) :
+    Rf X G (afterMemberReport st ti first) := by
+  unfold Workflow.afterMemberReport
+  dsimp only
+  repeat' first
+    | exact Rf.settleAttestations (Rf.settleGroup (Rf.forgetMember (rf_update h)))
+    | exact Rf.settleAttestations (rf_update h)
+    | exact Rf.settleGroup (Rf.forgetMember (rf_update h))
+    | exact rf_update h
+    | split
+
+/-- A late member's report: the checks of its generation as `reportOn` reads them (`hr`), or the one tell that counts
+it nowhere. -/
+theorem Rf.lateMember {st : Stepping} {r : Report} {ti : Nat} (h : Rf X G st)
+    (hr : Rf X G (reportOn st r)) : Rf X G (lateMember st r ti).out.1 := by
+  unfold Workflow.lateMember
+  split
+  · exact hr
+  · split
+    · exact rf_emit h
+    · exact rf_emit h
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
@@ -701,11 +917,12 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, h⟩ | ⟨ti, stp, since, -, -, h⟩ <;>
-    rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, -, h⟩ |
+      ⟨ti, stp, since, -, -, -, h⟩ | ⟨ti, stp, -, -, h⟩ <;> rw [h]
   · exact runsKept_same s
   · exact runsKept_of (Rf.enterReady h0)
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
+  · exact runsKept_of (Rf.handGroup h0)
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
