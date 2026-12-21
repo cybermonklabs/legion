@@ -1700,17 +1700,22 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // so is the run a newer run of another App takes the place of. Such a run, or a later observation
 // of one (as a run that completes after a newer run of another App's), moves the snapshot, so it
 // re-arms the record as any other change does, and clears SettledHash. A run whose observation
-// names no App is kept there for no App. A run of the merge window's or merge bot's own check is
-// excluded only when the configured App or the run's existing mark identifies that producer.
+// names no App is kept there for no App. The configured App or a mark on the held run identifies
+// the publisher of the merge window's or merge bot's own check, including for an unconfigured
+// writer that rereads an older run from the same App.
 func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
 	name := observation.CheckName
 	current := st.Checks[name]
 	id := checkRunID(observation.CheckRunID)
+	marked := current.MergeWindow || current.MergeBot
 	ownApp := s.ownCheckApp(name)
+	if ownApp == "" && marked {
+		ownApp = current.AppID
+	}
 	owned := ownApp != "" && observation.AppID == ownApp ||
-		current.CheckRunID == id && (current.MergeWindow || current.MergeBot)
+		current.CheckRunID == id && marked
 	if owned && len(st.ChecksByApp[name]) == 0 &&
-		(current.CheckRunID >= id || current.AppID == "" || current.MergeWindow || current.MergeBot) {
+		(current.CheckRunID >= id || current.AppID == "" || marked) {
 		return s.applyNamedRun(st, observation)
 	}
 	runs := appRunsOf(st, name, ownApp)
@@ -1879,13 +1884,13 @@ func appRunRanksAbove(run, held AppRun) bool {
 	return appRunOrder(run, held) > 0
 }
 
-// keepAppRuns writes runs, the newest run of each App of the check name (appRunsOf), into st's
-// ChecksByApp less the name's own run, which Checks holds, and reports whether that changed what
-// st keeps. A name with no run of another App has no entry, and a record with none has no
-// ChecksByApp.
+// keepAppRuns stores runs beside the primary run, excluding its App and any copy of its run ID.
+// The ID also identifies duplicates when the record lacks an App. It reports whether the
+// secondary runs changed and leaves out empty maps.
 func keepAppRuns(st *State, name string, runs map[string]AppRun) bool {
-	own := st.Checks[name].CheckRunID
-	maps.DeleteFunc(runs, func(_ string, run AppRun) bool { return run.CheckRunID == own })
+	own := st.Checks[name]
+	delete(runs, own.AppID)
+	maps.DeleteFunc(runs, func(_ string, run AppRun) bool { return run.CheckRunID == own.CheckRunID })
 	if maps.Equal(runs, st.ChecksByApp[name]) {
 		return false
 	}
