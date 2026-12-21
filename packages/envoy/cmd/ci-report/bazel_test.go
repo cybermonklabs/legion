@@ -1307,3 +1307,62 @@ func TestTargetBatchesKeepAtomicTargetsAndBounds(t *testing.T) {
 		t.Fatalf("oversized labels affected the other targets: %+v", batch)
 	}
 }
+
+func TestBazelModesSendSHA256Commits(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	head, tested, base := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	t.Run("target commit", func(t *testing.T) {
+		stub := newDispatchStub(t, storedAnswer)
+		dir, err := filepath.Abs(recordedInvocation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := runReporter(t, binary, t.TempDir(), []string{envVar(dispatchURL, stub.url), envVar(resultsToken, bazelToken)},
+			"--bazel-results", dir, "--unit", recordedUnit, "--commit", head, "--project", "ACME")
+		requests := stub.requests()
+		if got.code != 0 || len(requests) == 0 {
+			t.Fatalf("target report: exit %d after %d requests; stderr:\n%s", got.code, len(requests), got.stderr)
+		}
+		for _, req := range requests {
+			var sent citarget.TargetReportInput
+			if err := json.Unmarshal(req.body, &sent); err != nil {
+				t.Fatal(err)
+			}
+			if req.path != "/api/v2/projects/ACME/ci-targets" || sent.Commit != head {
+				t.Errorf("target report went to %s at %q, want ci-targets at %q", req.path, sent.Commit, head)
+			}
+		}
+	})
+	t.Run("selection commit and selector inputs", func(t *testing.T) {
+		stub := newDispatchStub(t, storedAnswer)
+		var snapshots []citarget.SelectionReportInput
+		if err := json.Unmarshal(readFixture(t, "testdata/configured-selection.json"), &snapshots); err != nil || len(snapshots) == 0 {
+			t.Fatalf("load selection fixture: %d snapshots, %v", len(snapshots), err)
+		}
+		input := snapshots[0]
+		input.Commit, input.TestedTree, input.Base = "", tested, base
+		data, err := json.Marshal([]citarget.SelectionReportInput{input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "selection.json")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := runReporter(t, binary, dir, []string{envVar(dispatchURL, stub.url), envVar(resultsToken, bazelToken)},
+			"--bazel-selection", path, "--commit", head, "--project", "ACME")
+		requests := stub.requests()
+		if got.code != 0 || len(requests) != 1 {
+			t.Fatalf("selection report: exit %d after %d requests; stderr:\n%s", got.code, len(requests), got.stderr)
+		}
+		var sent citarget.SelectionReportInput
+		if err := json.Unmarshal(requests[0].body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		if requests[0].path != "/api/v2/projects/ACME/ci-selections" || sent.Commit != head || sent.TestedTree != tested || sent.Base != base {
+			t.Errorf("selection report request to %s: %s", requests[0].path, requests[0].body)
+		}
+	})
+}
