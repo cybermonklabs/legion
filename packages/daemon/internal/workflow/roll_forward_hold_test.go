@@ -168,3 +168,57 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 		})
 	}
 }
+
+// An older issue held from merging by a failed merger receives the default plan at the upgrade
+// (rollForwardWithoutPlan). Its merge takes it into verifying, as the merge of a task that merges
+// does: a hold from merging awaits that merge (awaitsMerge), so the hold goes and the architect is
+// told no merge outside merging (no pr-merged notice).
+func TestAnUpgradedIssueHeldFromMergingTakesItsMergeIntoVerifying(t *testing.T) {
+	t.Parallel()
+	engine := returnEngine()
+	pool := migratedPool(t)
+	held := stepRoot(t, pool, phase.Held)
+	held.Hold = &record.Hold{From: phase.Merging}
+	seedAt(t, pool, held, phase.Held)
+	rollForwardWithoutPlan(t, pool, held.Key)
+
+	if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
+		t.Fatalf("the merge of the upgraded issue's default task was refused: %+v", result.Refusal)
+	}
+	if issue := issueOf(t, pool, engine, held.Key); issue.Phase != phase.Verifying || issue.Hold != nil {
+		t.Fatalf("%s on the upgraded default plan stands in %s (hold %+v) after its merge, want verifying", held.Key, issue.Phase, issue.Hold)
+	}
+	if notices := noticesOf(t, pool, held.Key, "pr-merged"); len(notices) != 0 {
+		t.Fatalf("the pr-merged notices = %+v, want none: the merge was taken from the hold from merging", notices)
+	}
+}
+
+// An older issue receives the default plan at the upgrade (rollForwardWithoutPlan), and its task
+// leaves the workflow with it: a person's move of the root out of the workflow leaves the task
+// default left, and the root done and lingering.
+func TestAnUpgradedIssuesDefaultTaskLeavesWithIt(t *testing.T) {
+	t.Parallel()
+	engine := returnEngine()
+	pool := migratedPool(t)
+	bare := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, bare, phase.Implementing)
+	rollForwardWithoutPlan(t, pool, bare.Key)
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, bare.Key)
+		if err != nil {
+			return err
+		}
+		return engine.leave(ctx, tx, *issue, "icebox", "a test")
+	})
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := engine.store.Plan(ctx, tx, bare.Key, bare.Generation)
+		if err == nil && (stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != "default" || stored.Tasks[0].State != record.TaskLeft) {
+			t.Errorf("the upgraded issue has the plan %+v after it left, want its default task left", stored)
+		}
+		return err
+	})
+	if issue := issueOf(t, pool, engine, bare.Key); issue.Phase != phase.Done || issue.LingerUntil == nil {
+		t.Fatalf("%s on the upgraded default plan stands in %s (linger %v) after it left, want done and lingering", bare.Key, issue.Phase, issue.LingerUntil)
+	}
+}

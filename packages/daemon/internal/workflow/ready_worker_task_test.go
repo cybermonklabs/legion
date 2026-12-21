@@ -676,7 +676,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 		{name: "the ready of b's agent, whose completion the row names", agent: "implementer-2", task: "b"},
 		{name: "the ready of a's agent, behind an entry raised for b's step", agent: "implementer", task: "a", entry: 3},
 		{name: "the ready of a's agent, beside a queued start of b's agent", agent: "implementer", task: "a", queued: true},
-		{name: "the ready of a's agent, beside a queued suspend of b's agent", agent: "implementer", task: "a", stop: "suspend"},
+		{name: "the ready of a's agent, beside a queued end of b's agent's session", agent: "implementer", task: "a", stop: "end_session"},
 		{name: "the ready of a's agent, beside a queued issue close of b's agent", agent: "implementer", task: "a", stop: "issue_close"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -521,13 +521,13 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // An issue on the project's default steps stands at admitted, before its gate opens. A version
 // whose one block is a, which removes default, is taken: the default version stays beside the
 // owner's, the task default and its steps are gone, a alone holds the version's steps and waits
-// with every count 0, and the gate's opening then starts a's implementer at its first step. While
-// the task default runs, the same version is refused naming default and writes nothing. A version
-// that keeps default and adds a, where neither needs the other, has two tasks that no task needs,
-// which the route refuses (plan.Supported, api's
-// TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never takes it. The twin: an
-// issue that started its work before Legion took plans, which stands in planning with no plan rows,
-// takes no plan, and stays where it stands.
+// with every count 0, and the gate's opening then starts a's implementer at its first step, as the
+// first start of a run (no version reason: a version taken before the work starts starts nothing,
+// afterVersion). While the task default runs, the same version is refused naming default
+// (TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion). A version that keeps default and adds
+// a, where neither needs the other, has two tasks that no task needs, which the route refuses
+// (plan.Supported, api's TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never
+// takes it.
 func TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the task default is replaced by a, which starts at its first step", func(t *testing.T) {
@@ -564,9 +564,8 @@ func TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask(t *testing.T) {
 			t.Fatalf("%s after version 1 stands in %s with hold %+v, want implementing, the phase of a's step 1, with no hold", key, after.issue.Phase, after.issue.Hold)
 		}
 		row, run := roleRowOf(t, pool, engine, key, claim.RoleImplementer), roleEntryOf(t, pool, engine, key, claim.RoleImplementer)
-		const told = "Reason: the owner gave version 1 of the plan while task default was stopped."
-		if run.Entry.Entry != 1 || !strings.Contains(run.Entry.Task, told) {
-			t.Fatalf("the implementer's run has entry %d and task %q, want entry 1, raised, whose task holds %q", run.Entry.Entry, run.Entry.Task, told)
+		if run.Entry.Entry != 1 || strings.Contains(run.Entry.Task, "the owner gave version") {
+			t.Fatalf("the implementer's run has entry %d and task %q, want entry 1, the gate's first start, which names no version as its reason", run.Entry.Entry, run.Entry.Task)
 		}
 		if row.StepTask != "a" || row.StepPlace != 1 || run.Ref.Place() != (record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}) {
 			t.Fatalf("the implementer's row names step %d of task %q and its run %+v, want step 1 of task a, the step its start raised it for",
@@ -575,8 +574,7 @@ func TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask(t *testing.T) {
 		if starts := roleStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Entry != run.Entry.Entry {
 			t.Fatalf("the starts of the implementer = %+v, want one, of implementing at entry %d", starts, run.Entry.Entry)
 		}
-		// The start of a's step 1 takes the place of the planner's start the issue still owed
-		// (Store.EnqueueStart): the step of the removed task never starts.
+		// The task default is gone before the gate opens, so no planner's start is ever queued.
 		if planners := roleStartsOf(t, pool, key, claim.RolePlanner); len(planners) != 0 {
 			t.Fatalf("the planner's starts after version 1 = %+v, want none: the task default is gone", planners)
 		}
@@ -584,9 +582,8 @@ func TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask(t *testing.T) {
 			t.Fatalf("version 1 fired %d hook prompts, want none: no step failed", got-prompts)
 		}
 		// The start of a's step 1 is counted at a's own place and recorded as a's: one start of
-		// a/step/1, none of a/step/2, beside the planner's start of default/step/1 the gate's
-		// opening counted.
-		if got, want := stepStartCounts(t, pool, key), []string{"a/step/1=1", "default/step/1=1"}; !slices.Equal(got, want) {
+		// a/step/1, none of a/step/2, and none of default, which never started.
+		if got, want := stepStartCounts(t, pool, key), []string{"a/step/1=1"}; !slices.Equal(got, want) {
 			t.Fatalf("the starts of %s after version 1 = %v, want %v", key, got, want)
 		}
 		var startsOfA []record.StepRecord

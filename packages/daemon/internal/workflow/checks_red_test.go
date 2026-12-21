@@ -86,6 +86,41 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	}
 }
 
+// The CI message a live role is told carries the list a settlement wake's task carries
+// (checksListed): each check with its word and the App that posted its run, and the run id of a
+// check that failed, so a role reads the head's CI, a required check's App among it, from the
+// message rather than from GitHub. What is new is still the settlement's line (settledChecks), so
+// a settlement that changes no word tells nobody again.
+func TestTheCIMessageListsEachChecksAppAndFailedRun(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
+	engine := mergingEngine()
+	runs := []record.AttemptRun{{Name: "build", ID: 1, AppID: 15368}, {Name: "ci-ok", ID: 3, AppID: 15368}, {Name: "unit", ID: 2}}
+	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 1, runs, "unit"))
+	messages := roleMessagesOf(t, pool, "LEGION-208")
+	if len(messages) != 3 {
+		t.Fatalf("role messages = %+v, want one to each of the architect, the tester and the implementer", messages)
+	}
+	want := []listedCheck{{name: "unit", word: "failed", run: 2}, {name: "build", word: "succeeded", app: 15368}, {name: "ci-ok", word: "succeeded", app: 15368}}
+	for _, message := range messages {
+		if checks, left, _, _ := readListed(t, message.Body); !slices.Equal(checks, want) || left != 0 {
+			t.Fatalf("the message to %s lists %+v, %d left out; want %+v", message.Role, checks, left, want)
+		}
+	}
+	// The same runs settled again, an App aside, change no word: nobody is told again.
+	runs[2].AppID = 15368
+	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, runs, "unit"))
+	if again := roleMessagesOf(t, pool, "LEGION-208"); len(again) != len(messages) {
+		t.Fatalf("role messages after a settlement that changes no word = %+v, want none new", again[len(messages):])
+	}
+}
+
 // The settlement's message goes to the agent of the task's step that does its implementation work
 // where the task stands (implementationAgent), whatever its role is called, as a merge forward's
 // ask does. In `coder tester`, coder a role of the plan of the type implementation, a settlement in
