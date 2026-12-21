@@ -136,6 +136,8 @@ type idleRigPlan struct {
 	HoldTurn                    bool     `json:"holdTurn"`
 	Unpushed                    bool     `json:"unpushed"`
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
+
+	ImageDrift *idleRigImageDrift `json:"imageDrift,omitempty"`
 }
 
 // idleRigAgents is the rig's own service: it hands each role process the boot token its pod's
@@ -1065,9 +1067,16 @@ func (p *idleRigRoleProcess) watchActivity() {
 	defer ticker.Stop()
 	for range ticker.C {
 		p.reportMu.Lock()
-		if plan, err := p.plan(); err == nil && (!p.taken || !slices.Equal(plan.Background, p.reported)) {
-			if err := p.report(plan.Background); err != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
+		if plan, err := p.plan(); err == nil {
+			if plan.ImageDrift != nil && slices.Contains(plan.Background, "async-job") {
+				if err := plan.ImageDrift.writeBackground(); err != nil {
+					fmt.Fprintf(os.Stderr, "idle rig role process: background write of %s: %v\n", p.session, err)
+				}
+			}
+			if !p.taken || !slices.Equal(plan.Background, p.reported) {
+				if err := p.report(plan.Background); err != nil {
+					fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
+				}
 			}
 		}
 		p.reportMu.Unlock()
@@ -1166,6 +1175,15 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err != nil {
 				return err
 			}
+			if plan.ImageDrift != nil {
+				// Exercise the real launcher's reader, as a role shim without workspace-read support does.
+				if err := p.writer.WriteFrame(shimwire.Response{
+					ID: f.ID, Command: f.FrameType(), Error: "Unknown command: workspace-work",
+				}); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := p.writer.WriteFrame(shimwire.WorkspaceWorkResult{
 				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.Unpushed,
 			}); err != nil {
@@ -1192,6 +1210,9 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	plan, err := p.plan()
 	if err != nil {
 		return err
+	}
+	if plan.ImageDrift != nil && strings.Contains(prompt.Message, imageDriftTask) {
+		return p.imageDriftTurn(prompt, *plan.ImageDrift)
 	}
 	if plan.HoldsTurn {
 		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
