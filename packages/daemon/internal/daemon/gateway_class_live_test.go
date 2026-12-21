@@ -109,14 +109,12 @@ const (
 	issueSuspended   = 31 // case 6: promoted while its Sandbox is Suspended
 	// boot: a P1 root of the run's repository that the store records, admitted, before the daemon
 	// boots, as a root an earlier start recorded, and the board holds at the same status, priority
-	// and sequence (seedBootRoot). The controller's gh directories are the owners of the
-	// repositories the project's live records name (appauth.ControllerCredential over
-	// repositories.liveRepositories), and the daemon replaces the controller's pod the first time it
-	// serves an owner that pod lacks (sandbox's movedGhDirs, a moved address of a pod no round
-	// covers). With no live record at boot, the controller's first pod would hold no directory and be
-	// replaced at case 2's first issue, which the end's uid comparison reads as a changed pod. The
-	// boot's listing could not give it one: it records no issue of a repository the daemon has not
-	// read yet, and leaves that repository to the recovery after the boot (prepareRead).
+	// and sequence (seedBootRoot). The controller's gh directories are the owners the review App is
+	// installed on (appauth.ControllerCredential), and the daemon replaces the controller's pod the
+	// first time it serves an owner that pod lacks (sandbox's movedGhDirs, a moved address of a pod
+	// no round covers). The boot's listing could not record the root: it records no issue of a
+	// repository the daemon has not read yet, and leaves that repository to the recovery after the
+	// boot (prepareRead).
 	issueBoot = 41
 )
 
