@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -175,5 +176,26 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	}
 	if !landed(t, r) || g.commits[g.main].Tree != "tree" {
 		t.Fatalf("landing did not finish on the tested tree: staging=%+v, base=%q", r.first(t), g.main)
+	}
+}
+
+func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	started := time.Now()
+	now := started.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+	r.b.Now = func() time.Time { return now }
+	s := &r.readiness.Snapshot
+	s.GitHubReadinessCompleteAt = &started
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, *s, r.readiness.Evaluation)
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingPassed {
+		t.Fatalf("an expired evaluation advanced the passed staging: merges=%v check=%q staging=%+v",
+			g.merges(), g.check("head-1"), r.first(t))
+	}
+	complete := now
+	s.GitHubReadinessCompleteAt = &complete
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("a newly evaluated complete sweep did not restore landing: %v", got)
 	}
 }

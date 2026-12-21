@@ -83,3 +83,38 @@ func TestMergeBotBuildWaitsWhenExclusionsAreUnreadable(t *testing.T) {
 		t.Fatal("unread exclusions admitted a group")
 	}
 }
+
+func TestMergeBotExpiresAnEvaluationWithoutAnotherWindowPass(t *testing.T) {
+	t.Parallel()
+	started := botPassAt
+	now := started.Add(mergewindow.GitHubReadBound)
+	store := new(modeStepStore)
+	bot := &mergebot.Bot{
+		Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: store, GitHub: newFakeReads(t),
+		GroupSizes: mergebot.GroupSizes{botRepo: 4}, Now: func() time.Time { return now },
+		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		},
+	}
+	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
+	in.Evaluation.Judgement = 1
+	in.Snapshot.GitHubReadinessCompleteAt = &started
+	bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+	bot.Step(t.Context())
+	if len(store.groups) != 1 || len(store.groups[0].Members) != 1 {
+		t.Fatalf("the complete sweep did not admit #1 at the bound: %+v", store.groups)
+	}
+	now = now.Add(time.Nanosecond)
+	bot.Step(t.Context())
+	if len(store.groups) != 1 {
+		t.Fatalf("the cached evaluation admitted work after expiry: %+v", store.groups)
+	}
+	complete := now
+	in.Snapshot.GitHubReadinessCompleteAt = &complete
+	in.Evaluation.Judgement++
+	bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+	bot.Step(t.Context())
+	if len(store.groups) != 2 || len(store.groups[1].Members) != 1 {
+		t.Fatalf("a fresh evaluated sweep did not restore admission: %+v", store.groups)
+	}
+}

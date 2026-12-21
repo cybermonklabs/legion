@@ -150,3 +150,35 @@ func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
 		t.Fatal("a same-head review change did not change the fingerprint")
 	}
 }
+
+func TestReadinessExpiryKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	stamp := now.Add(-mergewindow.GitHubReadBound - time.Nanosecond)
+	for _, row := range []struct {
+		name string
+		bot  bool
+		kind mergewindow.VerdictKind
+		post string
+	}{
+		{"native", false, mergewindow.GivesWay, "success"},
+		{"Legion", true, mergewindow.NotJudged, "failure"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{
+				Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", GitHubReadinessCompleteAt: &stamp,
+				PullRequests: []mergewindow.SnapshotPullRequest{
+					{PullRequest: pull(1, issueAt("ACME", 1)), CheckedAt: &now},
+					{PullRequest: pull(2, issueAt("ACME", 2), queued), CheckedAt: &now},
+				},
+			}, now)
+			s.Producer = mergewindow.AdmissionProducer{App: 7, Bot: row.bot}
+			e := evaluate(s)
+			head, verdict := verdictOf(t, e.Heads, 1)
+			if head.Conclusion != row.post || verdict.Kind != row.kind {
+				t.Fatalf("outage verdict = %v/%q, want %v/%q", verdict.Kind, head.Conclusion, row.kind, row.post)
+			}
+			requireKind(t, e.Heads, 2, mergewindow.Queued, queuedTitle(2))
+		})
+	}
+}
