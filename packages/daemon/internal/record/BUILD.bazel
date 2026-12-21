@@ -188,6 +188,7 @@ go_test(
         "claim_named_test.go",
         "claims_statements_test.go",
         "clear_generation_test.go",
+        "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
         "close_wait_document_test.go",
         "close_wait_parse_test.go",
