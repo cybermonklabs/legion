@@ -12,15 +12,16 @@ import (
 )
 
 func TestHashRecordsTheSameWeightedArmsAsOhMyPi(t *testing.T) {
+	start := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	experiment := config.Experiment{
-		Name: "live-v1", Mode: "hash", Unit: config.ExperimentIssue,
+		Name: "live-v1", Mode: "hash", Unit: config.ExperimentIssue, StartsAt: start,
 		Variants: []config.Variant{{Name: "current", Weight: 3}, {Name: "rewrite", Weight: 7}},
 	}
 	var arms [1000]byte
 	for i := range arms {
 		key := fmt.Sprintf("DEMO-%d", i+1)
 		records := &fakeRecords{issues: map[string]record.Issue{key: {Key: key}}}
-		if err := DrawAndRecord(context.Background(), nil, records, key, []config.Experiment{experiment}, config.ExperimentIssue, nil, time.Time{}); err != nil {
+		if err := DrawAndRecord(context.Background(), nil, records, key, []config.Experiment{experiment}, config.ExperimentIssue, nil, start, start); err != nil {
 			t.Fatal(err)
 		}
 		if len(records.puts) != 1 || records.puts[0].issue != key || len(records.puts[0].rows) != 1 {

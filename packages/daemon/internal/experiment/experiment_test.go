@@ -280,7 +280,7 @@ func TestAKeyWithNoIssueRecordIsDrawnForNothing(t *testing.T) {
 	records := &fakeRecords{issues: map[string]record.Issue{"LEGION-1": {Key: "LEGION-1"}}}
 
 	failing := &seededSource{err: errors.New("the random source is closed")}
-	if err := DrawAndRecord(ctx, nil, records, "LEGION-404", declared, config.ExperimentTree, failing.draw, drawnAt); err != nil {
+	if err := DrawAndRecord(ctx, nil, records, "LEGION-404", declared, config.ExperimentTree, failing.draw, drawnAt, time.Time{}); err != nil {
 		t.Fatalf("the draw for a key with no record over a failing source = %v, want nil: nothing is drawn for it", err)
 	}
 	if failing.reads != 0 || len(records.puts) != 0 {
@@ -289,7 +289,7 @@ func TestAKeyWithNoIssueRecordIsDrawnForNothing(t *testing.T) {
 	}
 
 	working := &seededSource{answers: []uint64{1}}
-	if err := DrawAndRecord(ctx, nil, records, "LEGION-1", declared, config.ExperimentTree, working.draw, drawnAt); err != nil {
+	if err := DrawAndRecord(ctx, nil, records, "LEGION-1", declared, config.ExperimentTree, working.draw, drawnAt, time.Time{}); err != nil {
 		t.Fatalf("the draw for a recorded key: %v", err)
 	}
 	if working.reads != 1 {

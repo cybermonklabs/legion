@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -83,6 +84,8 @@ type Experiment struct {
 	Name string
 	// Mode defaults to ExperimentOff.
 	Mode ExperimentMode
+	// StartsAt is the inclusive Dispatch issue creation cutoff for hash draws.
+	StartsAt time.Time
 	// Unit is `unit`: what one draw covers and is recorded against, a tree or an issue. A block
 	// that names no unit is ExperimentTree.
 	Unit ExperimentUnit
@@ -397,8 +400,21 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 			return Experiment{}, fmt.Errorf("%s.unit must be tree or issue (got %q)", key, unit)
 		}
 	}
-	if experiment.Mode == ExperimentHash && experiment.Unit != ExperimentIssue {
-		return Experiment{}, fmt.Errorf("%s: mode hash requires unit: issue", key)
+	if experiment.Mode == ExperimentHash {
+		if experiment.Unit != ExperimentIssue {
+			return Experiment{}, fmt.Errorf("%s: mode hash requires unit: issue", key)
+		}
+		if fields["starts_at"] == nil {
+			return Experiment{}, fmt.Errorf("%s.starts_at is required in mode hash", key)
+		}
+	}
+	if start := fields["starts_at"]; start != nil {
+		const layout = "2006-01-02T15:04:05Z"
+		at, err := time.Parse(layout, start.Value)
+		if start.Kind != yaml.ScalarNode || len(start.Value) != len(layout) || err != nil || at.IsZero() {
+			return Experiment{}, fmt.Errorf("%s.starts_at must be a UTC RFC 3339 timestamp with whole seconds and a Z suffix", key)
+		}
+		experiment.StartsAt = at
 	}
 	if roles := fields["roles"]; roles != nil {
 		if experiment.Roles, err = readExperimentRoles(roles, key+".roles"); err != nil {

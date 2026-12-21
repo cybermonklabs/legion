@@ -873,7 +873,8 @@ What each part is for:
   Use the [GrowthBook v2 hash](https://docs.growthbook.io/lib/build-your-own) with the experiment name as the seed.
   For a bucket `b` from 0 to 9,999, choose the first arm with `b × total weight < 10,000 × cumulative weight`.
   A range that contains no integer bucket gets no issues, even with a positive weight.
-  Compare only issues first recorded while the declaration is active.
+  Set `starts_at` to the trial's UTC activation timestamp with whole seconds.
+  An issue with an earlier Dispatch creation time keeps the ordinary text and is outside the trial.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
   Deploy a daemon that accepts hash mode before applying the configuration.
   Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.

@@ -38,11 +38,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 // (refuseChild). A child recorded on a repository nothing named before has that repository heard
 // and cached from here (Config.HearRepository).
 //
-// The daemon holds no record of this child, so this entry is the one moment the issue-unit
-// experiments the project declares are drawn for it (drawExperiments), in the transaction that
-// records it: a draw covers a unit from the moment the daemon records that unit, so a re-entry, a
-// rerun and an adoption, each of a record the daemon already holds, draw nothing, and an
-// experiment declared after a child was recorded never reaches it.
+// The first record and its issue-unit experiment assignments share a transaction.
 func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
 	resolution, err := e.ResolveIssueRepository(fact)
 	if err != nil {
@@ -60,7 +56,7 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	runs.parentChanged = true
 	e.HearRepository(ctx, resolution.GitHubRepo)
-	return e.drawExperiments(ctx, tx, fact.Key)
+	return experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt)
 }
 
 // RecordedFact is the todo fact an issue's own record already says, for a run no live event
@@ -209,16 +205,6 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 		return err
 	}
 	return e.notice(ctx, tx, child.Key, ChildUnderAcceptedParentNotice(child.Key, ancestor))
-}
-
-// drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)
-// for issue and records the answers against its own key, in the caller's transaction
-// (experiment.DrawAndRecord): one answer per experiment, under the mode the project declares it
-// at and at this engine's clock. The tree-unit experiments of the tree the issue stands in are
-// no part of this: they are drawn once for the whole tree, when the tree is opened (admit's
-// promoteHolds).
-func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) error {
-	return experiment.DrawAndRecord(ctx, tx, e.store, issue, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
 }
 
 // treeMembers is every issue of root's tree, the root included, read by tree (record.Store.TreeIssues),

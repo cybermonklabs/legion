@@ -2763,6 +2763,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
+		if issue.CreatedAt.IsZero() {
+			issue.CreatedAt = event.CreatedAt
+		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
 		// The view may show the root back in triage with the label, a person's move after the
 		// event: it is then the labelled triage root an event of that move would be, so it carries

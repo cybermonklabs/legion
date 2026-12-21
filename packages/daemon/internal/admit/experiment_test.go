@@ -1,6 +1,10 @@
 package admit
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -74,58 +79,129 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	}
 }
 
-func TestHashArmsReachThePromptsOfNewIssuesOnly(t *testing.T) {
+func TestHashCutoffKeepsUnenrolledIssuesOnTheNormalLaunchPrompt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 3)
-	source.next = refusingSource(t)
+	admission, _ := quietDrawing(t, 6)
 	cfg := workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow },
+		ExperimentSource: refusingSource(t)}
 	engine := workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
-	deliver := func(key, parent string, seq int64) {
-		apply(t, pool, admission, key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
-			Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: key,
-			Parent: parent, HandedOver: parent == ""}, engine)
+	const historical, before, root, child, unknown, malformed = "LEGION-1", "LEGION-3", "LEGION-2", "LEGION-4", "LEGION-5", "LEGION-6"
+	const cutoff = "2026-09-22T12:00:00Z"
+	startsAt := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	deliver := func(key, parent, createdField string, seq int, status string) {
+		t.Helper()
+		labels := `["legion"]`
+		if parent != "" {
+			createdField += fmt.Sprintf(`,"parent":%q`, parent)
+			labels = `[]`
+		}
+		wire := fmt.Sprintf(`{"id":1,"seq":%d,"issue_key":%q,"type":"issue.updated","notify":true,
+			"actor":{"kind":"person","id":"operator"},"created_at":"2026-09-23T00:00:00Z",
+			"payload":{"key":%q,"status":%q,"title":%q,"rank":%q,"labels":%s,"resolved_repo":"acme/widgets",
+			"updated_at":"2026-09-23T00:00:00Z"%s}}`, seq, key, key, status, key, key, labels, createdField)
+		fact, _, err := intake.DecodeDispatchEvent(testProject, key, []byte(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(t, pool, admission, fmt.Sprintf("%s-%d", key, seq), fact.(intake.DispatchIssue), engine)
 	}
-	const old, root, child = "LEGION-1", "LEGION-2", "LEGION-4"
-	deliver(old, "", 1)
+	deliver(historical, "", `,"created_at":"`+cutoff+`"`, 1, "todo")
 
-	declared := config.Experiment{Name: "live-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue,
+	declared := config.Experiment{Name: "live-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue, StartsAt: startsAt,
 		Variants: []config.Variant{
 			{Name: "current", Weight: 1, InstructionsPath: "/example/current.md"},
 			{Name: "rewrite", Weight: 1, InstructionsPath: "/example/rewrite.md"},
 		}}
-	cfg.Experiments = []config.Experiment{declared}
-	cfg.ExperimentSource = refusingSource(t)
+	cfg.Experiments = []config.Experiment{declared, planLength}
 	engine = workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
 	admission.UseExperiments(cfg.Experiments)
-	deliver(root, "", 1)
-	deliver(child, root, 1)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/issues":
+			fmt.Fprint(w, `[{"key":"LEGION-2","title":"boundary root","status":"todo","labels":["legion"],
+				"rank":"A","resolved_repo":"acme/widgets","last_seq":1,"created_at":"`+cutoff+`"}]`)
+		case "/api/v2/issues/" + before:
+			fmt.Fprint(w, `{"key":"LEGION-3","title":"old root","status":"todo","labels":["legion"],
+				"rank":"B","resolved_repo":"acme/widgets","last_seq":1,"created_at":"2026-09-22T11:59:59.999Z",
+				"updated_at":"2026-09-23T00:00:00Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	client := dispatch.New(upstream.URL, upstream.Client().Transport)
+	ctx := context.Background()
+	listed, err := client.ListIssues(ctx, testProject, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcileWithPosition(t, pool, admission, listed, 1, 1, true)
+	row, err := client.IssueRow(ctx, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := intake.ObservedIssue(row)
+	if !observed.CreatedAt.Equal(startsAt.Add(-time.Millisecond)) {
+		t.Fatalf("observed creation time = %s; want the older Dispatch row date", observed.CreatedAt)
+	}
+	apply(t, pool, admission, "detail-before", observed, engine)
+	deliver(child, root, `,"created_at":"2026-09-22T12:00:00.001Z"`, 1, "todo")
+	deliver(unknown, "", "", 1, "todo")
+	deliver(unknown, "", `,"created_at":"`+cutoff+`"`, 2, "in_progress")
+	deliver(malformed, "", `,"created_at":"not a timestamp"`, 1, "todo")
+	deliver(historical, "", `,"created_at":"`+cutoff+`"`, 2, "in_progress")
 
 	state := t.TempDir()
-	texts := map[string]string{"current": "Follow the original fixture.", "rewrite": "Follow the revised fixture."}
+	texts := map[string]string{"current": "fixture current", "rewrite": "fixture rewrite"}
 	for _, arm := range declared.Variants {
 		if err := config.WriteVariantInstructions([]byte(texts[arm.Name]), state, testProject, declared.Name, arm); err != nil {
 			t.Fatal(err)
 		}
 	}
-	recorded := map[string][]record.Assignment{old: assignments(t, pool, old), root: assignments(t, pool, root), child: assignments(t, pool, child)}
-	switchLaunch := experiment.ForLaunch(cfg.Experiments, state)
+	changed := declared
+	changed.StartsAt = startsAt.Add(time.Hour)
+	admission.UseExperiments([]config.Experiment{changed, planLength})
+	deliver(root, "", `,"created_at":"`+cutoff+`"`, 2, "in_progress")
+	switchLaunch := experiment.ForLaunch([]config.Experiment{changed}, state)
+	base := runtime.PromptParts{Addressing: "fixture baseline"}
+	baseline, err := runtime.ComposePrompt(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ key, tree, arm string }{
-		{old, old, ""}, {root, root, "current"}, {child, root, "rewrite"},
+		{historical, historical, ""}, {before, before, ""}, {root, root, "current"},
+		{child, root, "rewrite"}, {unknown, unknown, ""}, {malformed, malformed, ""},
 	} {
-		arms := switchLaunch.Arms(recorded, tc.tree, tc.key, claim.RoleArchitect)
-		prompt, err := runtime.ComposePrompt(runtime.PromptParts{VariantInstructionsPaths: arms.Instructions})
+		rows := assignments(t, pool, tc.key)
+		if tc.key != historical && answerFor(t, pool, tc.key, planLength.Name) != drawnAs("short", "on", &fixedNow) {
+			t.Fatalf("%s did not record the independent issue experiment", tc.key)
+		}
+		var hashRows []record.Assignment
+		for _, row := range rows {
+			if row.Experiment == declared.Name {
+				hashRows = append(hashRows, row)
+			}
+		}
+		arms := switchLaunch.Arms(map[string][]record.Assignment{tc.key: rows}, tc.tree, tc.key, claim.RoleArchitect)
+		parts := base
+		parts.VariantInstructionsPaths = arms.Instructions
+		prompt, err := runtime.ComposePrompt(parts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if tc.arm == "" {
-			if len(arms.Variants) != 0 || prompt != "" {
-				t.Fatalf("%s was observed before activation but now gets arms %+v and prompt %q", tc.key, arms.Variants, prompt)
+			if len(hashRows) != 0 || len(arms.Variants) != 0 || prompt != baseline {
+				t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want the normal launch with no hash assignment", tc.key, hashRows, arms.Variants, prompt)
 			}
-		} else if len(arms.Variants) != 1 || arms.Variants[0].Name != tc.arm ||
-			!strings.HasSuffix(prompt, texts[tc.arm]) || strings.Contains(prompt, texts[otherLiveArm(tc.arm)]) {
-			t.Fatalf("%s: arms %+v, prompt %q; want only %s and its prompt", tc.key, arms.Variants, prompt, tc.arm)
+			continue
+		}
+		if len(hashRows) != 1 || hashRows[0].Mode != "hash" || hashRows[0].Variant != tc.arm ||
+			len(arms.Variants) != 1 || arms.Variants[0].Name != tc.arm ||
+			!strings.HasPrefix(prompt, baseline) || !strings.HasSuffix(prompt, texts[tc.arm]) || strings.Contains(prompt, texts[otherLiveArm(tc.arm)]) {
+			t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want only %s added to the normal launch", tc.key, hashRows, arms.Variants, prompt, tc.arm)
 		}
 	}
 }

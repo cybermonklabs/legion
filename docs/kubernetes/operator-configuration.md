@@ -512,7 +512,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **`mode: hash`** requires `unit: issue` and assigns each issue to an arm by its exact issue key.
   It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
-  Only issues first recorded under the declaration enter the experiment.
+  Set `starts_at` to a UTC timestamp with whole seconds.
+  Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
   Deploy the daemon that accepts hash mode before applying the configuration.
   To roll back, remove `mode: hash` before rolling back the daemon image.
 

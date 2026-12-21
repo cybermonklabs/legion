@@ -41,28 +41,16 @@ type Records interface {
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []record.Assignment) (int, error)
 }
 
-// DrawAndRecord draws every experiment of declared whose unit is unit for key, and records the
-// answers against key in tx, the caller's own transaction, so a crash between the draw and the
-// write leaves neither. It is the whole draw of every path that opens a unit — admission's
-// promoteHolds and putNewRoot, the workflow's first entry of a child, and the operator's spawn —
-// so a unit is drawn the same way whichever opened it.
-//
-// at is the instant every answer of this call records, read once by the caller's clock, and
-// source is the random source a `random` mode is drawn with (Draw). Each answer carries the
-// `plan` of the arm drawn (config.Variant.Plan), so an issue keeps how it is done for its whole
-// life; a draw into no arm, under mode off, records no plan. An experiment of another unit is
-// passed over, and a declared list that holds none of this unit reads and writes nothing, which
-// is no error. Otherwise key's own record is read first, in tx, where a record the caller wrote
-// earlier in the same transaction — putNewRoot's root, recordChild's child — is already there to
-// find, and a key the daemon holds no record of — an operator's spawn of a tree the daemon never
-// recorded — is drawn for nothing (INFRA-2566's R2): no random source is read and nothing is
-// written, so a failing source refuses nothing. Writing no row for a recorded key is no business
-// of this helper's either: an experiment the key already holds a row for keeps the arm it has
-// been running under (record.Store.PutAssignments).
+// DrawAndRecord records eligible experiments in the transaction that opens the unit.
+// createdAt comes from the Dispatch issue, not the write clock at; a missing date
+// must not put an issue in a hash experiment.
 func DrawAndRecord(ctx context.Context, tx pgx.Tx, records Records, key string,
-	declared []config.Experiment, unit config.ExperimentUnit, source func(uint64) (uint64, error), at time.Time) error {
-	ofUnit := func(experiment config.Experiment) bool { return experiment.Unit == unit }
-	if !slices.ContainsFunc(declared, ofUnit) {
+	declared []config.Experiment, unit config.ExperimentUnit, source func(uint64) (uint64, error), at, createdAt time.Time) error {
+	eligible := func(experiment config.Experiment) bool {
+		return experiment.Unit == unit && (experiment.Mode != config.ExperimentHash ||
+			(!experiment.StartsAt.IsZero() && !createdAt.IsZero() && !createdAt.Before(experiment.StartsAt)))
+	}
+	if !slices.ContainsFunc(declared, eligible) {
 		return nil
 	}
 	issue, err := records.Issue(ctx, tx, key)
@@ -74,7 +62,7 @@ func DrawAndRecord(ctx context.Context, tx pgx.Tx, records Records, key string,
 	}
 	rows := make([]record.Assignment, 0, len(declared))
 	for _, experiment := range declared {
-		if !ofUnit(experiment) {
+		if !eligible(experiment) {
 			continue
 		}
 		variant, err := Draw(experiment, key, source)
