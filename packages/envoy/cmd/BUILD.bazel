@@ -31,6 +31,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/identifier-read-census:all_files",
         "//packages/envoy/cmd/identifier-shard-reach:all_files",

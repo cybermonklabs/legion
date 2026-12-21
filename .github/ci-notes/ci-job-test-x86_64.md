@@ -9,7 +9,7 @@ A new target gets a preparation by declaring its tag; no list of names in a scri
 ## Earlier Dispatch builds
 
 Each leg, as every leg of the three test jobs, fetches HEAD's and main's history and the release tags without their files right after its checkout ([the comparison base](ci-job-targets.md#the-comparison-base)).
-A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout, base, retry-rollback and rank-first builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
+A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous and first-rollout builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
 It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
 Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.
@@ -17,8 +17,10 @@ Other legs do not resolve or restore those builds.
 
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
-The same-build scenario has no release-comparison tag and is not selected by this route.
-A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it; a pull request leaves it out, as its targets are `external` ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
+Of the two-build scenarios, only `dispatch_twobuild_newest_release_test` carries that tag: it builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
+`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
+The newest-release scenario is also `merge-group-excluded`, so the scheduled run is where main is compared with the newest release every day.
+A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it, except the newest-release scenario in a merge group or train; a pull request leaves it out, as each scenario's timeout is eternal ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon

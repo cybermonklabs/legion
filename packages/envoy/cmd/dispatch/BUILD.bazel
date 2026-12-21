@@ -1,9 +1,9 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 
 # gazelle:build_tags basebuild
@@ -134,7 +134,7 @@ _TEST_BINARIES = [
     for binary, stamp in _STAMPED.items()
 ]
 
-# What the two-build scenarios read beyond their inner test's data, which is dispatch_test's: the
+# What the external two-build scenarios read beyond their inner test's data: the
 # sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
 # broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
 # dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
@@ -332,7 +332,7 @@ go_binary(
 )
 
 # The sources of the server's package and of every package of this repository it imports
-# (bazel/go:srcs.bzl), which :checkout_builds builds from.
+# (bazel/go:srcs.bzl), which :checkout_builds and :dispatch_go_sources build from.
 # keep
 go_srcs(
     name = "dispatch_go_srcs",
@@ -427,6 +427,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -749,57 +750,233 @@ go_test_part(
     tags = ["requires-docker"],
 )
 
-# The runner resolves the checkout from the declared pin, and refuses missing or copied pins.
+# The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
+# build or a tool the target holds needs no pin, and a runfile it does not hold is refused.
 harness_test(
     name = "dispatch_build_runner_test",
     src = "dispatch-build-runner.test.sh",
     data = ["//packages/envoy/scripts:dispatch-build-test.sh"],
 )
 
-# The two-build scenarios: dispatch_test's tests of one build tag, each against the earlier builds
-# it prepares itself (dispatch_build_test, packages/envoy/scripts/defs.bzl). The three twobuild
-# scenarios share one inner test, the basebuild one has its own; both inners are ci-inner and
-# manual, so only these public tests run them. Each inherits the job's Postgres at
-# DISPATCH_TEST_DATABASE_URL and builds with the host go in the checkout (testcheckout), so each
-# reads _TWO_BUILD_DATA beyond its inner's data. A twobuild scenario's current-build receipts
-# (twobuild_consumption_test.go) record the commit the checkout stood on when it built
-# envoy-dispatch and dispatch.js: GITHUB_SHA puts the commit CI checked out into the test spawn's
-# environment, which Bazel's execution log records, so a reader compares each receipt with it. No
-# test reads it.
-# Their 1,800 s deadline covers the preparation (a build of a release takes about two minutes on
-# a miss) and the run. release-comparison: the release route's population (a two-builds-previous
-# dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
-# same-build scenario is not in it, since it takes this tree's own build as the previous build
-# (below), not the one the dispatch names.
+# The two-build scenarios: dispatch_test's tests of one build tag, each against earlier builds
+# (dispatch_build_test, packages/envoy/scripts/defs.bzl). The twobuild scenarios share one inner
+# test, the basebuild one has its own; both inners are ci-inner and manual, so only these public
+# tests run them. Their 1,800 s deadline covers a build's preparation (a build of a release takes
+# about two minutes on a miss), the servers' start and the run.
+#
+# The cacheable scenarios, all but dispatch_twobuild_newest_release_test, hold every build they run
+# as a Bazel output and read nothing else of the machine: the pinned releases
+# (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
+# this tree's servers, CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
+# (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
+# anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
+# newest-release scenario builds from git history with the host go in the checkout (testcheckout),
+# reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
+# _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
+# record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
+# puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
+# records, so a reader compares each receipt with it. No test reads it.
+#
+# release-comparison: the release route's population (a two-builds-previous dispatch runs these
+# with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). A pull request leaves every
+# scenario out, as its timeout is eternal (deadline_timeout of the 1,800 s deadline); every other
+# run that reaches one runs it, and Bazel's cache answers a cacheable one whose inputs did not change.
+# The twobuild inner holds only what the twobuild rows read of this tree, beside the package's own
+# files: pmdoc's corpus and block manifest (twobuild_documents_test.go, twobuild_staged_test.go),
+# text's two reference tables (twobuild_documents_test.go) and the store's migrations
+# (twobuild_migrations_test.go). dispatch_test's data serves its other tests (ci.yaml, the docs, the
+# API's and the merge bot's Go files, the stamped builds), and would rerun the cacheable scenarios on
+# a change to what none of their rows reads. Each scenario adds what it reads beyond that: this
+# tree's builds (_CURRENT), or _TWO_BUILD_DATA for the host go of an external one.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
     tag = "twobuild",
 )
 
+# The basebuild inner holds what its one CI test, TestNoReadReachesTheDecisionsDocument, reads of
+# this tree beside the package's own files: the api package's Go files, which it parses, and text's
+# href table.
 # keep
 go_tagged_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/api:go_files",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    ],
     tag = "basebuild",
 )
 
-# The previous release: every test the twobuild tag adds, this tree beside the newest
-# legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
-# first-rollout build for the one row that reads it, the keyed-write rollback build
-# (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
-# and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
-# Its builds held 5,018 MB at once (run 50592398535's test-x86_64 (14), 07:03:07Z),
-# so it reserves 5,600 MB and two CPUs.
+# The commit this tree's builds carry in the cacheable scenarios: its stamped server, this tree's
+# own build's COMMIT, and the commit the rows read as this tree's (DISPATCH_CURRENT_COMMIT,
+# twoBuildCurrentSource). A commit read from git would give each commit its own key; this one names
+# no commit any release carries, so the rows still tell this tree from each release.
+_CURRENT_COMMIT = "1111111111111111111111111111111111111111"
+
+# This tree's envoy-dispatch stamped with _CURRENT_COMMIT: the stamped server the rows start beside
+# a release (cmdtest.BuildStamped), and the server of this tree's own build.
+# keep
+go_binary(
+    name = "dispatch_test_current",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
+    x_defs = {"main.buildCommit": _CURRENT_COMMIT},
+)
+
+# The commit the delivery-rank cutover row stamps a build of this tree with: rankCutoverStamp of
+# twobuild_delivery_rank_cutover_test.go, which that row asks cmdtest.BuildStamped for under the
+# command name envoy-dispatch-rank-cutover.
+_RANK_CUTOVER_STAMP = "6648664866486648664866486648664866486648"
+
+# This tree's envoy-dispatch stamped with _RANK_CUTOVER_STAMP.
+# keep
+go_binary(
+    name = "dispatch_test_rank_cutover",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
+    x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
+)
+
+# This tree's own build, laid out as build-dispatch-build.sh lays out a release's: the earlier build
+# of dispatch_twobuild_same_test.
+dispatch_tree_build(
+    name = "dispatch_current_build",
+    blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    cli = "//packages/envoy-client:dispatch_cli_bundle",
+    corpus = ["//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md"],
+    server = ":dispatch_test_current",
+    stamp = _CURRENT_COMMIT,
+    text = ["//packages/envoy/internal/dispatch/text:files_testdata_any"],
+    web = "//packages/dispatch:web_dist",
+)
+
+# This tree's current side as the cacheable scenarios declare it (twoBuildCurrentSource): its
+# commit, its envoy-dispatch builds through cmdtest (ENVOY_TEST_BINARIES: the unstamped
+# same-source control, the stamped server, and the delivery-rank cutover row's stamped build), its
+# CLI bundle, its envoy-broker, and release N+1 of each set of migrations a next-release row edits
+# (nextRelease, twobuild_migrations_test.go).
+_CURRENT_ENV = {
+    "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
+    "ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath :dispatch_test_plain)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.buildCommit=" + _CURRENT_COMMIT,
+                    ],
+                    "path": "$(rlocationpath :dispatch_test_current)",
+                },
+            ],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
+                ],
+                "path": "$(rlocationpath :dispatch_test_rank_cutover)",
+            }],
+            "command": "envoy-dispatch-rank-cutover",
+        },
+    ]),
+}
+
+_CURRENT_DATA = [
+    ":dispatch_test_current",
+    ":dispatch_test_plain",
+    ":dispatch_test_rank_cutover",
+]
+
+_CURRENT_DECLARE = {
+    "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd",
+    "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
+    "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
+}
+
+# Release N+1 of each set of migrations a next-release row edits: this tree with those shipped
+# migrations edited in place, as a pull request edits one, built offline from this command's
+# sources (dispatch_next_release_build, packages/envoy/scripts/defs.bzl), stamped as this tree's
+# server is. The rows boot these; none builds.
+dispatch_next_release_build(
+    name = "dispatch_next_release_builds",
+    migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    sets = [
+        "0001_init.up.sql",
+        "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql,20261202072449_search_text_versions_spec.up.sql,20261203165018_question_map_revisions.up.sql,20261205112557_reference_excerpt_owed.up.sql",
+    ],
+    sources = ":dispatch_go_sources",
+    stamp = _CURRENT_COMMIT,
+)
+
+# keep
+go_source_tree(
+    name = "dispatch_go_sources",
+    srcs = [
+        ":dispatch_go_srcs",
+        "//:go_work",
+    ],
+)
+
+# The previous release: every test the twobuild tag adds, this tree beside the release
+# PREVIOUS_RELEASE_COMMIT pins, with the first-rollout build for the one row that reads it, the
+# keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the rollback rows of
+# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
+# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
-        "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
+        "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
+        "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
+    },
+    data = _CURRENT_DATA,
+    deadline = 1800,
+    declare = _CURRENT_DECLARE,
+    env = _CURRENT_ENV,
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tag = "twobuild",
+    tags = ["x86_64"],
+)
+
+# The newest release: every test the twobuild tag adds, this tree beside the newest
+# legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
+# of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
+# It builds that release from git history, so it is external, and a merge group leaves it out
+# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
+# is the checkout's, as every release comparison's was: the host go builds the server, and
+# build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
+# native form (builder, commit and tree status of the checkout). Its builds held 5,018 MB at once
+# (run 50592398535's test-x86_64 (14), 07:03:07Z), so it reserves 5,600 MB and two CPUs.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_newest_release_test",
+    builds = {
+        "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_PREVIOUS_BUILD": "previous",
-        "DISPATCH_RANK_FIRST_BUILD": "rank-first",
-        "DISPATCH_RETRY_ROLLBACK_BUILD": "retry-rollback",
+        "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
+        "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -808,6 +985,7 @@ dispatch_build_test(
     tag = "twobuild",
     tags = [
         "cpu:2",
+        "merge-group-excluded",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -824,19 +1002,34 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
-    data = _TWO_BUILD_DATA,
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release"},
+    data = _CURRENT_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
+    declare = _CURRENT_DECLARE,
+    env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
         "release-comparison",
-        "requires-network",
         "resources:memory:2700",
         "x86_64",
     ],
     test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
+)
+
+# The stamp of this tree's server beside the base release: headBuildStamp of
+# previous_build_answer_test.go, the commit the basebuild rows ask cmdtest.BuildStamped for.
+_BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
+
+# This tree's envoy-dispatch stamped with _BASEBUILD_HEAD_STAMP.
+# keep
+go_binary(
+    name = "dispatch_test_basebuild_head",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
+    x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
 
 # The decisions document against the base release at BASE_COMMIT
@@ -847,14 +1040,25 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
-    base = True,
-    data = _TWO_BUILD_DATA,
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [":dispatch_test_basebuild_head"],
     deadline = 1800,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+                ],
+                "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+            }],
+            "command": "envoy-dispatch",
+        }),
+    },
     inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
         "release-comparison",
-        "requires-network",
         "resources:memory:2700",
         "x86_64",
     ],
@@ -871,16 +1075,16 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "same"},
-    data = _TWO_BUILD_DATA,
+    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    data = _CURRENT_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
+    declare = _CURRENT_DECLARE,
+    env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tag = "twobuild",
     tags = [
         "cpu:2",
-        "no-sandbox",
-        "requires-network",
         "resources:memory:3700",
         "x86_64",
     ],
@@ -1000,6 +1204,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
     ],
     visibility = ["//visibility:public"],
 )
