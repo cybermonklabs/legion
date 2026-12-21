@@ -252,6 +252,31 @@ func TestChildEventsAndCopyExpiriesTakeTheChildProject(t *testing.T) {
 	}
 	check("after fill")
 	checkCensusOf(t, ctx, database, "after child event fill", "events", "outbox_role_copy_expiries")
+
+	keyExec(t, ctx, database.Pool, "move the parent while its children keep their projects",
+		`insert into projects (key, name, default_assignee) values ('MOVE', 'Moved', 'alice')`,
+		`update issues set project_key = 'MOVE' where key = 'PUB-1'`)
+	rows[3].project = "MOVE"
+	check("after parent move")
+	checkCensusOf(t, ctx, database, "after parent move", "events", "outbox_role_copy_expiries")
+
+	keyExec(t, ctx, database.Pool, "give one private child's event and copy the parent's project",
+		`update events set subject_project = 'MOVE'
+		 where payload->>'seed' = 'child-subject' and type = 'child.added' and payload->>'child_key' = 'PRIV-1'`,
+		`update outbox_role_copy_expiries set project_key = 'MOVE' where dedupe_key = 'child.added:PRIV-1'`)
+	census, err := KeyCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the census after miskeying a child event and its copy: %v", err)
+	}
+	counts := make(map[string]int64)
+	for _, row := range census {
+		counts[row.Table] = row.Rows
+	}
+	for _, table := range []string{"events", "outbox_role_copy_expiries"} {
+		if got := counts[table]; got != 1 {
+			t.Errorf("census after miskeying one child event and its copy: %s has %d wrong keys, want 1", table, got)
+		}
+	}
 }
 
 // TestTheKeyCensusCountsAnEventKeyedAgainstItsParent: the key census (KeyCensus, which

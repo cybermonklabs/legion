@@ -140,6 +140,14 @@ declare
   named_message text;
   named_session text;
 begin
+  if event_type in ('child.added', 'child.status', 'child.removed') then
+    subject_project := coalesce(
+      (select i.project_key from public.issues i where i.key = event_payload ->> 'child_key'),
+      (select p.key from public.projects p where p.key = substring(event_payload ->> 'child_key' from '^(.*)-[^-]*$')));
+    if subject_project is not null then
+      return;
+    end if;
+  end if;
   if event_project_key is not null then
     subject_project := event_project_key;
     return;

@@ -42,9 +42,19 @@ create function public.dispatch_rekey_issue_events() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  update public.events set subject_project = new.project_key where issue_key = new.key;
-  update public.outbox_role_copy_expiries x set project_key = new.project_key
-  where x.event_id in (select e.id from public.events e where e.issue_key = new.key);
+  with keyed as materialized (
+    select e.id, s.subject_project
+    from public.events e
+    cross join lateral public.dispatch_subject_of_event(new.project_key, e.issue_key, e.artifact_id, e.type,
+      case when e.type in ('child.added', 'child.status', 'child.removed') then e.payload end) s
+    where e.issue_key = new.key
+  ), changed as (
+    update public.events e set subject_project = k.subject_project
+    from keyed k where e.id = k.id and e.subject_project is distinct from k.subject_project
+    returning e.id, e.subject_project
+  )
+  update public.outbox_role_copy_expiries x set project_key = e.subject_project
+  from changed e where x.event_id = e.id;
   update public.outbox_role_undelivered_notes set project_key = new.project_key where issue_key = new.key;
   return null;
 end $$;

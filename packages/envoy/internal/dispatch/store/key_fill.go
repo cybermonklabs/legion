@@ -215,7 +215,7 @@ var keyFills = []keyFill{
 		Batch: keyFillBatch,
 		Fill: keysetFill("outbox_role_copy_expiries", []string{"event_id::bigint", "role", "keep_attempt::integer"}, nil,
 			`project_key = s.subject_project, owner = s.subject_owner, parties = s.subject_parties`,
-			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e"),
+			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e", eventSubjectPayload("e")),
 			`t.project_key is null and t.owner is null`),
 		Census: `select count(*) from public.outbox_role_copy_expiries t
 			left join public.events e on e.id = t.event_id
@@ -227,7 +227,7 @@ var keyFills = []keyFill{
 		Batch: keyFillBatch,
 		Fill: keysetFill("project_access_changes", []string{"event_id::bigint"}, nil,
 			`project_key = s.subject_project`,
-			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e"),
+			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e", eventSubjectPayload("e")),
 			`t.project_key is null`),
 		Census: `select count(*) from public.project_access_changes t
 			left join public.events e on e.id = t.event_id
@@ -276,24 +276,29 @@ const agentSessionsFill = `
 		coalesce((select array_agg('session ' || b.id || ' is placed in ' || array_to_string(b.projects, ', ') order by b.id)
 			from batch b where cardinality(b.projects) > 1), '{}'::text[])`
 
-// eventSubjectOf is dispatch_subject_of_event, as s, over the event row named row: the subject its
-// key trigger stores (dispatch_keys_of_event) and that the triggers of the rows keyed from it copy
-// (dispatch_keys_from_event). It passes the payload of an event of no owner alone, the one kind
-// whose subject reads it, so no other event's payload is read out of its TOAST.
-func eventSubjectOf(row string) string {
-	return `public.dispatch_subject_of_event(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id, ` + row + `.type,
-			case when num_nonnulls(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id) = 0 then ` + row + `.payload end) s`
+const childEventTypes = `('child.added', 'child.status', 'child.removed')`
+
+// eventSubjectPayload avoids reading TOAST for events whose subject does not use the payload.
+func eventSubjectPayload(row string) string {
+	return `case when ` + row + `.type in ` + childEventTypes + `
+			or num_nonnulls(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id) = 0
+			then ` + row + `.payload end`
+}
+
+// eventSubjectOf computes the subject identically to the event and copy-expiry triggers.
+func eventSubjectOf(row, payload string) string {
+	return `public.dispatch_subject_of_event(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id, ` + row + `.type, ` + payload + `) s`
 }
 
 // eventsFill is events' Fill: keysetFill's walk by id, with a batch that carries an event's payload
-// only where its subject reads it (eventSubjectOf) and an issue event's project read in the batch's
-// own join, so dispatch_subject_of_event runs no statement of its own for it. It writes no event whose
-// subject no row gives: an event of an issue or a document that is gone, or of a kind of no owner
+// only where its subject reads it. The batch reads the owning issue's project once and passes it
+// as the fallback project for child events and the subject of ordinary issue events.
+// It writes no event whose subject no row gives: an event of an issue or a document that is gone, or of a kind of no owner
 // dispatch_subject_of_event does not name, each of which the census counts.
 var eventsFill = `
 	with batch as materialized (
 		select t.id, coalesce(t.project_key, i.project_key) as project_key, t.issue_key, t.artifact_id, t.type,
-			case when num_nonnulls(t.project_key, t.issue_key, t.artifact_id) = 0 then t.payload end as payload
+			` + eventSubjectPayload("t") + ` as payload
 		from public.events t
 		left join public.issues i on i.key = t.issue_key
 		where $1::jsonb is null or t.id > ($1::jsonb ->> 0)::bigint
@@ -302,7 +307,7 @@ var eventsFill = `
 	), keyed as (
 		update public.events t
 		set subject_project = s.subject_project, subject_owner = s.subject_owner, subject_parties = s.subject_parties
-		from batch b cross join lateral ` + eventSubjectOf("b") + `
+		from batch b cross join lateral ` + eventSubjectOf("b", "b.payload") + `
 		where t.id = b.id and t.subject_project is null and t.subject_owner is null
 			and num_nonnulls(s.subject_project, s.subject_owner) > 0
 		returning 1
@@ -314,7 +319,8 @@ var eventsFill = `
 // eventSubjectMismatch is the census's rule for a row keyed by the subject of an event e, its key in
 // the column project and its owner and parties in owner and parties, over e's parents as
 // eventParents joins them: the row is counted where it holds not exactly one of key and owner, or
-// where its key is not the one e's own columns give: e's project_key, its issue's project, its
+// where its key is not its subject: the named child or its known project prefix for a child event,
+// with the event's own issue as fallback; otherwise e's project_key, its issue's project, its
 // document's key as dispatch_document_owner gives it (d), the key of the document a
 // references.published event of no owner names in its payload (r), its session's key as
 // dispatch_session_owner gives it (s) for an event that is a session's own
@@ -325,8 +331,11 @@ var eventsFill = `
 // 6k), and until then keeps the key it was written with.
 func eventSubjectMismatch(project, owner, parties string) string {
 	return `num_nonnulls(` + project + `, ` + owner + `) <> 1
-				or (e.project_key is not null and ` + project + ` is distinct from e.project_key)
-				or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
+				or case when e.type in ` + childEventTypes + `
+					then (` + project + `, ` + owner + `, ` + parties + `) is distinct from (child.subject_project, child.subject_owner, child.subject_parties)
+					else (e.project_key is not null and ` + project + ` is distinct from e.project_key)
+						or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
+					end
 				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (d.project_key, d.owner, d.parties))
 				or (r.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (r.project_key, r.owner, r.parties))
 				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (s.project_key, s.owner, s.parties))
@@ -340,6 +349,12 @@ func eventSubjectMismatch(project, owner, parties string) string {
 // (dispatch_document_reference_of_event), and the session's key s of an event that is a session's
 // own (dispatch_session_subject_of_event), which eventSubjectMismatch reads.
 const eventParents = `left join public.issues i on i.key = e.issue_key
+			left join lateral (
+				select k.subject_project, k.subject_owner, k.subject_parties
+				from public.dispatch_subject_of_event(coalesce(e.project_key, i.project_key), e.issue_key,
+					e.artifact_id, e.type, e.payload) k
+				where e.type in ` + childEventTypes + `
+			) child on true
 			left join public.artifacts a on a.id = e.artifact_id
 			left join lateral (select * from public.dispatch_document_owner(a.project_key, a.session_id) where a.id is not null) d on true
 			left join lateral (select true as found, k.project_key, k.owner, k.parties
