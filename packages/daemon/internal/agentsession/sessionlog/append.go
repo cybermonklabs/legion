@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -116,6 +117,8 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 		ev.Session = sid
 		if epoch != nil {
 			ev.Epoch = *epoch
+		} else if through == gatewayDoor {
+			ev.Epoch = 0
 		}
 		if err := admit(through, ev); err != nil {
 			return nil, nil, fmt.Errorf("event %d (%s by %s): %w", i, ev.Kind, ev.Author, err)
@@ -125,9 +128,6 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 			return nil, nil, fmt.Errorf("event %d (%s): %w: %w", i, ev.Kind, ErrWriter, err)
 		}
 		ev.Body = body
-		if ev.Kind == event.KindRewindRequested {
-			ev.Epoch = 0
-		}
 		seqs[i], dups[i], err = h.apply(ctx, tx, through, actor, operators, opts, ev)
 		if err != nil {
 			return nil, nil, fmt.Errorf("event %d (%s): %w", i, ev.Kind, err)
@@ -424,6 +424,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	}
 	if ev.Kind == event.KindInput && len(h.pendingRewinds) != 0 {
 		return 0, false, ErrRewinding
+	}
+	if strings.HasPrefix(b.DeliveryID, rewoundDeliveryPrefix) {
+		return 0, false, fmt.Errorf("%w: %q is reserved for rewind replacements", ErrWriter, rewoundDeliveryPrefix)
 	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {

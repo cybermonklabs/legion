@@ -8,6 +8,7 @@ const (
 	oneFixed keyForm = iota + 1
 	oneText
 	twoKey
+	oneInt64
 )
 
 type keyScope uint8
@@ -41,7 +42,7 @@ type keyData struct {
 // NamespaceLeader is the first half of the leader epoch's two-key lock.
 const NamespaceLeader int32 = 1208002
 
-// keyTable is the complete inventory. New keys add a two-key namespace here.
+// keyTable is the complete inventory. Two-key locks reserve a namespace here.
 var keyTable = []Key{
 	{&keyData{id: 1, name: "apply_fact", label: "apply_fact", form: oneFixed, namespace: `hashtext('legion.apply_fact')`, scope: transaction, mode: exclusive, sql: takeApplyFact}},
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
@@ -60,21 +61,23 @@ var keyTable = []Key{
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
 	{&keyData{id: 12, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
+	{&keyData{id: 13, name: "agentsession.rewind_answer", label: "agentsession_rewind_answer", form: oneInt64, scope: transaction, mode: sharedAndExclusive, sql: takeAgentSessionRewindAnswer}},
 }
 
 var (
-	KeyApplyFact             = keyTable[0]
-	KeyIntakeGiveUpNotice    = keyTable[1]
-	KeyOutboxLifecycle       = keyTable[2]
-	KeyOutboxCatchUp         = keyTable[3]
-	KeyHookPromptsMessage    = keyTable[4]
-	KeyMergeRead             = keyTable[5]
-	KeyPauseIssue            = keyTable[6]
-	KeyDaemon                = keyTable[7]
-	KeyMigrate               = keyTable[8]
-	KeyLeader                = keyTable[9]
-	KeyClaimIndexBuild       = keyTable[10]
-	KeyAgentSessionWorkspace = keyTable[11]
+	KeyApplyFact                = keyTable[0]
+	KeyIntakeGiveUpNotice       = keyTable[1]
+	KeyOutboxLifecycle          = keyTable[2]
+	KeyOutboxCatchUp            = keyTable[3]
+	KeyHookPromptsMessage       = keyTable[4]
+	KeyMergeRead                = keyTable[5]
+	KeyPauseIssue               = keyTable[6]
+	KeyDaemon                   = keyTable[7]
+	KeyMigrate                  = keyTable[8]
+	KeyLeader                   = keyTable[9]
+	KeyClaimIndexBuild          = keyTable[10]
+	KeyAgentSessionWorkspace    = keyTable[11]
+	KeyAgentSessionRewindAnswer = keyTable[12]
 )
 
 // Keys returns a copy of the complete registry.

@@ -84,6 +84,11 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 				problems = append(problems, fmt.Sprintf("%s and %s share namespace %d", other, key.name, namespace))
 			}
 			namespaces[namespace] = key.name
+		case oneInt64:
+			if key.scope != transaction || key.mode != sharedAndExclusive || key.namespace != "" ||
+				key.sql != "select pg_advisory_xact_lock_shared($1::bigint)" {
+				problems = append(problems, key.name+" does not take a shared transaction lock on a bound bigint")
+			}
 		default:
 			problems = append(problems, fmt.Sprintf("key %q has unknown form", key.name))
 		}

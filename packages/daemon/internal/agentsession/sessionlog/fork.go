@@ -241,6 +241,8 @@ func replaceRewindRef(body json.RawMessage, r *event.RewindRef) (json.RawMessage
 	return json.Marshal(fields)
 }
 
+const rewoundDeliveryPrefix = "rewound:"
+
 func (h *lockedHead) rewindCopies(ctx context.Context, tx pg.Tx, request int64) ([]event.Event, error) {
 	if len(h.pendingInputs) == 0 {
 		return nil, nil
@@ -252,7 +254,7 @@ func (h *lockedHead) rewindCopies(ctx context.Context, tx pg.Tx, request int64) 
 	if len(inputs) != len(h.pendingInputs) {
 		return nil, fmt.Errorf("pending inputs of %s: read %d of %d", h.sid, len(inputs), len(h.pendingInputs))
 	}
-	prefix := "rewound:" + strconv.FormatInt(request, 10) + ":"
+	prefix := rewoundDeliveryPrefix + strconv.FormatInt(request, 10) + ":"
 	copies := inputs[:0]
 	for _, old := range inputs {
 		var fields map[string]json.RawMessage
@@ -272,7 +274,7 @@ func (h *lockedHead) rewindCopies(ctx context.Context, tx pg.Tx, request int64) 
 		if err := json.Unmarshal(fields["delivery_id"], &delivery); err != nil {
 			return nil, err
 		}
-		if fields["original_delivery_id"] == nil {
+		if original := fields["original_delivery_id"]; original == nil || string(original) == "null" {
 			fields["original_delivery_id"] = fields["delivery_id"]
 		}
 		fields["delivery_id"], _ = json.Marshal(prefix + delivery)

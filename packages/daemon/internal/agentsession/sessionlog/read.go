@@ -214,22 +214,28 @@ func scanCheckpointRef(row pg.Row) (CheckpointRef, error) {
 func (l *PG) Checkpoints(ctx context.Context, sid uuid.UUID) ([]CheckpointRef, error) {
 	var refs []CheckpointRef
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		refs = refs[:0]
-		rows, err := tx.Query(ctx, pg.Read(`select `+checkpointRefColumns+` from checkpoint_index where session_id = $1 order by seq`, sid))
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			ref, err := scanCheckpointRef(rows)
-			if err != nil {
-				return err
-			}
-			refs = append(refs, ref)
-		}
-		return rows.Err()
+		var err error
+		refs, err = readCheckpointRefs(ctx, tx, sid)
+		return err
 	})
 	return refs, err
+}
+
+func readCheckpointRefs(ctx context.Context, tx pg.Tx, sid uuid.UUID) ([]CheckpointRef, error) {
+	rows, err := tx.Query(ctx, pg.Read(`select `+checkpointRefColumns+` from checkpoint_index where session_id = $1 order by seq`, sid))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []CheckpointRef
+	for rows.Next() {
+		ref, err := scanCheckpointRef(rows)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
 }
 
 func (l *PG) NewestRewind(ctx context.Context, sid uuid.UUID) (*CheckpointRef, error) {
@@ -276,7 +282,7 @@ func (l *PG) ConfirmRewound(ctx context.Context, sid uuid.UUID, requestSeq int64
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		// The lock is normally uncontended. A test can hold it exclusively across the commit
 		// to interrupt the gateway before it answers an already committed request.
-		if _, err := tx.Exec(ctx, pg.Read(`select pg_advisory_xact_lock_shared($1)`, RewindAnswerKey(sid, requestSeq))); err != nil {
+		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionRewindAnswer, RewindAnswerKey(sid, requestSeq))); err != nil {
 			return err
 		}
 		seq = 0

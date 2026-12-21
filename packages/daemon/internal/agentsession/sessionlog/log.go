@@ -31,6 +31,7 @@ type Log interface {
 	// AppendInput appends an unfenced input or request. Permission is checked before finding
 	// repeats. A repeated delivery by the same actor and relay or a repeated rewind request
 	// by the same actor returns the first seq, even after the session ends.
+	// Delivery ids starting with "rewound:" are reserved for replacements made by the log.
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
@@ -60,6 +61,7 @@ type Log interface {
 	Checkpoint(ctx context.Context, sid uuid.UUID, at int64) (*event.Event, error)
 	Checkpoints(ctx context.Context, sid uuid.UUID) ([]CheckpointRef, error)
 	NewestRewind(ctx context.Context, sid uuid.UUID) (*CheckpointRef, error)
+	// Line returns the line at at, including each retained source prefix of a fork.
 	Line(ctx context.Context, sid uuid.UUID, at int64) ([]SeqRange, error)
 	// ConfirmRewound returns the committed checkpoint's seq or zero under the shared answer lock.
 	ConfirmRewound(ctx context.Context, sid uuid.UUID, requestSeq int64) (int64, error)

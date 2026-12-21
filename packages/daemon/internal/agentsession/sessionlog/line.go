@@ -29,8 +29,18 @@ type SeqRange struct{ From, To int64 }
 // LineSegments returns the session's own events on the line at at, from oldest to newest.
 // Checkpoints describe the line but do not themselves appear on it. Refs are in seq order.
 func LineSegments(refs []CheckpointRef, at int64) []SeqRange {
-	var segments []SeqRange
-	add := func(from, to int64) {
+	segments, _ := appendLineReversed(nil, refs, at)
+	slices.Reverse(segments)
+	return segments
+}
+
+// SourcePoint returns the last inherited seq on the line at at, or zero if none.
+func SourcePoint(refs []CheckpointRef, at int64) int64 {
+	return walkLine(refs, at, nil)
+}
+
+func appendLineReversed(segments []SeqRange, refs []CheckpointRef, at int64) ([]SeqRange, int64) {
+	source := walkLine(refs, at, func(from, to int64) {
 		if from > to {
 			return
 		}
@@ -39,23 +49,37 @@ func LineSegments(refs []CheckpointRef, at int64) []SeqRange {
 			return
 		}
 		segments = append(segments, SeqRange{From: from, To: to})
-	}
+	})
+	return segments, source
+}
+
+func walkLine(refs []CheckpointRef, at int64, add func(from, to int64)) int64 {
 	for at > 0 {
 		n := sort.Search(len(refs), func(i int) bool { return refs[i].Seq > at })
-		if len(refs) == 0 {
-			add(1, at)
+		if n == 0 {
+			// Before the first checkpoint there is no cut to apply. A fork's prefix belongs to its source.
+			if len(refs) != 0 && refs[0].Method == event.MethodFork {
+				return min(at, refs[0].CoversTo)
+			}
+			if add != nil {
+				add(1, at)
+			}
 			break
 		}
-		c := refs[max(n-1, 0)]
-		to := at
-		for i := n - 1; i >= 0 && refs[i].Seq > c.CoversTo; i-- {
-			add(refs[i].Seq+1, to)
-			to = refs[i].Seq - 1
+		c := refs[n-1]
+		if add != nil {
+			to := at
+			for i := n - 1; i >= 0 && refs[i].Seq > c.CoversTo; i-- {
+				if refs[i].Seq < to {
+					add(refs[i].Seq+1, to)
+				}
+				to = refs[i].Seq - 1
+			}
+			add(c.CoversTo+1, to)
 		}
-		add(c.CoversTo+1, to)
 		switch c.Method {
 		case event.MethodFork:
-			at = 0 // The caller follows the source for this prefix.
+			return c.CoversTo
 		case event.MethodRewind:
 			at = min(at-1, c.RewindTo)
 		default:
@@ -63,8 +87,7 @@ func LineSegments(refs []CheckpointRef, at int64) []SeqRange {
 		}
 		refs = refs[:n]
 	}
-	slices.Reverse(segments)
-	return segments
+	return 0
 }
 
 // OnLine reports whether seq is in one of the ordered line segments.
@@ -114,11 +137,30 @@ func RewindAnswerKey(sid uuid.UUID, requestSeq int64) int64 {
 	return int64(h.Sum64())
 }
 
-// Line reads the checkpoint index, not the checkpoint bodies.
+// Line returns the session's current line at at, including the retained prefixes of its sources.
+// It reads checkpoint index rows and fork links, never checkpoint bodies.
 func (l *PG) Line(ctx context.Context, sid uuid.UUID, at int64) ([]SeqRange, error) {
-	refs, err := l.Checkpoints(ctx, sid)
+	var segments []SeqRange
+	err := l.pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		segments = segments[:0]
+		id, point := sid, at
+		for {
+			refs, err := readCheckpointRefs(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			segments, point = appendLineReversed(segments, refs, point)
+			if point == 0 {
+				slices.Reverse(segments)
+				return nil
+			}
+			if err := tx.QueryRow(ctx, pg.Read(`select fork_session from sessions where id = $1`, id)).Scan(&id); err != nil {
+				return err
+			}
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
-	return LineSegments(refs, at), nil
+	return segments, nil
 }

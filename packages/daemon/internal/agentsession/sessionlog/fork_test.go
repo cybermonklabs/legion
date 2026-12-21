@@ -197,6 +197,45 @@ func TestRewindRequested(t *testing.T) {
 	appendDeniedAt(t, l, fork, testOwner, requestRewind(t, 3, 5), 5, ErrRewindPoint)
 }
 
+func TestLineThroughFork(t *testing.T) {
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	source := newSession(t, l)
+	srcEpoch := acquire(t, l, source, "source")
+	doc := mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{})
+	docs := make([]event.Event, 300)
+	for i := range docs {
+		docs[i] = doc
+	}
+	mustWrite(t, l, source, srcEpoch, docs...)
+	fork := uuid.New()
+	if _, err := l.CreateFork(ctx, fork, testOwner, SessionSpec{Fork: &ForkPoint{Session: source, Seq: 300}}, forkOpen(t, source, 300)); err != nil {
+		t.Fatal(err)
+	}
+	epoch := acquire(t, l, fork, "fork")
+	mustWrite(t, l, fork, epoch, doc)
+	line, err := l.Line(ctx, fork, 302)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seq, ok := PrevOnLine(line, 302); !ok || seq != 300 {
+		t.Fatalf("before:302 in the fork = %d, %t; want inherited seq 300", seq, ok)
+	}
+	mustAppend(t, l, fork, requestRewind(t, 250, 302), AppendOpts{})
+	mustWrite(t, l, fork, epoch, rewindCheckpoint(t, 250, 303, 303, nil), doc)
+	line, err = l.Line(ctx, fork, 305)
+	if want := []SeqRange{{1, 250}, {305, 305}}; err != nil || !slices.Equal(line, want) {
+		t.Fatalf("rewound fork's line = %v, %v; want %v", line, err, want)
+	}
+	childFork := uuid.New()
+	if _, err := l.CreateFork(ctx, childFork, testOwner, SessionSpec{Fork: &ForkPoint{Session: fork, Seq: 305}}, forkOpen(t, fork, 305)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := l.Line(ctx, childFork, 306); err != nil || !slices.Equal(got, []SeqRange{{1, 250}, {305, 305}}) {
+		t.Fatalf("line through two forks = %v, %v", got, err)
+	}
+}
+
 func TestRewindRetrySecondActor(t *testing.T) {
 	ctx := testwait.Context(t)
 	l := migratedActorLog(t, "op@example.com")
@@ -219,7 +258,11 @@ func TestInputRefusedWhileRewinding(t *testing.T) {
 	l := openLog(t, time.Minute)
 	sid := newSession(t, l)
 	first := input(t, "first", false, "first")
+	first.Epoch = 99
 	mustAppend(t, l, sid, first, AppendOpts{})
+	if got, err := l.Range(ctx, sid, 1, 1); err != nil || len(got) != 1 || got[0].Epoch != 0 {
+		t.Fatalf("unfenced gateway input retained an epoch: %v, %v", got, err)
+	}
 	mustAppend(t, l, sid, requestRewind(t, 1, 1), AppendOpts{})
 	if seq, dup, err := l.AppendInput(ctx, sid, testOwner, first, AppendOpts{}); seq != 1 || !dup || err != nil {
 		t.Fatalf("duplicate input during rewind: %d, %t, %v", seq, dup, err)
@@ -318,6 +361,10 @@ func TestRewindCheckpointReappends(t *testing.T) {
 	}
 	forged := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "forged", OriginalDeliveryID: "delivery-0"})
 	appendDeniedAt(t, l, sid, testOwner, forged, 7, ErrWriter)
+	const reserved = "rewound:8:delivery-1"
+	appendDeniedAt(t, l, sid, testOwner, input(t, reserved, false, "forged replacement"), 7, ErrWriter)
+	appendDeniedAt(t, l, sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: reserved}), 7, ErrWriter)
 	mustAppend(t, l, sid, requestRewind(t, 1, 7), AppendOpts{})
 	mustAppend(t, l, sid, requestRewind(t, 1, 8), AppendOpts{})
 	mustWrite(t, l, sid, epoch, rewindCheckpoint(t, 1, 8, 9, []int64{2, 3, 4, 5, 6, 7}))
@@ -350,6 +397,11 @@ func TestRewindCheckpointReappends(t *testing.T) {
 		}
 	}
 	assertCopies(3, 10, 8, []int64{11, 12, 13, 14, 15})
+	actor := testOwner
+	actor.Via = "relay"
+	if seq, dup, err := l.AppendInput(ctx, sid, actor, input(t, reserved, true, "retry"), AppendOpts{}); seq != 11 || !dup || err != nil {
+		t.Fatalf("permitted repeat of a log-created replacement: %d, %t, %v", seq, dup, err)
+	}
 	if _, err := l.Write(ctx, sid, epoch, rewindCheckpoint(t, 1, 9, 15, nil)); !errors.Is(err, ErrWriter) {
 		t.Fatalf("second checkpoint omitted the copies: %v", err)
 	}
@@ -491,8 +543,21 @@ func TestLineSegments(t *testing.T) {
 	if got := LineSegments([]CheckpointRef{{Seq: 301, CoversTo: 300, Method: event.MethodFork, ForkSeq: 300}}, 305); !slices.Equal(got, []SeqRange{{302, 305}}) {
 		t.Fatalf("fork's own line = %v, want 302..305 (301 is its checkpoint)", got)
 	}
+	fork := []CheckpointRef{
+		{Seq: 301, CoversTo: 300, Method: event.MethodFork, ForkSeq: 300},
+		{Seq: 313, CoversTo: 311, Method: event.MethodRewind, RewindTo: 250},
+	}
+	if before, after := SourcePoint(fork, 305), SourcePoint(fork, 315); before != 300 || after != 250 {
+		t.Fatalf("source point before and after a rewind into a fork's source: (%d, %d), want (300, 250)", before, after)
+	}
+	if got := LineSegments(fork, 315); !slices.Equal(got, []SeqRange{{312, 312}, {314, 315}}) {
+		t.Fatalf("rewound fork's own segments = %v", got)
+	}
 	if got := LineSegments(refs, 60); !slices.Equal(got, []SeqRange{{1, 1}, {3, 39}, {41, 60}}) {
 		t.Fatalf("compaction must not remove covered events from the line: %v", got)
+	}
+	if got := LineSegments(refs[1:2], 20); !slices.Equal(got, []SeqRange{{1, 20}}) {
+		t.Fatalf("a later first checkpoint must not remove the target event: %v, want 1..20", got)
 	}
 }
 
