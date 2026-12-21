@@ -8,6 +8,7 @@
 package hooks
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -136,7 +137,7 @@ func (e *RefusedError) Error() string {
 // registered. A hook that can block left out would let through what it guards, so no part is
 // skipped.
 func ParseHooks(src Source, raw json.RawMessage) ([]Spec, error) {
-	var byEvent map[string][]matcherGroup
+	var byEvent map[string][]json.RawMessage
 	if err := json.Unmarshal(raw, &byEvent); err != nil {
 		return nil, &RefusedError{Parts: []string{"hooks: " + err.Error()}}
 	}
@@ -149,8 +150,15 @@ func ParseHooks(src Source, raw json.RawMessage) ([]Spec, error) {
 	var specs []Spec
 	for _, ev := range Events {
 		index := 0
-		for gi, group := range byEvent[string(ev)] {
+		for gi, rawGroup := range byEvent[string(ev)] {
 			where := fmt.Sprintf("%s[%d]", ev, gi)
+			var group matcherGroup
+			dec := json.NewDecoder(bytes.NewReader(rawGroup))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&group); err != nil {
+				refused = append(refused, where+": "+err.Error())
+				continue
+			}
 			if ev != Stop {
 				if _, err := compileMatcher(group.Matcher); err != nil {
 					refused = append(refused, where+": "+err.Error())

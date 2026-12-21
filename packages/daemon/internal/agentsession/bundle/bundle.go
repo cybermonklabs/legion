@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
@@ -65,6 +67,9 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 	var m manifest
 	var fields map[string]json.RawMessage
 	if body := readPart(files, manifestPath, false, problem); body != nil {
+		if !validateJSONKeys(body, manifestPath, problem) {
+			return Bundle{}, problem
+		}
 		if err := json.Unmarshal(body, &m); err != nil {
 			problem.add(manifestPath, err.Error())
 			return Bundle{}, problem
@@ -72,6 +77,20 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 		if err := json.Unmarshal(body, &fields); err != nil {
 			problem.add(manifestPath, err.Error())
 			return Bundle{}, problem
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		// Unlike Claude Code's warning, refusing an unknown key prevents a mistyped
+		// hooks field from disabling the guard. See the plugin manifest reference's Fields table.
+		switch key {
+		case "$schema", "name", "displayName", "version", "description", "author", "homepage",
+			"repository", "license", "keywords", "metadata", "icon", "documentationUrl",
+			"supportUrl", "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled", "engines",
+			"dependencies", "network", "userConfig", "types", "channels", "skills", "commands",
+			"agents", "hooks", "mcpServers", "lspServers", "outputStyles", "workflows",
+			"experimental", "themes", "monitors", "modules":
+		default:
+			problem.add(manifestPath+"."+key, "unknown manifest key")
 		}
 	}
 	if !filepath.IsLocal(m.Name) || filepath.Base(m.Name) != m.Name || m.Name == "." || strings.Contains(m.Name, ":") {
@@ -105,6 +124,19 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 			b.Skipped = append(b.Skipped, item.label)
 		case !errors.Is(err, fs.ErrNotExist):
 			problem.add(item.path, err.Error())
+		}
+	}
+	for _, field := range []string{"agents", "skills", "workflows"} {
+		if _, declared := fields[field]; declared {
+			b.Skipped = append(b.Skipped, field)
+		}
+	}
+	if raw, declared := fields["experimental"]; declared {
+		var experimental map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &experimental); err != nil {
+			problem.add(manifestPath, "experimental: expected an object")
+		} else if _, monitors := experimental["monitors"]; monitors {
+			b.Skipped = append(b.Skipped, "experimental.monitors")
 		}
 	}
 	for _, part := range []struct {
@@ -152,7 +184,7 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 		}
 		seenHooks[hook.ID] = true
 	}
-	b.Skills, b.Agents = index(files, b, problem)
+	b.Skills, b.Agents = index(files, &b, problem)
 	if len(problem.Parts) != 0 {
 		return Bundle{}, problem
 	}
@@ -189,7 +221,7 @@ func readPart(files fs.FS, path string, optional bool, problem *LoadError) []byt
 
 func readObjectPart(files fs.FS, path, field string, optional bool, problem *LoadError) json.RawMessage {
 	body := readPart(files, path, optional, problem)
-	if body == nil {
+	if body == nil || !validateJSONKeys(body, path, problem) {
 		return nil
 	}
 	var object map[string]json.RawMessage
@@ -203,6 +235,15 @@ func readObjectPart(files fs.FS, path, field string, optional bool, problem *Loa
 		}
 	}
 	if raw, ok := object[field]; ok {
+		if field == "hooks" {
+			for _, key := range slices.Sorted(maps.Keys(object)) {
+				switch key {
+				case "description", "hooks", "modules":
+				default:
+					problem.add(path, "event "+key+" must be inside hooks")
+				}
+			}
+		}
 		return raw
 	}
 	// A standalone .mcp.json may be a map of server names without the mcpServers wrapper.
@@ -220,7 +261,7 @@ func readObjectPart(files fs.FS, path, field string, optional bool, problem *Loa
 	return raw
 }
 
-func index(files fs.FS, b Bundle, problem *LoadError) (skills []agentdef.Skill, agents []agentdef.Definition) {
+func index(files fs.FS, b *Bundle, problem *LoadError) (skills []agentdef.Skill, agents []agentdef.Definition) {
 	for _, dir := range []string{"agents", "skills"} {
 		if dir == "skills" && len(problem.Parts) != 0 {
 			break
@@ -261,7 +302,7 @@ func index(files fs.FS, b Bundle, problem *LoadError) (skills []agentdef.Skill, 
 			if body == nil {
 				continue
 			}
-			d, err := agentdef.Parse(body)
+			d, err := agentdef.ParseBundleAgent(body)
 			if err != nil {
 				problem.add(path, err.Error())
 				continue

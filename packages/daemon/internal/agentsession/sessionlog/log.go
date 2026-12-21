@@ -108,10 +108,12 @@ type SessionSpec struct {
 	// A digest pins the bytes, not their trust: deployment children are pinned too.
 	ClientDefinition    bool
 	AgentDefinitionPath string
-	Workspace           *event.WorkspaceRef
-	Depth               int
-	Tools               []string
-	Env                 map[string]string
+	// AgentModels pins the inherited selectors of a bundle child whose definition declares none.
+	AgentModels []string
+	Workspace   *event.WorkspaceRef
+	Depth       int
+	Tools       []string
+	Env         map[string]string
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the

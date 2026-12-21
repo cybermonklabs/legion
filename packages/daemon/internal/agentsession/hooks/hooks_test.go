@@ -286,6 +286,19 @@ func TestTimeoutCap(t *testing.T) {
 	}
 }
 
+func TestMatcherGroupRefusesUnknownKey(t *testing.T) {
+	t.Parallel()
+	src := Source{Kind: SourceDeployment, Name: "test"}
+	specs, err := ParseHooks(src, json.RawMessage(`{"PreToolUse":[{"matcher":"Bash","hook":[{"type":"command","command":"true"}]}]}`))
+	if err == nil || !strings.Contains(err.Error(), `unknown field "hook"`) || len(specs) != 0 {
+		t.Fatalf("matcher group did not refuse unknown key hook: specs=%v, error=%v", specs, err)
+	}
+	specs, err = ParseHooks(src, json.RawMessage(`{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true","statusMessage":"Checking Bash"}]}]}`))
+	if err != nil || len(specs) != 1 || specs[0].Matcher != "Bash" {
+		t.Fatalf("documented matcher and handler status message: specs=%v, error=%v", specs, err)
+	}
+}
+
 // TestParseHooks reads a hooks object into specs, and refuses one with any part the harness does
 // not carry out, naming every such part.
 func TestParseHooks(t *testing.T) {

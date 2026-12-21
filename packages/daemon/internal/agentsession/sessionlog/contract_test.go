@@ -627,6 +627,25 @@ func TestOnlyImmediateDriverTaskCanSetInheritedHooks(t *testing.T) {
 	}
 }
 
+func TestPinnedChildModelSelectorsStayInOrder(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	models := []string{"first/model", "@fallback:low"}
+	child, err := l.Create(ctx, event.SessionActor(parent), SessionSpec{
+		Parent: &parent, Agent: "roles:worker", AgentDigest: "sha256:fixture",
+		AgentDefinitionPath: "/installed/roles/agents/worker.md", AgentModels: models, Depth: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Load(ctx, child)
+	if err != nil || !slices.Equal(snap.Head.Spec.AgentModels, models) {
+		t.Fatalf("reloaded model selectors %v, %v; want %v", snap.Head.Spec.AgentModels, err, models)
+	}
+}
+
 // A cancel_applied keeps why the turn stopped: a cost limit reads back as cost_limit, an old body
 // with no code reads back as cancelled, and a code no stop has is refused. Every stop refuses a
 // later start of its turn's calls.

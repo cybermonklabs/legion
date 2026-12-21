@@ -339,7 +339,14 @@ func (s *session) definition() (agentdef.Definition, error) {
 	if err != nil {
 		return agentdef.Definition{}, err
 	}
-	def, err := agentdef.Parse(body)
+	parse := agentdef.Parse
+	if len(spec.AgentModels) != 0 {
+		parse = agentdef.ParseBundleAgent
+	}
+	def, err := parse(body)
+	if len(spec.AgentModels) != 0 {
+		def.Models = spec.AgentModels
+	}
 	def.Path = spec.AgentDefinitionPath
 	return def, err
 }

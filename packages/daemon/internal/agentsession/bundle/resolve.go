@@ -49,12 +49,11 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 		return Extensions{}, problem
 	}
 	ext := Extensions{Hooks: h, MCPServers: s}
-	available := make(map[string]bool, len(bundles))
+	available, err := indexBundleNames(bundles)
+	if err != nil {
+		return Extensions{}, err
+	}
 	for _, b := range bundles {
-		if available[b.Name] {
-			return Extensions{}, fmt.Errorf("duplicate bundle %q", b.Name)
-		}
-		available[b.Name] = true
 		if root.Bundles != nil && !slices.Contains(root.Bundles, b.Name) {
 			continue
 		}
@@ -64,9 +63,11 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 		ext.Agents = append(ext.Agents, b.Agents...)
 	}
 	problem = &LoadError{Path: definitionSource(root)}
-	for _, name := range root.Bundles {
-		if !available[name] {
-			problem.add("bundles", fmt.Sprintf("bundle %q is not installed", name))
+	if !clientSupplied {
+		for _, name := range root.Bundles {
+			if !available[name] {
+				problem.add("bundles", fmt.Sprintf("bundle %q is not installed", name))
+			}
 		}
 	}
 	dh, ds := definitionParts(root, clientSupplied, problem)
@@ -87,8 +88,8 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 	return ext, nil
 }
 
-// ValidateClientDefinition checks a parsed definition before the gateway stores it. Bundle
-// selection and workspace provenance are checked later by Resolve against the deployment.
+// ValidateClientDefinition checks a definition before the gateway stores it. Clients
+// cannot supply hooks, select bundles, or use server credentials from the deployment.
 func ValidateClientDefinition(def agentdef.Definition) error {
 	problem := &LoadError{Path: definitionSource(def)}
 	definitionParts(def, true, problem)
@@ -110,7 +111,13 @@ func definitionSource(def agentdef.Definition) string {
 
 func definitionParts(def agentdef.Definition, clientSupplied bool, problem *LoadError) ([]hooks.Spec, []mcpclient.ServerSpec) {
 	src := hooks.Source{Kind: hooks.SourceDefinition, Name: def.Name}
+	if clientSupplied {
+		src.Kind = mcpclient.SourceClient
+	}
 	var h []hooks.Spec
+	if clientSupplied && def.Bundles != nil {
+		problem.add("bundles", "not allowed in a client definition")
+	}
 	if clientSupplied && def.Hooks != nil {
 		problem.add("hooks", "not allowed in a client definition")
 	} else {
@@ -118,6 +125,17 @@ func definitionParts(def agentdef.Definition, clientSupplied bool, problem *Load
 	}
 	s := parseServers(src, "mcpServers", jsonObject(def.MCPServers, "mcpServers", problem), clientSupplied, problem)
 	return h, s
+}
+
+func indexBundleNames(bundles []Bundle) (map[string]bool, error) {
+	available := make(map[string]bool, len(bundles))
+	for _, b := range bundles {
+		if available[b.Name] {
+			return nil, fmt.Errorf("duplicate bundle %q", b.Name)
+		}
+		available[b.Name] = true
+	}
+	return available, nil
 }
 
 func checkServerNames(specs []mcpclient.ServerSpec) error {
@@ -181,4 +199,16 @@ func workspacePath(path string) (string, error) {
 		return abs, nil
 	}
 	return resolved, err
+}
+
+// CheckBundleSet rejects names that cannot coexist with all the bundles selected.
+func CheckBundleSet(bundles []Bundle) error {
+	if _, err := indexBundleNames(bundles); err != nil {
+		return err
+	}
+	var servers []mcpclient.ServerSpec
+	for _, b := range bundles {
+		servers = append(servers, b.MCPServers...)
+	}
+	return checkServerNames(servers)
 }

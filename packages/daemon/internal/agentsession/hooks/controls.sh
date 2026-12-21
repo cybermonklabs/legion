@@ -26,6 +26,7 @@ declare -A runs=(
 	[input-escapes-html]='^TestInputShape$'
 	[input-session-id-is-own]='^TestInputShape$'
 	[match-without-aliases]='^TestMatch$'
+	[matcher-group-unknown-ignored]='^TestMatcherGroupRefusesUnknownKey$'
 	[parse-skips-if]='^TestParseHooks$'
 	[posttooluse-ignores-block]='^TestParseTable$'
 	[pretooluse-fails-open]='^(TestParseTable|TestRunMissingCommand)$'
@@ -41,6 +42,7 @@ declare -A messages=(
 	[input-escapes-html]="want \"command\":\"ls && echo x > f\""
 	[input-session-id-is-own]='session_id = '
 	[match-without-aliases]='matcher "Edit|Write" matches'
+	[matcher-group-unknown-ignored]='matcher group did not refuse unknown key hook'
 	[parse-skips-if]='the refusal does not name "PreToolUse[0].hooks[0]: if"'
 	[posttooluse-ignores-block]='want a failure with verdict none and context starting "failed: '
 	[pretooluse-fails-open]='want status failed, verdict deny'

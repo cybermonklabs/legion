@@ -750,6 +750,7 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 
 	for _, tc := range []struct{ field, config string }{
 		{"hooks", "hooks: {PreToolUse: [{hooks: [{type: command, command: 'exit 0'}]}]}"},
+		{"bundles", "bundles: []"},
 		{"local: stdio", "mcpServers: {local: {type: stdio, command: example}}"},
 		{"bearerTokenFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: bearer_file, bearerTokenFile: /private}}"},
 		{"oauth.clientSecretFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: oauth, oauth: {clientId: a, clientSecretFile: /private}}}"},

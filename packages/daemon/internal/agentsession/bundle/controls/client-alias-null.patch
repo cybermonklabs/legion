@@ -1,0 +1,20 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -276,7 +276,7 @@
+ 	case err != nil:
+ 		problem.add(where, err.Error())
+ 	}
+-	if clientSupplied {
++	if false && clientSupplied {
+ 		for _, s := range specs {
+ 			refuseParsedClientServer(s, rawRefusals[s.Name], where, problem)
+ 		}
+@@ -379,7 +379,7 @@
+ func validateJSONKeys(raw []byte, where string, problem *LoadError) bool {
+ 	decoder := json.NewDecoder(bytes.NewReader(raw))
+ 	decoder.UseNumber()
+-	if err := scanJSONKeys(decoder); err != nil {
++	if err := scanJSONKeys(decoder); false && err != nil {
+ 		problem.add(where, err.Error())
+ 		return false
+ 	}

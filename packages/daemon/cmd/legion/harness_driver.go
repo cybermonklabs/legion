@@ -77,14 +77,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	if err != nil {
 		return driver.Config{}, err
 	}
-	dataRoot := ""
-	if len(f.extensions.Bundles) != 0 {
-		dataRoot, err = harnessBundleDataRoot()
-		if err != nil {
-			return driver.Config{}, err
-		}
-	}
-	_, _, bundles, err := bundle.LoadConfig(f.extensions, dataRoot)
+	extensions, bundles, err := prepareHarnessExtensions(f.extensions, "")
 	if err != nil {
 		return driver.Config{}, err
 	}
@@ -107,7 +100,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	return driver.Config{
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(f.agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
-		Extensions: f.extensions, Bundles: bundles,
+		Extensions: extensions, Bundles: bundles,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
 	}, nil
 }

@@ -40,6 +40,7 @@ go_library(
 go_test(
     name = "driver_test",
     srcs = [
+        "bundle_models_test.go",
         "driver_test.go",
         "extensions_test.go",
         "rig_test.go",
@@ -51,6 +52,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/hooks",

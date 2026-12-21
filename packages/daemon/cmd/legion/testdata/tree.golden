@@ -36,7 +36,7 @@ legion harness hooks
 legion harness hooks run	--agent string	--bundle stringArray	--config string	--cwd string	--definition string	--event string	--input string	--source string	--tool string
 legion harness mcp
 legion harness mcp list	--bundle stringArray	--config string	--definition string	--workspace string
-legion harness mcp login	--config string	--no-browser bool
+legion harness mcp login	--bundle stringArray	--config string	--definition string	--no-browser bool
 legion harness migrate	--config string	--postgres-dsn-file string
 legion harness run	--agent string	--agents-dir string	--caller stringArray	--compact-at int	--config string	--cost-limit float64	--executor-id string	--lease duration	--listen string	--models-file string	--operator stringArray	--output-dir string	--output-tokens int	--owner string	--postgres-dsn-file string	--record-dir string	--renew duration	--skills-dir stringArray	--stdio bool	--stdio-actor string	--stop duration	--tool-env stringArray	--tool-user string	--toolwrap string	--workdir string
 legion intake

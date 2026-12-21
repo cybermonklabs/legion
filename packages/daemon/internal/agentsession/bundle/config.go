@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
@@ -26,8 +27,15 @@ type Config struct {
 	Bundles         []string       `yaml:"bundles"`
 	ResumeAfter     time.Duration  `yaml:"resume_after"`
 	BashInterceptor yaml.Node      `yaml:"bash_interceptor"`
+	prepared        *preparedDeployment
 }
 
+type preparedDeployment struct {
+	hooks   []hooks.Spec
+	servers []mcpclient.ServerSpec
+}
+
+// A zero resume_after uses the one-hour default.
 // ResumeDelay is the idle interval that makes the next turn run SessionStart's resume hooks.
 func (c Config) ResumeDelay() time.Duration {
 	if c.ResumeAfter == 0 {
@@ -39,30 +47,62 @@ func (c Config) ResumeDelay() time.Duration {
 // LoadConfig loads the extension sources the deployment names. Resolve checks them against each
 // session's workspace, then selects the bundles that its root definition permits.
 func LoadConfig(c Config, dataRoot string) ([]hooks.Spec, []mcpclient.ServerSpec, []Bundle, error) {
+	return loadConfig(c, dataRoot, "")
+}
+
+// Prepare loads a deployment once for callers that will resolve sessions from it.
+// Do not edit the returned Config: Resolve uses its parsed deployment snapshot.
+func Prepare(c Config, dataRoot, workspace string) (Config, []Bundle, error) {
+	h, servers, bundles, err := loadConfig(c, dataRoot, workspace)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	c.prepared = &preparedDeployment{hooks: h, servers: servers}
+	return c, bundles, nil
+}
+
+func loadConfig(c Config, dataRoot, workspace string) ([]hooks.Spec, []mcpclient.ServerSpec, []Bundle, error) {
 	h, s, problem := deployment(c)
+	bundles := loadBundles(c.Bundles, dataRoot, workspace, problem)
+	if _, err := indexBundleNames(bundles); err != nil {
+		problem.add("harness.extensions.bundles", err.Error())
+	}
+	servers := slices.Clone(s)
+	for _, b := range bundles {
+		servers = append(servers, b.MCPServers...)
+	}
+	if err := checkServerNames(servers); err != nil {
+		problem.add("harness.extensions.mcp_servers", err.Error())
+	}
+	if len(problem.Parts) != 0 {
+		return nil, nil, nil, problem
+	}
+	return h, s, bundles, nil
+}
+
+func loadBundles(paths []string, dataRoot, workspace string, problem *LoadError) []Bundle {
 	var bundles []Bundle
-	seen := make(map[string]bool, len(c.Bundles))
-	for _, dir := range c.Bundles {
+	for _, dir := range paths {
 		if !filepath.IsAbs(dir) {
 			problem.add("harness.extensions.bundles", fmt.Sprintf("%q is not an absolute path", dir))
 			continue
+		}
+		if workspace != "" {
+			path, err := CheckSource(dir, workspace)
+			if err != nil {
+				problem.add("harness.extensions.bundles", err.Error())
+				continue
+			}
+			dir = path
 		}
 		b, err := LoadBundle(dir, dataRoot)
 		if err != nil {
 			collectBundleError(problem, err)
 			continue
 		}
-		if seen[b.Name] {
-			problem.add(dir, "duplicate bundle "+b.Name)
-			continue
-		}
-		seen[b.Name] = true
 		bundles = append(bundles, b)
 	}
-	if len(problem.Parts) != 0 {
-		return nil, nil, nil, problem
-	}
-	return h, s, bundles, nil
+	return bundles
 }
 
 func deployment(c Config) ([]hooks.Spec, []mcpclient.ServerSpec, *LoadError) {
@@ -71,6 +111,9 @@ func deployment(c Config) ([]hooks.Spec, []mcpclient.ServerSpec, *LoadError) {
 		path = "deployment configuration"
 	}
 	problem := &LoadError{Path: path}
+	if p := c.prepared; p != nil {
+		return p.hooks[:len(p.hooks):len(p.hooks)], p.servers[:len(p.servers):len(p.servers)], problem
+	}
 	src := hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}
 	h := parseHooks(src, "harness.extensions.hooks", jsonObject(c.Hooks, "harness.extensions.hooks", problem), problem)
 	s := parseServers(src, "harness.extensions.mcp_servers", jsonObject(c.MCPServers, "harness.extensions.mcp_servers", problem), false, problem)
@@ -111,6 +154,9 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 	if raw == nil {
 		return nil
 	}
+	if !validateJSONKeys(raw, where, problem) {
+		return nil
+	}
 	specs, err := hooks.ParseHooks(src, raw)
 	var refused *hooks.RefusedError
 	switch {
@@ -143,11 +189,11 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 	return specs
 }
 
+var hookPluginPlaceholder = regexp.MustCompile(`\$\{(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\b[^}]*\}|\$(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\b`)
+
 func refuseHookPluginPath(s, field, where string, problem *LoadError) {
-	for _, key := range []string{"${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"} {
-		if strings.Contains(s, key) {
-			problem.add(where, fmt.Sprintf("%s: unsupported placeholder %s outside a bundle", field, key))
-		}
+	for _, key := range hookPluginPlaceholder.FindAllString(s, -1) {
+		problem.add(where, fmt.Sprintf("%s: unsupported placeholder %s outside a bundle", field, key))
 	}
 }
 
@@ -181,6 +227,9 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 	if raw == nil {
 		return nil
 	}
+	if !validateJSONKeys(raw, where, problem) {
+		return nil
+	}
 	object := decodeObject(raw, where, problem)
 	if object == nil {
 		return nil
@@ -188,6 +237,10 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 	var pluginPaths *strings.Replacer
 	if src.Kind == hooks.SourceBundle {
 		pluginPaths = replacePluginPaths(src)
+	}
+	var rawRefusals map[string][]string
+	if clientSupplied {
+		rawRefusals = make(map[string][]string, len(object))
 	}
 	for _, name := range slices.Sorted(maps.Keys(object)) {
 		server, _ := object[name].(map[string]any)
@@ -206,8 +259,11 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 			}
 		}
 		refusePlaceholders(name, server, where, problem)
-		if server["auth"] == "none" {
-			server["auth"] = mcpclient.AuthNone
+		if clientSupplied {
+			rawRefusals[name] = forbiddenClientFields(server)
+			for _, field := range rawRefusals[name] {
+				refuseClientServerField(problem, where, name, field)
+			}
 		}
 	}
 	specs, err := mcpclient.ParseServers(src, jsonObject(object, where, problem))
@@ -222,10 +278,7 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 	}
 	if clientSupplied {
 		for _, s := range specs {
-			server, _ := object[s.Name].(map[string]any)
-			if field := forbiddenClientField(s, server); field != "" {
-				problem.add(where, s.Name+": "+field+" is not allowed in a client definition")
-			}
+			refuseParsedClientServer(s, rawRefusals[s.Name], where, problem)
 		}
 	}
 	return specs
@@ -248,27 +301,42 @@ func refusePlaceholders(path string, value any, where string, problem *LoadError
 	}
 }
 
-func forbiddenClientField(s mcpclient.ServerSpec, raw map[string]any) string {
-	if s.Type == mcpclient.TypeStdio {
-		return "stdio"
-	}
-	// A credential file is more specific than the auth mode that consumes it. Otherwise
-	// check the parsed mode, which also catches OAuth inferred from an oauth object.
-	if hasField(raw, "bearerTokenFile") {
-		return "bearerTokenFile"
-	}
-	for key, value := range raw {
-		if strings.EqualFold(key, "oauth") {
-			oauth, _ := value.(map[string]any)
-			if hasField(oauth, "clientSecretFile") {
-				return "oauth.clientSecretFile"
-			}
+func forbiddenClientFields(raw map[string]any) []string {
+	var fields []string
+	auth, _ := fieldValue(raw, "auth").(string)
+	transport, _ := fieldValue(raw, "type").(string)
+	command, _ := fieldValue(raw, "command").(string)
+	if transport == mcpclient.TypeStdio || (transport == "" && command != "") {
+		if command != "" {
+			fields = append(fields, "stdio command")
+		}
+		if transport == mcpclient.TypeStdio {
+			fields = append(fields, "stdio type")
 		}
 	}
-	if s.Auth != mcpclient.AuthNone {
-		return "auth"
+	if hasField(raw, "bearerTokenFile") {
+		fields = append(fields, "bearerTokenFile")
 	}
-	return ""
+	oauth, _ := fieldValue(raw, "oauth").(map[string]any)
+	if hasField(oauth, "clientSecretFile") {
+		fields = append(fields, "oauth.clientSecretFile")
+	}
+	if (auth != "" && auth != "none") || (auth == "" && oauth != nil) {
+		fields = append(fields, "auth")
+	}
+	return fields
+}
+
+func fieldValue(m map[string]any, name string) any {
+	// encoding/json accepts case variants of a field. Object keys reaching it are
+	// sorted by jsonObject, so the last matching spelling supplies the value.
+	var key string
+	for k := range m {
+		if k > key && strings.EqualFold(k, name) {
+			key = k
+		}
+	}
+	return m[key]
 }
 
 func hasField(m map[string]any, name string) bool {
@@ -278,4 +346,88 @@ func hasField(m map[string]any, name string) bool {
 		}
 	}
 	return false
+}
+
+func refuseClientServerField(problem *LoadError, where, name, field string) {
+	problem.add(where, name+": "+field+" is not allowed in a client definition")
+}
+
+func refuseParsedClientServer(s mcpclient.ServerSpec, named []string, where string, problem *LoadError) {
+	refuse := func(field string) {
+		if !slices.Contains(named, field) {
+			refuseClientServerField(problem, where, s.Name, field)
+		}
+	}
+	if s.Type == mcpclient.TypeStdio {
+		if s.Command != "" {
+			refuse("stdio command")
+		} else {
+			refuse("stdio type")
+		}
+	}
+	if s.Auth != mcpclient.AuthNone {
+		refuse("auth")
+	}
+	if s.BearerTokenFile != "" {
+		refuse("bearerTokenFile")
+	}
+	if s.OAuth != nil && s.OAuth.ClientSecretFile != "" {
+		refuse("oauth.clientSecretFile")
+	}
+}
+
+func validateJSONKeys(raw []byte, where string, problem *LoadError) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := scanJSONKeys(decoder); err != nil {
+		problem.add(where, err.Error())
+		return false
+	}
+	return true
+}
+
+// encoding/json folds field names when decoding structs, so two spellings can
+// turn a real command into an apparent null, or discard an entire hook list.
+func scanJSONKeys(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]string)
+		for decoder.More() {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key := token.(string)
+			folded := strings.Map(func(r rune) rune {
+				for {
+					next := unicode.SimpleFold(r)
+					if next <= r {
+						return next
+					}
+					r = next
+				}
+			}, key)
+			if first, exists := seen[folded]; exists {
+				return fmt.Errorf("duplicate JSON keys %q and %q", first, key)
+			}
+			seen[folded] = key
+			if err := scanJSONKeys(decoder); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for decoder.More() {
+			if err := scanJSONKeys(decoder); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = decoder.Token()
+	return err
 }

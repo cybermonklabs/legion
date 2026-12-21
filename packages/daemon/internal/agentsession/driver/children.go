@@ -41,6 +41,13 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	if len(def.Raw) == 0 {
 		return uuid.Nil, &refusal{fmt.Errorf("agent %q has no definition body to pin", c.Agent)}
 	}
+	var models []string
+	if indexed && len(def.Models) == 0 {
+		models = s.def.Models
+		if len(models) == 0 {
+			return uuid.Nil, &refusal{fmt.Errorf("bundle agent %q has no model to inherit", c.Agent)}
+		}
+	}
 	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, def.Raw)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
@@ -53,8 +60,8 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	actor := event.SessionActor(parent)
 	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
-		Agent: c.Agent, AgentDigest: digest, AgentDefinitionPath: def.Path, Workspace: s.workspace,
-		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+		Agent: c.Agent, AgentDigest: digest, AgentDefinitionPath: def.Path, AgentModels: models,
+		Workspace: s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
 	if err != nil {
 		err = fmt.Errorf("create the child: %w", err)

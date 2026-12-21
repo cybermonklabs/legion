@@ -162,6 +162,15 @@ func readFrontMatter(data []byte) (frontMatter, []byte, error) {
 
 // Parse reads a definition from its file's bytes.
 func Parse(data []byte) (Definition, error) {
+	return parse(data, false)
+}
+
+// ParseBundleAgent permits an omitted model so a bundled child can inherit its parent's selectors.
+func ParseBundleAgent(data []byte) (Definition, error) {
+	return parse(data, true)
+}
+
+func parse(data []byte, inheritModels bool) (Definition, error) {
 	fm, body, err := readFrontMatter(data)
 	if err != nil {
 		return Definition{}, err
@@ -184,7 +193,7 @@ func Parse(data []byte) (Definition, error) {
 		}
 		def.Tools = dedupe(tools)
 	}
-	if len(def.Models) == 0 {
+	if len(def.Models) == 0 && !inheritModels {
 		return Definition{}, errors.New("the definition names no model: the harness uses only a model its definition lists")
 	}
 	for _, sel := range def.Models {
