@@ -1,7 +1,16 @@
 package capabilitycensus
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/build"
+	"go/printer"
+	"go/token"
+	"go/types"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -15,6 +24,23 @@ import (
 // program, whose every non-test package the module-wide checks read.
 const serverPath = report.ModulePath + "/cmd/dispatch"
 
+// servedHere reports whether the module-wide checks run in pass, a pass of the server's main
+// package: go vet vets a package that has test files of its own package only as its test variant,
+// so they run in that variant, and in the package's own pass where it has no such file. Where the
+// package's directory cannot be read they run in the package's own pass too.
+func servedHere(pass *analysis.Pass) bool {
+	if len(pass.Files) == 0 || slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return isTestFile(pass, file) }) {
+		return len(pass.Files) > 0
+	}
+	found, err := build.ImportDir(filepath.Dir(pass.Fset.File(pass.Files[0].Pos()).Name()), 0)
+	return err != nil || len(found.TestGoFiles) == 0
+}
+
+// isTestFile reports whether file is a _test.go file of pass.
+func isTestFile(pass *analysis.Pass, file *ast.File) bool {
+	return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go")
+}
+
 // servedPass holds, in the pass of the server's main package, the module-wide checks of the forms
 // that carry no mapped error to the packages the server links besides package api's program,
 // which the test pass of package api reads itself (sinkFaults, readOutside): no function of one
@@ -27,8 +53,10 @@ const serverPath = report.ModulePath + "/cmd/dispatch"
 // interface that pass follows, writes a variable or a field it follows, or calls a function whose
 // parameter is written there or that declares a literal written there (servedFollows). Each
 // package the server links, followed through the imports of the summaries, must load (a summary of
-// it in the program).
-func servedPass(pass *analysis.Pass) error {
+// it in the program). Each entry of Census.DepsFields pins the functions of main that store its
+// field (mainStores), and each entry of Census.Implementers lists the types of the server's whole
+// program that implement its interface with a method that runs something (servedImplementers).
+func servedPass(pass *analysis.Pass, table Census) error {
 	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 	byPath := map[string]*program.Package{}
 	sentinels := map[string]bool{}
@@ -87,6 +115,8 @@ func servedPass(pass *analysis.Pass) error {
 		}
 	}
 	servedFollows(pass, prog, served, api)
+	mainStores(pass, prog, table)
+	servedImplementers(pass, prog, served, table)
 	if apiContext {
 		return nil
 	}
@@ -104,11 +134,222 @@ func servedPass(pass *analysis.Pass) error {
 	return nil
 }
 
+// servedImplementers reports, in the pass of the server's main package, each entry of
+// Census.Implementers whose list is not every type of the server's program (the packages it
+// links, served) that implements the entry's interface with a method that runs something a rule
+// reads (a method of program.Package's Types the summary keeps): a type the list misses, a type it
+// names that is no such type, and an entry that names no interface the program holds.
+func servedImplementers(pass *analysis.Pass, prog *program.Program, served map[string]bool, table Census) {
+	for _, name := range slices.Sorted(maps.Keys(table.Implementers)) {
+		methods := interfaceMethods(prog, name)
+		if methods == nil {
+			report.Absence(pass, 0, "%s: %s: Census.Implementers names it, and the server's program holds no interface of that name: take the entry off, or "+
+				"point it at the interface", checkUnread, name)
+			continue
+		}
+		var got []string
+		for _, pkg := range prog.Packages {
+			if !served[pkg.Path] {
+				continue
+			}
+			for _, each := range pkg.Types {
+				if runsMethodOf(pkg, each, methods) {
+					got = append(got, pkg.Name+"."+each.Name)
+				}
+			}
+		}
+		listed := table.Implementers[name]
+		for _, missing := range got {
+			if !slices.Contains(listed, missing) {
+				report.Absence(pass, 0, "%s: %s: %s implements it with a method that runs something a rule reads, and Census.Implementers does not list it: "+
+					"list it, and make package api's program hold it", checkUnread, name, missing)
+			}
+		}
+		for _, extra := range listed {
+			if !slices.Contains(got, extra) {
+				report.Absence(pass, 0, "%s: %s: Census.Implementers lists %s, which is no type of the server's program whose method of it runs something "+
+					"a rule reads: take it off the list", checkUnread, name, extra)
+			}
+		}
+	}
+}
+
+// interfaceMethods is the method set of the interface the program holds by name ("<package
+// name>.<type>"), each method's Id to its signature; nil where it holds none.
+func interfaceMethods(prog *program.Program, name string) map[string]string {
+	for _, pkg := range prog.Packages {
+		for _, each := range pkg.Interfaces {
+			if each.Name != name {
+				continue
+			}
+			methods := map[string]string{}
+			for _, method := range each.Methods {
+				methods[method.ID] = pkg.Strings[method.Sig]
+			}
+			return methods
+		}
+	}
+	return nil
+}
+
+// runsMethodOf reports whether t, a type of pkg, has every method of methods (interfaceMethods),
+// and the summary keeps one of them as running something a rule reads (Method's Func).
+func runsMethodOf(pkg *program.Package, t program.Type, methods map[string]string) bool {
+	matched, runs := 0, false
+	for _, method := range t.Methods {
+		if sig, ok := methods[method.ID]; ok && sig == pkg.Strings[method.Sig] {
+			matched++
+			runs = runs || method.Func != 0
+		}
+	}
+	return matched == len(methods) && runs
+}
+
+// mainStores reports, in the pass of the server's main package, each entry of Census.DepsFields
+// whose field main's functions store otherwise than Census.MainHashes pins: the functions of main's
+// non-test files whose bodies store the field, in an assignment or a keyed literal (for a field of
+// package api's Deps, DepsInput's field of its name, which main fills), or store a field the
+// server's program copies into it (program.StoredCopies: routes.AppContextOptions' field, which
+// routes.BuildAppContext copies into DepsInput's), hashed together (mainStoresHash).
+func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
+	keyer := program.NewKeyer()
+	copied := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
+		queue := depsFieldKeys(prog, name)
+		for len(queue) > 0 {
+			key := queue[0]
+			queue = queue[1:]
+			for _, from := range prog.StoredCopies(key) {
+				if _, seen := copied[from]; !seen {
+					copied[from] = name
+					queue = append(queue, from)
+				}
+			}
+		}
+	}
+	stores := map[string]map[*ast.FuncDecl]bool{}
+	store := func(field types.Object, decl *ast.FuncDecl) {
+		variable, ok := field.(*types.Var)
+		if !ok || !variable.IsField() || variable.Pkg() == nil {
+			return
+		}
+		key := keyer.Key(variable.Origin())
+		name := variable.Pkg().Name() + "." + strings.TrimPrefix(key, variable.Pkg().Path()+".")
+		if rest, ok := strings.CutPrefix(name, "api.DepsInput."); ok && variable.Pkg().Path() == apiPath {
+			name = "api." + depsType + "." + rest
+		}
+		if entry, ok := copied[key]; ok {
+			name = entry
+		}
+		if _, named := table.DepsFields[name]; !named {
+			return
+		}
+		if stores[name] == nil {
+			stores[name] = map[*ast.FuncDecl]bool{}
+		}
+		stores[name][decl] = true
+	}
+	for _, file := range pass.Files {
+		if isTestFile(pass, file) {
+			continue
+		}
+		for _, each := range file.Decls {
+			decl, ok := each.(*ast.FuncDecl)
+			if !ok || decl.Body == nil {
+				continue
+			}
+			ast.Inspect(decl.Body, func(visited ast.Node) bool {
+				switch x := visited.(type) {
+				case *ast.AssignStmt:
+					for _, target := range x.Lhs {
+						if selector, ok := ast.Unparen(target).(*ast.SelectorExpr); ok {
+							if selection, ok := pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.FieldVal {
+								store(selection.Obj(), decl)
+							}
+						}
+					}
+				case *ast.KeyValueExpr:
+					if key, ok := x.Key.(*ast.Ident); ok {
+						store(pass.TypesInfo.Uses[key], decl)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
+		got := mainStoresHash(pass.Fset, slices.Collect(maps.Keys(stores[name])))
+		if pinned, ok := table.MainHashes[name]; ok && pinned == got {
+			continue
+		}
+		report.Absence(pass, 0, "%s: %s: Census.MainHashes pins main's functions that store it at %q, and they hash to %q (%s): read them again against "+
+			"the entry's reason in Census.DepsFields, then pin %q", checkUnread, name, table.MainHashes[name], got, mainStoresNames(stores[name]), got)
+	}
+}
+
+// depsFieldKeys is each key (program.Keyer) of the field an entry of Census.DepsFields names,
+// "<package name>.<type>.<field>", in each package of the program of that name: for a field of
+// package api's Deps, DepsInput's field of its name too, which main fills.
+func depsFieldKeys(prog *program.Program, name string) []string {
+	pkgName, rest, _ := strings.Cut(name, ".")
+	var keys []string
+	for _, pkg := range prog.Packages {
+		if pkg.Name != pkgName {
+			continue
+		}
+		keys = append(keys, pkg.Path+"."+rest)
+		if field, deps := strings.CutPrefix(rest, depsType+"."); deps && pkg.Path == apiPath {
+			keys = append(keys, pkg.Path+".DepsInput."+field)
+		}
+	}
+	return keys
+}
+
+// mainStoresHash is the hash of decls, functions of main, by their names and their text in sorted
+// order: its first 16 hex digits of SHA-256, "" for none.
+func mainStoresHash(fset *token.FileSet, decls []*ast.FuncDecl) string {
+	if len(decls) == 0 {
+		return ""
+	}
+	slices.SortFunc(decls, func(x, y *ast.FuncDecl) int { return strings.Compare(funcDeclName(x), funcDeclName(y)) })
+	var text bytes.Buffer
+	for _, decl := range decls {
+		text.WriteString(funcDeclName(decl) + "\n")
+		_ = printer.Fprint(&text, fset, decl)
+		text.WriteString("\n")
+	}
+	sum := sha256.Sum256(text.Bytes())
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// mainStoresNames names the functions of decls, sorted, "none" for none.
+func mainStoresNames(decls map[*ast.FuncDecl]bool) string {
+	var names []string
+	for decl := range decls {
+		names = append(names, funcDeclName(decl))
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+// funcDeclName is decl's name, "Recv.Name" for a method.
+func funcDeclName(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return decl.Name.Name
+	}
+	return types.ExprString(decl.Recv.List[0].Type) + "." + decl.Name.Name
+}
+
 // servedFollows reports, in the pass of the server's main package, each package the server links
 // besides package api's program that converts a value to an interface whose calls package api's
 // pass follows into the types of its own program, writes a variable or a field that program
-// writes, or calls a function of that program that writes a parameter there or declares a literal
-// written there (servedPass).
+// writes and reads, or calls a function of that program that writes a parameter there or declares
+// a literal written there (servedPass). A call or a read counts where a function of package api's
+// program that a walk can reach makes it (apiReach): each walk starts in package api, and a call
+// no function of package api reaches in the server's whole program no walk meets.
 func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
@@ -123,15 +364,19 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 			apiPackages = append(apiPackages, pkg)
 		}
 	}
+	var walked []*program.Func
+	for fn := range apiReach(prog) {
+		if api[fn.Package.Path] {
+			walked = append(walked, fn)
+		}
+	}
 	values := newInterfaceValues(apiPackages)
 	followed := map[string]bool{}
-	for _, pkg := range apiPackages {
-		for _, fn := range pkg.Functions {
-			for _, c := range fn.Calls {
-				if c.Names.Interface > 0 && c.Names.Interface <= len(pkg.Interfaces) {
-					if key := pkg.Interfaces[c.Names.Interface-1].Key; !values.outside(key) {
-						followed[key] = true
-					}
+	for _, fn := range walked {
+		for _, c := range fn.Function.Calls {
+			if c.Names.Interface > 0 && c.Names.Interface <= len(fn.Package.Interfaces) {
+				if key := fn.Package.Interfaces[c.Names.Interface-1].Key; !values.outside(key) {
+					followed[key] = true
 				}
 			}
 		}
@@ -157,11 +402,15 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 				strings.TrimPrefix(from, report.ModulePath+"/"), strings.TrimPrefix(to, report.ModulePath+"/"))
 		}
 	}
+	read := walkedKeys(prog, walked, api)
 	stores := map[string]bool{}
 	writers := map[*program.Func]string{}
 	for _, pkg := range apiPackages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
+			if !read[key] {
+				continue
+			}
 			stores[key] = true
 			for _, each := range store.Params {
 				if fn := prog.Function(pkg, each.Func); fn != nil {
@@ -196,4 +445,115 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 			}
 		}
 	}
+}
+
+// apiReach is each function of the server's program a function of package api reaches: what each
+// call of a reached function can run (CallSite.Targets and Handed, which in the server's program
+// hold every type and every store it links), and each literal a reached function holds, which only
+// a run of that function makes.
+func apiReach(prog *program.Program) map[*program.Func]bool {
+	held := map[*program.Func][]*program.Func{}
+	for _, fn := range prog.Functions {
+		if fn.Within != nil {
+			held[fn.Within] = append(held[fn.Within], fn)
+		}
+	}
+	reached := map[*program.Func]bool{}
+	var queue []*program.Func
+	add := func(fn *program.Func) {
+		if fn != nil && !reached[fn] {
+			reached[fn] = true
+			queue = append(queue, fn)
+		}
+	}
+	for _, fn := range prog.Functions {
+		if fn.Package.Path == apiPath {
+			add(fn)
+		}
+	}
+	for len(queue) > 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		for _, c := range fn.Calls {
+			for target := range c.Targets() {
+				add(target)
+			}
+			for _, handed := range c.Handed {
+				add(handed)
+			}
+		}
+		for _, literal := range held[fn] {
+			add(literal)
+		}
+	}
+	return reached
+}
+
+// walkedKeys is each variable or field whose func values a walk of package api's pass can read:
+// those walked, functions of package api's program a walk can reach, read through, pass on or
+// return (program.ReadStored among their reads), each one a variable or a field it reads copies
+// (program.StoredCopies), and each one a call of a function of that program passes to a setter
+// whose parameter is stored in one of them, which the walk follows to the setter's callers.
+func walkedKeys(prog *program.Program, walked []*program.Func, api map[string]bool) map[string]bool {
+	keys := map[string]bool{}
+	var queue []string
+	var collect func(pkg *program.Package, reads []program.Read)
+	collect = func(pkg *program.Package, reads []program.Read) {
+		for _, each := range reads {
+			if each.Kind == program.ReadStored {
+				if key := pkg.Strings[each.Name]; !keys[key] {
+					keys[key] = true
+					queue = append(queue, key)
+				}
+			}
+			collect(pkg, each.Of)
+		}
+	}
+	for _, fn := range walked {
+		for _, c := range fn.Function.Calls {
+			collect(fn.Package, c.Through)
+			for _, argument := range c.Funcs {
+				collect(fn.Package, argument.From)
+			}
+		}
+		for _, returned := range fn.Function.FuncReturns {
+			collect(fn.Package, returned.From)
+		}
+	}
+	setters := map[*program.Func][]int{}
+	for len(queue) > 0 {
+		key := queue[0]
+		queue = queue[1:]
+		for _, copied := range prog.StoredCopies(key) {
+			if !keys[copied] {
+				keys[copied] = true
+				queue = append(queue, copied)
+			}
+		}
+		_, params, _, _ := prog.StoredIn(key)
+		for _, each := range params {
+			setters[each.Func] = append(setters[each.Func], each.Param)
+		}
+		if len(queue) > 0 {
+			continue
+		}
+		for _, fn := range prog.Functions {
+			if !api[fn.Package.Path] {
+				continue
+			}
+			for _, c := range fn.Calls {
+				for callee := range c.Runs() {
+					for _, param := range setters[callee] {
+						for _, argument := range c.Call.Funcs {
+							if argument.Index == param {
+								collect(fn.Package, argument.From)
+							}
+						}
+					}
+				}
+			}
+		}
+		clear(setters)
+	}
+	return keys
 }

@@ -50,3 +50,34 @@ func install(ctx context.Context) error {
 	q.Add(func(context.Context) error { return ErrServed })
 	return t.Title(ctx, "")
 }
+
+// Options are what main wires into package served: Now and Then main sets in wire, and Later it
+// sets in later, through Wiring, which Wire copies.
+type Options struct {
+	Now, Then, Later func() string
+}
+
+// Wiring is what Wire copies into Options.
+type Wiring struct{ Later func() string }
+
+func Wire(w Wiring) Options { return Options{Later: w.Later} }
+
+// pinger is an indexer.Pinger of a package package api's program does not hold, whose Ping runs
+// something a rule reads.
+type pinger struct{}
+
+func (pinger) Ping() error {
+	resetServed()
+	return ErrServed
+}
+
+// pager is an indexer.Pager, a conversion no walk of package api meets, as is the write of
+// indexer.OnPage.
+type pager struct{}
+
+func (pager) Page() error { return ErrServed }
+
+func pages() error {
+	indexer.OnPage = func() error { return ErrServed }
+	return indexer.PageAll(pager{})
+}

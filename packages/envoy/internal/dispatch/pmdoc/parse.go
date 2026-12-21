@@ -367,12 +367,14 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	// A write may keep an element held holds that this build cannot create, never add one.
-	refuse := refuseUncreatable
+	var refused error
 	if live != held {
-		refuse = refuseUncreatableFragment
+		refused = refuseUncreatableFragment([]*Node{doc}, func() *Node { return held })
+	} else {
+		refused = refuseUncreatable([]*Node{doc}, func() *Node { return held })
 	}
-	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, err
+	if refused != nil {
+		return nil, refused
 	}
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)

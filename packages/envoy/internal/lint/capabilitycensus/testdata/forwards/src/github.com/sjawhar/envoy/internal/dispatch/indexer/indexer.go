@@ -36,3 +36,27 @@ func HandedTitle(ctx context.Context, pool *pgxpool.Pool, key string) error {
 	_, err := scanTitle(pool.QueryRow(ctx, "select title from rows where key = $1", key))
 	return err
 }
+
+// Pinger is a value that answers a ping, which Ping asserts from any: package api's pass cannot
+// list its types.
+type Pinger interface{ Ping() error }
+
+func Ping(value any) error {
+	if p, ok := value.(Pinger); ok {
+		return p.Ping()
+	}
+	return nil
+}
+
+// Pager pages; PageAll calls it, and no function of package api reaches PageAll.
+type Pager interface{ Page() error }
+
+func PageAll(p Pager) error { return p.Page() }
+
+// OnPage is written here and in package served, and read only by RunOnPage, which no function of
+// package api reaches.
+var OnPage func() error
+
+func init() { OnPage = func() error { return nil } }
+
+func RunOnPage() error { return OnPage() }

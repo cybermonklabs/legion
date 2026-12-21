@@ -11,10 +11,11 @@ import (
 
 const BlockIDAttr = "blockId"
 
-var blockIDGenerator = struct {
+// blockIDGenerator is the generator SetBlockIDGenerator set, nil for UUID v4 ids (newBlockID).
+var blockIDGenerator struct {
 	sync.RWMutex
 	mint func() string
-}{mint: newBlockID}
+}
 
 // SetBlockIDGenerator replaces the block ID generator for the whole process. Passing nil restores
 // UUID v4 IDs (newBlockID). Tests use it to make the ids of a parse deterministic; a caller that
@@ -22,10 +23,6 @@ var blockIDGenerator = struct {
 func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.Lock()
 	defer blockIDGenerator.Unlock()
-	if mint == nil {
-		blockIDGenerator.mint = newBlockID
-		return
-	}
 	blockIDGenerator.mint = mint
 }
 
@@ -33,6 +30,9 @@ func mintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
+	if mint == nil {
+		return newBlockID()
+	}
 	return mint()
 }
 

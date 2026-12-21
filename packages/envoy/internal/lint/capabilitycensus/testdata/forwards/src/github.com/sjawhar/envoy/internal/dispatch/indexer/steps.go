@@ -163,10 +163,10 @@ var stepsByKind = map[string]func(ctx context.Context) error{
 	},
 }
 
-// KindStep calls the step of kind, which it reads with a comma-ok index.
+// KindStep calls the step of kind, which it reads with a comma-ok index, or else OnTitle.
 func KindStep(ctx context.Context, kind string) error {
 	if step, ok := stepsByKind[kind]; ok {
 		return step(ctx)
 	}
-	return nil
+	return OnTitle(ctx)
 }

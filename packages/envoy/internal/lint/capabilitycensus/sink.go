@@ -86,6 +86,11 @@ type value struct {
 	// target is the function a func value names (program.ReadFunc), and frame the function whose
 	// frame a capture's values are read in (program.ReadCapture).
 	target, frame *node
+	// runs is, for a ReadParamCall, the call through a func parameter that runs what the parameter
+	// is given, a call of runner's: what a call passes there is run at runs, whose arguments its own
+	// parameters take (passedReturns); nil for any other value.
+	runner *node
+	runs   *call
 }
 
 // forwarding reports whether a leaf is a value a parameter of its function brings: the
@@ -484,7 +489,7 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 			leaves = append(leaves, r.leaf(n, value{kind: program.ReadUnread, name: v.name, ended: v.ended, cut: v.cut}))
 		}
 		for _, param := range all.params {
-			leaves = append(leaves, r.leaf(n, value{kind: program.ReadParamCall, number: param, result: v.result, ended: v.ended, cut: v.cut}))
+			leaves = append(leaves, r.leaf(n, value{kind: program.ReadParamCall, number: param, result: v.result, ended: v.ended, cut: v.cut, runner: n, runs: v.call}))
 		}
 		return append(leaves, r.calledReturns(n, v.call, all.fns, v, seen)...)
 	case program.ReadResult:
@@ -508,12 +513,21 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 			if r.walkStopped[callee.name] {
 				continue
 			}
+			// A function the call only passes is run where its callee calls the parameter it is
+			// given, whose leaf reads its parameters there (value.runs); outside the module, by
+			// code the census does not read.
+			passed := !slices.Contains(r.runs(v.call), callee)
 			cut := unionRoutes(v.cut, r.routeStopped[callee.name])
 			for _, leaf := range r.returnLeaves(callee, v.number) {
 				leaf.ended, leaf.cut = leaf.ended || v.ended, unionRoutes(leaf.cut, cut)
-				if leaf.forwarding() {
+				switch {
+				case leaf.forwarding() && !passed:
 					leaves = append(leaves, r.mapHeld(n, v, leaf, seen)...)
 					continue
+				case leaf.forwarding() && !r.outsideCall(n, v.call):
+					continue
+				case leaf.forwarding():
+					leaf = value{kind: program.ReadUnread, name: "parameter of a function a func value is given", in: callee, cut: leaf.cut}
 				}
 				leaves = append(leaves, r.endLeaf(leaf))
 			}
@@ -621,8 +635,10 @@ func (r *reader) mapAt(n *node, c *call, leaf value, seen map[followKey]bool) []
 
 // passedReturns is each origin of result leaf.result of the function argument index of c, a call
 // of n's, passes (index -1 its receiver), followed: the returns of each function the argument can
-// be (funcsOf), and a func parameter of n's it passes on, as a ReadParamCall of n's. A parameter
-// the passed function brings is unread.
+// be (funcsOf), and a func parameter of n's it passes on, as a ReadParamCall of n's run where leaf
+// is. A parameter the passed function brings is read at the call that runs it, where leaf began
+// (value.runs), and is unread where no such call is known, as for a callback code outside the
+// module runs.
 func (r *reader) passedReturns(n *node, c *call, index int, leaf value, seen map[followKey]bool) []value {
 	all := r.argumentFuncs(n, c, index)
 	var leaves []value
@@ -630,7 +646,11 @@ func (r *reader) passedReturns(n *node, c *call, index int, leaf value, seen map
 		leaves = append(leaves, r.leaf(n, value{kind: program.ReadUnread, name: "argument the census reads nothing of", cut: leaf.cut}))
 	}
 	for _, param := range all.params {
-		leaves = append(leaves, r.leaf(n, value{kind: program.ReadParamCall, number: param, result: leaf.result, ended: leaf.ended, cut: leaf.cut}))
+		leaves = append(leaves, r.leaf(n, value{kind: program.ReadParamCall, number: param, result: leaf.result, ended: leaf.ended, cut: leaf.cut,
+			runner: leaf.runner, runs: leaf.runs}))
+	}
+	if leaf.kind == program.ReadParamCall && leaf.runs != nil {
+		return append(leaves, r.calledReturns(leaf.runner, leaf.runs, all.fns, leaf, seen)...)
 	}
 	return append(leaves, r.calledReturns(n, nil, all.fns, leaf, seen)...)
 }

@@ -369,6 +369,10 @@ type Function struct {
 	// FuncReturns is where each result of a func type comes from at its returns
 	// (Sink.FuncReturns), which the capability census follows a func value into.
 	FuncReturns []Returned
+	// Variadic is the index + 1 of the function's variadic parameter, 0 where it has none: the
+	// capability census follows a func value a range over that parameter gives (ReadVariadic) to
+	// each argument a call gives it, a spread slice's elements among them (Call.Funcs).
+	Variadic int
 	// RowStatements are the statements a stop of the capability census can pin in the function,
 	// each once: those of the reads of one row whose not-found the summary keeps (ReadNotFound's
 	// Name) and those whose QueryRow row a call hands on (Call.Rows).
@@ -555,9 +559,10 @@ type Call struct {
 	// parameter of the function the call runs to it.
 	Errors []ArgFrom
 	// Funcs is where each argument given to a parameter of a func type comes from as a func value
-	// (Sink.FuncOrigins), by its index, and the receiver of a method of a func type at index -1;
-	// a spread to a variadic parameter has none. The capability census follows a func parameter
-	// of the function the call runs to it.
+	// (Sink.FuncOrigins), by its index, and the receiver of a method of a func type at index -1; a
+	// slice of func values spread to a variadic parameter is where its elements come from
+	// (Sink.SpreadFuncs). The capability census follows a func parameter of the function the call
+	// runs to it.
 	Funcs []ArgFrom
 	// Through is where the func value a call runs through comes from (Sink.FuncOrigins), for a
 	// call of no function or method: the capability census walks into each function it can be.
