@@ -2090,6 +2090,8 @@ GROUPS = [
         "TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld",
         "TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp",
         "TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead",
+        "TestAVersionGivenToAChildInBacklogStartsItsNewTaskOnceAtTodo",
+        "TestAVersionTakenBeforeTheBacklogStopRunsStartsItsNewTaskOnceAtTodo",
         "TestAVersionThatShowsAWithdrawalClearsIt",
         "TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep",
         "TestAWaitForTheStoreLockEndsAtTheActsContext",
