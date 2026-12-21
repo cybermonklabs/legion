@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -14,14 +15,14 @@ import (
 )
 
 // Each join attempt has an identity. Task d needs a and c, and its first start queues join attempt
-// 1. The owner stops d, and a later version starts d again with the same needs, which queues attempt
-// 2 on the same branch. The end of attempt 1 arrives late: d's step still waits for its join and
-// its entry is not raised. The end of attempt 2 then starts it.
+// 1. A second join of d on the same branch then queues attempt 2, as an attestation's rejoin does
+// (requeueJoin), while d's step still waits for its join. The end of attempt 1 arrives late: d's
+// step still waits for its join and its entry is not raised. The end of attempt 2 then starts it.
 //
-// The fault it catches is the end of a join that a stop and a start again replaced, which ends the
-// wait of the join that came after it, since the branch, the needs and the wait are the same (its
-// control: taskJoined without its comparison of the attempt, under which the end of attempt 1
-// starts d's step and the assertion that it still waits fails).
+// The fault it catches is the end of a join that a later join of the same task replaced, which
+// ends the wait of the join that came after it, since the branch, the needs and the wait are the
+// same (its control: taskJoined without its comparison of the attempt, under which the end of
+// attempt 1 starts d's step and the assertion that it still waits fails).
 func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -49,13 +50,19 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		t.Fatalf("d's first start queued join attempt %d, want 1", got)
 	}
 
-	joinFactSpent(t, "d's move back to waiting", apply("wait-d", intake.TaskJoined{Issue: root.Key, Generation: root.Generation,
-		Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"a", "c"}, Attempt: 1}))
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), roleBlock("d", "implementer", " Again.", "a", "c"))))
-
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		d, ok := stored.TaskOf("d")
+		if !ok {
+			return fmt.Errorf("the plan of %s holds no task d", issue.Key)
+		}
+		return engine.requeueJoin(ctx, tx, issue, stored, d)
+	})
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 2 {
-		t.Fatalf("d's start again queued join attempt %d, want 2", got)
+		t.Fatalf("d's second join queued join attempt %d, want 2", got)
 	}
 	if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1", "d at 1"}) {
 		t.Fatalf("the task_branch rows of %s = %v, want d's attempt 1 and attempt 2, both at generation 1", root.Key, rows)
