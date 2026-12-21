@@ -1538,20 +1538,35 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	}); code != http.StatusCreated {
 		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
 	}
-	code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
-	if code != http.StatusOK {
-		t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
-	}
-	var reading createdIssue
-	if err := json.Unmarshal(read, &reading); err != nil {
-		t.Fatalf("decode %s as Dispatch reads it %s: %v", issue, read, err)
-	}
 	_, from := r.standIn.requestsSince(0)
-	status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
-		api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, status, body)
-	}
+	testwait.Eventually(t, "the controller's todo against its current Dispatch reading", func() bool {
+		code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
+		if code != http.StatusOK {
+			t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
+		}
+		var reading struct {
+			Status  string `json:"status"`
+			LastSeq int64  `json:"last_seq"`
+		}
+		if err := json.Unmarshal(read, &reading); err != nil || reading.Status != "done" || reading.LastSeq == 0 {
+			t.Fatalf("read %s before requesting new work: %s (%v); want the still-closed issue and its sequence", issue, read, err)
+		}
+		status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
+			api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
+		if status == http.StatusOK {
+			return true
+		}
+		var changed struct {
+			Code string `json:"code"`
+		}
+		if status != http.StatusConflict || json.Unmarshal(body, &changed) != nil || changed.Code != "ISSUE_CHANGED" {
+			t.Fatalf("the controller's todo on %s = %d %s, want 200 or a stale sequence", issue, status, body)
+		}
+		// Notice fallback can add an issue message between our read and write. Read
+		// again before submitting the same request, only while the issue is still done.
+		t.Logf("the controller's todo raced another write at sequence %d; reread %s", reading.LastSeq, issue)
+		return false
+	})
 	t.Logf("the controller (session %s) commented on %s and asked todo with its grant: %d %s", session, issue, status, body)
 	return from
 }

@@ -122,6 +122,9 @@ type rigOptions struct {
 	listenerBinary string
 	// listenerEnv configures the listener process for the proof.
 	listenerEnv []string
+	// frontListener is a loopback socket reserved before listener boot when its proof checks
+	// must know the front's origin.
+	frontListener net.Listener
 	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
 	dispatchTokenFile string
 	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
@@ -261,7 +264,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
 	}
-	r.front = newRigFront(t, r.listenerURL)
+	r.front = newRigFront(t, r.listenerURL, opts.frontListener)
 	r.cfg.EnvoyURL = r.front.url
 	r.apiSocket = takeHeldSocket(t, net.JoinHostPort(r.cfg.Bind, strconv.Itoa(r.cfg.Port)))
 	var err error

@@ -436,8 +436,10 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 // commit origin does not hold in its workspace. The passes queue the close's workspace check
 // alone, which reads the workspace through the planner, finds the commit and declines: the
 // planner stays live in its pod, no stop and no Sandbox suspension is queued or run, the pod is
-// held as unpushed_work, and the planner is told once which commit keeps it. The passes after the
-// decline ask nothing more.
+// held as unpushed_work, and the decline, which names the commit that keeps it, is written once.
+// The passes after the decline ask nothing more.
+// The planner which currently owns the unpushed commit takes the decline even though its issue
+// has left the workflow. No start is needed to deliver to its already-running session.
 func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)
@@ -447,6 +449,8 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	resumeAsOperator(t, rig)
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
+	posted := &leftPodDispatch{}
+	rig.runner.dispatch = posted
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	parkTeardowns := rig.rt.teardownsAsked()
 
@@ -482,9 +486,12 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if held := holdsOf(t, rig, workflow.IdleHoldUnpushedWork); len(held) != 1 {
 		t.Fatalf("holds = %+v, want one %s", rig.records(t).Holds, workflow.IdleHoldUnpushedWork)
 	}
-	messages := roleMessages(publisher, string(rig.token))
-	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
-		t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
+	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
+		t.Fatalf("messages to %s = %q, want the live planner to get the decline once, naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
+	}
+	sessionsTakeDelivered(t, rig.runner, publisher.delivered(), rig.runner.now())
+	if posts := posted.posts.postsOn(rig.issue.Key); len(posts) != 0 {
+		t.Fatalf("messages on %s = %q, want no fallback for a decline the planner took", rig.issue.Key, posts)
 	}
 
 	rows := rig.sequenceValue(t, "outbox")
@@ -499,11 +506,25 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 		t.Fatalf("the passes after the decline queued outbox rows (the sequence moved from %d to %d), want none", rows, after)
 	}
 	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 {
-		t.Fatalf("messages to %s after the passes = %d, want the decline's one", rig.token, len(messages))
+		t.Fatalf("messages to %s after the passes = %q, want only the original decline", rig.token, messages)
+	}
+	if posts := posted.posts.postsOn(rig.issue.Key); len(posts) != 0 {
+		t.Fatalf("messages on %s after the passes = %q, want no fallback", rig.issue.Key, posts)
 	}
 	if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
 		t.Fatalf("the planner after the passes = %s, want it still live", got.State)
 	}
+}
+
+// leftPodDispatch is the idle rig's Dispatch (roleHoldersDispatch) with the messages it is given
+// recorded: the notice core writes a notice its recipient cannot take on its issue as a message.
+type leftPodDispatch struct {
+	roleHoldersDispatch
+	posts noticeDispatch
+}
+
+func (d *leftPodDispatch) PostMessage(ctx context.Context, issue, body, marker string) error {
+	return d.posts.PostMessage(ctx, issue, body, marker)
 }
 
 // A close's check whose read finds nothing finishes its own row in the transaction that forgets

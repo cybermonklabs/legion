@@ -39,7 +39,7 @@ func namingDiffers(creator, table consumernames.Naming, logical string, keys []s
 	return differs
 }
 
-// The daemon's creator names as the families' table does. For each of its three logical names, the
+// The daemon's creator names as the families' table does. For each of its intake's logical names, the
 // Config its Names runs on (Names.Naming) gives the prefix, the fixed name, the metadata and the key
 // rule that consumernames.FamilyNaming gives that name in the project's family (daemon/<P>): the
 // rule takes the project's own legion-go-<P>-<kind> and refuses another project's durable, the

@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -236,14 +237,18 @@ type keptPublisher struct {
 	genMu     sync.Mutex
 	genAt     map[string]uint64
 	genErr    error
+	take      func(context.Context, string, string) error
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
 	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
-func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, unmarked(payload), key, true)
+func (p *keptPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, _ time.Duration) (notify.Delivery, error) {
+	if err := p.publish(topic, message, unmarked(payload), key, true); err != nil {
+		return notify.Delivery{}, err
+	}
+	return notify.Delivery{}, p.take(ctx, topic, key)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -384,15 +389,11 @@ func (p *keptPublisher) published() []outboxPublish {
 type keptForgetStore struct {
 	record.Store
 	fails atomic.Bool
-	run   *keptRun
 	// failedTellings is every catch-up telling, by the outbox row its publish went out under (the
 	// row a re-held copy copies), whose forget or told mark failed: the telling's own write did not
 	// commit, so the decision it told stands kept and a later catch-up may name it again (held,
 	// tell).
 	failedTellings sync.Map
-	// failsToldMark arms the failure of the next told mark of a catch-up telling (MarkProcessed),
-	// which only the seek of seed 41's state arms (seekToldAgainAfterAFailedWrite).
-	failsToldMark atomic.Bool
 }
 
 func (s *keptForgetStore) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, root string, kept record.KeptDecisions, row int64) error {
@@ -630,11 +631,6 @@ type keptCounts struct {
 	// that tells what it holds.
 	handedInPublish     int
 	handedBeforeConfirm int
-	// supersededTimeouts is every catch-up whose receipt timeout drew no copy from the re-hold:
-	// the operation that ran inside its publish superseded it, or the copy was the last the
-	// re-hold queues. Either way what the row claims is handed to a fresh catch-up
-	// (notice_exceptions.go's reholdNotice, supersededKept and spentKept).
-	supersededTimeouts int
 	// refusedConfirmations is every send a turn of the agent's own confirmed while it was in
 	// flight and the agent then answered busy, so the machine took that confirmation back
 	// (supervise's refused); lateRefusals every replayed refusal that took back a confirmation a
@@ -667,7 +663,6 @@ func (c *keptCounts) add(other keptCounts) {
 	c.mergeReadyHandOvers += other.mergeReadyHandOvers
 	c.handedInPublish += other.handedInPublish
 	c.handedBeforeConfirm += other.handedBeforeConfirm
-	c.supersededTimeouts += other.supersededTimeouts
 	c.refusedConfirmations += other.refusedConfirmations
 	c.lateRefusals += other.lateRefusals
 	c.interruptedTasks += other.interruptedTasks
@@ -682,7 +677,7 @@ func (c keptCounts) String() string {
 		"%d publishes held open for an interleaving, %d steps ran rows at once, %d members handed over (%d without their run), "+
 		"%d children orphaned by a person's todo, %d queued roots adopted, %d trees closed, "+
 		"%d parks left a merge-ready child behind a lingering root that is not done, of which %d members such a close handed over, "+
-		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
+		"%d restarts met a streaming agent, %d foreign turns, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
 		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
 		"%d processes died in a task's turn; "+
@@ -690,7 +685,7 @@ func (c keptCounts) String() string {
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
 		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
 		c.mergeReadyParks, c.mergeReadyHandOvers,
-		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
+		c.streamed, c.foreign, c.handedInPublish, c.handedBeforeConfirm,
 		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
 		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed])
@@ -837,38 +832,9 @@ type keptRun struct {
 	// audit holds each row the run claims to the lanes' claim rule (keptLaneAudit). It is nil, and
 	// audits nothing, unless TestTheKeptModelRunsOnlyRowsALaneWouldClaim sets it.
 	audit *keptLaneAudit
-	// faults counts the fault states the regression seeds guard (kept_decision_faults_test.go),
-	// and delivering is the row whose publish raceRow holds open with a delivering answer, set for
-	// the time the race op runs so DropCatchUps can read it.
-	faults     keptFaultMarkers
-	delivering atomic.Int64
-	// seekToldAgainAfterAFailedWrite, seekDropBesideADeliveringTelling and seekSpentRehold each
-	// steer the drive to the fault state of one regression seed (41, 427 and 713), until that
-	// state's marker has fired, as seekHeldHandOver steers it to the hand-over: whenever a step of
-	// the way there is enabled, the drive takes that step rather than the generator's pick
-	// (faultSeekSteps), runRow and raceRow take the row the seek needs (soughtRow, soughtRace), a
-	// race runs the operation and draws the answer it needs (soughtRaceOp, soughtRaceMode), and
-	// runRow loses a finish to a crash where the seek needs it (crashesForTheDrop). Without a seek
-	// those states come only on some schedules, which a regression seed must not depend on. Only
-	// the regression seeds' tests set one, each for its seed alone (keptFaultSeeds), and what each
-	// takes is in kept_decision_faults_test.go.
-	seekToldAgainAfterAFailedWrite   bool
-	seekDropBesideADeliveringTelling bool
-	seekSpentRehold                  bool
-	// spentHold is the tree whose architect the seek of seed 713's state holds at its launch once
-	// that state's marker has fired (holdTheSpentState), nil until then and in every run whose
-	// seek is not seekSpentRehold: the drive leaves out each step that would end, refuse or
-	// relaunch that architect or give it a new launch (spentHolding, spentHoldOn).
-	spentHold *keptTree
-	// seekPlan is the plan of the fault seek for the step now running (faultSeekPlan), computed
-	// once as the step begins and cleared once it has run (drive): the drive's choice among the
-	// seek's steps (faultSeekSteps) and the row, the operation and the answer runRow and raceRow
-	// take (soughtRow, soughtRace, soughtRaceOp, soughtRaceMode) all read it, so no choice of the
-	// step reads a plan computed at another moment. It is empty in every run without a seek.
-	seekPlan keptSeekPlan
-	// spentLines is the key of each line of reholdNotice's spent branch the outbox runner has
-	// logged (outboxLog), which the marker of seed 713's state reads (markSpentRehold).
-	spentLines keptSpentLines
+	board *noticeDispatch
+	// drainAt advances only when the notice runner sets a real time for its next attempt.
+	drainAt time.Time
 }
 
 // A person's decision on a tree nobody in it can hear reaches an architect of that tree exactly
@@ -964,9 +930,10 @@ type keptRun struct {
 // Three the machinery has are left out. A newer decision on a reference already kept replaces its
 // row (Store.AddParkedDecision), so that reference is told twice by design and "told once per
 // reference" stops meaning anything; every decision here is made on a reference of its own. The
-// outbox's own parkDecision, which keeps the decision a spec-decision notice could not deliver,
-// reaches the same record.RelayParkedDecision this test calls directly, and adds only the notice
-// routing its own tests cover. The notice the executor cannot route (errNoticeUnroutable) needs a
+// outbox's own keepIssueDecision, which keeps the decision a spec-decision notice written on its
+// issue reported, reaches the same keep (record.KeepParkedDecision) this test makes through
+// record.RelayParkedDecision, and adds only the notice routing its own tests cover. The notice the
+// executor cannot route (errNoticeUnroutable) needs a
 // record with no such issue, no tree or no recorded root, which the rest of the run reads as a
 // broken record rather than as a state the root can be in.
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
@@ -1086,7 +1053,16 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		applied:    map[string]bool{},
 		resent:     map[string]int64{},
 	}
-	records.run = run
+	run.board = &noticeDispatch{}
+	run.publisher.take = func(ctx context.Context, topic, key string) error {
+		role, ok := strings.CutPrefix(topic, notify.RoleTopicPrefix)
+		if !ok {
+			return fmt.Errorf("a kept notice went to %q instead of a role", topic)
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Key: key, At: time.Now()}
+		_, err := intake.ApplyFact(ctx, run.pool, "envoy", "property-take/"+role+"/"+key, report, noticeReports{r: run.runner})
+		return err
+	}
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
 	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
@@ -1215,9 +1191,10 @@ func (r *keptRun) restart() {
 	}
 	r.sup = sup
 	r.runner = &outbox{
-		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
+		log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
+		dispatch: r.board, alerts: noticeAlertsForTest(r.t, quietLogger()),
 		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
-		project: "legion", stateDir: r.stateDir, now: time.Now,
+		project: "legion", stateDir: r.stateDir, now: r.outboxNow,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
 		}},
@@ -1245,17 +1222,14 @@ func (r *keptRun) storedClaims() []supervise.Claim {
 // drive runs the seed's operations, each chosen among those the model state enables. Every step
 // is read for the moves it made: an issue that left one tree for another takes the decisions
 // still owed on it with it (noteMoves). A step first lapses the lease each crash left
-// keptCrashLapseSteps steps before it (lapseCrashes), and computes the fault seek's plan for the
-// step once (seekPlan), which every choice of the step reads and which is cleared once it has run.
+// keptCrashLapseSteps steps before it (lapseCrashes).
 func (r *keptRun) drive() {
 	for r.step = 1; r.step <= r.steps; r.step++ {
 		r.lapseCrashes(false)
 		r.snapshotRows()
 		r.noteBefore()
-		r.seekPlan = r.faultSeekPlan()
 		enabled := r.enabled()
 		enabled[r.rng.IntN(len(enabled))]()
-		r.seekPlan = keptSeekPlan{}
 		r.noteMoves()
 		r.observe()
 		r.deliverRowsTheRunDoesNotDrive()
@@ -1263,19 +1237,9 @@ func (r *keptRun) drive() {
 	}
 }
 
-// enabled is every operation the model state allows now, in a fixed order so one seed always picks
-// the same one. While a fault seek has a step to take, it is the steps that seek allows
-// (faultSeekSteps); while the seek of seed 713's state holds that state open, the steps that would
-// end it are left out (spentHolding, spentHoldOn).
+// enabled lists the operations the model state allows now.
 func (r *keptRun) enabled() []func() {
-	if sought := r.faultSeekSteps(); sought != nil {
-		return sought
-	}
-	ops := []func(){r.toggleForget}
-	if !r.spentHolding() {
-		ops = append(ops, r.togglePublisher)
-	}
-	ops = append(ops, r.toggleLaunch, r.restartDaemon)
+	ops := []func(){r.toggleForget, r.togglePublisher, r.toggleLaunch, r.restartDaemon}
 	if !r.architectHears(r.root) {
 		ops = append(ops, r.decide)
 	}
@@ -1288,7 +1252,7 @@ func (r *keptRun) enabled() []func() {
 	if !r.queued.handed && r.waitsForItsSlot(r.queued) {
 		ops = append(ops, r.decideQueued)
 	}
-	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() && !r.spentHoldOn(r.root) {
+	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() {
 		ops = append(ops, r.park)
 	}
 	if record.OutOfWorkflow(r.root.issue.Status) && !r.root.issue.Lingers() {
@@ -1313,7 +1277,7 @@ func (r *keptRun) enabled() []func() {
 		ops = append(ops, r.orphanChild)
 	}
 	if !r.queued.handed {
-		if target := r.adoptionTarget(); target != nil && !r.spentHoldOn(target) {
+		if target := r.adoptionTarget(); target != nil {
 			ops = append(ops, r.adoptQueued)
 		}
 	}
@@ -1353,7 +1317,7 @@ func (r *keptRun) enabled() []func() {
 		if r.lateRefusalEnabled(tree) {
 			ops = append(ops, func() { r.lateRefusalAfterAConfirmation(tree) })
 		}
-		if r.deathEnabled(tree) && !r.spentHoldOn(tree) {
+		if r.deathEnabled(tree) {
 			ops = append(ops, func() { r.deathInTheTasksTurn(tree) })
 		}
 	}
@@ -2221,15 +2185,10 @@ func (r *keptRun) mirroredBlockers(key string) []string {
 // noteCrash records the lease it left. The run lapses it keptCrashLapseSteps drive steps later
 // (lapseCrashes), and the row runs again at a later step under a fresh claim. A row whose run
 // failed is settled as its lane settles it (runOne). While the drive seeks the hand-over inside a
-// held task, a start of the root that names kept decisions is the row it runs (soughtStart); while
-// a fault seek needs a row run, it is that row (soughtRow), and the finish is lost to a crash where
-// that seek needs it (crashesForTheDrop).
+// held task, a start of the root that names kept decisions is the row it runs (soughtStart).
 func (r *keptRun) runRow() {
 	due := r.claimable()
 	pick := r.soughtStart(due)
-	if pick < 0 {
-		pick = r.soughtRow(due)
-	}
 	if pick < 0 {
 		pick = r.rng.IntN(len(due))
 	}
@@ -2239,7 +2198,7 @@ func (r *keptRun) runRow() {
 		r.fatalf("decode outbox row %d: %v", row.ID, err)
 	}
 	claimed, runErr := r.runOne(keptSiteRunRow, &row, payload)
-	crashed := claimed && runErr == nil && (r.rng.IntN(6) == 0 || r.crashesForTheDrop(row))
+	crashed := claimed && runErr == nil && r.rng.IntN(6) == 0
 	if claimed && runErr == nil && !crashed {
 		if err := r.finishRow(row); err != nil {
 			r.fatalf("finish outbox row %d: %v", row.ID, err)
@@ -2340,15 +2299,10 @@ func (r *keptRun) runTogether() {
 // the generation the catch-up states, while the row that is publishing still claims the decisions
 // it names. The row an operation runs is claimed as the race is prepared (prepareRace) and the
 // catch-up just before its run (runOne), so both are claimed before the publish starts, as two
-// lanes each hold their claim before they run their row. While a fault seek races a catch-up, it
-// is that catch-up, the operation and the answer that seek needs (soughtRace, soughtRaceOp,
-// soughtRaceMode).
+// lanes each hold their claim before they run their row.
 func (r *keptRun) raceRow() {
 	catchUps := r.keptCatchUps(r.claimable())
-	pick := r.soughtRace(catchUps)
-	if pick < 0 {
-		pick = r.rng.IntN(len(catchUps))
-	}
+	pick := r.rng.IntN(len(catchUps))
 	row := catchUps[pick]
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -2358,19 +2312,8 @@ func (r *keptRun) raceRow() {
 	if len(ops) == 0 {
 		r.fatalf("no operation to interleave with the publish of outbox row %d", row.ID)
 	}
-	op := r.soughtRaceOp(row, ops)
-	if op < 0 {
-		op = r.rng.IntN(len(ops))
-	}
-	race := r.prepareRace(ops[op])
-	mode, sought := r.soughtRaceMode(row)
-	if !sought {
-		mode = []keptPublishMode{keptDelivers, keptReceiptTimeout}[r.rng.IntN(2)]
-	}
-	race.mode = mode
-	r.markDelivering(race, row.ID)
-	answered := r.publisher.answers()
-	spent := r.spentLines.mark()
+	race := r.prepareRace(ops[r.rng.IntN(len(ops))])
+	race.mode = []keptPublishMode{keptDelivers, keptReceiptTimeout}[r.rng.IntN(2)]
 	r.publisher.arm(race)
 	claimed, runErr := r.runOne(keptSiteRaceCatchUp, &row, payload)
 	r.publisher.disarm()
@@ -2391,29 +2334,6 @@ func (r *keptRun) raceRow() {
 	}
 	r.tracef("race-row id=%d what=%s answer=%s during=%s ran=%t [%s] outcome=%s", row.ID, keptRowWhat(payload),
 		race.mode, race.what, race.ran, race.outcome, keptRunOutcome(claimed, runErr, false))
-	// A receipt timeout the re-hold answered with no copy of its own is the superseded branch or
-	// the spent one (notice_exceptions.go's reholdNotice): the operation that ran inside the
-	// publish moved the root or its architect past the catch-up, or the row was the last copy the
-	// re-hold queues. Nothing takes over the claims this row holds, so they are handed to a fresh
-	// catch-up.
-	if r.publisher.answers()[keptReceiptTimeout] > answered[keptReceiptTimeout] {
-		if r.copiesOf(row.ID) == 0 {
-			r.counts.supersededTimeouts++
-			r.tracef("the re-hold of row %d queued no copy: the publish was superseded while it ran or its re-holds are spent, so what it claimed is handed over", row.ID)
-		}
-		if runErr == nil {
-			r.markSpentRehold(row, payload, spent)
-		}
-	}
-}
-
-// copiesOf is how many copies of an outbox row the re-hold has queued (record.Notice.ResendOf).
-func (r *keptRun) copiesOf(row int64) int {
-	var copies int
-	if err := r.pool.QueryRow(r.ctx, "select count(*) from outbox where (payload->>'resend_of')::bigint = $1", row).Scan(&copies); err != nil {
-		r.fatalf("count the copies of outbox row %d: %v", row, err)
-	}
-	return copies
 }
 
 // keptRaceOp is one operation the generator can run inside a catch-up's publish, named before the
@@ -3623,6 +3543,11 @@ func (r *keptRun) runLeftoverRow() {
 	}
 	r.expedite(row.ID)
 	claimed, runErr := r.runOne(keptSiteLeftovers, &row, payload)
+	if claimed && row.Kind == record.OutboxKindNotice {
+		if due, ok := wait.UntilAt(runErr); ok && due.After(r.drainAt) {
+			r.drainAt = due
+		}
+	}
 	if claimed && runErr == nil {
 		if err := r.finishRow(row); err != nil {
 			r.fatalf("finish outbox row %d: %v", row.ID, err)
@@ -3630,6 +3555,14 @@ func (r *keptRun) runLeftoverRow() {
 	}
 	r.tracef("run-row id=%d issue=%s kind=%s what=%s outcome=%s", row.ID, row.Issue, row.Kind, keptRowWhat(payload),
 		keptRunOutcome(claimed, runErr, false))
+}
+
+func (r *keptRun) outboxNow() time.Time {
+	now := time.Now()
+	if r.drainAt.After(now) {
+		return r.drainAt
+	}
+	return now
 }
 
 // expedite makes row id due now (record.Store.ExpediteOutbox) and traces nothing: each caller
@@ -3933,9 +3866,6 @@ func (r *keptRun) tell(telling keptTelling) {
 		if !before.prompt && r.records.tellingFailed(before.row) {
 			excused++
 		}
-	}
-	if earlier > 0 && excused > 0 {
-		r.markToldAgainAfterAFailedWrite(telling.ref, telling.tree)
 	}
 	switch {
 	case earlier == 0:

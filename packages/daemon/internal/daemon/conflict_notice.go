@@ -16,8 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// conflictRoleMessage uses held delivery because the conflict can still require the owner's
-// attention after that role resumes. A stale row finishes without waking the role.
+// conflictRoleMessage runs a conflict notice through the notice core (deliverHeld), since the
+// conflict can still require the owner's attention after that role resumes. A row whose conflict
+// the workflow no longer owes finishes without a publish before the core raises it; once raised, it
+// is held, never published, and is written on its issue with one alert at the core's bound. Its end
+// records whether a session of the owner took it (workflow.ConflictNoticeEnded).
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")
@@ -34,11 +37,34 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	}); err != nil {
 		return err
 	}
+	raised, err := r.noticeRaised(ctx, row.ID)
+	if err != nil {
+		return err
+	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", role, "head", notice.Head}
-	if issue == nil {
+	if issue == nil && !raised {
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
+	}
+	end := func(ctx context.Context, delivered bool, told uint64) error {
+		return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return err
+			}
+			if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+				return err
+			}
+			var current uint64
+			if held := r.supervisedClaim(token); !supervise.FailedOrRetired(held.State) {
+				current = held.Generation
+			}
+			return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
+		})
+	}
+	if issue == nil {
+		return r.deliverHeld(ctx, row, heldMessage{token: token, role: role, what: "the conflict notice for " + row.Issue,
+			attributes: attributes, end: end, stale: "the workflow no longer owes it"})
 	}
 	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's
 	// reader (supervise.Deps.RoleCommits) of the claim's role, and the delivery takes that answer
@@ -49,24 +75,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
-		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox conflict notice delivered", reviews: reviews,
-		end: func(ctx context.Context, delivered bool, told uint64) error {
-			return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
-					return err
-				}
-				if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-					return err
-				}
-				var current uint64
-				if held := r.supervisedClaim(token); !supervise.FailedOrRetired(held.State) {
-					current = held.Generation
-				}
-				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
-			})
-		},
-	})
+		delivered: "outbox conflict notice delivered", reviews: reviews, end: end})
 }
 
 // recipientRole is the role of token's claim: the role of the step its agent runs, as the claim's

@@ -51,6 +51,14 @@ const (
 	silenceEntryTask       = "Implement LEGION-207 again: the tester failed the round before."
 )
 
+// architectHoldingItsRole is the issue's architect, ready on a session of its own in the issue's
+// pod: the role a silence's notice is addressed to. The notice core publishes a notice only to a
+// role that holds its session or that Legion can start; to an architect with no claim at all it
+// writes the notice on its issue page instead, so a case that reads the publish holds one.
+func architectHoldingItsRole() podUpdateRole {
+	return readyWorker(claim.RoleArchitect)
+}
+
 // silentWorker is the worker these tests are about: a registered worker of the issue's pod, on
 // this daemon's contract, that has retired a confirmed task of the issue's one run — which is
 // every phase worker that has been given its phase's work and taken it — and was given the work
@@ -211,18 +219,21 @@ func (r *podUpdateRig) silenceNotices() []record.Notice {
 //
 // It runs six passes, as the idle rig's drain does, which is more than a silence's two rows
 // need: RunOnce lists what is due once, so a row that another row's finish makes claimable runs
-// on the next pass rather than that one.
-func (r *podUpdateRig) drain() *outboxPublisher {
+// on the next pass rather than that one. The fixture gives fallback a Dispatch and alert route
+// and applies Envoy's take for each notice it stored for a live recipient.
+func (r *podUpdateRig) drain() (*outboxPublisher, noticeTestOutputs) {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
 	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
 		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	outputs := captureNoticeOutputs(r.t, runner)
 	for range 6 {
 		if err := runner.RunOnce(r.ctx); err != nil {
 			r.t.Fatalf("run the outbox: %v", err)
 		}
 	}
-	return publisher
+	sessionsTakeDelivered(r.t, runner, publisher.delivered(), r.clock.Now())
+	return publisher, outputs
 }
 
 // aSilentPhaseWorker is the fixture every case below starts from: the issue's implementer, which
@@ -411,7 +422,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 // the daemon's log beside the notice.
 func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	t.Parallel()
-	rig := aSilentPhaseWorker(t)
+	rig := aSilentPhaseWorker(t, architectHoldingItsRole())
 	worker := claim.RoleImplementer
 	last := rig.clock.Now().UTC()
 	rig.goesQuiet(worker)
@@ -434,7 +445,7 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 		}
 	}
 
-	publisher := rig.drain()
+	publisher, _ := rig.drain()
 
 	architect := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
 	topics := publisher.topics()
@@ -540,7 +551,7 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 	t.Parallel()
 	t.Run("the silence the daemon repaired", func(t *testing.T) {
-		rig := aSilentPhaseWorker(t)
+		rig := aSilentPhaseWorker(t, architectHoldingItsRole())
 		worker := claim.RoleImplementer
 		first := rig.clock.Now().UTC()
 		rig.goesQuiet(worker)
@@ -875,7 +886,7 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // nothing. That is R6 of dispatch://INFRA-3163.
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
+	rig := aBackgroundStalledWorker(t, architectHoldingItsRole())
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	conn := rig.workers[worker]
@@ -912,7 +923,7 @@ func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testin
 			got, rows)
 	}
 
-	publisher := rig.drain()
+	publisher, _ := rig.drain()
 
 	architect := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
 	topics := publisher.topics()
@@ -1061,7 +1072,7 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 // hear nothing of the job that is hanging now.
 func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
+	rig := aBackgroundStalledWorker(t, architectHoldingItsRole())
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	first := rig.reportsBackgroundWork(worker, "async-job")
@@ -1208,7 +1219,11 @@ func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.
 	if len(notices) != 1 || notices[0].Kind != "worker-silent" {
 		t.Fatalf("the notices of %s = %+v, want the one worker-silent notice its architect is owed", podUpdateIssue, notices)
 	}
-	rig.drain()
+	_, outputs := rig.drain()
+	messages := outputs.requireCount(t, podUpdateIssue, 1)
+	if !strings.Contains(messages[0], "worker-silent") {
+		t.Fatalf("fallback messages = %q, want the replaced worker's silence notice", messages)
+	}
 	assertPromptedWithItsPhasesTask(t, rig, conn, before)
 }
 

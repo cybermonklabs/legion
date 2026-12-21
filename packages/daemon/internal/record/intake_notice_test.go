@@ -33,9 +33,38 @@ func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	}
 }
 
-// intakeConsumers are a project's three durable consumers, named as intake names them.
+// intakeConsumers are the three durable consumers planted by these tests, named as intake names them.
 func intakeConsumers(project string) []string {
 	return []string{"legion-go-" + project + "-dispatch", "legion-go-" + project + "-github", "legion-go-" + project + "-wake"}
+}
+
+func TestNoticeRowOfKeyReadsEachKeyTheRunnerPublishesUnder(t *testing.T) {
+	t.Parallel()
+	token := claim.Token("legion-legion-LEGION-208-implementer")
+	for _, row := range []struct {
+		key  string
+		want int64
+		ok   bool
+	}{
+		{OutboxKey(13), 13, true},
+		{UpdateAskKey(token, 41), 41, true},
+		{"legion-outbox:0", 0, false},
+		{"legion-outbox:-3", 0, false},
+		{"legion-outbox:013", 0, false},
+		{"legion-outbox:13x", 0, false},
+		{"legion-update-ask:" + string(token) + ":", 0, false},
+		{"legion-update-ask:" + string(token) + ":041", 0, false},
+		{"legion-update-ask::41", 0, false},
+		{"publish.legion-outbox:13", 0, false},
+		{"publish.legion-update-ask:" + string(token) + ":41", 0, false},
+		{"conflict:LEGION-1:abc", 0, false},
+		{"", 0, false},
+	} {
+		got, ok := NoticeRowOfKey(row.key)
+		if got != row.want || ok != row.ok {
+			t.Errorf("NoticeRowOfKey(%q) = %d, %v; want %d, %v", row.key, got, ok, row.want, row.ok)
+		}
+	}
 }
 
 // failingMessage is a decoded message of project's Dispatch consumer at stream sequence seq, with

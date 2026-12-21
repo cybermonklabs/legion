@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -222,10 +223,17 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 }
 
 // ownerRunner is the daemon's executor over pool and records on the clock now, with publisher
-// answering each publish and sup supervising the owner's claim.
+// answering each publish, sup supervising the owner's claim, a Dispatch that takes the messages the
+// notice core writes a notice no session took on its issue as, and an alert route with no topic,
+// which writes each such notice's one alert as its alert line.
 func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
-	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
+	log := quietLogger()
+	route, err := alertline.NewRoute(context.Background(), log, "LEGION", "")
+	if err != nil {
+		panic(err)
+	}
+	return &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		dispatch: &noticeDispatch{}, project: "legion", now: now, alerts: route, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 }
 
 // architectStarts is how many starts of key's architect the outbox holds: a relaunch of the owner.

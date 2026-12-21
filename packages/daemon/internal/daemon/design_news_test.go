@@ -46,9 +46,8 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 // so a case that does not expect the review history read fails if it is made), beside the
 // approved reviews that are no person's which that read passed over (passed, nil where a case sets
 // none). It shows every document's approval standing, as the read before a merger's start asks it
-// (designGateStandsInDispatch), so the record's gate alone holds the merger here. It serves no
-// stored Dispatch event, so a read-back through it fails t (IssueEvent), which a rig that hands
-// the fake to a consumer sets. Every other call reaches the nil Client it embeds.
+// (designGateStandsInDispatch), so the record's gate alone holds the merger here. Its embedded
+// client captures the issue posts a notice may write. No stored event exists for either rig.
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
@@ -112,7 +111,7 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	client := &changeSetDispatch{}
+	client := &changeSetDispatch{Client: &noticeDispatch{postingDispatch: postingDispatch{t: t}}, t: t}
 	r := &newsReconcileRig{t: t, ctx: context.Background(), pool: pool, records: records, client: client, sup: sup, rt: rt}
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, dispatch: client,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now,

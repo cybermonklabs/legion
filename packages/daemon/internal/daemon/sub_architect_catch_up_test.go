@@ -36,23 +36,10 @@ func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, l
 	}
 }
 
-// A child's catch-up states what the child's own architect owns, so it goes to that architect
-// and to no other: it is published on LEGION-2's architect topic, with one line naming the claim
-// it reached, its generation, its launch and how many issues it lists. When that claim has
-// stopped, the catch-up is never published to the root's architect, which would read the child's
-// state as its own: a claim that failed or retired finishes the row undelivered, since the start
-// that brings it back (for a child's failed architect, the child's next phase start) queues a
-// catch-up of its own at its ready, and one suspended while its issue is in the workflow holds
-// it, as a root's catch-up is held, without holding back the root's own notices behind it. A
-// child parked out of the workflow (backlog) has its architect suspended with its launch and the
-// child's generation kept, so no newer catch-up supersedes the row and its claim has not ended:
-// its catch-up finishes undelivered at once, with one line, publishing nothing and waiting for
-// nothing, since the child's next launch writes a fresh one. Held, it would wait on its backoff,
-// publish to a role nobody holds and warn, for as long as the child stayed parked. A child closed
-// as done, whose architect the close retired, ends its catch-up the same way, before any publish.
-// A newer launch of the child's architect, or the child at a later generation, supersedes an
-// older catch-up, which finishes without publishing; the root's claim and generation decide
-// nothing about it.
+// A child's catch-up goes only to that child's architect. If the architect cannot take it, the
+// issue gets one message and one alert without holding back the root's own notices. A stale
+// catch-up for a child that already left the workflow, or at an older launch or generation,
+// finishes without publishing or starting anybody.
 func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("to the child's own architect", func(t *testing.T) {
@@ -67,13 +54,20 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 			supervisor: sup, project: "legion", now: time.Now, engine: wakeEngine(records, nil, time.Now), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		outputs := captureNoticeOutputs(t, runner)
 
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run the catch-up: %v", err)
 		}
-		if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[catch-up to LEGION-2]" || outboxRows(t, pool) != 0 {
-			t.Fatalf("delivered %v with %d rows left; want the catch-up on the sub-architect's topic alone", deliveredKinds(t, delivered), outboxRows(t, pool))
+		_, delivered := publisher.snapshot()
+		if fmt.Sprint(deliveredKinds(t, delivered)) != "[catch-up to LEGION-2]" || outboxRows(t, pool) != 1 {
+			t.Fatalf("delivered %v with %d rows left; want the catch-up on the sub-architect's topic alone, awaiting its take", deliveredKinds(t, delivered), outboxRows(t, pool))
 		}
+		sessionsTakeDelivered(t, runner, delivered, runner.now())
+		if left := outboxRows(t, pool); left != 0 {
+			t.Fatalf("after the sub-architect's take: %d rows left, want none", left)
+		}
+		outputs.requireCount(t, "LEGION-2", 0)
 		var published []string
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			if strings.Contains(line, `msg="outbox notice published"`) {
@@ -91,12 +85,10 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			name  string
 			state supervise.ClaimState
 			by    supervise.SuspendSource
-			// held is whether the catch-up still waits for the sub-architect after the ticks.
-			held bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
 			{name: "its claim retired", state: supervise.StateRetired},
-			{name: "its claim suspended, its issue in the workflow", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, held: true},
+			{name: "its claim suspended, its issue in the workflow", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
@@ -114,6 +106,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 					project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				outputs := captureNoticeOutputs(t, runner)
 
 				for tick := range 4 {
 					if err := runner.RunOnce(context.Background()); err != nil {
@@ -121,12 +114,17 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					}
 					clock = clock.Add(2 * time.Minute)
 				}
-				rows := 0
-				if tc.held {
-					rows = 1
+				_, delivered := publisher.snapshot()
+				if fmt.Sprint(deliveredKinds(t, delivered)) != "[design-approved to LEGION-1]" || outboxRows(t, pool) != 1 {
+					t.Fatalf("delivered %v with %d rows left; want only the root's own notice at the root, awaiting its take", deliveredKinds(t, delivered), outboxRows(t, pool))
 				}
-				if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[design-approved to LEGION-1]" || outboxRows(t, pool) != rows {
-					t.Fatalf("delivered %v with %d rows left; want only the root's own notice at the root, and %d rows left", deliveredKinds(t, delivered), outboxRows(t, pool), rows)
+				sessionsTakeDelivered(t, runner, delivered, clock)
+				if left := outboxRows(t, pool); left != 0 {
+					t.Fatalf("after the root's take: %d rows left, want none", left)
+				}
+				posted := outputs.requireCount(t, "LEGION-2", 1)
+				if !strings.Contains(posted[0], "catch-up") || len(outputs.board.postsOn("LEGION-1")) != 0 {
+					t.Fatalf("posts on child %q and root %q; want the untaken catch-up on the child alone", posted, outputs.board.postsOn("LEGION-1"))
 				}
 			})
 		}
@@ -163,6 +161,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				clock := time.Now()
 				runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 					supervisor: sup, project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				outputs := captureNoticeOutputs(t, runner)
 
 				// Eight ticks, each past the row's backoff: a row held for a suspended claim would
 				// run on every one and warn from the seventh attempt (settle's waitWarnAttempts).
@@ -176,6 +175,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					t.Fatalf("%d publishes, delivered %v with %d rows left, logged:\n%s\nwant the catch-up finished with no publish",
 						attempts, deliveredKinds(t, delivered), outboxRows(t, pool), logged.String())
 				}
+				outputs.requireCount(t, "LEGION-2", 0)
 				var finished []string
 				for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 					if strings.Contains(line, `msg="outbox catch-up finished undelivered: its issue is out of the workflow"`) {

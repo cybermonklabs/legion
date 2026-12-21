@@ -26,7 +26,7 @@ import (
 // the operator's cleanup on the selection record. The race regressions are in
 // durable_names_race_test.go and, on the hooked server, durable_names_forced_order_test.go.
 
-// On fixed names, the default and "fixed" alike, OpenConsumers is main's: it creates the three
+// On fixed names, the default and "fixed" alike, OpenConsumers creates the four
 // fixed names, updates them at the next boot, and writes nothing to intake_consumers, whose
 // sentinel is all it reads (TestFixedNamesRefuseADatabaseTheCutoverConverted): with the table gone
 // it opens the same.
@@ -572,8 +572,8 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	if line["physical"] != current {
 		t.Fatalf("the ERROR line names %v, want the current %s whose dial failed", line["physical"], current)
 	}
-	if names := consumerNames(t, stream); len(names) != 3 {
-		t.Fatalf("the stream holds %v, want the first boot's three consumers and nothing created", names)
+	if names := consumerNames(t, stream); len(names) != len(fixedNames(spec.Project)) {
+		t.Fatalf("the stream holds %v, want the first boot's four consumers and nothing created", names)
 	}
 }
 
@@ -667,7 +667,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 		slices.Sort(currents)
 		if names := consumerNames(t, stream); !slices.Equal(names, currents) {
-			t.Fatalf("the stream holds %v, want the three currents %v and nothing else", names, currents)
+			t.Fatalf("the stream holds %v, want the selected consumers %v and nothing else", names, currents)
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
 		if deleted := calls.deletedBeyondEarlier(t, spec.Project); len(deleted) != 0 {

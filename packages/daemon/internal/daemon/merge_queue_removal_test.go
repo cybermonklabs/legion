@@ -46,7 +46,7 @@ const (
 	dequeueReadDropped  = "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read"
 	dequeueMessageOwed  = "workflow: the merger is owed word that its pull request left the merge queue"
 	dequeueLeftMerging  = "outbox merge-queue removal finished undelivered: the issue left merging at that head"
-	dequeueMergerEnded  = "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired"
+	dequeueMergerEnded  = "outbox message to a role written on its issue: the role could not take it, or no session of it took it by the core's bound"
 	dequeueDelivered    = "outbox merge-queue removal delivered to the merger"
 )
 
@@ -337,12 +337,12 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 				tc.before(t, issue)
 			}
 			reads := rig.publish(t, issue, issue.head)
-			rig.await(t, "the message's row to end on the merger's claim", func() bool {
+			rig.await(t, "the message's row to end on its issue, the merger's claim being gone", func() bool {
 				return len(rig.logged(t, dequeueMergerEnded, issue.key)) == 1 &&
 					outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 			})
-			if ended := rig.logged(t, dequeueMergerEnded, issue.key)[0]; ended["state"] != string(tc.state) {
-				t.Fatalf("the row ended on a merger whose claim is %v, want %s", ended["state"], tc.state)
+			if ended := rig.logged(t, dequeueMergerEnded, issue.key)[0]; ended["claim"] != string(issue.merger) {
+				t.Fatalf("the row ended on the claim %v, want the merger's %s, whose state is %s", ended["claim"], issue.merger, tc.state)
 			}
 			rig.nothingPublished(t, issue)
 			if resumed := podResumes(t, rig.pool, issue.key); resumed != 0 {

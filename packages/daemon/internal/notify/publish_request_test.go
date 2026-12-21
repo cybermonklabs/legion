@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
@@ -23,12 +24,19 @@ import (
 // the stand-in took. The payload is the notice as the request carried it, a JSON document in a
 // string, handed to Publish as that document (json.RawMessage), whose encoding is its own bytes.
 func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, []byte, error) {
+	delivery, body, err := replayPublishCapture(t, fixture, sent, false)
+	return delivery.Holder, body, err
+}
+
+func replayPublishCapture(t *testing.T, fixture publishfixture.Fixture, sent []byte, kept bool) (Delivery, []byte, error) {
 	t.Helper()
 	var request struct {
 		Topic     string `json:"topic"`
 		Message   string `json:"message"`
 		Payload   string `json:"payload"`
 		DedupeKey string `json:"dedupe_key"`
+		Source    string `json:"source_session"`
+		KeepFor   string `json:"keep_for"`
 	}
 	if err := json.Unmarshal(sent, &request); err != nil {
 		t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
@@ -54,14 +62,26 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	}))
 	defer server.Close()
 
-	holder, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
-		json.RawMessage(request.Payload), request.DedupeKey)
+	publisher := New(server.URL, "capture-token")
+	var answer Delivery
+	var err error
+	if kept {
+		window, parseErr := time.ParseDuration(request.KeepFor)
+		if parseErr != nil {
+			t.Fatalf("parse the capture's keep_for: %v", parseErr)
+		}
+		answer, err = publisher.WithSourceSession(request.Source).PublishKeptNotice(context.Background(), request.Topic,
+			request.Message, json.RawMessage(request.Payload), request.DedupeKey, window)
+	} else {
+		answer.Holder, err = publisher.Publish(context.Background(), request.Topic, request.Message,
+			json.RawMessage(request.Payload), request.DedupeKey)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(bodies) != 1 {
 		t.Fatalf("Publish of %s sent %d requests, want one", fixture.Answer, len(bodies))
 	}
-	return holder, bodies[0], err
+	return answer, bodies[0], err
 }
 
 // For each captured fixture, the request Publish sends with that fixture's topic, message, payload
@@ -133,6 +153,9 @@ const (
 	readMessageRefused
 	// readRetried is a plain error: retried on the row's backoff under the same dedupe key.
 	readRetried
+	// Kept publishes also distinguish an accepted keep from an uncertain answer.
+	readKept
+	readAnswerLost
 )
 
 // typedRefusal names the four typed answers this test distinguishes from ErrNotDelivered,

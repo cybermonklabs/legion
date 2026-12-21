@@ -413,6 +413,25 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 	return r.deliveryWake(ctx, token, wake, detail, mark)
 }
 
+// roleMessageWake takes the same wake as Envoy's own report, so their shared reservation
+// gives the restarted role one start and the task that explains why it started.
+func (r *outbox) roleMessageWake(ctx context.Context, token claim.Token, what string) error {
+	if r.engine == nil {
+		return fmt.Errorf("%s: the outbox has no workflow engine to wake %s", what, token)
+	}
+	report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: r.now().UTC(), Report: what}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := r.engine.Apply(ctx, tx, report)
+		if err != nil {
+			return fmt.Errorf("%s: wake %s: %w", what, token, err)
+		}
+		if result.Refusal != nil {
+			return fmt.Errorf("%s: the workflow refused the wake of %s: %v", what, token, result.Refusal)
+		}
+		return nil
+	})
+}
+
 // claimWake is the one read of a claim a delivery row's attempt makes, and what it decides about a
 // wake of that claim, for both the rows that wake a released claim (deliveryWake) and the kept role
 // messages that wait past their hour only while a wake is coming (keptRoleMessageEnded,
@@ -455,28 +474,6 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 	}
 	wake.resume, wake.issue = wakeable, issue
 	return wake, nil
-}
-
-// wakeComing is whether a wake of the claim wake read is coming or under way, which holds a kept
-// role message's row past its hour (keptRoleMessageEnded): a released claim of an issue a wake can
-// still reach, which the row's own attempt wakes (deliveryWake), and a claim its own exit
-// suspended of such an issue, which that attempt resumes, or a start already queued for the role
-// does (exitWake); a launch the wake pacing parked over no process; or a launch under a resume of
-// the role that has had no first turn yet (store.Store.OpenPodResume), which a wake opened. The
-// first two are claimWakeOf's, the decision deliveryWake acts on, so the two cannot disagree. A
-// released claim of an issue that has left the workflow, or whose tree lingers, gets no wake but
-// for wakeableIssue's exceptions, and a launch no wake opened is the role starting as any role
-// starts, so the hour holds for both: without it, a row of an issue moved out of the workflow would
-// be tried about once a minute for as long as the issue stayed out, and its end would never come.
-func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (bool, error) {
-	if wake.resume || wake.parked {
-		return true, nil
-	}
-	if wake.view.State != supervise.StateLaunching {
-		return false, nil
-	}
-	_, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, wake.view.Token)
-	return open, err
 }
 
 // deliveryWake is wakeForDelivery on the claim's one read of this attempt (claimWakeOf).

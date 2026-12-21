@@ -45,7 +45,7 @@ import (
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
+// ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
 // EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
 // DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
 // claim.ErrKeyOfAnotherProject. ClearGeneration and
@@ -60,8 +60,8 @@ import (
 // id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
-// It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
-// NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
+// It is also where the outbox learns of its rows: every write that makes a row due — Enqueue
+// and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
 // (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
 // row the store queues itself — the write of an issue, a slot or the admission block that moved
@@ -325,23 +325,6 @@ func (s projectRecords) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.
 	}
 	s.wakeOnCommit(ctx, row)
 	return nil
-}
-
-// NameUndeliveredHookPrompt refuses a key of another project and wakes the lane of the message row
-// it opens as Enqueue does. A prompt it names in a message already open writes no new row, and that
-// row's lane already waits for it.
-func (s projectRecords) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (time.Time, bool, error) {
-	if !s.ownsKey(record.OutboxKindDispatchMessage, issue) {
-		return time.Time{}, false, nil
-	}
-	posts, opened, err := s.Store.NameUndeliveredHookPrompt(ctx, tx, issue, role, paragraph, now, window)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	if opened {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindDispatchMessage, Issue: issue})
-	}
-	return posts, opened, nil
 }
 
 // EnqueueID wakes the row's lane as Enqueue does: a start or catch-up naming kept decisions is

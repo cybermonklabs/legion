@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -310,6 +312,57 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 	}
 }
 
+func TestHTTPPublisherPublishKeptNamesTheDaemonsSessionAndKeepTime(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.role.DEMO.legion-demo-DEMO-1-architect"
+	for _, tc := range []struct {
+		name, wantKeep, wantSender string
+		status                     int
+		want                       Delivery
+		publish                    func(*HTTPPublisher) (Delivery, error)
+	}{
+		{"kept by the listener", "60m", "legion-daemon:DEMO", http.StatusAccepted, Delivery{Kept: true}, func(p *HTTPPublisher) (Delivery, error) {
+			return p.PublishKeptNotice(context.Background(), topic, "a notice", "a notice", "legion-outbox:13", time.Hour)
+		}},
+		{"forwarded to a holder", "17m", "legion-daemon:DEMO", http.StatusOK, Delivery{Holder: "ses_a"}, func(p *HTTPPublisher) (Delivery, error) {
+			return p.PublishKeptNotice(context.Background(), topic, "a notice", "a notice", "legion-outbox:13", 17*time.Minute)
+		}},
+		{"plain publish", "", "", http.StatusOK, Delivery{Holder: "ses_a"}, func(p *HTTPPublisher) (Delivery, error) {
+			holder, err := p.Publish(context.Background(), topic, "a notice", "a notice", "legion-outbox:13")
+			return Delivery{Holder: holder}, err
+		}},
+		{"legacy kept publish", "", "", http.StatusAccepted, Delivery{Kept: true}, func(p *HTTPPublisher) (Delivery, error) {
+			kept, err := p.PublishKept(context.Background(), topic, "a notice", "a notice", "legion-outbox:13")
+			return Delivery{Kept: kept}, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body listenerwire.PublishRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if body.Topic != topic || body.KeepFor != tc.wantKeep || body.SourceSession != tc.wantSender ||
+					body.DedupeKey != "legion-outbox:13" || body.Keep == nil || *body.Keep != (tc.name != "plain publish") ||
+					body.Handoff == nil || *body.Handoff {
+					t.Errorf("publish request = %+v, want scoped topic %q, keep_for %q, source_session %q, original key and no hand-off", body, topic, tc.wantKeep, tc.wantSender)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"event_id":"evt-1","holder":"ses_a","holder_state":"live"}`)
+			}))
+			defer server.Close()
+			got, err := tc.publish(New(server.URL, "").WithSourceSession("legion-daemon:DEMO"))
+			if err != nil || got != tc.want {
+				t.Fatalf("publish = %+v, %v; want %+v, no error", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // A listener that carries the session's state in its refusal tells an unresponsive holder from a
 // dead one (dispatch://INFRA-392): `holder_lapsed` with `holder_state` `unresponsive` is a session
 // past its live window but inside its gone horizon, which still holds the role, so the publish is
@@ -565,6 +618,71 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			if !ok || string(handoff) != "false" {
 				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
 					tc.name, handoff, ok)
+			}
+		})
+	}
+}
+
+func TestAKeptPublishWhoseAnswerIsLostSaysSo(t *testing.T) {
+	t.Parallel()
+	hangUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer hangUp.Close()
+	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"cut`)
+		w.(http.Flusher).Flush()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer cutOff.Close()
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":"envoy: the message bus did not answer"}`)
+	}))
+	defer refused.Close()
+	maybe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"code":"maybe_stored","error":"envoy: the stream did not acknowledge a forward"}`)
+	}))
+	defer maybe.Close()
+	const topic = "notifications.role.DEMO.legion-demo-DEMO-1-architect"
+	for _, tc := range []struct {
+		name, url string
+		publish   func(*HTTPPublisher) error
+		lost      bool
+	}{
+		{"connection closed before any answer", hangUp.URL, nil, true},
+		{"refusal body cut off", cutOff.URL, nil, true},
+		{"complete 503 refusal", refused.URL, nil, false},
+		{"503 maybe_stored", maybe.URL, nil, true},
+		{"plain publish without an answer", hangUp.URL, func(p *HTTPPublisher) error {
+			_, err := p.Publish(context.Background(), topic, "a notice", nil, "legion-outbox:14")
+			return err
+		}, false},
+		{"legacy kept publish answered 503 maybe_stored", maybe.URL, func(p *HTTPPublisher) error {
+			_, err := p.PublishKept(context.Background(), topic, "a notice", nil, "legion-outbox:14")
+			return err
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(tc.url, "").WithSourceSession("legion-daemon:DEMO")
+			var err error
+			if tc.publish == nil {
+				_, err = p.PublishKeptNotice(context.Background(), topic, "a notice", nil, "legion-outbox:14", time.Hour)
+			} else {
+				err = tc.publish(p)
+			}
+			if err == nil || errors.Is(err, ErrAnswerLost) != tc.lost {
+				t.Fatalf("publish error = %v, want an error with ErrAnswerLost = %t", err, tc.lost)
 			}
 		})
 	}

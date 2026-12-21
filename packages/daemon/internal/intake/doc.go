@@ -3,19 +3,19 @@
 //
 // # Durable consumers
 //
-// The daemon of project P reads the notification stream, ENVOY_NOTIFICATIONS, through four durable
-// consumers: legion-go-<P>-dispatch, legion-go-<P>-github and legion-go-<P>-wake
-// (dispatchConsumerName, githubConsumerName, WakeConsumerName), and the hand-off consumer
-// legion-go-<T>-answers, T the project token (handoffConsumerName, OpenHandoffs). How those names
+// The daemon of project P reads the notification stream, ENVOY_NOTIFICATIONS, through five durable
+// consumers: legion-go-<P>-dispatch, legion-go-<P>-github, legion-go-<P>-wake,
+// legion-go-<P>-notice-reports (which reads notifications.legion.<P>.reports alone), and the
+// hand-off consumer legion-go-<T>-answers, T the project token (OpenHandoffs). How those names
 // reach the server is legion.yaml's `consumer_names` (config.Config.ConsumerNames,
 // ConsumerSpec.Names), which OpenConsumers and OpenHandoffs both read (openConsumerNaming):
 //
-//   - `fixed`, the default: the four names are the consumers' own names, opened as the daemon has
+//   - `fixed`, the default: the names are the consumers' own names, opened as the daemon has
 //     always opened them (openConsumer, fixed_names.go). The daemon reads its family's cutover
 //     marker at its boot and again after every reconnect of its NATS connection
 //     (fixedNaming.rereadMarker, fixedNaming.watch), and stops once the marker reads `done`: a
 //     converted store must not run the fixed names.
-//   - `fresh`: the four names are logical names. Each creation of a durable is a physical name of
+//   - `fresh`: the names are logical names. Each creation of a durable is a physical name of
 //     its own, <logical>~<nuid>, never made twice, carrying the metadata envoy.logical=<logical>,
 //     and the logical name's record (pgstore.Store) selects the one the daemon reads
 //     (durable_names.go). Every consumer call is refused until the operator's convert has marked
@@ -27,7 +27,7 @@
 //     sent after the reconnect. The daemon reads nothing of the stream for these names and deletes
 //     none of them: a name it retires is the operator's `envoy-infra consumer-names cleanup` to
 //     delete. In either mode the one delete a start sends is of an earlier release's consumer
-//     (deletePreviousConsumers), which is no name of the four.
+//     (deletePreviousConsumers), which is none of these names.
 //
 // Any other value of `consumer_names` refuses the daemon's start, naming it. The daemon logs its mode
 // first at its boot, before any NATS connect (package daemon's consumerNamesLine).

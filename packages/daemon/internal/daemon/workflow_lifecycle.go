@@ -148,15 +148,14 @@ func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string
 }
 
 // consumerHandlers are the handlers the intake consumers apply each fact they deliver with: the
-// workflow's own, or, under a test's dropConsumedEvent, one handler that asks it once of each fact
-// and runs the workflow's own unless it drops the fact. A dropped fact is still applied as a fact —
-// acknowledged, and its processed_events row written in its transaction — with no handler acting
-// on it, which is how a test reads what the daemon does with an event it missed.
+// workflow's own and the notice report handler. A test can drop a fact before these handlers run
+// while retaining the normal acknowledgment and processed mark.
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
+	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], noticeReports{r: w.outbox})
 	if w.dropConsumedEvent == nil {
-		return w.handlers
+		return handlers
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{droppingHandlers{handlers: handlers, drop: w.dropConsumedEvent}}
 }
 
 // droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their
@@ -289,25 +288,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	group.Go(func() error {
 		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
 		return nil
-	})
-	group.Go(func() error {
-		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		// A notice the listener accepted but could not forward is queued again (outbox.rehold).
-		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
-		// so it takes a mark of its own rather than the one this goroutine waits on.
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
-				w.log.Error("role-lane exception not re-held", "error", err)
-			}
-		})
-		if err != nil {
-			return err
-		}
-		<-running.Done()
-		return sub.Unsubscribe()
 	})
 	group.Go(func() error {
 		select {

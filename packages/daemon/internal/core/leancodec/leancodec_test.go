@@ -20,6 +20,7 @@ func TestWriterBytes(t *testing.T) {
 		{"bool true", func(w *Writer) { w.Bool(true) }, []byte{1}},
 		{"zero values", func(w *Writer) { w.Int64(0); w.Bool(false); w.String("") }, make([]byte, 10)},
 		{"count 300", func(w *Writer) { w.Len(300) }, []byte{0xac, 0x02}},
+		{"nat 3600000", func(w *Writer) { w.Nat(3_600_000) }, []byte{0x80, 0xdd, 0xdb, 0x01}},
 		{"string é", func(w *Writer) { w.String("é") }, []byte{2, 0xc3, 0xa9}},
 		{"nil list", func(w *Writer) { List(w, []int64(nil), (*Writer).Int64) }, []byte{0}},
 		{"list", func(w *Writer) { List(w, []bool{true, false}, (*Writer).Bool) }, []byte{2, 1, 0}},
@@ -43,6 +44,7 @@ func TestReaderUndoesWriter(t *testing.T) {
 	PutMoot(&w, moot)
 	List(&w, []string{"a", "", "日本"}, (*Writer).String)
 	w.Bool(true)
+	w.Nat(math.MaxInt64)
 	r := NewReader(w.Bytes())
 	if got := GetOpen(r); got != open {
 		t.Errorf("Open: read %+v, wrote %+v", got, open)
@@ -58,6 +60,9 @@ func TestReaderUndoesWriter(t *testing.T) {
 	}
 	if !r.Bool() {
 		t.Error("bool: read false, wrote true")
+	}
+	if got := r.Nat(); got != math.MaxInt64 {
+		t.Errorf("nat: read %d, wrote %d", got, int64(math.MaxInt64))
 	}
 	if err := r.Done(); err != nil {
 		t.Error(err)
@@ -77,6 +82,8 @@ func TestReaderRefuses(t *testing.T) {
 		{"no count", []byte{0x80}, func(r *Reader) { _ = r.Len() }, "hold none"},
 		{"bytes after the value", []byte{1, 9}, func(r *Reader) { _ = r.Bool() }, "1 bytes remain"},
 		{"a string that is not UTF-8", []byte{1, 0xff}, func(r *Reader) { _ = r.String() }, "is not"},
+		{"a nat above an int64", []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}, func(r *Reader) { _ = r.Nat() }, "more than an int64 holds"},
+		{"no nat", []byte{0x80}, func(r *Reader) { _ = r.Nat() }, "hold none"},
 	}
 	for _, c := range cases {
 		r := NewReader(c.bytes)

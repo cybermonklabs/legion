@@ -1018,7 +1018,9 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 // the held wake: the pause's owed launch, not a resume no process came behind. The daemon says so
 // at Info, writes no Warn that the resume stands open with no process behind it, and resumes the
 // role through the wake pacing; the held wake's start row, which runs next, finds the role
-// running, and the role launches once.
+// running, and the role launches once. Restated for the notice core: the notice is published and
+// its architect started (R1) in the same attempt, which then waits for Envoy's receipt that a
+// session took the notice, where before it ended at the publish.
 func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
@@ -1045,12 +1047,13 @@ func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *tes
 	}
 	logs := &testlog.Buffer{}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now,
+		alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	notice := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, pauseIssue,
 		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
-	if err := runner.execute(r.ctx, notice); !errors.Is(err, errNoticeWaits) {
-		t.Fatalf("the notice that met the held wake = %v, want it waiting for the architect it woke", err)
+	if err := runner.execute(r.ctx, notice); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice that met the held wake = %v, want it published, its architect started, and the row waiting for Envoy's receipt", err)
 	}
 
 	if lines := loggedLines(t, logs.String(), stuck); len(lines) != 0 {

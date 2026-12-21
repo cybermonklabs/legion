@@ -23,17 +23,17 @@ import (
 // (deletePreviousConsumers, previousConsumerNames):
 //
 //   - The stream holds ACME's earlier consumer legion-go-ACME-dispatch-server, ACME's Dispatch,
-//     GitHub and wake consumers as a boot of this release opened them, and CAPTURE's earlier
+//     GitHub, wake and notice-report consumers as a boot of this release opened them, and CAPTURE's earlier
 //     consumer and its Dispatch consumer. An ACME daemon's start sends one delete, of
 //     legion-go-ACME-dispatch-server, which JetStream answers with no error, and logs it at info:
-//     that consumer is gone and the other five are still there. A second start, on a connection of
+//     that consumer is gone and the other six are still there. A second start, on a connection of
 //     its own as a restarted daemon's is, sends the same delete, JetStream answers it 10014,
 //     consumer not found, and the start succeeds, deletes nothing and logs neither line.
 //   - For each of three projects the names the code lists as earlier generations share none with
-//     the three it opens; and on a stream holding both, a start deletes every earlier name, by one
+//     the four it opens; and on a stream holding both, a start deletes every earlier name, by one
 //     delete each, and keeps every current one.
 //   - Under the grant the NATS auth service answers a daemon with (natsgrant.Daemon()), whose
-//     publish allow list holds no consumer delete, the start still opens its three consumers, and
+//     publish allow list holds no consumer delete, the start still opens its four consumers, and
 //     ends after the delete's own bound and within that bound and deleteBoundMargin: the server
 //     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
 //     line names the consumer, the delete's subject, the bound and the error, and the earlier
@@ -42,7 +42,7 @@ import (
 //     at once and logs no warn line: the daemon stops, and the delete was cut by that, not by its
 //     own bound.
 //   - Under that grant, a start whose context's deadline falls while the refused delete waits
-//     opens its three consumers, ends at that deadline, before the delete's own bound, and logs the
+//     opens its four consumers, ends at that deadline, before the delete's own bound, and logs the
 //     warn line: the delete was not answered in time, and the daemon starts.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
@@ -56,7 +56,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		spec.Project = "ACME"
 		const earlier = "legion-go-ACME-dispatch-server"
 		const earlierDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server"
-		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-github", "legion-go-ACME-wake",
+		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-github", "legion-go-ACME-wake", "legion-go-ACME-notice-reports",
 			"legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch"}
 		openCurrentConsumers(t, js, pool, spec)
 		createConsumers(t, stream, earlier, "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch")
@@ -101,7 +101,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			if len(earlier) == 0 {
 				t.Fatalf("previousConsumerNames(%q) lists no name", project)
 			}
-			current := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+			current := fixedNames(project)
 			for _, name := range earlier {
 				if slices.Contains(current, name) {
 					t.Errorf("previousConsumerNames(%q) lists %s, which this release opens: every start would delete a current consumer", project, name)
@@ -115,7 +115,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		spec := consumerSpec(&lockedBuffer{})
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)
-		current := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+		current := fixedNames(spec.Project)
 		openCurrentConsumers(t, js, pool, spec)
 		createConsumers(t, stream, earlier...)
 		requireConsumers(t, stream, slices.Concat(earlier, current))
@@ -154,7 +154,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		if want := time.Duration(len(earlier)) * previousConsumerDeleteBound; took < want || took >= want+deleteBoundMargin {
 			t.Fatalf("the start took %s, want at least its refused deletes' bounds, %s, and less than %s more", took, want, deleteBoundMargin)
 		}
-		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)} {
+		for _, name := range fixedNames(spec.Project) {
 			if _, err := stream.Consumer(ctx, name); err != nil {
 				t.Fatalf("the start opened no %s: %v", name, err)
 			}
@@ -288,7 +288,7 @@ func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*test
 	return hub, stream, js
 }
 
-// openCurrentConsumers opens spec's project's three consumers on js as a boot of this release
+// openCurrentConsumers opens spec's project's intake consumers on js as a boot of this release
 // opens them, so a later start updates them as it does a restarted daemon's.
 func openCurrentConsumers(t *testing.T, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) {
 	t.Helper()

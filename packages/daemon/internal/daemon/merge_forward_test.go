@@ -331,6 +331,7 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 					if other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews); delivered[0].message == other {
 						t.Fatalf("%s's %s message equals MessageOf with reviews=%t", tc.role, step, !tc.reviews)
 					}
+					sessionsTakeDelivered(t, runner, delivered, runner.now())
 					if left := outboxRows(t, pool); left != 0 {
 						t.Fatalf("%d outbox rows remain after delivery, want none", left)
 					}
@@ -436,8 +437,12 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
+			delivered[0].key != record.OutboxKey(id) || !delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
+		}
+		sessionsTakeDelivered(t, runner, delivered, runner.now())
+		if left := outboxRows(t, pool); left != 0 {
+			t.Fatalf("after the merger's take %d rows remain, want none", left)
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleMerger) || lines[0]["head"] != "sha-1" {

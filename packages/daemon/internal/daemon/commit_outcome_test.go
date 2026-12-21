@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -226,138 +224,6 @@ func (l *laneWakes) sorted() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Sorted(slices.Values(l.issues))
-}
-
-// releasedLanes is the lane wakes the notice tests' one release makes: the root's two notices and
-// another tree's root's one, while the sub-architect's notice keeps its time.
-var releasedLanes = []string{"LEGION-1", "LEGION-1", "LEGION-9"}
-
-// noticeRig is a runner on the faulted pool whose records wake lanes, over the notices of
-// TestAReadyArchitectReleasesOnlyItsOwnNotices, seeded through the direct pool.
-type noticeRig struct {
-	direct *store.Pool
-	fault  *testdb.CommitFault
-	logged *syncBuffer
-	wakes  *laneWakes
-	runner *outbox
-	now    time.Time
-}
-
-func newNoticeRig(t *testing.T) *noticeRig {
-	t.Helper()
-	direct, faulted, fault := faultedPools(t)
-	records := record.NewStore()
-	noticeTree(t, direct, records, false)
-	putOutboxIssue(t, direct, records, record.Issue{Key: "LEGION-9", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-9", Title: "Another root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
-	architectClaimOn(t, sup, "LEGION-2", supervise.StateWorking, "ses_sub")
-	architectClaimOn(t, sup, "LEGION-9", supervise.StateReady, "ses_other")
-	now := time.Now()
-	later := now.Add(noticeReholdDelays[1])
-	for _, c := range []struct {
-		issue   string
-		resends int
-	}{
-		{"LEGION-1", 1}, // a re-held copy of the root's
-		{"LEGION-1", 0}, // the root's, held on backoff
-		{"LEGION-3", 1}, // the sub-architect's: LEGION-3 is under LEGION-2, whose sub-architect runs
-		{"LEGION-9", 1}, // another tree's root's
-	} {
-		enqueueOutbox(t, direct, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: c.resends}, later))
-	}
-	logged, log := watchedLog()
-	wakes := &laneWakes{}
-	runner := &outbox{log: log, pool: faulted, dispatchProject: "LEGION", supervisor: sup, project: "legion", now: func() time.Time { return now },
-		records: projectRecords{Store: record.NewStore(), project: "LEGION", wake: wakes.wake, log: log}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-	return &noticeRig{direct: direct, fault: fault, logged: logged, wakes: wakes, runner: runner, now: now}
-}
-
-// release releases the notices waiting for LEGION-1's and LEGION-9's architects.
-func (r *noticeRig) release(t *testing.T, ctx context.Context) error {
-	t.Helper()
-	return r.runner.releaseWaiting(ctx, architectTopicToken(t, "LEGION-1"), architectTopicToken(t, "LEGION-9"))
-}
-
-// due is how many notices the direct pool reads as due at the rig's moment.
-func (r *noticeRig) due(t *testing.T) int {
-	t.Helper()
-	var due int
-	if err := r.direct.QueryRow(context.Background(), "select count(*) from outbox where next_at <= $1", r.now).Scan(&due); err != nil {
-		t.Fatalf("count the due notices: %v", err)
-	}
-	return due
-}
-
-// A release whose commit's reply arrives after its caller's cancel committed: each released
-// notice's lane is woken, the release's line is in the log, and the release answers nil. A retry
-// finds nothing waiting and wakes nothing more.
-func TestANoticeReleaseWhoseCommitReplyComesAfterTheCancelWakesItsLanes(t *testing.T) {
-	t.Parallel()
-	rig := newNoticeRig(t)
-	fired := rig.fault.HoldReply("update outbox set next_at", 300*time.Millisecond)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- rig.release(t, ctx) }()
-	testdb.Met(t, fired)
-	testwait.Eventually(t, "the released notices to be due while the release's commit reply is held", func() bool {
-		return rig.due(t) == len(releasedLanes)
-	})
-	if err := cancelWhileCommitting(t, done, cancel); err != nil {
-		t.Errorf("the release whose commit landed = %v, want nil", err)
-	}
-	if woken := rig.wakes.sorted(); !slices.Equal(woken, releasedLanes) {
-		t.Errorf("lanes woken after the release = %v, want %v: its commit landed", woken, releasedLanes)
-	}
-	if lines := releaseLogLines(rig.logged, noticesReleasedMessage); len(lines) != 1 {
-		t.Errorf("release lines after the release = %q, want one: its commit landed", lines)
-	}
-
-	if err := rig.release(t, context.Background()); err != nil {
-		t.Fatalf("the retried release = %v, want nil", err)
-	}
-	if woken := rig.wakes.sorted(); !slices.Equal(woken, releasedLanes) {
-		t.Errorf("lanes woken after the retry = %v, want still %v: the retry released nothing", woken, releasedLanes)
-	}
-	if lines := releaseLogLines(rig.logged, noticesReleasedMessage); len(lines) != 1 {
-		t.Errorf("release lines after the retry = %q, want still the one", lines)
-	}
-}
-
-// A release whose connection is cut before its COMMIT reaches the server committed nothing: no
-// notice is due, no lane is woken and no line is logged. Its retry releases them.
-func TestANoticeReleaseCutBeforeItsCommitWakesNothingUntilItsRetry(t *testing.T) {
-	t.Parallel()
-	rig := newNoticeRig(t)
-	fired := rig.fault.Cut("update outbox set next_at", testdb.CutBeforeCommit)
-	err := rig.release(t, context.Background())
-	testdb.Met(t, fired)
-	if err == nil {
-		t.Fatal("the release whose commit never reached the server = nil, want an error")
-	}
-	if due := rig.due(t); due != 0 {
-		t.Errorf("due notices after the cut release = %d, want none", due)
-	}
-	if woken := rig.wakes.sorted(); len(woken) != 0 {
-		t.Errorf("lanes woken after the cut release = %v, want none: nothing committed", woken)
-	}
-	if lines := releaseLogLines(rig.logged, noticesReleasedMessage); len(lines) != 0 {
-		t.Errorf("release lines after the cut release = %q, want none", lines)
-	}
-
-	if err := rig.release(t, context.Background()); err != nil {
-		t.Fatalf("the retried release = %v, want nil", err)
-	}
-	if due := rig.due(t); due != len(releasedLanes) {
-		t.Errorf("due notices after the retry = %d, want %d", due, len(releasedLanes))
-	}
-	if woken := rig.wakes.sorted(); !slices.Equal(woken, releasedLanes) {
-		t.Errorf("lanes woken after the retry = %v, want %v", woken, releasedLanes)
-	}
-	if lines := releaseLogLines(rig.logged, noticesReleasedMessage); len(lines) != 1 {
-		t.Errorf("release lines after the retry = %q, want one", lines)
-	}
 }
 
 // A release of admission's held roots whose commit landed while the store could not be reached

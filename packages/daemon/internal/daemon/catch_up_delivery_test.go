@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -66,16 +68,31 @@ func (d *catchUpDelivery) putSpecGate(t *testing.T, artifact string, version int
 	})
 }
 
-// deliver leases the one queued catch-up of LEGION-1 and runs it as a lane does, returning the
-// payload the row holds and every notice the run published.
+// deliver leases the queued catch-up of LEGION-1. If Envoy stored it, finish it only after
+// a take of the exact publish. Return the queued payload and what reached Envoy.
 func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice) {
 	t.Helper()
 	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	if err := d.runner.notice(context.Background(), leased, queued); err != nil {
-		t.Fatalf("deliver the catch-up: %v", err)
+	err := d.runner.notice(t.Context(), leased, queued)
+	sent := d.publisher.published()
+	if len(sent) == 0 {
+		if err != nil {
+			t.Fatalf("run the catch-up without publishing: %v", err)
+		}
+	} else {
+		if len(sent) != 1 || !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the catch-up stored %d copies and returned %v, want one held for its take", len(sent), err)
+		}
+		takePublishedNotice(t, d.runner, sent[0], d.now)
+		if err := d.runner.notice(t.Context(), leased, queued); err != nil {
+			t.Fatalf("settle the catch-up after its take: %v", err)
+		}
+	}
+	if err := d.runner.finish(t.Context(), leased); err != nil {
+		t.Fatalf("finish the catch-up under its lease: %v", err)
 	}
 	var published []record.Notice
-	for _, sent := range d.publisher.published() {
+	for _, sent := range sent {
 		published = append(published, sent.payload.(record.Notice))
 	}
 	return queued, published
@@ -542,9 +559,9 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	return "", answer
 }
 
-func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (l *forwardStore) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, _ time.Duration) (notify.Delivery, error) {
 	_, err := l.Publish(ctx, topic, message, payload, key)
-	return false, err
+	return notify.Delivery{}, err
 }
 
 // read is the notice the architect's session holds under key, the forward stored first, and
@@ -563,30 +580,21 @@ func (l *forwardStore) sent() []record.Notice {
 	return slices.Clone(l.publishes)
 }
 
-// A catch-up whose first publish the listener stored, but whose answer the daemon lost, keeps the
-// kept approval that publish withheld, although the retry the daemon sees answered names it. The
-// catch-up is delivered in a fill window (fillWindow), so its text withholds the approval, and the
-// listener answers that publish with an error after it stored the forward: the row retries, and
-// nothing is told. Before the retry, the digest of version 9 reports the approval not current and
-// the step is told closed, so the retry writes Decided again naming the pair at version 9. The
-// listener answers that repeat of the key from the forward it stored, so the architect's session
-// holds only the first text, which withheld the approval. The delivery marked the key withheld
-// before that first publish (withheldKept), so the settle after the telling forgets the decision
-// and leaves the approval's row standing, claimed and held by nothing, for the next start or ready
-// to name (settleTold). A mark written with the telling would answer for the retry's text, which
-// named the approval, and the settle would forget its row untold.
+// A catch-up whose publish the listener stored but whose HTTP reply it lost is not sent again.
+// The take names the original stored text, which withheld the approval. A digest that closes the
+// gate before the take must not let the row forget an approval that the session did not read.
 func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	w := newFillWindow(t)
-	listener := &forwardStore{answers: []error{errors.New(`Post "http://listener/v1/publish": read: connection reset by peer`)}}
+	listener := &forwardStore{answers: []error{notify.ErrAnswerLost}}
 	w.runner.notices = listener
 
 	leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
 	_, key := queued.Published(leased.ID)
 	lost := w.runner.notice(ctx, leased, queued)
-	if lost == nil {
-		t.Fatal("the delivery whose answer was lost finished, want it to fail so that the row retries")
+	if !errors.Is(lost, wait.ErrWaiting) {
+		t.Fatalf("the publish whose answer was lost = %v; want the original row waiting for its receipt", lost)
 	}
 	stored, held := listener.read(key)
 	if !held {
@@ -595,23 +603,23 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	mustNotName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowSentence)
 	mustName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowAsk)
 
-	// The lane retries the row whose run failed, and the digest of version 9 settles the step
-	// before the retry.
-	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
-	})
+	// The digest closes the gate while the same row still waits for its receipt.
 	if err := w.digest(ctx); err != nil {
 		t.Fatal(err)
 	}
-	leased, queued = leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
+	if err := w.runner.notice(ctx, leased, queued); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("run the catch-up while waiting for its receipt: %v", err)
+	}
+	if sent := listener.sent(); len(sent) != 1 {
+		t.Fatalf("the listener was sent %d publishes, want only the original uncertain one", len(sent))
+	}
+	takePublishedNotice(t, w.runner, outboxPublish{topic: architectTopic(t, "LEGION-1"), key: key}, w.now)
 	if err := w.runner.notice(ctx, leased, queued); err != nil {
-		t.Fatalf("retry the catch-up: %v", err)
+		t.Fatalf("settle the original catch-up after its receipt: %v", err)
 	}
-	sent := listener.sent()
-	if len(sent) != 2 {
-		t.Fatalf("the listener was sent %d publishes, want the first and its retry", len(sent))
+	if err := w.runner.finish(ctx, leased); err != nil {
+		t.Fatalf("finish the original catch-up under its lease: %v", err)
 	}
-	mustName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(9))
 	w.keptUnclaimed(t, "the forward the session holds withheld it")
 }
 

@@ -1,0 +1,784 @@
+{
+  "id": "step-notice",
+  "protocol": "the notice core: each notice delivered to its recipient, or written on its issue with one alert; no agent carries it, the controller included (internal/core/notice)",
+  "limit": "5m",
+  "code": [
+    "packages/daemon/internal/core/notice/",
+    "packages/daemon/internal/core/core.go",
+    "packages/daemon/internal/core/lean/Cores/Notice/",
+    "packages/daemon/internal/core/lean/Cores/Notice.lean",
+    "packages/daemon/internal/core/lean/Cores/Codec.lean",
+    "packages/daemon/internal/core/lean/Cores/Core.lean",
+    "packages/daemon/internal/core/leancodec/",
+    "packages/daemon/internal/core/leanlink/"
+  ],
+  "lean": {
+    "modules": [
+      "Cores.Notice"
+    ],
+    "archive": "Cores.Notice.Link"
+  },
+  "go": {
+    "packages": [
+      "./internal/core/notice/..."
+    ],
+    "fuzz": {
+      "package": "./internal/core/notice",
+      "target": "FuzzStepAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "Notice.notice_reaches_someone",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_notice_reaches_someone"
+    },
+    {
+      "name": "Notice.controller_only_when_due",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_controller_only_when_due"
+    },
+    {
+      "name": "Notice.no_notice_dropped",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_no_notice_dropped"
+    },
+    {
+      "name": "Notice.upgrade_notice_never_to_controller",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_upgrade_notice_never_to_controller"
+    },
+    {
+      "name": "Notice.no_start_for_ineligible",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_no_start_for_ineligible"
+    },
+    {
+      "name": "Notice.ids_unique",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_ids_unique"
+    },
+    {
+      "name": "Notice.escalated_at_most_once",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_escalated_at_most_once"
+    },
+    {
+      "name": "Notice.exactly_one_on_expiry",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_exactly_one_on_expiry"
+    },
+    {
+      "name": "Notice.controller_never_carries",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_controller_never_carries"
+    },
+    {
+      "name": "Notice.moved_on_once",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_moved_on_once"
+    },
+    {
+      "name": "Notice.runner_keep_within",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_runner_keep_within"
+    },
+    {
+      "name": "Notice.no_escalation_after_take",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_no_escalation_after_take"
+    },
+    {
+      "name": "Notice.no_move_while_awaiting",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_no_move_while_awaiting"
+    },
+    {
+      "name": "Notice.kept_within_bound",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_kept_within_bound"
+    },
+    {
+      "name": "Notice.keep_in_grains",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_keep_in_grains"
+    },
+    {
+      "name": "Notice.controller_not_startable",
+      "module": "Cores.Notice.Carrier",
+      "test": "TestLean_controller_not_startable"
+    },
+    {
+      "name": "Notice.carrier_failure_feeds_outage",
+      "module": "Cores.Notice.Carrier",
+      "test": "TestLean_carrier_failure_feeds_outage"
+    },
+    {
+      "name": "Notice.nat_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_nat_get_put"
+    },
+    {
+      "name": "Notice.target_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_target_get_put"
+    },
+    {
+      "name": "Notice.holder_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_holder_get_put"
+    },
+    {
+      "name": "Notice.notice_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_notice_get_put"
+    },
+    {
+      "name": "Notice.state_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_state_get_put"
+    },
+    {
+      "name": "Notice.event_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_event_get_put"
+    },
+    {
+      "name": "Notice.effect_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_effect_get_put"
+    },
+    {
+      "name": "Notice.noticeRun_get_put",
+      "module": "Cores.Notice.Wire",
+      "test": "TestLean_noticeRun_get_put"
+    },
+    {
+      "name": "Notice.ConflictRows.live_reached",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_live_reached"
+    },
+    {
+      "name": "Notice.ConflictRows.not_delivered_publishes_again",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_not_delivered_publishes_again"
+    },
+    {
+      "name": "Notice.ConflictRows.holder_refusal_to_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_holder_refusal_to_issue"
+    },
+    {
+      "name": "Notice.ConflictRows.denied_to_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_denied_to_issue"
+    },
+    {
+      "name": "Notice.ConflictRows.no_subscriber_kept_then_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_no_subscriber_kept_then_issue"
+    },
+    {
+      "name": "Notice.ConflictRows.no_claim_to_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_no_claim_to_issue"
+    },
+    {
+      "name": "Notice.ConflictRows.released_delivers_and_starts",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_released_delivers_and_starts"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_to_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_to_issue"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_with_controller_to_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_with_controller_to_issue"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_controller_first_never_published",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_controller_first_never_published"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_owner_first_to_issue",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_owner_first_to_issue"
+    },
+    {
+      "name": "Notice.ExpiryRows.dead_letter_in_time",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_dead_letter_in_time"
+    },
+    {
+      "name": "Notice.ExpiryRows.dead_letter_by_existing_rules",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_dead_letter_by_existing_rules"
+    },
+    {
+      "name": "Notice.ExpiryRows.envoy_down_bound",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_envoy_down_bound"
+    },
+    {
+      "name": "Notice.ExpiryRows.late_dead_letter_no_change",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_late_dead_letter_no_change"
+    },
+    {
+      "name": "Notice.ExpiryRows.taken_before_expiry",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_taken_before_expiry"
+    },
+    {
+      "name": "Notice.ExpiryRows.controller_dead_letter",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_controller_dead_letter"
+    },
+    {
+      "name": "Notice.ExpiryRows.taken_at_controller",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_taken_at_controller"
+    },
+    {
+      "name": "Notice.ExpiryRows.dead_letter_while_awaiting",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_dead_letter_while_awaiting"
+    },
+    {
+      "name": "Notice.ExpiryRows.holder_receipt_ends",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_holder_receipt_ends"
+    },
+    {
+      "name": "Notice.ExpiryRows.holder_dead_letter_to_issue",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_holder_dead_letter_to_issue"
+    },
+    {
+      "name": "Notice.ExpiryRows.republish_keeps_time_left",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_republish_keeps_time_left"
+    },
+    {
+      "name": "Notice.ExpiryRows.no_publish_without_keep_left",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_no_publish_without_keep_left"
+    },
+    {
+      "name": "Notice.ExpiryRows.controller_republish_keeps_time_left",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_controller_republish_keeps_time_left"
+    },
+    {
+      "name": "Notice.ExpiryRows.grain_boundary",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_grain_boundary"
+    },
+    {
+      "name": "Notice.ExactlyOne.two_clock_case",
+      "module": "Cores.Notice.ExactlyOne",
+      "test": "TestLean_ExactlyOne_two_clock_case"
+    },
+    {
+      "name": "Notice.ExactlyOne.at_once_two_clock",
+      "module": "Cores.Notice.ExactlyOne",
+      "test": "TestLean_ExactlyOne_at_once_two_clock"
+    },
+    {
+      "name": "Notice.ExactlyOne.controller_two_clock_case",
+      "module": "Cores.Notice.ExactlyOne",
+      "test": "TestLean_ExactlyOne_controller_two_clock_case"
+    },
+    {
+      "name": "Notice.ExactlyOne.at_once_two_clock_ctl",
+      "module": "Cores.Notice.ExactlyOne",
+      "test": "TestLean_ExactlyOne_at_once_two_clock_ctl"
+    }
+  ],
+  "faults": [
+    {
+      "id": "f1-unheld-waits",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F1UnheldWaits",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.F1UnheldWaits.refutes",
+      "test": "TestLean_Faults_F1UnheldWaits_refutes",
+      "valid": "Notice.Faults.F1UnheldWaits.control",
+      "valid_test": "TestLean_Faults_F1UnheldWaits_control"
+    },
+    {
+      "id": "f2-fence",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F2Fence",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.F2Fence.refutes",
+      "test": "TestLean_Faults_F2Fence_refutes",
+      "valid": "Notice.Faults.F2Fence.control",
+      "valid_test": "TestLean_Faults_F2Fence_control"
+    },
+    {
+      "id": "f3-coming-waits",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F3ComingWaits",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.F3ComingWaits.refutes",
+      "test": "TestLean_Faults_F3ComingWaits_refutes",
+      "valid": "Notice.Faults.F3ComingWaits.control",
+      "valid_test": "TestLean_Faults_F3ComingWaits_control"
+    },
+    {
+      "id": "f4-ended-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F4EndedDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F4EndedDropped.refutes",
+      "test": "TestLean_Faults_F4EndedDropped_refutes",
+      "valid": "Notice.Faults.F4EndedDropped.control",
+      "valid_test": "TestLean_Faults_F4EndedDropped_control"
+    },
+    {
+      "id": "f5-linger-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F5LingerDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F5LingerDropped.refutes",
+      "test": "TestLean_Faults_F5LingerDropped_refutes",
+      "valid": "Notice.Faults.F5LingerDropped.control",
+      "valid_test": "TestLean_Faults_F5LingerDropped_control"
+    },
+    {
+      "id": "f6-unroutable-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F6UnroutableDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F6UnroutableDropped.refutes",
+      "test": "TestLean_Faults_F6UnroutableDropped_refutes",
+      "valid": "Notice.Faults.F6UnroutableDropped.control",
+      "valid_test": "TestLean_Faults_F6UnroutableDropped_control"
+    },
+    {
+      "id": "f7-mode-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F7ModeDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F7ModeDropped.refutes",
+      "test": "TestLean_Faults_F7ModeDropped_refutes",
+      "valid": "Notice.Faults.F7ModeDropped.control",
+      "valid_test": "TestLean_Faults_F7ModeDropped_control"
+    },
+    {
+      "id": "f8-denied-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F8DeniedDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F8DeniedDropped.refutes",
+      "test": "TestLean_Faults_F8DeniedDropped_refutes",
+      "valid": "Notice.Faults.F8DeniedDropped.control",
+      "valid_test": "TestLean_Faults_F8DeniedDropped_control"
+    },
+    {
+      "id": "f9-refused-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F9RefusedDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F9RefusedDropped.refutes",
+      "test": "TestLean_Faults_F9RefusedDropped_refutes",
+      "valid": "Notice.Faults.F9RefusedDropped.control",
+      "valid_test": "TestLean_Faults_F9RefusedDropped_control"
+    },
+    {
+      "id": "f10-copies-spent",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F10CopiesSpent",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F10CopiesSpent.refutes",
+      "test": "TestLean_Faults_F10CopiesSpent_refutes",
+      "valid": "Notice.Faults.F10CopiesSpent.control",
+      "valid_test": "TestLean_Faults_F10CopiesSpent_control"
+    },
+    {
+      "id": "f11-listener-took",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F11ListenerTook",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.F11ListenerTook.refutes",
+      "test": "TestLean_Faults_F11ListenerTook_refutes",
+      "valid": "Notice.Faults.F11ListenerTook.control",
+      "valid_test": "TestLean_Faults_F11ListenerTook_control"
+    },
+    {
+      "id": "f12-table-tells-later",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.F12TableTellsLater",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.F12TableTellsLater.refutes",
+      "test": "TestLean_Faults_F12TableTellsLater_refutes",
+      "valid": "Notice.Faults.F12TableTellsLater.control",
+      "valid_test": "TestLean_Faults_F12TableTellsLater_control"
+    },
+    {
+      "id": "c1-no-controller-waits",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C1NoControllerWaits",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.C1NoControllerWaits.refutes",
+      "test": "TestLean_Faults_C1NoControllerWaits_refutes",
+      "valid": "Notice.Faults.C1NoControllerWaits.control",
+      "valid_test": "TestLean_Faults_C1NoControllerWaits_control"
+    },
+    {
+      "id": "c2-controller-waits",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C2ControllerWaits",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.C2ControllerWaits.refutes",
+      "test": "TestLean_Faults_C2ControllerWaits_refutes",
+      "valid": "Notice.Faults.C2ControllerWaits.control",
+      "valid_test": "TestLean_Faults_C2ControllerWaits_control"
+    },
+    {
+      "id": "c3-no-controller-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C3NoControllerDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.C3NoControllerDropped.refutes",
+      "test": "TestLean_Faults_C3NoControllerDropped_refutes",
+      "valid": "Notice.Faults.C3NoControllerDropped.control",
+      "valid_test": "TestLean_Faults_C3NoControllerDropped_control"
+    },
+    {
+      "id": "r1-released-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.R1ReleasedDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.R1ReleasedDropped.refutes",
+      "test": "TestLean_Faults_R1ReleasedDropped_refutes",
+      "valid": "Notice.Faults.R1ReleasedDropped.control",
+      "valid_test": "TestLean_Faults_R1ReleasedDropped_control"
+    },
+    {
+      "id": "r2-kept-on-issue",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.R2KeptOnIssue",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.R2KeptOnIssue.refutes",
+      "test": "TestLean_Faults_R2KeptOnIssue_refutes",
+      "valid": "Notice.Faults.R2KeptOnIssue.control",
+      "valid_test": "TestLean_Faults_R2KeptOnIssue_control"
+    },
+    {
+      "id": "r3-conflict-waits",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.R3ConflictDropped",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.R3ConflictDropped.refutes",
+      "test": "TestLean_Faults_R3ConflictDropped_refutes",
+      "valid": "Notice.Faults.R3ConflictDropped.control",
+      "valid_test": "TestLean_Faults_R3ConflictDropped_control"
+    },
+    {
+      "id": "r3-conflict-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.R3ConflictDropped",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.R3ConflictDropped.refutes_drop",
+      "test": "TestLean_Faults_R3ConflictDropped_refutes_drop",
+      "valid": "Notice.Faults.R3ConflictDropped.control_drop",
+      "valid_test": "TestLean_Faults_R3ConflictDropped_control_drop"
+    },
+    {
+      "id": "u1-upgrade-to-controller",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.U1UpgradeToController",
+      "refutes": "Notice.upgrade_notice_never_to_controller",
+      "witness": "Notice.Faults.U1UpgradeToController.refutes",
+      "test": "TestLean_Faults_U1UpgradeToController_refutes",
+      "valid": "Notice.Faults.U1UpgradeToController.control",
+      "valid_test": "TestLean_Faults_U1UpgradeToController_control"
+    },
+    {
+      "id": "obligation-controller-point",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.ObligationControllerPoint",
+      "refutes": "Notice.controller_only_when_due",
+      "witness": "Notice.Faults.ObligationControllerPoint.refutes",
+      "test": "TestLean_Faults_ObligationControllerPoint_refutes",
+      "valid": "Notice.Faults.ObligationControllerPoint.control",
+      "valid_test": "TestLean_Faults_ObligationControllerPoint_control"
+    },
+    {
+      "id": "start-ineligible",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.StartIneligible",
+      "refutes": "Notice.no_start_for_ineligible",
+      "witness": "Notice.Faults.StartIneligible.refutes",
+      "test": "TestLean_Faults_StartIneligible_refutes",
+      "valid": "Notice.Faults.StartIneligible.control",
+      "valid_test": "TestLean_Faults_StartIneligible_control"
+    },
+    {
+      "id": "raise-twice",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.RaiseTwice",
+      "refutes": "Notice.ids_unique",
+      "witness": "Notice.Faults.RaiseTwice.refutes",
+      "test": "TestLean_Faults_RaiseTwice_refutes",
+      "valid": "Notice.Faults.RaiseTwice.control",
+      "valid_test": "TestLean_Faults_RaiseTwice_control"
+    },
+    {
+      "id": "e1-keep-clock",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E1KeepClock",
+      "refutes": "Notice.controller_only_when_due",
+      "witness": "Notice.Faults.E1KeepClock.refutes",
+      "test": "TestLean_Faults_E1KeepClock_refutes",
+      "valid": "Notice.Faults.E1KeepClock.control",
+      "valid_test": "TestLean_Faults_E1KeepClock_control"
+    },
+    {
+      "id": "e1-keep-clock-taken",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E1KeepClock",
+      "refutes": "Notice.exactly_one_on_expiry",
+      "witness": "Notice.Faults.E1KeepClock.refutes_taken",
+      "test": "TestLean_Faults_E1KeepClock_refutes_taken",
+      "valid": "Notice.Faults.E1KeepClock.control_taken",
+      "valid_test": "TestLean_Faults_E1KeepClock_control_taken"
+    },
+    {
+      "id": "e2-short-bound",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E2ShortBound",
+      "refutes": "Notice.controller_only_when_due",
+      "witness": "Notice.Faults.E2ShortBound.refutes",
+      "test": "TestLean_Faults_E2ShortBound_refutes",
+      "valid": "Notice.Faults.E2ShortBound.control",
+      "valid_test": "TestLean_Faults_E2ShortBound_control"
+    },
+    {
+      "id": "e2-short-bound-taken",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E2ShortBound",
+      "refutes": "Notice.exactly_one_on_expiry",
+      "witness": "Notice.Faults.E2ShortBound.refutes_taken",
+      "test": "TestLean_Faults_E2ShortBound_refutes_taken",
+      "valid": "Notice.Faults.E2ShortBound.control_taken",
+      "valid_test": "TestLean_Faults_E2ShortBound_control_taken"
+    },
+    {
+      "id": "e3-expired-twice",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E3ExpiredTwice",
+      "refutes": "Notice.escalated_at_most_once",
+      "witness": "Notice.Faults.E3ExpiredTwice.refutes",
+      "test": "TestLean_Faults_E3ExpiredTwice_refutes",
+      "valid": "Notice.Faults.E3ExpiredTwice.control",
+      "valid_test": "TestLean_Faults_E3ExpiredTwice_control"
+    },
+    {
+      "id": "e3-expired-late",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E3ExpiredTwice",
+      "refutes": "Notice.escalated_at_most_once",
+      "witness": "Notice.Faults.E3ExpiredTwice.refutes_late",
+      "test": "TestLean_Faults_E3ExpiredTwice_refutes_late",
+      "valid": "Notice.Faults.E3ExpiredTwice.control_late",
+      "valid_test": "TestLean_Faults_E3ExpiredTwice_control_late"
+    },
+    {
+      "id": "e4-controller-keep-clock",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.E4ControllerKeepClock",
+      "refutes": "Notice.exactly_one_on_expiry",
+      "witness": "Notice.Faults.E4ControllerKeepClock.refutes",
+      "test": "TestLean_Faults_E4ControllerKeepClock_refutes",
+      "valid": "Notice.Faults.E4ControllerKeepClock.control",
+      "valid_test": "TestLean_Faults_E4ControllerKeepClock_control"
+    },
+    {
+      "id": "t1-take-ignored",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.T1TakeIgnored",
+      "refutes": "Notice.no_escalation_after_take",
+      "witness": "Notice.Faults.T1TakeIgnored.refutes",
+      "test": "TestLean_Faults_T1TakeIgnored_refutes",
+      "valid": "Notice.Faults.T1TakeIgnored.control",
+      "valid_test": "TestLean_Faults_T1TakeIgnored_control"
+    },
+    {
+      "id": "a1-move-while-awaiting",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.A1MoveWhileAwaiting",
+      "refutes": "Notice.no_move_while_awaiting",
+      "witness": "Notice.Faults.A1MoveWhileAwaiting.refutes",
+      "test": "TestLean_Faults_A1MoveWhileAwaiting_refutes",
+      "valid": "Notice.Faults.A1MoveWhileAwaiting.control",
+      "valid_test": "TestLean_Faults_A1MoveWhileAwaiting_control"
+    },
+    {
+      "id": "h1-holder-reached",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.H1HolderReached",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.H1HolderReached.refutes",
+      "test": "TestLean_Faults_H1HolderReached_refutes",
+      "valid": "Notice.Faults.H1HolderReached.control",
+      "valid_test": "TestLean_Faults_H1HolderReached_control"
+    },
+    {
+      "id": "h1-holder-reached-reach",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.H1HolderReached",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.H1HolderReached.refutes_reach",
+      "test": "TestLean_Faults_H1HolderReached_refutes_reach",
+      "valid": "Notice.Faults.H1HolderReached.control_reach",
+      "valid_test": "TestLean_Faults_H1HolderReached_control_reach"
+    },
+    {
+      "id": "k1-full-keep-republish",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K1FullKeepRepublish",
+      "refutes": "Notice.kept_within_bound",
+      "witness": "Notice.Faults.K1FullKeepRepublish.refutes",
+      "test": "TestLean_Faults_K1FullKeepRepublish_refutes",
+      "valid": "Notice.Faults.K1FullKeepRepublish.control",
+      "valid_test": "TestLean_Faults_K1FullKeepRepublish_control"
+    },
+    {
+      "id": "k1-full-keep-republish-none",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K1FullKeepRepublish",
+      "refutes": "Notice.kept_within_bound",
+      "witness": "Notice.Faults.K1FullKeepRepublish.refutes",
+      "test": "TestLean_Faults_K1FullKeepRepublish_refutes",
+      "valid": "Notice.Faults.K1FullKeepRepublish.control_no_publish",
+      "valid_test": "TestLean_Faults_K1FullKeepRepublish_control_no_publish"
+    },
+    {
+      "id": "k1-full-keep-republish-controller",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K1FullKeepRepublish",
+      "refutes": "Notice.kept_within_bound",
+      "witness": "Notice.Faults.K1FullKeepRepublish.refutes_ctl",
+      "test": "TestLean_Faults_K1FullKeepRepublish_refutes_ctl",
+      "valid": "Notice.Faults.K1FullKeepRepublish.control_ctl",
+      "valid_test": "TestLean_Faults_K1FullKeepRepublish_control_ctl"
+    },
+    {
+      "id": "g1-sub-grain-keep",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.G1SubGrainKeep",
+      "refutes": "Notice.keep_in_grains",
+      "witness": "Notice.Faults.G1SubGrainKeep.refutes",
+      "test": "TestLean_Faults_G1SubGrainKeep_refutes",
+      "valid": "Notice.Faults.G1SubGrainKeep.control",
+      "valid_test": "TestLean_Faults_G1SubGrainKeep_control"
+    },
+    {
+      "id": "g1-sub-grain-keep-floor",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.G1SubGrainKeep",
+      "refutes": "Notice.keep_in_grains",
+      "witness": "Notice.Faults.G1SubGrainKeep.refutes",
+      "test": "TestLean_Faults_G1SubGrainKeep_refutes",
+      "valid": "Notice.Faults.G1SubGrainKeep.control_floor",
+      "valid_test": "TestLean_Faults_G1SubGrainKeep_control_floor"
+    },
+    {
+      "id": "c4-controller-carries",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C4ControllerCarries",
+      "refutes": "Notice.controller_never_carries",
+      "witness": "Notice.Faults.C4ControllerCarries.refutes",
+      "test": "TestLean_Faults_C4ControllerCarries_refutes",
+      "valid": "Notice.Faults.C4ControllerCarries.control",
+      "valid_test": "TestLean_Faults_C4ControllerCarries_control"
+    },
+    {
+      "id": "c4-controller-carries-delivered",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C4ControllerCarries",
+      "refutes": "Notice.controller_never_carries",
+      "witness": "Notice.Faults.C4ControllerCarries.refutes",
+      "test": "TestLean_Faults_C4ControllerCarries_refutes",
+      "valid": "Notice.Faults.C4ControllerCarries.control_delivered",
+      "valid_test": "TestLean_Faults_C4ControllerCarries_control_delivered"
+    },
+    {
+      "id": "c4-controller-carries-upgrade",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C4ControllerCarries",
+      "refutes": "Notice.controller_never_carries",
+      "witness": "Notice.Faults.C4ControllerCarries.refutes",
+      "test": "TestLean_Faults_C4ControllerCarries_refutes",
+      "valid": "Notice.Faults.C4ControllerCarries.control_upgrade",
+      "valid_test": "TestLean_Faults_C4ControllerCarries_control_upgrade"
+    },
+    {
+      "id": "d1-double-alert",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.D1DoubleAlert",
+      "refutes": "Notice.moved_on_once",
+      "witness": "Notice.Faults.D1DoubleAlert.refutes",
+      "test": "TestLean_Faults_D1DoubleAlert_refutes",
+      "valid": "Notice.Faults.D1DoubleAlert.control",
+      "valid_test": "TestLean_Faults_D1DoubleAlert_control"
+    },
+    {
+      "id": "d1-double-alert-held",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.D1DoubleAlert",
+      "refutes": "Notice.moved_on_once",
+      "witness": "Notice.Faults.D1DoubleAlert.refutes_held",
+      "test": "TestLean_Faults_D1DoubleAlert_refutes_held",
+      "valid": "Notice.Faults.D1DoubleAlert.control",
+      "valid_test": "TestLean_Faults_D1DoubleAlert_control"
+    },
+    {
+      "id": "k2-runner-keep-as-given",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K2RunnerKeepAsGiven",
+      "refutes": "Notice.runner_keep_within",
+      "witness": "Notice.Faults.K2RunnerKeepAsGiven.refutes",
+      "test": "TestLean_Faults_K2RunnerKeepAsGiven_refutes",
+      "valid": "Notice.Faults.K2RunnerKeepAsGiven.control",
+      "valid_test": "TestLean_Faults_K2RunnerKeepAsGiven_control"
+    },
+    {
+      "id": "k2-runner-keep-as-given-at-step",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K2RunnerKeepAsGiven",
+      "refutes": "Notice.runner_keep_within",
+      "witness": "Notice.Faults.K2RunnerKeepAsGiven.refutes",
+      "test": "TestLean_Faults_K2RunnerKeepAsGiven_refutes",
+      "valid": "Notice.Faults.K2RunnerKeepAsGiven.control_at_step",
+      "valid_test": "TestLean_Faults_K2RunnerKeepAsGiven_control_at_step"
+    },
+    {
+      "id": "c5-controller-starts",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C5ControllerStarts",
+      "refutes": "Notice.controller_not_startable",
+      "witness": "Notice.Faults.C5ControllerStarts.refutes",
+      "test": "TestLean_Faults_C5ControllerStarts_refutes",
+      "valid": "Notice.Faults.C5ControllerStarts.control",
+      "valid_test": "TestLean_Faults_C5ControllerStarts_control"
+    },
+    {
+      "id": "o1-carrier-failure-dropped",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.O1CarrierFailureDropped",
+      "refutes": "Notice.carrier_failure_feeds_outage",
+      "witness": "Notice.Faults.O1CarrierFailureDropped.refutes",
+      "test": "TestLean_Faults_O1CarrierFailureDropped_refutes",
+      "valid": "Notice.Faults.O1CarrierFailureDropped.control",
+      "valid_test": "TestLean_Faults_O1CarrierFailureDropped_control"
+    }
+  ]
+}

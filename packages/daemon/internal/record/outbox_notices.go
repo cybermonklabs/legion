@@ -27,6 +27,9 @@ type Notice struct {
 	Reason     string         `json:"reason,omitempty"`
 	Topic      string         `json:"topic,omitempty"`
 	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// ChecksRed names the merge-forward basis of a checks-red notice. The outbox rechecks it
+	// before offering the old head again; the wire notice already carries the words in Reason.
+	ChecksRed *ChecksRedBasis `json:"checks_red,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -222,6 +225,12 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+type ChecksRedBasis struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Head   string `json:"head"`
 }
 
 // validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
@@ -792,6 +801,7 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 // refused for want of it (record's TestAPublishedNoticeIsStillAValidOutboxPayload).
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})
+	n.ChecksRed = nil
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}

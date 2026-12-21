@@ -106,10 +106,9 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //
 // Why the mark is a movement and not a time of telling: the rule reads the tree's own movement
 // already, so a tree told about is a tree whose movement the daemon has named. The mark is
-// written only for a notice that went into the outbox, in this same transaction (the answer
-// wakeController gives), so a stall found while no controller was registered, or while an
-// older stalled-tree notice of the same root still waited to be published, is told at a later
-// pass rather than marked told and lost. The notice is keyed per issue
+// written only in the transaction that queues the notice (the answer
+// wakeController gives), so a stall found while an older notice of the same root waits, or
+// while no controller is registered (step 3), is told at a later pass. The notice is keyed per issue
 // (record.NoticePerClaim), so a second tree that stops while the first tree's notice waits is
 // told in the same pass.
 //
@@ -130,10 +129,8 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //     counts at work are built (workingTrees), which reads the runs of the project's phase
 //     workers in ready once, in one batched record.Store.RoleRuns read, and only where the
 //     deployment sets `worker_silence_minutes`; a pass with no such tree builds nothing here;
-//  3. whether a controller is registered (record.Store.ControllerSession, one read). It is a
-//     refusal wakeController makes below, and one that answers for every root of this pass at
-//     once, so a project with no controller registered builds no membership and judges no tree
-//     for a notice that could not be queued;
+//  3. whether a controller is registered (record.Store.ControllerSession, one read). A project
+//     with no registered controller builds no membership and judges no tree in this pass;
 //  4. the membership of the candidate trees and the silencing rule over what the caller handed
 //     over (lineHolds, everyIssueWaitsByDesign, lineCanMove), which cost no query and no second
 //     walk of the line (record.Waiting): the line, the words and the child waits are the line's
@@ -147,8 +144,8 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //     tree-stalled notice is still unsent (record.Store.ControllerNoticesPending, one batched
 //     read) and then the pull requests of those trees' members (record.Store.PullRequestsOf,
 //     one batched read). Neither is a read per root, and no reason is built for a root the
-//     first of them refuses. wakeController still decides: it asks the registration and the
-//     pending notice again, and the mark is written only for a row that went into the outbox.
+//     first of them refuses. wakeController checks the pending notice again, and the mark is
+//     written only for a row that went into the outbox.
 //
 // The liveness clause reads the slots this pass already holds, what the caller handed over, the
 // pass's gate (the P0 bound it admits under, nil for none, and the signals it admits below P0 by:

@@ -413,8 +413,8 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
 // failing at each attempt of its backoff (fault.Backoff), for the rest of the run. An attempt
 // that lands while a person's move to the backlog has the tree linger finishes it undelivered
-// and keeps the approval as a decision made while nobody in the tree could hear it (the outbox's
-// stoppedWithTree, parkDecision), and the re-admission's start then names that decision
+// and keeps the approval as a decision made while nobody in the tree could hear it (the notice
+// core's issue page and the outbox's keepIssueDecision), and the re-admission's start then names that decision
 // (workflow.KeptDecisionsTask): whether it did would turn on where the backoff fell.
 func (r *personHandoverRig) hear(key string, version int) {
 	t := r.t

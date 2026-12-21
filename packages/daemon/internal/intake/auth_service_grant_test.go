@@ -135,11 +135,11 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // daemonGrantCalls to the call that needs it, and the test fails on an entry the table does not
 // map. On the hub, with LogEvents capturing the connection's refusals:
 //
-//   - OpenConsumers creates the three durables, and a second OpenConsumers on a new connection
+//   - OpenConsumers creates the four durables, and a second OpenConsumers on a new connection
 //     reopens them (a restarted daemon).
 //   - The admin publishes the Dispatch fixture testdata/dispatch/issue-updated.json, the GitHub
-//     fixture testdata/github/pr-opened.json and a listener wake envelope built here (no wake
-//     fixture is in testdata/), and Lag reads each consumer's one waiting event with its time.
+//     fixture testdata/github/pr-opened.json, a listener wake and a notice report. Lag reads each
+//     consumer's one waiting event with its time.
 //   - DispatchTarget, DispatchPosition and ReconcilePosition answer before the consumers run, and
 //     again once they have, when the Dispatch consumer's idle is confirmed by a read of the stream's
 //     store.
@@ -203,7 +203,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project), NoticeReportConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, countedFixturePool(pool), spec); err != nil {
@@ -224,7 +224,10 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+		fmt.Sprintf(`{"kind":"role_message","role":"CAPTURE.legion-capture-CAPTURE-1-architect","at":%d}`, time.Now().UnixMilli())))
+	reportAt := time.Now().UTC().Truncate(time.Millisecond)
+	reportSent := publish(t, admin, noticeReportSubject(spec.Project), reportJSON(t, spec.Project, "report-grant", "envoy",
+		"envoy.dead-letter.CAPTURE.legion-capture-CAPTURE-1-architect.7", "legion-outbox:13", reportAt))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -238,8 +241,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
+	if err != nil || target != int64(reportSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, reportSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
@@ -249,17 +252,26 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+	var heard atomic.Bool
+	stop := runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		if calls.Add(1) == 1 {
 			return Result{}, errors.New("fail the first fact, so its consumer naks it")
+		}
+		if report, ok := fact.(NoticeReport); ok {
+			heard.Store(report == (NoticeReport{Kind: NoticeReportExpired, Role: "legion-capture-CAPTURE-1-architect",
+				Key: "legion-outbox:13", At: reportAt, Report: "report-grant"}))
 		}
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 5 })
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
 	assertAcknowledgedThrough(t, stream, names[1], githubSent)
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
+	assertAcknowledgedThrough(t, stream, names[3], reportSent)
+	if !heard.Load() {
+		t.Fatal("the acknowledgement of the notice report reached no handler with the expected fact")
+	}
 
 	caught, err := consumers.DispatchPosition(ctx)
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {

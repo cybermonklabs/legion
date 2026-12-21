@@ -136,6 +136,7 @@ var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 type capturedFixtures struct {
 	dir      string
 	listener string
+	kept     bool
 }
 
 // judgedFixtures is the fixtures TestEveryAnswerOfThePublishRouteHasACapturedFixture judges, by
@@ -162,6 +163,10 @@ func judgedFixtures(dir, revision string) (capturedFixtures, error) {
 // names no answer of the list, and a gzipped request body that no listed fixture's body_gzip
 // names, such as one beside a fixture whose body is inline.
 func capturedUnlistedProblems(dir string) []string {
+	return unlistedCaptureProblems(dir, capturedAnswerRules)
+}
+
+func unlistedCaptureProblems(dir string, rules map[string]capturedAnswerRule) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return []string{fmt.Sprintf("read %s: %v", dir, err)}
@@ -174,7 +179,7 @@ func capturedUnlistedProblems(dir string) []string {
 			continue
 		}
 		id := strings.TrimSuffix(name, ".json")
-		if _, listed := capturedAnswerRules[id]; !listed {
+		if _, listed := rules[id]; !listed {
 			problems = append(problems, fmt.Sprintf("%s names no answer of the list", name))
 			continue
 		}
@@ -209,16 +214,23 @@ func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
 	}
 	rule := capturedAnswerRules[id]
 	listener := cmp.Or(fixtures.listener, rule.listener)
+	command := "capture.sh "
+	if fixtures.kept {
+		rule = capturedKeptAnswerRules[id]
+		listener = fixtures.listener
+		command += "--kept "
+	}
 	if fixture.Answer != id {
 		fail("names the answer %q", fixture.Answer)
 	}
 	if fixture.Listener != listener {
 		fail("was captured from the listener at %q, not at %s", fixture.Listener, listener)
 	}
-	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+listener) || fixture.Run == "" {
+	commandPin, _, _ := strings.Cut(strings.TrimPrefix(fixture.Command, command), " ")
+	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, command) || commandPin != listener || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
-	problems = append(problems, capturedRequestProblems(id, fixture.Request, body)...)
+	problems = append(problems, captureRequestProblems(id, fixture.Request, body, fixtures.kept)...)
 
 	if fixture.Response.Status != rule.status {
 		fail("answered %d, not %d: %s", fixture.Response.Status, rule.status, fixture.Response.Body)
@@ -255,13 +267,8 @@ func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
 	return problems
 }
 
-// capturedRequestProblems is every way the request saved with the fixture of id is not a captured
-// role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
-// topic, keep: false and handoff: false, and no source_session, whose bytes (body, as
-// publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped file) are
-// the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and the fixture
-// holds no inline body beside it.
-func capturedRequestProblems(id string, request publishfixture.Request, body []byte) []string {
+// captureRequestProblems checks the request shape, authorization redaction, and exact body digest.
+func captureRequestProblems(id string, request publishfixture.Request, body []byte, kept bool) []string {
 	var problems []string
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": the request "+fmt.Sprintf(format, args...))
@@ -269,8 +276,15 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	if request.Method != "POST" || request.Path != "/v1/messages/publish" {
 		fail("is %s %s", request.Method, request.Path)
 	}
-	if request.Headers["Content-Type"] != "application/json" || !strings.HasPrefix(request.Headers["Authorization"], "Bearer ") {
-		fail("carries Content-Type %q and Authorization %q", request.Headers["Content-Type"], request.Headers["Authorization"])
+	auth := request.Headers["Authorization"]
+	if request.Headers["Content-Type"] != "application/json" ||
+		(kept && auth != "DPoP <redacted>") || (!kept && !strings.HasPrefix(auth, "Bearer ")) {
+		fail("has the wrong content type or authorization scheme, or carries an unredacted token")
+	}
+	for name := range request.Headers {
+		if strings.EqualFold(name, "DPoP") {
+			fail("includes a proof header instead of removing it")
+		}
 	}
 	if request.BodyGzip != "" && (request.BodyGzip != id+".request.json.gz" || len(request.Body) != 0) {
 		fail("names its body %q beside an inline one of %d bytes", request.BodyGzip, len(request.Body))
@@ -291,10 +305,15 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	if !strings.HasPrefix(topic, RoleTopicPrefix) || key == "" || !json.Valid([]byte(payload)) {
 		fail("names topic %q, dedupe_key %q and a payload that is JSON %t", topic, key, json.Valid([]byte(payload)))
 	}
-	if sent["keep"] != false || sent["handoff"] != false {
-		fail("carries keep %v and handoff %v, not false and false", sent["keep"], sent["handoff"])
+	if sent["keep"] != kept || sent["handoff"] != false {
+		fail("carries keep %v and handoff %v, not %t and false", sent["keep"], sent["handoff"], kept)
 	}
-	if _, named := sent["source_session"]; named {
+	if kept {
+		if !strings.HasPrefix(topic, RoleTopicPrefix+"EXAMPLE.legion-example-") ||
+			sent["source_session"] != "legion-daemon:EXAMPLE" || sent["keep_for"] != "60m" {
+			fail("does not name the scratch project role, daemon sender and 60m keep")
+		}
+	} else if _, named := sent["source_session"]; named {
 		fail("names a source_session")
 	}
 	return problems

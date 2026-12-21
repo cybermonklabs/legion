@@ -59,12 +59,17 @@ var askedAlias = regexp.MustCompile(`(\w+): pullRequest\(number: (\d+)\)`)
 // endpoint, and answers the numbers it asks for, in order.
 func readBatchRequest(t *testing.T, r *http.Request) []int {
 	t.Helper()
+	return readBatchRequestWithToken(t, r, "outbox-token")
+}
+
+func readBatchRequestWithToken(t *testing.T, r *http.Request, token string) []int {
+	t.Helper()
 	var request batchRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		t.Errorf("decode the GraphQL request: %v", err)
 		return nil
 	}
-	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer outbox-token" ||
+	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+token ||
 		request.Variables.Owner != "acme" || request.Variables.Name != "widgets" || strings.Contains(request.Query, "pullRequests(") {
 		t.Errorf("GraphQL was sent %s %+v with %q, want acme/widgets's pull requests by number under the implement App's token",
 			r.Method, request.Variables, r.Header.Get("Authorization"))

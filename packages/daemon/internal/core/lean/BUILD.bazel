@@ -44,6 +44,10 @@ lean_cores(
             "//packages/daemon/internal/core/leancodec:leancodec_test",
             "//packages/daemon/internal/core/leancopy:leancopy_test",
         ],
+        "step-notice": [
+            "//packages/daemon/internal/core/notice:notice_test",
+            "//packages/daemon/internal/core/notice/leancopy:leancopy_test",
+        ],
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
 )
