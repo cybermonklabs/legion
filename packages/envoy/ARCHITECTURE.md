@@ -91,7 +91,8 @@ The three share one module, which pins their dependency versions, and one image;
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.
   The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 
-- `natsgrant` imports no `nats-server/v2/server`: its `SubjectsOverlap` is a one-line delegate to `bus.SubjectsOverlap`, the module's one token-rule implementation, which every overlap use calls, so no production client links the server, and a test holds it equal to the server's `SubjectsCollide`.
+- `natsgrant` imports no `nats-server/v2/server`: its `SubjectsOverlap` is a one-line delegate to `bus.SubjectsOverlap`, and the layout's containment checks call `bus.SubjectContains`; `bus` is the module's one token-rule implementation, which every overlap and containment use calls, so no production client links the server, and tests hold the two equal to the server's `SubjectsCollide` and `SubjectMatchesFilter`.
+  The verifier calls `SubjectMatchesFilter` itself.
 
 ## Invariants
 
@@ -134,6 +135,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - No message reaches two service imports of one account, but those of a listed disjoint pair.
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
+
+- The intake receiver sits in `INTAKE` and catch-up's storage identity in `CATCHUP_STORE`, two accounts with no JetStream of their own.
+  Each reaches its stores only through same-name service imports from the account that holds them.
+  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none; at the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 
 ## Delegated credentials
 

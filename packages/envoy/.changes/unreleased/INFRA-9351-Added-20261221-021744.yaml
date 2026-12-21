@@ -14,6 +14,11 @@ body: |-
   and `KICK` requests alone, and one `operator-<account word>` user per store account of the
   server's step, with the held rows of that account's streams. `packages/envoy/natscensus` reads
   every declared server's connections and accounts through that census user.
+  Under a layout step the intake receiver sits in `INTAKE` and catch-up's storage identity in
+  `CATCHUP_STORE`, neither with JetStream: each reaches its stores only through same-name service
+  imports from the account that holds them, the intake stores and catch-up's three stores sitting
+  in `JETSTREAM` at the first hold and in `STORE` at the containment cut, and `envoy_merge_state`
+  moves into `CISTATE` at the containment cut.
   `envoy-infra barrier-read` and `envoy-infra step-read` are read-only prerequisite checks of a
   clustered hub stack before a barrier capture and a layout step: every static user refuses the
   stream barriers and both flow-control forms, the auth service runs `--auth-floor`, a commit of
