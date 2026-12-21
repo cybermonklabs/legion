@@ -1325,6 +1325,12 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // one's does (holdKeywordStatements), and embeddings for the meaning one (holdMeaningStatements).
 // Nothing a search at a cut reads before its statement reads either: the reach of the keyword
 // table (store.TextVersionsAt), the key lookup and the numnode check read neither.
+//
+// A meaning search naming the issue's project also reads the embeddings project_key fill's
+// progress first, inside a savepoint of the statement's own transaction and under the same bound
+// (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT, its ROLLBACK TO or its
+// RELEASE as well as the statement, which leaves the transaction aborted; the search still answers
+// the 503 that names the bound, not the aborted transaction's error.
 func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
@@ -1354,6 +1360,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		{"meaning", "/api/v1/search", "q=" + searchAtCutQuery, true, false},
 		{"meaning, kind issue", "/api/v1/search", "q=" + searchAtCutQuery + "&kind=issue", true, false},
 		{"meaning, reading whole for its author", "/api/v1/search/results", "q=" + searchAtCutQuery + "&author=alice", true, false},
+		{"meaning, naming the project", "/api/v1/search", "q=" + searchAtCutQuery + "&project=CUTBOUND", true, false},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			query := search.query + "&" + url.Values{asOfParameter: {cut.String()}}.Encode()
