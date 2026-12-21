@@ -208,7 +208,12 @@ class FrontDoorBackend {
           requireBlobs = undefined;
         } else if (error.code === "BLOB_PROOF_REQUIRED" && !proved) {
           proved = true;
-          allowUnproven = await this.blobs.prove(hashes);
+          const unproven = await this.blobs.prove(hashes);
+          allowUnproven = unproven;
+          // A required blob neither this store nor this machine can prove is written past, as the
+          // release writes past a blob that is gone; the store keeps no reference to it.
+          const still = requireBlobs?.filter((hash) => !unproven.includes(hash));
+          requireBlobs = still?.length ? still : undefined;
         } else {
           throw error;
         }

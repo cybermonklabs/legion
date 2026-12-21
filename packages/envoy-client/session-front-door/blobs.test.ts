@@ -117,7 +117,14 @@ function blobStore() {
           op === "blob-reference"
             ? hashes
             : [...text.matchAll(NAMED)].map((match) => match[1] ?? "");
-        const gone = ((body.requireBlobs ?? []) as string[]).filter((hash) => !blobs.has(hash));
+        const required = (body.requireBlobs ?? []) as string[];
+        // As the front door: a required blob the principal has neither proven nor referenced needs
+        // proof first, whether or not its row is there; one it vouched for and lost is gone.
+        const unvouched = required.filter((hash) => !owned(hash) && !proofs.has(hash));
+        if (unvouched.length > 0) {
+          return refuse(call, 409, "BLOB_PROOF_REQUIRED", { hashes: unvouched });
+        }
+        const gone = required.filter((hash) => !blobs.has(hash));
         if (gone.length > 0) return refuse(call, 409, "BLOBS_GONE", { hashes: gone });
         const allowed = new Set((body.allowUnproven ?? []) as string[]);
         const unproven = named.filter(
@@ -306,6 +313,48 @@ describe("front-door blob tier", () => {
       "write 200",
     ]);
     expect(store.refs.get("/sessions/b.jsonl")).toEqual(new Set([hash]));
+  });
+
+  test("a required image the store no longer vouches for is proved from this machine, which lands it again", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier } = await store.storage(new Map([[hash, data]]));
+    tier.store(hash, data, undefined);
+    await storage.drain();
+    // The store forgets the proof and loses the row; no path of this principal names the image.
+    store.proofs.clear();
+    store.blobs.delete(hash);
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual([
+      "blob-store 200",
+      "write 409 BLOB_PROOF_REQUIRED",
+      "blob-store 200",
+      "write 200",
+    ]);
+    expect(store.bodies("write")[1]).toMatchObject({ requireBlobs: [hash], allowUnproven: [] });
+    expect(store.blobs.get(hash)).toEqual(data);
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set([hash]));
+  });
+
+  test("a required image the store no longer vouches for and this machine lacks: the write lands without it", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier } = await store.storage();
+    tier.store(hash, data, undefined);
+    await storage.drain();
+    store.proofs.clear();
+    store.blobs.delete(hash);
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual([
+      "blob-store 200",
+      "write 409 BLOB_PROOF_REQUIRED",
+      "write 200",
+    ]);
+    // Required no more, and named unproven: as the release writes past a blob that is gone.
+    expect(store.bodies("write")[1]?.requireBlobs).toBeUndefined();
+    expect(store.bodies("write")[1]).toMatchObject({ allowUnproven: [hash] });
+    expect(store.files.get("/sessions/a.jsonl")).toBe(naming(hash));
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set());
   });
 
   test("a blob a delete took after it landed is landed again from this machine, and the write retried", async () => {
