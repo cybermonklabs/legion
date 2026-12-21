@@ -35,7 +35,7 @@ type mergeBotTreeCheckReads interface {
 }
 
 func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
-	repo, day, _, ok := s.mergeBotDayViewer(w, r)
+	repo, day, _, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
 	if !ok {
 		return
 	}
