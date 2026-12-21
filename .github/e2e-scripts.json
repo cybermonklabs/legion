@@ -704,6 +704,19 @@
       "jj": false
     },
     {
+      "script": "pod-update-scheduling-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "POD_UPDATE_SCHEDULING_EVIDENCE_DIR",
+      "timeout_minutes": 350,
+      "why_hosted": "Requires privileged Docker on amd64 Linux for a kind cluster with Agent Sandbox and gVisor. Builds five drivers and gives each scheduling and negative-control case its own database. The workflow builds and uses the worker image for the exact checkout.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "prepush-strace-experiment.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -726,19 +739,6 @@
       "why_hosted": "Run it from a checkout of the pull request's final head on a native Linux host with what prepush-strace-experiment.sh takes, as bash scripts/e2e/prepush-strace-control.sh; a GitHub-hosted ubuntu-24.04 runner gives it native ptrace and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, and it downloads only the strace source from Launchpad, with no service and no secret. It is dispatch_only for the experiment's reason, and runs only after that experiment distinguished the arms. Stage 2 of the prepush strace control: three base runs then three corrected runs of the served-destination push case, one at a time, recorded for forced-go.sh v3 and not classified; the limit is a first-run ceiling, not a measurement",
       "jj": true,
       "dispatch_only": true
-    },
-    {
-      "script": "pod-update-scheduling-kind.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "POD_UPDATE_SCHEDULING_EVIDENCE_DIR",
-      "timeout_minutes": 350,
-      "why_hosted": "Requires privileged Docker on amd64 Linux for a throwaway kind cluster with Agent Sandbox and gVisor. Runs four sequential driver builds, three twenty-minute main and control cases and nine hold, restart and near-bound cases, each in its own database. Dispatch only: the existing head-worker-image route builds the checkout's exact commit before the proof; neither a merge-ref image nor a compatible older release is accepted.",
-      "jj": false,
-      "dispatch_only": true,
-      "head_worker_image": true
     },
     {
       "script": "shared-clone-kind.sh",

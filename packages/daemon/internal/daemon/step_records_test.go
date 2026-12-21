@@ -500,13 +500,13 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackHandoffReport runs the way back of 20261217084902_phase_handoff_report
-// (handoffReportMigration) after the current-record reads finish: it drops phases.handoff_report
-// and phases.handoff_session, which this release's read of a phases row names, and adds
-// last_handoff again. It runs before rollBackPlanRoles, as a rollback runs the newer way back first.
+const handoffReportMigration = "_phase_handoff_report.up.sql"
+
+// rollBackHandoffReport drops the phase report columns after the current-record reads finish.
+// It runs before rollBackPlanRoles, as a rollback runs the newer migration's rollback first.
 func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.t.Helper()
-	r.exec(headerWayBack(r.t, handoffReportMigration))
+	r.exec(wayBackOf(r.t, handoffReportMigration))
 }
 
 // rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
@@ -581,7 +581,7 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		return nil
 	}
-	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
+	roles, handoffReport := wayBackOf(r.t, planRolesMigration), wayBackOf(r.t, handoffReportMigration)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
 		if block == roles || block == handoffReport {
 			return nil // roles and the handoff report run after the current-record reads finish.

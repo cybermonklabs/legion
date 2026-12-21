@@ -44,7 +44,7 @@ func TestTheSilencePassTellsAnOwnerEachOpenAcceptanceWhateverTheIssuesStanding(t
 				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
 					agentClaim(t, root.Key, "implementer-b"), record.RunEntry{}, stepClock, true)
 			}
-			seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+			seedIdleOwner(t, pool, root.Key, root.Key)
 
 			applyOwned(t, pool, engineAt(stepClock.Add(time.Hour)), "owner-silent:open-step", ownerSilence(root.Key, root.Generation))
 			told := ownerSteps(t, pool, root.Key)

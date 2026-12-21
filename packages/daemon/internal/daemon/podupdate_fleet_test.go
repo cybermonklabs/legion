@@ -232,23 +232,21 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 	}
 }
 
-// tick is one synchronous full update walk over every claim the store holds (reconcilePodUpdates),
-// which is what the daemon's scheduler puts to the round. The claims of an issue podless says
-// records no pod are read with none, as every walk between a suspension and the next launch reads
-// them (supervise's
-// letGo).
+// tick runs a full scheduler walk over all claims and waits for its operations.
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	for i := range claims {
-		if r.noPod[claims[i].Issue] {
-			claims[i].Locator = nil
+	r.s.walkFrom(r.ctx, func() []supervise.Claim {
+		claims, err := r.sup.EveryClaimOfProject(r.ctx)
+		if err != nil {
+			r.t.Fatalf("read the claims for the sweep: %v", err)
 		}
-	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+		for i := range claims {
+			if r.noPod[claims[i].Issue] {
+				claims[i].Locator = nil
+			}
+		}
+		return claims
+	})
 }
 
 // podless makes every later sweep read the claims of issue as recording no pod, which is what a

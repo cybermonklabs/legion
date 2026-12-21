@@ -42,7 +42,7 @@ type PodReplacement struct {
 // Sandbox and its kept volume over a live pod of that Sandbox (WithPod), that pod (runtime.PodAct).
 // It is the one rule of what an act takes, which the finish of a record reads to say which records
 // go with it (FinishPodReplacement), and the daemon's sweep reads to say which records it decided
-// (internal/daemon's finishReplacements; the Legion reviewer's Important on #5285 at 69e00593).
+// (internal/daemon's finishStanding; the Legion reviewer's Important on #5285 at 69e00593).
 func (r PodReplacement) Targets() []runtime.RecordedAct {
 	if r.WithPod && r.PodUID != "" {
 		return []runtime.RecordedAct{r.Act, runtime.PodAct(r.PodUID)}

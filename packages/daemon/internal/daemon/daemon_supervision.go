@@ -113,31 +113,36 @@ type supervision struct {
 	podUpdateMu       sync.Mutex
 	podUpdateOpenedAt time.Time
 	podUpdateOpened   map[string]podUpdateOpening
-	// podUpdateWalk is the turn the scheduler's passes (walkPodUpdates, settlePodUpdateAsks) and
-	// the controller's request for one issue's round (requestPodUpdate) each hold: the walk from
-	// before its first read, through its finish of each standing replacement record
-	// (finishReplacements, two API server reads of up to 30 seconds for each) and its read of the
-	// project's limits, to the last opening it makes on them; the ask-only pass for its asks; the
-	// request from its read of the claims to its post. The request comes on an API goroutine, and
-	// an opening weighed against limits another opening has moved since they were read would take
-	// the project over them: two openings each reading the one slot left. The walk's replacements
-	// run after the walk, outside it, each on a goroutine of its own, since each waits on a pod. It
-	// is a one-slot semaphore rather than a mutex so the request waits for it only while its own
-	// context lives and at most roundRecordBound (postRequestedPodUpdate), as stream.Conn's
-	// negotiation is, and is refused POD_UPDATE_BUSY after that; a pass waits for it while its
-	// context lives. podUpdateWalkOnce makes it at its first use (podUpdateWalkTurn), so a
-	// supervision a test builds by hand needs none of its own.
+	// podUpdateWalk is the turn the sweep's walk over the issues (walkPodUpdates) and the
+	// controller's request for one issue's round (requestPodUpdate) each hold: the walk from before
+	// its read of the pause holds, through its read of the standing replacement records
+	// (standingReplacements) and of the project's limits, to the last opening it makes on them; the
+	// request from its read of the claims to its post. The request comes on an API goroutine, and an
+	// opening weighed against limits another opening has moved since they were read would take the
+	// project over them: two openings each reading the one slot left. The sweep's replacements, its
+	// reads of kept pods and its finish of standing records run after the walk, outside it, since
+	// each waits on a pod or on the API server. It is a one-slot semaphore rather
+	// than a mutex so the request waits for it only while its own context lives and at most
+	// roundRecordBound (postRequestedPodUpdate), as stream.Conn's negotiation is, and is refused
+	// POD_UPDATE_BUSY after that; the walk waits for it as long as it takes. podUpdateWalkOnce makes
+	// it at its first use (podUpdateWalkTurn), so a supervision a test builds by hand needs none of
+	// its own.
 	podUpdateWalkOnce sync.Once
 	podUpdateWalk     chan struct{}
-	// podUpdateActive is the issues whose pod replacement runs now, a round's (schedulePodUpdates)
-	// or a quiet one (judgeQuietRow), each from its dispatch to its last end post, the time before
-	// the runtime takes the pod's launch turn included: the finish of standing records
-	// (finishReplacements) leaves such an issue's records standing, since its call may not have
-	// taken that turn yet, and the walk decides nothing of it (beginPodReplacement,
-	// endPodReplacement). A mutex of its own, because each replacement's goroutine ends its own
-	// registration beside the scheduler and the quiet replacements' loop.
+	// podUpdateActive is each issue with an operation in flight: a replacement of its pod from the
+	// walk's registration through its final end posts, including time before the runtime takes the
+	// pod's launch turn, or a finish of its standing replacement records (finishStanding). The walk
+	// registers both under its turn (beginPodOperations), and each operation's goroutine removes its
+	// issue only after all its record and round work returns (endPodOperation). Recovery must not
+	// mistake that interval for an abandoned act, and a controller's request opens no round over
+	// such an issue.
 	podUpdateActiveMu sync.Mutex
 	podUpdateActive   map[string]bool
+	// podUpdateFinished is each issue whose finish left no record standing that holds it
+	// (runPodOperation): the next walk decides it with its records unread (standingReplacements),
+	// and takes the mark where it commits. Guarded by podUpdateActiveMu, so a walk reads an issue as
+	// active or as marked, never as neither, between a finish and its end.
+	podUpdateFinished map[string]bool
 	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
 	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
 	// sweep's walk to give it the turn (postRequestedPodUpdate), both read through roundRecordBound;
@@ -163,8 +168,8 @@ type supervision struct {
 	// where no claim of the issue records the round (endedRounds). Within one daemon a post to a
 	// machine's queue is never lost (inbox), so the end reaches every member. Nothing of it is in
 	// the store: a restart forgets it with the posts not taken yet, and the next boot makes the end
-	// once more for a claim the store still holds in the round. A mutex of its own, because the
-	// replacements' goroutines post their ends beside the scheduler and the controller's requests.
+	// once more for a claim the store still holds in the round. A mutex of its own, because
+	// asynchronous replacement ends run beside the scheduler and the controller's requests.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
 	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
@@ -203,7 +208,7 @@ type supervision struct {
 	// round (endPodUpdates), where the hook writes one of another round of the issue, and at the
 	// first sweep that finds no live claim of the issue that runs (forgetLaunchRounds).
 	// Nothing of it is in the store: a restart forgets it, and the sweep then ends the round as the
-	// replacement from the record the launch wrote in the store (finishReplacements), whose end
+	// replacement from the record the launch wrote in the store (finishStanding), whose end
 	// names the members by the same rule (lostClaims), where each machine built over its stored
 	// claim reads its set of pods as unknown wherever the stored claim shows a session (supervise's
 	// bootRegisteredPods). A mutex of its own, never held across a runtime call, because the hook
@@ -234,10 +239,8 @@ type supervision struct {
 	// final is kept (workflow.(*Engine).CountLateFinal). It runs under the fact lock; nil when no
 	// workflow exists. The workflow sets it before the stream pump starts.
 	finalKept func(ctx context.Context, tx pgx.Tx) error
-	// silenceWoken and quietWoken wake the two deadline timers at each claim event (claimEvent):
-	// the silence deadlines' (runSilenceDeadlines) and the quiet replacements' (runQuietReplacements).
-	// Each runs on a goroutine of its own, so a quiet replacement that takes minutes holds no
-	// judgment of a silence. nil wakes nothing, and a nil quietWoken runs no quiet replacement.
+	// Claim writes wake the silence timer and the scheduler's quiet-image timer. Silence never
+	// waits for a replacement. A nil channel leaves its timer disabled.
 	silenceWoken chan struct{}
 	quietWoken   chan struct{}
 	// quietOpenings is the quiet replacements made in the window of the last opening
@@ -500,6 +503,17 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	}
 }
 
+// wrapRuntime decorates the runtime with wrap, a test's seam applied after the worker-image probe
+// of the concrete runtime (overrides.wrapRuntime), in both places that hold the runtime: the
+// supervision and its supervisor. A nil wrap leaves both as they are.
+func (s *supervision) wrapRuntime(wrap func(runtime.Runtime) runtime.Runtime) {
+	if wrap == nil {
+		return
+	}
+	s.runtime = wrap(s.runtime)
+	s.supervisor.deps.Runtime = s.runtime
+}
+
 // holdReviewDeliveries makes sup's machines and the outbox hold the deliveries to a review role
 // whose pod lacks its recorded review commits through s's one record of those holds
 // (reviewRolePods): the gate both read (supervise.Deps.DeliveryWaits), the end a machine's
@@ -688,11 +702,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	// The quiet replacements and the silence deadlines are woken by the claim events the store hands
-	// on as each write of a claim commits (claimEvent), each on a goroutine of its own.
+	// Each committed claim event wakes the scheduler's quiet-image timer and the independent silence timer.
 	s.quietWoken, s.silenceWoken = make(chan struct{}, 1), make(chan struct{}, 1)
 	s.supervisor.store.TrackClaimEvents(s.claimEvent)
-	s.wg.Add(6)
+	s.wg.Add(5)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -715,10 +728,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		// The update rounds run on a goroutine of their own, so no step of the orphan sweep and no
 		// replacement holds back a round's ask or its decision (schedulePodUpdates).
 		s.schedulePodUpdates(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
-	}()
-	go func() {
-		defer s.wg.Done()
-		s.runQuietReplacements(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	go func() {
 		defer s.wg.Done()

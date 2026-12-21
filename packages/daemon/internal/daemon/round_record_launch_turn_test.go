@@ -40,7 +40,7 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 		}
 		rig.s.forgetLaunchRound(podUpdateIssue, podUpdateRound)
 		if claims, err := rig.sup.EveryClaimOfProject(rig.ctx); err == nil {
-			if _, err := rig.s.finishReplacements(rig.ctx, claims); err == nil {
+			if _, err := rig.s.finishNow(rig.ctx, claims); err == nil {
 				var n int
 				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pod_replacements`).Scan(&n); err == nil {
 					mu.Lock()

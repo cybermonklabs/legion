@@ -68,7 +68,7 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		return
 	}
 	if variant == "split" {
-		r.splitCase(issue, round, opened, bound, row)
+		r.splitCase(issue, round, bound, row)
 		r.finish()
 		return
 	}
@@ -159,6 +159,7 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		t.Fatalf("setup: unrelated project pause %+v %v", pause, err)
 	}
 	holdStart := time.Now().UTC()
+	r.require("watch-before-bound/"+variant, holdStart.Before(bound), "observation must start before the bound")
 	r.snapshot(issue)
 	row["holds"] = []map[string]any{{"kind": variant, "startedAt": holdStart, "endedAt": nil, "evidence": "independent claims and real runtime read; snapshots in this cohort"}}
 	// Observe continuously, not only at the final timestamp: a crossing followed by recovery
@@ -242,18 +243,20 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 		time.Sleep(wait)
 	}
 	r.start(r.token(issue, c))
-	r.ready(r.token(issue, c), bound.Add(30*time.Second))
+	ready := r.ready(r.token(issue, c), bound)
 	x := r.stored(r.token(issue, c))
 	r.snapshot(issue)
 	fmt.Printf("NEAR-BOUND ready=%s bound=%s round=%s\n", x.LastReady.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano), round)
-	if x.UpdateRound == round && supervise.SaidReady(x.State) {
+	inRound := ready && x.LastReady.Before(bound) && x.UpdateRound == round && supervise.SaidReady(x.State)
+	r.require("nearbound-C-ready", inRound, "C must become ready in the round's pod before its bound")
+	if inRound {
 		r.tell(r.token(issue, b), schedulingPlan{Answer: round, Report: true})
 		r.tell(x.Token, schedulingPlan{Report: true})
 	}
 	row["dueAtBound"] = true
 	r.decide(row, bound, bound.Add(schedulingLimit))
 	for _, line := range r.logLines(schedulingDecisionLog, round) {
-		logged, ok := lineTime(line, "effectiveBound")
+		logged, ok := schedulingLineTime(line, "effectiveBound")
 		r.require("nearbound-no-new-grace", ok && sameSchedulingTime(logged, bound), "near-bound readiness must not extend grace")
 	}
 }
