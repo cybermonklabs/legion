@@ -299,8 +299,8 @@
       "jj": true,
       "dispatch_only": true,
       "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "The exact branch names the candidate and pins the predecessor commits. The proof transfers isolated databases on the hosted loopback PostgreSQL service and uses the existing NATS harness and psql. No deployed daemon or GitHub App is contacted."
+      "timeout_minutes": 120,
+      "why_hosted": "The exact branch names the candidate and pins the predecessor commits. The proof fetches the pinned commits, builds the archived writers, the predecessor and the candidate with their Dispatch, transfers isolated databases on the hosted loopback PostgreSQL service and uses the existing NATS harness and psql. No deployed daemon or GitHub App is contacted. No hosted run of it is measured yet, so its bound is a first estimate: six test-binary builds and the 60-minute proof."
     },
     {
       "script": "owner-steps-client.sh",

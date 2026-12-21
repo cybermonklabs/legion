@@ -411,7 +411,7 @@ if [[ -n "$holds_case" ]]; then
     export LEGION_E2E_COMPOSED_PLANNER_ROOT="$scratch/planner/source" LEGION_E2E_COMPOSED_PLANNER_DRIVER="$scratch/planner/daemon.test"
     export LEGION_E2E_COMPOSED_WAY_BACK_MIGRATIONS="$evidence/predecessor-migrations.txt"
     require_dispatch_cli
-    live_daemon_proof 'obsolete holds' obsolete-holds "$proof_test" "$evidence" 20m "$scratch/obsolete-holds.test"
+    live_daemon_proof 'obsolete holds' obsolete-holds "$proof_test" "$evidence" 60m "$scratch/obsolete-holds.test"
   )
   status=$?
   set -e
