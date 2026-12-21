@@ -111,10 +111,10 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		if got == nil || !parseTimestamp(t, *got).Equal(until) {
 			t.Fatalf("inbox snoozed_until for %s = %v, want %s", askID, got, until.Format(time.RFC3339Nano))
 		}
-		got := askReadSnooze(t, handler, askID, "alice")
+		mark := askReadSnooze(t, handler, askID, "alice")
 		var stamp string
-		if err := json.Unmarshal(got, &stamp); err != nil || !parseTimestamp(t, stamp).Equal(until) {
-			t.Fatalf("Alice's ask read snooze for %s = %s, want %s", askID, got, until.Format(time.RFC3339Nano))
+		if err := json.Unmarshal(mark, &stamp); err != nil || !parseTimestamp(t, stamp).Equal(until) {
+			t.Fatalf("Alice's ask read snooze for %s = %s, want %s", askID, mark, until.Format(time.RFC3339Nano))
 		}
 		if got := askReadSnooze(t, handler, askID, "bob"); string(got) != "null" {
 			t.Fatalf("Bob's ask read snooze for %s = %s, want explicit null", askID, got)
