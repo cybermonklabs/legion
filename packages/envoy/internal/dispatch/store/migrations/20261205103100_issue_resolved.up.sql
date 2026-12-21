@@ -40,13 +40,13 @@
 -- row `for update`. This module does none of those outside its tests, so the check waits on no
 -- route's write: no statement runs `delete from issues`; no update of `issues` sets `key`,
 -- `project_key` or `number` (api/issue_patch.go's sets name none of them, nor does any other
--- update of the table); and every row lock it takes on `issues` is `for no key update` (such as
--- store/ownerlock.go's ownerLockExclusive and ownerLockTry, events/broker.go's lockEventOwner,
--- 20261125144002's backfill and 20261209083726's embeddings_enqueue_issue_spec) or `for share`
--- (ownerlock.go's ownerLockShared, api/issue_create.go's createIssueFrom on the new issue's
--- parent). Its Go code outside its tests takes them only at the sites ownerlocks.OwnerRowLockSites
--- names, and the code-rule analyzer ownerlocks (internal/lint/ownerlocks) refuses any other row
--- lock on `issues` and every `for update` of it.
+-- update of the table); and every row lock it takes on `issues` is `for no key update`
+-- (events/broker.go's lockEventOwner, 20261125144002's backfill and 20261209083726's
+-- embeddings_enqueue_issue_spec) or `for share` (api/issue_create.go's createIssueFrom on the new
+-- issue's parent). The owner lock (store.LockOwner) is an advisory lock and locks no row. Its Go
+-- code outside its tests takes a row lock on `issues` only at the sites
+-- ownerlocks.OwnerRowLockSites names, and the code-rule analyzer ownerlocks
+-- (internal/lint/ownerlocks) refuses any other row lock on `issues` and every `for update` of it.
 -- A recompute that waited on such a write would hold `priority_members_lock` while that write's
 -- own recompute waited for it at its commit.
 -- At this release `priority_members` declared no foreign key and kept a deleted issue's rows,
