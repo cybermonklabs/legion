@@ -81,12 +81,20 @@ def good_record():
     review_required = phase(4, own='success', review='REVIEW_REQUIRED', admitted=False)
     generic = 'At least 1 approving review is required by reviewers with write access.'
     codeowner = 'Review required from code owners.'
-    zero_before = phase(9, target='owners', review=None, own='success', admitted=False)
+    zero_before = phase(9, target='owners', review=None, own='success')
     zero_after = phase(9, target='owners', review=None, own='success', seq=21)
     zero_unowned = phase(10, target='owners', review=None, own='success', seq=30, base=FIRST)
     q1 = phase(11, target='queue', own='failure')
     q2 = phase(12, target='queue', own='failure')
     q1_after = phase(11, target='queue', own='success', seq=18)
+    q2['decision']['slot'] = False
+    q1_after['decision']['slot'] = True
+    q1['node_id'] = 'PR_11'
+    q1['operation'] = {'request_id': 'queue-before', 'actor': ACTORS['enqueue'], 'method': 'POST',
+                       'path': '/graphql', 'at': 12, 'status': 200,
+                       'request': {'head': q1['head'], 'pullRequestId': 'PR_11'},
+                       'body': {'errors': [{'type': 'UNPROCESSABLE', 'path': ['enqueuePullRequest'],
+                                            'message': 'Required status check "merge-window" is failing.'}]}}
     q1_after['operation'] = {'request_id': 'queue-one', 'actor': ACTORS['enqueue'], 'method': 'POST',
                              'path': '/graphql', 'at': 19, 'status': 200,
                              'request': {'head': q1['head'], 'pullRequestId': 'PR_11'},
@@ -99,6 +107,8 @@ def good_record():
     first_stack_commit = {'sha': FIRST, 'parents': [BASE], 'tree': sha(50)}
     last_stack_commit = {'sha': LAST, 'parents': [FIRST], 'tree': TREE}
     stack_path = f'/repos/{REPO}/pulls/17/merge-async'
+    absent = refusal(phase(1, seq=5), 'self-no', 'Required status check "merge-bot" is expected.')
+    absent['operation']['at'] = 8
     return {'repository': REPO, 'commit': CANDIDATE['commit'], 'images': DIGESTS,
             'actors': ACTORS, 'rules_before': {'id': 87, 'enforcement': 'active'},
             'rules_restored': {'id': 87, 'enforcement': 'active'},
@@ -112,7 +122,7 @@ def good_record():
                         for kind, i in [('status', j * 2 + 1), ('repository_ruleset', j * 2 + 2)]}
                 for j, (route, spec) in enumerate(CANDIDATE['routes'].items())},
             'arms': {
-                'self_check': {'absent': refusal(phase(1), 'self-no', 'Required status check "merge-bot" is expected.'),
+                'self_check': {'absent': absent,
                                'tested': landed(own, 'self-yes', FIRST), 'staging': staging([own])},
                 'ordinary': {'before': landed(phase(2, own='success', seq=21), 'ordinary-yes', FIRST),
                              'blocked': refusal(phase(2, ci=None, own='success', admitted=False), 'ordinary-no',
@@ -150,10 +160,10 @@ def good_record():
                 'stack': {'staging': staging([s1, s2]), 'members': [s1, s2],
                           'request': {'request_id': 'stack-accepted', 'actor': ACTORS['merge'], 'method': 'PUT',
                                       'path': stack_path, 'at': 18, 'status': 202,
-                                      'request': {'sha': s2['head'], 'merge_method': 'squash'}, 'body': {'id': 's42'}},
+                                      'request': {'sha': s2['head'], 'merge_method': 'squash'}, 'body': {'uuid': 's42'}},
                           'terminal': {'request_id': 'stack-terminal', 'actor': ACTORS['merge'], 'method': 'GET',
                                        'path': stack_path + '/s42', 'at': 19, 'status': 200,
-                                       'body': {'status': 'completed', 'id': 's42', 'merged_pull_requests': [16, 17]}},
+                                       'body': {'status': 'merged', 'details': {'sha': LAST}}},
                           'commits': [first_stack_commit, last_stack_commit]},
             }}
 
@@ -198,7 +208,7 @@ class GithubProbe(unittest.TestCase):
             ('conflict', ('blocked', 'mergeable'), 'UNKNOWN'),
             ('fresh_base', ('fresh', 'decision', 'base'), BASE),
             ('codeowner', ('owned_after', 'base'), LAST),
-            ('codeowner', ('owned_before', 'decision', 'admitted'), True),
+            ('codeowner', ('owned_before', 'decision', 'owner_approved'), True),
             ('codeowner', ('unowned_reviews',), [{'state': 'APPROVED'}]),
             ('queue', ('after',), [{'id': 'entry-retained', 'number': 13, 'head': sha(13)},
                                    {'id': 'entry-new', 'number': 11, 'head': sha(11)},
@@ -206,6 +216,7 @@ class GithubProbe(unittest.TestCase):
             ('queue', ('before',), [{'id': 'lost-entry', 'number': 13, 'head': sha(13)}]),
             ('queue', ('first', 'checks', -1, 'conclusion'), 'success'),
             ('queue', ('winner', 'operation', 'body'), {'errors': [{'type': 'FORBIDDEN'}]}),
+            ('queue', ('second', 'decision', 'slot'), True),
             ('two_member', ('members', 1, 'decision', 'base'), BASE),
             ('two_member', ('staging', 'passed'), 312),
             ('stack', ('terminal', 'body', 'status'), 'pending'),
