@@ -71,6 +71,7 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
 `--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
+For a whole-package run with `--race` of `./internal/daemon` or `./cmd/legion`, pass `--memory 40Gi` to leave room above the 31.4 GiB peak measured on December 11–13.
 The Job requests and limits ephemeral storage to `48Gi`, with `46Gi` for `/scratch`.
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
