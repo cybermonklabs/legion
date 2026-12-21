@@ -11,14 +11,18 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 		repo, github_repo, default_branch) values
 		('LEGION-201', 'LEGION-201', 'LEGION', 'owner stopped work', 'implementing', 1, 'in_progress', 'A', 1, 'acme/widgets', 'acme/widgets', 'main'),
 		('LEGION-202', 'LEGION-202', 'LEGION', 'step failed', 'implementing', 1, 'in_progress', 'B', 1, 'acme/widgets', 'acme/widgets', 'main'),
-		('LEGION-203', 'LEGION-203', 'LEGION', 'closed', 'done', 1, 'done', 'C', 1, 'acme/widgets', 'acme/widgets', 'main')`)
-	for _, key := range []string{"LEGION-201", "LEGION-202", "LEGION-203"} {
+		('LEGION-203', 'LEGION-203', 'LEGION', 'closed', 'done', 1, 'done', 'C', 1, 'acme/widgets', 'acme/widgets', 'main'),
+		('LEGION-204', 'LEGION-204', 'LEGION', 'unavailable role', 'implementing', 1, 'in_progress', 'D', 1, 'acme/widgets', 'acme/widgets', 'main')`)
+	for _, key := range []string{"LEGION-201", "LEGION-202", "LEGION-204"} {
 		execAll(t, st, planSQL(key, "a:stopped:step:1")...)
 	}
+	execAll(t, st, planSQL("LEGION-203", "a:left:step:1")...)
 	execAll(t, st,
 		`update plan_tasks set stopped_reason = 'task a of LEGION-201 was stopped by its owner' where issue = 'LEGION-201'`,
 		`update plan_tasks set stopped_reason = 'step 1 (tester) failed and no earlier step of the type implementation can take the work' where issue = 'LEGION-202'`,
-		`update plan_tasks set stopped_reason = 'task a of LEGION-203 was stopped by its owner' where issue = 'LEGION-203'`)
+		`update plan_tasks set stopped_reason = 'task a of LEGION-203 was stopped by its owner' where issue = 'LEGION-203'`,
+		`update plan_tasks set stopped_reason = 'step 1 names the role formatter, which the deployment no longer defines' where issue = 'LEGION-204'`)
+	migrateThrough(t, st, cut)
 
 	for _, tc := range []struct {
 		issue, wantState string
@@ -27,6 +31,7 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 		{"LEGION-201", "running", true},
 		{"LEGION-202", "running", false},
 		{"LEGION-203", "left", false},
+		{"LEGION-204", "running", false},
 	} {
 		var state string
 		var position int
