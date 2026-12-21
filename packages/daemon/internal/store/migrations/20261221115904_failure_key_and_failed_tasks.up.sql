@@ -15,10 +15,17 @@
 -- (NamedFailedTasks), and reads the row as one of no record otherwise. The release before names
 -- neither column: its insert leaves both null, and its update leaves them as they stand.
 --
+-- A fail of an attestation marks whether the work it failed went back for it (returned,
+-- record.Attestation.Returned): the receipt the settle reads to tell a rejection that returned an
+-- input from fail evidence a request for changes on GitHub wrote beside a report that returned
+-- nothing (core/workflow's returnedFailure). The release before names no returned: its insert
+-- leaves the default, false, and its update leaves it as it stands.
+--
 -- begin;
 -- alter table phases drop column if exists failed_tasks_report;
 -- alter table phases drop column if exists failed_tasks;
 -- drop index if exists defects_failure_key;
+-- alter table task_attestations drop column if exists returned;
 -- alter table defects drop column if exists failure_key;
 -- delete from schema_version where version = 20261221115904;
 -- commit;
@@ -30,3 +37,5 @@ create unique index defects_failure_key on defects (issue, failure_key) where fa
 alter table phases add column failed_tasks text[];
 
 alter table phases add column failed_tasks_report text;
+
+alter table task_attestations add column returned boolean not null default false;

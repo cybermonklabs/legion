@@ -322,6 +322,21 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 	}
 	for _, id := range returnable {
+		// The fail keeps the receipt of the return it makes (record.Attestation.Returned), as the
+		// workflow core's returnAttested keeps it, so a later settle tells this rejection from fail
+		// evidence a request for changes on GitHub wrote beside a report that returned nothing
+		// (core/workflow's returnedFailure). The evidence of an input the report named with none of
+		// its own carries no step of this attester and is no row to mark.
+		a := failed[id].evidence
+		if a.Task == "" || a.Returned {
+			continue
+		}
+		a.Returned = true
+		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
+			return err
+		}
+	}
+	for _, id := range returnable {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {

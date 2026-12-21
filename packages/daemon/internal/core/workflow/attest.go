@@ -11,7 +11,10 @@ import (
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
 // it: the input Task, the Attester task and the Position of its step, the Entry and join Attempt it
-// was read on, the input's SourceHead, the ReadHead the step read, its Verdict and its Report.
+// was read on, the input's SourceHead, the ReadHead the step read, its Verdict and its Report, and
+// Returned, whether the work this fail names went back for it (returnAttested), the receipt that
+// tells a rejection that sent an input back from fail evidence a request for changes on GitHub
+// wrote beside a report that returned nothing (returnedFailure).
 type Attestation struct {
 	Task       string
 	Attester   string
@@ -22,6 +25,7 @@ type Attestation struct {
 	ReadHead   string
 	Verdict    string
 	Report     string
+	Returned   bool
 }
 
 // Input is one key of a map of heads and the head it names: a task's joined inputs, a completion's
@@ -560,22 +564,17 @@ func failedInputs(s State, t Task, place, entry int64) []string {
 }
 
 // returnedFailure says whether an input the step at place of t failed on this attempt (failedInputs
-// of entry) went back for that failure: it no longer stands passed at the head its read named. Each
-// of the three readings is written by a return alone — the input is at work rather than passed, so
-// something started it again (returnInput); its Pass counts the times it went back, which only a
-// return of the input and a fail of its own step raise (returnInput, the table's move back); and its
-// passed head is another than the read's source head, which only a later pass of its steps writes,
-// and its steps run again only after it went back. A request for changes on GitHub beside fail
+// of entry) went back for that failure, which its fail keeps the receipt of
+// (Attestation.Returned, written with the return by returnAttested here and by the engine's
+// returnAttested). The receipt alone ties the return to this failure: an input that went back for an
+// earlier review of the same task stands passed again by the time this one reads it, at the head
+// this one read, and carries no other mark of it. A request for changes on GitHub beside fail
 // evidence of a round that returned nothing therefore joins no attester again: the evidence is
-// GitHub's own, and the report that decided the step stands (LEGION 2026-12-21).
+// GitHub's own, and the report that decided the step stands (LEGION 2026-12-21). Evidence a release
+// before 20261221115904 wrote carries no receipt and reads as a failure that returned nothing.
 func returnedFailure(s State, t Task, place, entry int64) bool {
 	for _, id := range failedInputs(s, t, place, entry) {
-		input, ok := taskOf(s.Tasks, id)
-		if !ok {
-			continue
-		}
-		a, _ := evidenceOf(s.Evidence, id, t.ID, place)
-		if !stepsPassed(input) || input.Pass > 0 || input.PassedHead != a.SourceHead {
+		if a, ok := evidenceOf(s.Evidence, id, t.ID, place); ok && a.Returned {
 			return true
 		}
 	}
@@ -1078,8 +1077,24 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		}
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
 		st.returnInput(ii, place, why, carried)
+		// The fail keeps the receipt of the return it made (Attestation.Returned), which tells this
+		// rejection from fail evidence a request for changes on GitHub wrote beside a report that
+		// returned nothing (returnedFailure).
+		st.markReturned(id, t.ID, t.At)
 	}
 	return true
+}
+
+// markReturned marks the evidence of input by attester at place as the fail of a return that was
+// made (Attestation.Returned), leaving every other field of it as it stands.
+func (st *stepping) markReturned(input, attester string, place int64) {
+	for i, a := range st.s.Evidence {
+		if a.Task == input && a.Attester == attester && a.Position == place && !a.Returned {
+			a.Returned = true
+			st.s.Evidence[i] = a
+			return
+		}
+	}
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its

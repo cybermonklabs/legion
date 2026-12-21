@@ -107,17 +107,15 @@ func msTesterReport(task, commit string, failed []string) Report {
 }
 
 // msCaseALate: row 8 (a) with c already waiting for attestation, a's failure at c1 kept: the late
-// path. a went back for that failure and passed again (its Pass counts the one return), so the
-// request still joins c again (returnedFailure).
+// path. a went back for that failure, which its fail keeps the receipt of (Attestation.Returned),
+// so the request still joins c again (returnedFailure).
 func msCaseALate() State {
 	s := msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil)
 	c := msCIntegration()
 	c.Wait = WaitAttestation
-	a := msATask(PullRequestMerged)
-	a.Pass = 1
-	s.Tasks = []Task{a, c}
+	s.Tasks = []Task{msATask(PullRequestMerged), c}
 	s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1",
-		Verdict: VerdictFail}}
+		Verdict: VerdictFail, Returned: true}}
 	return s
 }
 
@@ -405,9 +403,9 @@ func TestMergedStandsTable(t *testing.T) {
 			also: msDefects(Defect{Task: "a", Role: Reviewer, Head: "c1", Why: "Step 1 (reviewer) of task c of L-7 failed task a, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		// The rejection returned a before it merged: that earlier failure still requires a rejoin, and
-		// a's Pass counts the return it made (returnedFailure).
+		// a's fail keeps the receipt of the return it made (returnedFailure).
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
-			want: []string{"task a: at=1 state=passed wait= pass=1 pull=merged joinAttempt=0",
+			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
 				"effect report_step", "effect join task=c attempt=2"}},
 		// Row 8 (b1): a linked pull request's rejection fails only a, merged. a's work is on main, so c's
