@@ -1,0 +1,36 @@
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -81,7 +81,21 @@ const liveTimings = createLiveTimings(draws, (sessionId) => {
+ });
+ export const { recordSendPress, trackLiveDisplay } = liveTimings;
+ 
++const delayedInboxOpens = new WeakSet<NamedInboxPress>();
++
++function delayInboxPaint(): void {
++  const until = performance.now() + 150;
++  while (performance.now() < until) { /* Keep the paint on the other side of the delay. */ }
++}
++
+ export function observeBrowserTimings(): void {
++  const delayFirstRows = new MutationObserver(() => {
++    if (document.querySelector("#main-content [data-inbox-row]") !== null) {
++      delayFirstRows.disconnect();
++      delayInboxPaint();
++    }
++  });
++  delayFirstRows.observe(document, { childList: true, subtree: true });
+   // A page starts here: its next visit is its first.
+   initialPath = location.pathname;
+   firstVisit = true;
+@@ -608,6 +622,10 @@ export function drawInboxOpenResult(
+ ): (() => void) | undefined {
+   const root = document.getElementById("main-content");
+   if (root === null || press.marked || !recent(press) || !isCurrent()) return;
++  if (!delayedInboxOpens.has(press)) {
++    delayedInboxOpens.add(press);
++    delayInboxPaint();
++  }
+   const request = matchesResponse ? press.request : undefined;
+   const committedAt = performance.now();
+   makeRoomForNamedDraw();
