@@ -3299,6 +3299,7 @@ export const dispatchToolSpecs = [
       "settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 " +
       "to, a read the CI repair gave up a day after it fell due, a commit status older than a gap " +
       "of the CI lane, or a check suite whose completion, workflow run, attempts or runs the record lacks. " +
+      "A gap of a suite the record knows touches only a name whose CI App is that suite's App. " +
       "Every name at a head that the record holds no row of reads read_failed too. No read " +
       "answers the case github_unreadable, which only events stored by older releases hold. " +
       "A run of a name counts only by the CI App of that name: " +

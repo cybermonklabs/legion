@@ -133,7 +133,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"carried without its body, a run GitHub answered 404 or 410 to, a read the CI repair gave up a day " +
 			"after it fell due, a commit status older than a gap of the CI lane, or a check suite whose completion, " +
 			"workflow run, attempts or runs the record lacks) reads unread for read_failed whatever its runs say, " +
-			"and its detail names the gap; so does every name at a head the record holds no row of, and a name " +
+			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
+			"App is that suite's App; so does every name at a head the record holds no row of, and a name " +
 			"whose GitHub Actions suite's facts the record lacks. ci's line, on " +
 			"the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check that names branches takes these reads only at the " +
