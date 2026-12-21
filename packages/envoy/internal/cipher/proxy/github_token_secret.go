@@ -153,10 +153,12 @@ func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
 // of bodyAccountFields makes something in that account, so the account must be one the secret
 // serves whole (an "OWNER/*" entry). A fork (POST /repos/OWNER/REPO/forks) or a generated
 // repository (…/generate) whose body names no such account, or that has no body, lands in the
-// token owner's own account, which GitHub is to say (storedLandingRefusal). The body is read once
-// and put back for the call (readBoundedBody).
+// token owner's own account, which GitHub is to say (storedLandingRefusal); the path is folded
+// first, as GitHub matches a path in any letter case (the installation token guard of
+// serveBound folds the same way). The body is read once and put back for the call
+// (readBoundedBody).
 func bodyAccountRefusal(r *http.Request, secret routedSecret) (string, bool) {
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	parts := strings.Split(strings.Trim(fold.ASCII(r.URL.Path), "/"), "/")
 	lands := len(parts) == 4 && parts[0] == "repos" && (parts[3] == "forks" || parts[3] == "generate")
 	if r.Body == nil || r.Body == http.NoBody {
 		return "", lands
