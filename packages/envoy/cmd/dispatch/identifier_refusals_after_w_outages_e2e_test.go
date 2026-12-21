@@ -28,8 +28,9 @@ import (
 // server builds: the same answer and rows, one issue with the server's title, no label and the
 // daemon's session as its only actor, no value of the request's own actor.id or label in any
 // stored row, no CR stored and no lone-CR warning. The side tokens of each lone-CR value must reach
-// no answer or log line of the request on B or H (scanIdentifierLeaks), and no line of H's stderr
-// (the stop scan, which searches for every token protectSent recorded).
+// no answer or log line of the request on H (scanIdentifierLeaks), and no line of H's stderr (the
+// stop scan, which searches for every token protectSent recorded). B is the unprotected baseline,
+// so no scan holds its output to the protected identifiers (identifierEnforcingRole).
 
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
@@ -255,10 +256,12 @@ func afterWOutageSend(t *testing.T, h *identifierRefusalsHarness, stack *identif
 		obs.effects = append(obs.effects, identifierSnapshotProbeDiffs(before, after, nil)...)
 		obs.effects = append(obs.effects, identifierEventHorizonRefusal(before, after)...)
 	} else {
-		findings := scanIdentifierLeaks(ans.body, ans.header, lines, identifierLeakScanConfig{CaseID: "after-w-outages/" + stack.Role + "/" + f.name(), Tokens: req.SideTokens})
-		t.Logf("after-w outage %s: %s leak scan of the answer and %d log line(s): protected_token_pairs=%d findings=%d", f.name(), stack.Role, len(lines), len(req.SideTokens), len(findings))
-		if len(findings) != 0 {
-			t.Errorf("%s %s: layered R4 scanner detected leak: %s", stack.Role, f.name(), formatLeakFindingsSummary(findings))
+		if identifierEnforcingRole(stack.Input.Role) {
+			findings := scanIdentifierLeaks(ans.body, ans.header, lines, identifierLeakScanConfig{CaseID: "after-w-outages/" + stack.Role + "/" + f.name(), Tokens: req.SideTokens})
+			t.Logf("after-w outage %s: %s leak scan of the answer and %d log line(s): protected_token_pairs=%d findings=%d", f.name(), stack.Role, len(lines), len(req.SideTokens), len(findings))
+			if len(findings) != 0 {
+				t.Errorf("%s %s: layered R4 scanner detected leak: %s", stack.Role, f.name(), formatLeakFindingsSummary(findings))
+			}
 		}
 		logs, err := parseDispatchLogOutput([]byte(strings.Join(lines, "\n")))
 		if err != nil {
