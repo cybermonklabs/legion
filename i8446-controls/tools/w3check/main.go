@@ -1,0 +1,76 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"i8446controls/tools/internal/w3"
+)
+
+func run() (int, error) {
+	repoDir := flag.String("repo", "", "repository containing the checked head")
+	head := flag.String("head", w3.DefaultHead, "checked head commit")
+	main := flag.String("main", "origin/main", "main history")
+	planner := flag.String("planner-merge", w3.DefaultPlannerMerge, "merge that discarded prior adaptations")
+	data := flag.String("data", w3.DefaultDataDir(), "tables directory")
+	body := flag.String("body", "", "pull request body file")
+	reference := flag.String("reference-body", "", "original ledger for complete row and review inventory")
+	spec := flag.String("spec", "", "approved spec file")
+	verification := flag.String("verification", "", "Verification file")
+	manifestPath := flag.String("manifest", "../manifest.tsv", "control manifest TSV")
+	mutations := flag.String("mutations", filepath.Join(w3.DefaultDataDir(), "mutations.tsv"), "mutation outcomes TSV")
+	artifacts := flag.String("artifacts", "", "artifact directory; empty downloads named versions through Dispatch read APIs")
+	var runs []w3.Run
+	flag.Func("runs", "runs file whose lines the argument ends' runs name; repeatable", func(value string) error {
+		read, err := w3.ReadRuns(value)
+		runs = append(runs, read...)
+		return err
+	})
+	flag.Parse()
+	if *repoDir == "" || *body == "" || flag.NArg() != 0 {
+		return 2, fmt.Errorf("usage: w3check -repo DIR -body FILE [-head SHA] [-data DIR] [-reference-body FILE]")
+	}
+	carried, e := w3.ReadTable(filepath.Join(*data, "carried-items.tsv"))
+	if e != nil {
+		return 2, e
+	}
+	rows, e := w3.ReadTable(filepath.Join(*data, "rows.tsv"))
+	if e != nil {
+		return 2, e
+	}
+	findings, e := w3.ReadTable(filepath.Join(*data, "findings.tsv"))
+	if e != nil {
+		return 2, e
+	}
+	manifest, e := w3.ReadTable(*manifestPath)
+	if e != nil {
+		return 2, e
+	}
+	repo, e := w3.Open(*repoDir)
+	if e != nil {
+		return 2, e
+	}
+	defer repo.Close()
+	items, prs, e := repo.Inventory(*main)
+	if e != nil {
+		return 2, e
+	}
+	result, e := w3.Check(repo, items, prs, w3.CheckOptions{Head: *head, Main: *main, PlannerMerge: *planner, Body: *body, ReferenceBody: *reference, Spec: *spec, Verification: *verification, Mutations: *mutations, ArtifactDir: *artifacts, Carried: carried, Rows: rows, Findings: findings, Manifest: manifest, Runs: runs})
+	if e != nil {
+		return 2, e
+	}
+	fmt.Print(result.String())
+	if len(result.Failures) > 0 {
+		return 1, nil
+	}
+	return 0, nil
+}
+func main() {
+	status, e := run()
+	if e != nil {
+		fmt.Fprintln(os.Stderr, "w3check:", e)
+	}
+	os.Exit(status)
+}
