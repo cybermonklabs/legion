@@ -732,9 +732,11 @@ theorem close_verifying (s : State) («at» : Core.Time) (mid post : List Act) (
 every open task of the result has a next move. Neither the rerun of the done attesters nor one more pass of the settle
 changes anything of its stepping (`settleFix_fixpoint`), so it leaves no finish, no rejoin, no rerun and no move but at
 a shut gate or a hold already recorded (`fix_rule`, read through `fixRel`); every pass of the result records a read
-head (`Kept.passReadHead`); while a task verifies, no other task runs and no done attester is one the rerun would take
-(`Kept.verifyingGuardIdle`); a task a verifying holds has M10 (`HeldByVerifying`), and every wait for a verifying has a
-task that verifies (`close_verifying`); no held start's agent is free (`close_heldBlocked`). -/
+head (`Kept.passReadHead`); only a task that merges verifies (`Kept.verifyingMerges`), so no task verifies while the
+merge task runs at its gate; while a task verifies, an attesting task whose attestation reaches a finished attester
+that has not covered it waits for the task that verifies (`WaitsFor.verifyingRerun`); a task a verifying holds has M10
+(`HeldByVerifying`), and every wait for a verifying has a task that verifies (`close_verifying`); no held start's agent
+is free (`close_heldBlocked`). -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hX : Inv (runActs step (step s (NewSettle «at»)).1 mid))
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
@@ -744,7 +746,7 @@ theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Ti
     Progressing reaches (closeFact step s «at» mid post) := by
   intro hW
   exact progressing_of_settled reaches _ hS hX'
-    (attestSettled_of_rel hS hK.passReadHead hX' hK.verifyingGuardIdle hW (closeRel s «at» mid post hs hS hM).1
+    (attestSettled_of_rel hS hK.passReadHead hX' hK.verifyingMerges hW (closeRel s «at» mid post hs hS hM).1
       (fixRel s «at» mid post hs hS hM) (close_verifying s «at» mid post hs hS hM)) hR
     (close_heldBlocked s «at» mid post hX hM) (close_verifying s «at» mid post hs hS hM) hW
 
@@ -775,7 +777,8 @@ theorem closeProgress_step : CloseProgressKept step := by
       GateHeldStale (closeFact step s «at» mid post)
   · -- The residue of the done-attester rerun (row "Stale-evidence rerun"): the rerun and the passed rejoin close every
     -- other case (`rerun_back`, `rejoinsIdle_none`), an attester a verifying holds is the edge
-    -- `WaitsFor.verifyingAttester` with M10 (LEGION's (B')), and an uncovered attester that implements nothing, whose
+    -- `WaitsFor.verifyingAttester` with M10 (LEGION's (B')), a done one the rerun's guard skips while a task verifies is
+    -- the edge `WaitsFor.verifyingRerun` to that task, and an uncovered attester that implements nothing, whose
     -- join is ready, has stale own evidence (`stale_of_uncovered`). Each case left is a static counterexample under
     -- `Inv` and `Kept` (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP
     -- `SelfCovered`, owner t-g1-tb; (ii) an input passed at no head (`cx_noHead`; at the merge's gate `cx_gateHeld`):

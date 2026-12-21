@@ -43,7 +43,7 @@ theorem pastLastAt_of {s : State} {out : State × List Effect} (h : PastOut s ou
     omega
   have hsi : s.tasks.getD i default = s.tasks[i] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlen, Option.getD_some]
-  obtain ⟨hsh, hT'⟩ := hk.task i
+  obtain ⟨hsh, hT', -⟩ := hk.task i
   simp only [ref, hgi, hsi] at hsh hT'
   rcases hT' hd with h1 | h1 | h1
   · exact absurd h1 (hU s.tasks[i] (List.getElem_mem hlen) (shape_eq hsh).1.symm)
@@ -119,8 +119,8 @@ theorem pre_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : 
   have hn := pre_noNew hN h
   have hk := C5Reach.Pre.kept h
   have hs : ∀ i, (st.s.tasks.getD i default).state = (s.tasks.getD i default).state := state_of_places hk.1
-  exact ⟨⟨hN, hn.2.1, length_of_shape hn.2.2.1, fun i => ⟨getD_shape hn.2.2.1 i, fun hd => Or.inl ((hs i) ▸ hd)⟩⟩,
-    hs⟩
+  exact ⟨⟨hN, hn.2.1, length_of_shape hn.2.2.1, fun i => ⟨getD_shape hn.2.2.1 i, fun hd => Or.inl ((hs i) ▸ hd),
+    fun hv => Or.inl ((hs i) ▸ hv)⟩⟩, hs⟩
 
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task, which
 stands in the list. -/
@@ -220,7 +220,13 @@ theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact pastOut_same hN []
       | (refine pastOut_keeps (X := _) ?_
-         repeat' kp_step)
+         repeat' kp_step
+         -- the merge's step the released start enters, read off the waiting task's line before its wait was
+         -- written (`KeepsPast.enterReady`'s `hm`)
+         all_goals
+           rename_i hph
+           exact (KeepsPast.merges_getD (a := ref s) (by repeat' kp_step) (by assumption) _).trans
+             (merges_of_phase hph))
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
 `AwaitAgentRepeat.awaitAgent_cases`. -/
@@ -233,7 +239,8 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
     rw [h]
   · exact pastOut_same hN []
-  · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1))
+  · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1)
+      (fun hph => merges_of_phase (p := start.place) (by rw [hT.2.1]; exact hph)))
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 

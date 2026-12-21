@@ -103,11 +103,11 @@ attesting task's attestation reaches (`AttestReach`) an attester that is finishe
 main), does not cover its inputs at their passed heads, and whose every input other than itself passed its steps:
 `taskAttested` stays false, so the task is never made done. The copy's rerun of a done attester (`rerunsDone`) and its
 rejoin of a passed one (`RejoinsIdle`) take such an attester where it implements nothing, its own evidence is stale and
-its join is ready; the close's result holds none of those where no task verifies, and while one does it holds no
-attester the rerun would take (`VerifyingGuardIdle`) and the rejoin holds the attester waiting for the verifying
-(`verifyingHeld`). An attester that verifies, or that the verifying holds, while a task verifies, is read by
-`WaitsFor.verifyingAttester`: the task waits for the verifying's end (M10, LEGION's (B') of 2026-12-20 00:57:40Z), so
-this predicate leaves it out.
+its join is ready; the close's result holds none of those where no task verifies, and while one does the task waits
+for the task that verifies (`WaitsFor.verifyingRerun`, the rerun's guard) and the rejoin holds the attester waiting
+for the verifying (`verifyingHeld`). An attester that verifies, or that the verifying holds, while a task verifies,
+is read by `WaitsFor.verifyingAttester`: the task waits for the verifying's end (M10, LEGION's (B') of 2026-12-20
+00:57:40Z), so this predicate leaves it out.
 An attester that implements nothing, whose join is ready and that does not cover, has stale own evidence
 (`stale_of_uncovered`): an input that passed at no head, or that has not passed, leaves its join not ready. What the
 rerun, the rejoin and the verifying's wait do not take is this predicate, each case a static counterexample under `Inv`
@@ -327,10 +327,11 @@ theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) :
 
 theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
 
-/-- A task another waits for is open, or finished and held by a verifying (`WaitsFor.verifyingAttester`). -/
+/-- A task another waits for is open, or finished and held by a verifying (`WaitsFor.verifyingAttester`), or verifies
+(`WaitsFor.verifyingRerun`). -/
 theorem waitsFor_open_or {s : State} {t u : Task} (h : WaitsFor s t u) :
     Finished u = false ∨ (u.wait = WaitVerifying ∨ u.state = TaskVerifying) := by
-  cases h <;> first | exact Or.inl ‹_› | exact Or.inr ‹_›
+  cases h <;> first | exact Or.inl ‹_› | exact Or.inr ‹_› | exact Or.inr (Or.inr ‹_›)
 
 /-- A wait for an agent that `invalidAgentWait` keeps is of the issue's generation and names a task of the state that
 waits for its agent at the wait's place. -/

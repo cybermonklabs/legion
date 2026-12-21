@@ -558,9 +558,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   its line has a merge (`corerun/workflowcore/line.go:213-216`, `l.after(phase.Merging) != 0`; Go's test
   `TestAVerifyingIssueLoadsVerifyingOnlyTheTaskThatMerges`, `corerun/workflowcore/verifying_merges_load_test.go`), so
   the engine's take leaves verifying only a task that merges. The loader's case with no plan rows (`line.go:196`) loads
-  the issue's one task as verifying while the issue verifies, whatever its line. The copy does not model that load:
-  its re-admission with no plan loads the one task running (`ReadmittedFresh`, `NoPlanTask`), and a write moves it to
-  verifying only as this constructor allows. -/
+  the issue's one task as verifying while the issue verifies: that task is on today's full line (planning,
+  implementing, testing, reviewing, accepting, retro, merging), which merges at place 7, so it merges too. -/
   | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →

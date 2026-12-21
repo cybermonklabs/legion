@@ -7,8 +7,8 @@ import Cores.Workflow.RerunDone
 # What the close leaves of the attesting tasks (INFRA-6532)
 
 `attestSettled_of_rel`: where the close's result `S` keeps the invariant, records a read head with every pass in its
-evidence (`PassReadHead`, a part of `Kept`), while a task verifies runs no other task and holds no done attester the
-rerun would take (`VerifyingGuardIdle`, a part of `Kept`), is in the workflow, holds none of the stalls #10082's copy
+evidence (`PassReadHead`, a part of `Kept`), makes verify only a task that merges (`VerifyingMerges`, a part of
+`Kept`), is in the workflow, holds none of the stalls #10082's copy
 leaves (`Excluded`), stands to the state `A` the settle's last pass read as the close leaves it (`CloseRel`: each task
 as `A` had it, or moved from a running or passed task to a state that is neither passed nor waiting for its
 attestation, its view kept, or, while a task verifies, held by the last pass for that verifying, its wait alone
@@ -24,8 +24,11 @@ attesting task of `S` is the task `A` and `Z` hold at its index: the last pass's
 settle's rejoin moves a task it takes where no task verifies and holds it for the verifying where one does, so its
 fixpoint leaves no task that waits for no verifying and that the rejoin takes (`fix_rule`, `rejoinsIdle_none`,
 `rejoinsWaiting_none`). The rerun takes no done attester where no task verifies, `Z` being its fixpoint
-(`FixRel.rerun`), and where one does `VerifyingGuardIdle` says no done attester is one the rerun would take
-(`rerun_back`).
+(`FixRel.rerun`, `rerun_back`). Where the merge task runs at its gate no task verifies: a task that verifies merges
+(`VerifyingMerges`) and at most one task merges (`OneMerge`, `noVerifying_of_runningMerge`). Where an open attesting
+task's attestation reaches a finished attester that has not covered it while a task verifies, the rerun's guard
+skips that attester and `t` waits for the verifying task (`WaitsFor.verifyingRerun`), whose move is the end of its
+verifying (M10).
 
 The proof reads each open attesting task `t`:
 
@@ -42,7 +45,8 @@ The proof reads each open attesting task `t`:
 * every attester its attestation reaches covers: else that attester is held by a verifying, which `t` waits for
   (`WaitsFor.attester`, or `WaitsFor.verifyingAttester` where it is finished), or is open and waits as `AttestSettled`
   asks, or is finished and `t` waits for an input of its own that has not passed (`WaitsFor.throughFinished`), or is
-  finished with every input passed: a done one the rerun takes (`rerun_back`) and a passed one the rejoin takes
+  finished with every input passed: while a task verifies, `t` waits for it (`WaitsFor.verifyingRerun`); else a done
+  one the rerun takes (`rerun_back`) and a passed one the rejoin takes
   (`rejoinsIdle_none`) are none, and the rest is the residue `FinishedAttesterUncovered`; so the attestation is
   complete on `Z` (`covered_back`, `reach_back`).
 * passed: the last pass did not return or rejoin it, so the read of its own head stands for the inputs it needs now
@@ -887,13 +891,12 @@ theorem rejoinsWaiting_none {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel
   · rw [hfa] at h'; exact absurd h' (by decide)
   · exact verifyingHeld_ne (holdable_of_attesting ha) hw h'
 
-/-- **No task of `S` is a done attester the rerun takes** (`RerunsUnguarded`). Where no task of `S` verifies, the close
+/-- **No task of `S` is a done attester the rerun takes, where no task of `S` verifies** (`RerunsUnguarded`): the close
 moves no task to done and none from verifying, and keeps whether the issue is out of the workflow, the evidence, the
 heads and the joins the rerun reads, so the rerun would take it on `Z`, which is a fixpoint of the rerun
-(`FixRel.rerun`); where one does, `VerifyingGuardIdle` says it is no such task. -/
-theorem rerun_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) (hG : VerifyingGuardIdle S)
+(`FixRel.rerun`). -/
+theorem rerun_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) (hv : aTaskVerifies S.tasks = false)
     (ha : S.attests = true) {u : Task} (hu : u ∈ S.tasks) (h : RerunsUnguarded S u) : False := by
-  cases hv : aTaskVerifies S.tasks
   · have hN := nodup_of_inv hI
     obtain ⟨hd, himp, hjr, hfa, hst, hout⟩ := h
     obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu
@@ -925,9 +928,21 @@ theorem rerun_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) (hG
     simp only [SettleAttest.Rejoined] at h2
     rw [hd] at h2
     exact absurd h2 (by decide)
-  · unfold aTaskVerifies at hv
+
+/-- **No task verifies where a task that merges runs**: a task that verifies merges (`VerifyingMerges`), and at most
+one task merges (`OneMerge`, a part of `Inv`), so the task that verifies is the one that runs. -/
+theorem noVerifying_of_runningMerge {S : State} (hI : Inv S) (hVM : VerifyingMerges S) {t : Task} (ht : t ∈ S.tasks)
+    (hm : merges t = true) (hrun : t.state = TaskRunning) : aTaskVerifies S.tasks = false := by
+  cases hv : aTaskVerifies S.tasks
+  · rfl
+  · exfalso
+    unfold aTaskVerifies at hv
     obtain ⟨v, hvm, hvs⟩ := List.any_eq_true.mp hv
-    exact (hG v hvm (by simpa using hvs)).2 u hu h
+    have hvs' : v.state = TaskVerifying := by simpa using hvs
+    have hid : v.id = t.id := hI.1.2.2.2.2.1.1 v hvm t ht (hVM v hvm hvs') hm
+    have hvt : v = t := C5Frames.eq_of_ids_nodup (nodup_of_inv hI) hvm ht hid
+    rw [hvt, hrun] at hvs'
+    exact absurd hvs' (by decide)
 
 /-- A task whose own evidence is stale has an attesting step: the evidence it reads is at one. -/
 theorem attests_of_ownEvidenceStale {s : State} {u : Task} (h : ownEvidenceStale s u = true) :
@@ -1069,13 +1084,14 @@ theorem joinedHead_of_readStands {s : State} {t : Task} (h : readStands s t = tr
 /-- **What the close leaves of the attesting tasks**, read against the state its settle's last pass read (`CloseRel`)
 and against the settle's stepping (`FixRel`), where neither the rerun nor one more pass of the settle leaves a finish,
 a rejoin, a rerun or a move but at a shut gate or a hold already recorded (`fix_rule`, `rejoinsIdle_none`,
-`rejoinsWaiting_none`, `rerun_back`), while a task verifies no done attester the rerun would take
-(`VerifyingGuardIdle`), in the workflow, outside the stalls #10082's copy leaves (`Excluded`), and where each wait for a
-verifying has a task that verifies (`VerifyingStands`, what the close leaves). A task that waits for a verifying is
-held by it (`HeldByVerifying`), and one whose attestation reaches an attester a verifying holds waits for that
-attester; any other is read as before the hold: it is the task `A` and `Z` hold. -/
+`rejoinsWaiting_none`, `rerun_back`), only a task that merges verifies (`VerifyingMerges`), in the workflow, outside the
+stalls #10082's copy leaves (`Excluded`), and where each wait for a verifying has a task that verifies
+(`VerifyingStands`, what the close leaves). A task that waits for a verifying is held by it (`HeldByVerifying`), one
+whose attestation reaches an attester a verifying holds waits for that attester, and one whose attestation reaches a
+finished attester that has not covered it waits for the task that verifies; any other is read as before the hold: it
+is the task `A` and `Z` hold. -/
 theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
-    (hG : VerifyingGuardIdle S) (hW : S.outOfWorkflow = false) (hR : CloseRel A S) (hF : FixRel Z S)
+    (hVM : VerifyingMerges S) (hW : S.outOfWorkflow = false) (hR : CloseRel A S) (hF : FixRel Z S)
     (hVS : VerifyingStands S) : AttestSettled S := by
   have hN := nodup_of_inv hI
   have hl : S.lingers = false := hI.2.1.1
@@ -1372,7 +1388,14 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
             have hfa' : (stepAt u (firstAttesting u)).2 = true :=
               firstAttesting_ok u (line_pos_of_attests hatu) (hI.1.1.2.2 u hu)
             rcases hsu with hd | hp
-            · exact rerun_back hI hF hG hattS hu ⟨hd, himp, hjr, hfa', hst, hW⟩
+            · cases hv : aTaskVerifies S.tasks
+              · exact rerun_back hI hF hv hattS hu ⟨hd, himp, hjr, hfa', hst, hW⟩
+              · -- the rerun's guard skips `u` while a task verifies: `t` waits for that task (M10)
+                unfold aTaskVerifies at hv
+                obtain ⟨v, hvm, hvs⟩ := List.any_eq_true.mp hv
+                have hvs' : v.state = TaskVerifying := by simpa using hvs
+                exact hno (Or.inr (Or.inr ⟨v, WaitsFor.verifyingRerun hu hut hatu hx hxi hcu hFu hvm hvs',
+                  Or.inl ⟨Or.inr hvs', v, hvm, hvs'⟩⟩))
             · exact rejoinsIdle_none hI hF hu (Or.inl hp) (fun h => hvu ⟨Or.inl h, hVS u hu h⟩)
                 ⟨himp, hjr, Or.inr ⟨hp, hst⟩, Or.inl hp, at_ne_zero_of_passed hI hu hp⟩
         · obtain ⟨w, hw', hwi, hne, hsp⟩ : ∃ w ∈ S.tasks, w.id ∈ attesterInputs S u ∧ w.id ≠ u.id ∧
@@ -1529,7 +1552,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         · exact hX.gateHeldStale ⟨t, ht, u, huS, hm, hrun, hwt, hAll, hne, hd, himp, hstS, hjr⟩
         · have hfa' : (stepAt u (firstAttesting u)).2 = true :=
             firstAttesting_ok u (line_pos_of_attests (attests_of_ownEvidenceStale hstS)) (hI.1.1.2.2 u huS)
-          exact rerun_back hI hF hG hattS huS ⟨hd, himp, hjr, hfa', hstS, hW⟩
+          exact rerun_back hI hF (noVerifying_of_runningMerge hI hVM ht hm hrun) hattS huS
+            ⟨hd, himp, hjr, hfa', hstS, hW⟩
     cases hOn : onMain t
     · have hrs := hRSt hOn (Or.inr ⟨hrun, hwt, hm⟩)
       have hJCt : joinedCurrent S.tasks t = true := by

@@ -197,7 +197,8 @@ theorem cx_gateHeld :
       (joinInputs gateHeld.tasks gateTester).2 = false := by
   have hc : closeFact step gateHeld 300 [] [] = gateHeld := by decide +kernel
   refine ⟨closeCx_static hc (by inv_dec gateHeldRank) (by decide +kernel) (by decide +kernel)
-      ⟨by decide +kernel, by decide +kernel⟩ (by decide +kernel) ?_, by decide +kernel, by decide +kernel⟩
+      ⟨by decide +kernel, by decide +kernel⟩ (by decide +kernel) ?_, by decide +kernel,
+      by decide +kernel⟩
   exact not_progressing_of (t := gateMergeRead) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
@@ -282,8 +283,8 @@ theorem verifying_moves :
       ownEvidenceStale verifyingStale verMerge = true ∧ (joinInputs verifyingStale.tasks verMerge).2 = true ∧
       ∀ reaches, Progressing reaches verifyingStale := by
   have hl : verifyingStale.tasks = [passedInput, verMerge] := rfl
-  refine ⟨by inv_dec verRank, ⟨by decide +kernel, by decide +kernel⟩, by decide +kernel, ?_, by decide +kernel,
-    by decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  refine ⟨by inv_dec verRank, ⟨by decide +kernel, by decide +kernel⟩, by decide +kernel, ?_,
+    by decide +kernel, by decide +kernel, by decide +kernel, fun reaches => ?_⟩
   · rintro ⟨-, u, -, -, hu, -, hatt, -, -, -, -, -, hV, -⟩
     rw [hl, List.mem_cons, List.mem_singleton] at hu
     rcases hu with rfl | rfl
@@ -326,8 +327,8 @@ def staleHold : State := { verifyingStale with tasks := [passedInput, staleHoldM
 /-- **"No task verifies" alone does not release a held wait** (why `Progress.waitsOn_releases_noHold` also reads every
 task's wait): `staleHold` keeps `Inv` and `Kept`, no task of it verifies, `u` is finished, and `t` still waits for it
 through `WaitsFor.verifyingAttester`, as `u`'s wait names a verifying. Neither `Inv` nor `Kept` (`PassReadHead`, and
-`VerifyingGuardIdle`, which reads only a state where a task verifies) says that a wait for a verifying has a task that
-verifies; the close leaves that (`VerifyingStands`, `close_verifying`), the fact's first state need not. -/
+`VerifyingMerges`, which reads only a task that verifies) says that a wait for a verifying has a task that verifies;
+the close leaves that (`VerifyingStands`, `close_verifying`), the fact's first state need not. -/
 theorem stale_hold_keeps_wait :
     Inv staleHold ∧ Kept staleHold ∧ (staleHold.tasks.any fun v => v.state == TaskVerifying) = false ∧
       Finished staleHoldMerge = true ∧ WaitsFor staleHold passedInput staleHoldMerge :=

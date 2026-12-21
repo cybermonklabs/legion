@@ -166,7 +166,7 @@ theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
 /-- `before` keeps `Kept`: its one pass, `tPass`, records the read head `head-t` (`PassReadHead`), and no task verifies
-(`VerifyingGuardIdle`). -/
+(`VerifyingMerges`). -/
 theorem before_kept : Progress.Kept before := ⟨by unfold Progress.PassReadHead; decide +kernel, by decide +kernel⟩
 
 /-- Before the fact `t` has a next move: its read is due (M4). -/
