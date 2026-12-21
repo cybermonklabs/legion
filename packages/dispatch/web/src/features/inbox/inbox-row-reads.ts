@@ -7,15 +7,10 @@ import {
   type UseQueryOptions,
   useQuery,
 } from "@tanstack/react-query";
+import type { RefObject } from "react";
 
 import { api } from "../../api/client";
-import {
-  agentConversationQuery,
-  agentMessagesQuery,
-  askThreadQuery,
-  issueQuery,
-} from "../../api/queries";
-import { fetchOrder } from "../../api/query-refresh";
+import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
 import type { InboxPressRoute } from "../../lib/browser-timings";
 import { startAgentStatesRead } from "../refs/agent-registry";
@@ -29,7 +24,7 @@ import {
   readInboxOpen,
   useInboxOpenRead,
 } from "./inbox-open-timing";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
 
 /** Both the pane's kind check and its card share the same ask query. */
 export function useInboxAskRead(threadId: string) {
@@ -214,11 +209,14 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
  *  deleted either; a question's asker, resolver and replies' authors), which the open's
  *  completion waits on; its body keeps the queries and their errors. A question comes with its
  *  facts in its row, so no read of it goes out here, and a decision question's document reads go
- *  out from those facts. */
+ *  out from those facts. A decision block's ask opens its document's column, whose reads need the
+ *  ask's block: they go out from the ask's answer while `selected`, the Inbox's selection as it
+ *  stands now (`PaneSelection.selectedNow`), is still the row, timed or not. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
-  open: InboxOpenTiming | undefined
+  open: InboxOpenTiming | undefined,
+  selected: RefObject<string | undefined>
 ): void {
   if (row?.kind === "ask") {
     startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
@@ -228,8 +226,7 @@ export function startInboxRowRead(
   if (row?.kind !== "thread") return;
   const start = <T extends object, TKey extends QueryKey>(
     route: InboxPressRoute,
-    build: (read: InboxOpenReader) => UseQueryOptions<T, Error, T, TKey>,
-    beforeFetch?: () => void
+    build: (read: InboxOpenReader) => UseQueryOptions<T, Error, T, TKey>
   ) => {
     let queryHash: string;
     const options = client.defaultQueryOptions(
@@ -237,7 +234,6 @@ export function startInboxRowRead(
     );
     queryHash = options.queryHash;
     startPressRead(client, options, () => {
-      beforeFetch?.();
       if (open?.isCurrent() && !open.press.marked) {
         open.read = { hash: options.queryHash, route };
       }
@@ -245,25 +241,12 @@ export function startInboxRowRead(
   };
   const thread = inboxThreadRow(row.thread);
   if (thread.kind === "agent") {
-    start(
-      DISPATCH_TIMING_GET_ROUTES.live,
-      (read) => inboxAgentQuery(thread.session.id, read),
-      () => {
-        // Register both orders before the first list request, just as AgentThreadBody does.
-        fetchOrder(client, agentMessagesQuery(thread.session.id).queryKey);
-        fetchOrder(client, agentConversationQuery(thread.session.id, thread.thread_id).queryKey);
-      }
-    );
+    start(DISPATCH_TIMING_GET_ROUTES.live, (read) => inboxAgentQuery(thread.session.id, read));
   } else if (thread.kind === "ask") {
-    // A decision block's ask opens its document's column, whose reads need the ask's block: they
-    // go out from the ask's answer, while the open is still the reader's.
+    const id = rowId(row);
     start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
       inboxAskQuery(thread.thread_id, read, ({ ask }) => {
-        if (
-          (open === undefined || open.isCurrent()) &&
-          ask.id === thread.thread_id &&
-          isDecisionAsk(ask)
-        ) {
+        if (selected.current === id && ask.id === thread.thread_id && isDecisionAsk(ask)) {
           startDecisionDocumentReads(client, ask);
         }
       })

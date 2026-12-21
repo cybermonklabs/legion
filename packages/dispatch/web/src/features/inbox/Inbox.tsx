@@ -2253,7 +2253,7 @@ function InboxBody({
     const timing = startOpenTiming(id, event);
     if (id === paneSelection.id) return;
     const row = byId.get(id);
-    startInboxRowRead(queryClient, row, timing);
+    startInboxRowRead(queryClient, row, timing, paneSelection.selectedNow);
     if (row?.kind === "ask" && row.ask.kind === "approval") {
       startRequestDocumentReads(queryClient, row.ask.approval);
     }

@@ -3,10 +3,12 @@ body: |-
   `GET /api/v1/comments/{id}` and `GET /api/v1/asks/{id}` now hold a comment or an ask on a
   project's document to the document's project, as the document's own comment and ask lists
   already did. A caller who cannot see the project gets the answer the route gives an id that no
-  comment or ask holds, `404 NOT_FOUND`, and the handler does not read the thread. An ask's parties
-  still read it: the person it waits on, and a person whose own Inbox thread row holds it. A reply
-  in such a document's thread is held the same way. A comment or an ask on an issue is answered as
-  before.
+  comment or ask holds, `404 NOT_FOUND`, and the handler does not read the thread. A token is held
+  to its own project list, so a token whose list does not name the project is refused too, a
+  member's own token included. An ask's parties still read it, but only with a credential that
+  holds the person scope: the person it waits on, and a person whose own Inbox thread row holds
+  it. A reply in such a document's thread is held the same way. A comment or an ask on an issue is
+  answered as before.
 time: 2026-12-16T14:54:24Z
 custom:
     Issue: LINUX-3826
