@@ -32,9 +32,8 @@ import (
 //     has an open child of its own in Dispatch;
 //   - a member whose parent is done;
 //   - a member of a tree whose root is done;
-//   - a member at a step of a role the deployment defines, with that step's open run, whose
-//     record computes its step role from the step-run rows (stepRoleSQL), so the judgement's
-//     read of it reads step_starts.
+//   - a member at a deployment role's open run, with its joined tester waiting for an agent. The
+//     role comes from step_starts; the wait comes from core_live_obligations.
 //
 // The test reads the slots and judges the admission as a pass does (blockers.JudgeAdmission), in a
 // new transaction. Then it reads in that same transaction each user table that Postgres counts a
@@ -74,8 +73,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		} {
 			seedAt(t, tx, seeded, seeded.Phase)
 		}
-		// The member at step: its plan `implementer checker`, its task running at the checker's
-		// step, and that step's open run, the run the record of it reads its step role from.
+		// The checker decides the observed step role even while its joined tester waits.
 		version := record.PlanVersion{Issue: stepping, Generation: 1, Version: 1, ArtifactID: "artifact-plan-6", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-1-architect", GivenAt: now}
 		task := record.PlanTask{Issue: stepping, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the change.",
@@ -83,6 +81,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		steps := []record.PlanStep{
 			{Issue: stepping, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: stepping, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: "review"},
+			{Issue: stepping, Generation: 1, Task: "a", Position: 3, Role: "tester", Type: "testing", Together: true},
 		}
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
@@ -99,6 +98,14 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			return err
 		}
 		seedAt(t, tx, issue(stepping, root, root, phase.Step, "in_progress"), phase.Step)
+		if _, err := tx.Exec(ctx, `with project_table as (
+			insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}')
+			returning core, project
+		)
+		insert into core_live_obligations (core, project, issue, generation, kind, subject, episode)
+		select core, project, $1, 1, 'start', $1 || '/a/3/tester/agent-wait', 1 from project_table`, stepping); err != nil {
+			return err
+		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: now}); err != nil {
 			return err
 		}
@@ -208,6 +215,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	// step, which its record computes from that step's open run.
 	if !slices.Contains(scanned, "step_starts") {
 		t.Fatalf("the transaction counts scans of %v and none of step_starts: the judgement read no step role of %s, the member at step", scanned, stepping)
+	}
+	if !slices.Contains(scanned, "core_live_obligations") {
+		t.Fatalf("the transaction counts scans of %v and none of core_live_obligations: the judgement did not read the joined wait of %s", scanned, stepping)
 	}
 	if stepped, err := records.Issue(ctx, tx, stepping); err != nil || stepped == nil || stepped.ObservedStepRole != "checker" {
 		t.Fatalf("%s reads %+v, %v; want its step role checker, the role of its step's open run", stepping, stepped, err)
