@@ -2511,6 +2511,13 @@ tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run give
 `--reporter` of its own writes no such report, and a target that runs Playwright more than
 once in one action keeps the last run's report.
 
+After the run, each of the two wrappers checks the target's row count with
+`bun e2e/tools/blob-rows.ts shard <lane>-shard-<n>` or `bun e2e/tools/blob-rows.ts alone <project>`,
+run from this package.
+It fails the target when the blob report of this attempt is missing (or, for a shard target, its row
+lists), and when the blob report holds another number of rows than the list reporter printed.
+The header of e2e/tools/blob-rows.ts holds the rest of its contract.
+
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it
 when that attempt failed (`mode === "retain-on-first-failure" && this._testInfo.retry

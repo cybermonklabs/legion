@@ -19,7 +19,8 @@
 # in main's history; a verified copy of a DISPATCH_BUILD_CACHE entry, else the build), the retention
 # pair with e2e/tools/retention-pair.ts (the last line of its report), and a stall directory of
 # its own. On a leg of ci.yaml, where DISPATCH_BUILD_CACHE is set, the leg built the previous
-# release for it, so e2e/previous-build-check.sh first holds the target to that copy: it fails by
+# release for it, so the target resolves the commit the leg built (DISPATCH_LEG_PREVIOUS_COMMIT,
+# as TWO_BUILDS_PREVIOUS) and e2e/previous-build-check.sh first holds it to that copy: it fails by
 # name where the leg left none, rather than let prepare build one.
 #
 # Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
@@ -36,6 +37,7 @@ else
   : "${TEST_TMPDIR:?e2e/multiprocess-run.sh prepares its builds under TEST_TMPDIR, which Bazel sets}"
   previous=$TEST_TMPDIR/dispatch-previous
   if [[ -n "${DISPATCH_BUILD_CACHE:-}" ]]; then
+    [[ -z "${DISPATCH_LEG_PREVIOUS_COMMIT:-}" ]] || export TWO_BUILDS_PREVIOUS=$DISPATCH_LEG_PREVIOUS_COMMIT
     e2e/previous-build-check.sh
   fi
   ../envoy/scripts/dispatch-build-prepare.sh prepare previous "$previous"

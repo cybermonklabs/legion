@@ -1229,8 +1229,9 @@ test_suite(
 # leg-prepare:dispatch-previous, on it and on :e2e_cross_build_previous, the readers of the previous
 # release's build: targets.py packs them onto one leg of test-x86_64 (the leg's dispatch_previous
 # fact), whose test step builds that release there once, before its Bazel run, where the leg's
-# restore found no complete copy (.github/scripts/ci-leg.sh); each reader then holds itself to that
-# copy (e2e/previous-build-check.sh), so neither builds one of its own.
+# restore found no complete copy (.github/scripts/ci-leg.sh); each reader then resolves the commit
+# the leg built (DISPATCH_LEG_PREVIOUS_COMMIT) and holds itself to that copy
+# (e2e/previous-build-check.sh), so neither builds one of its own.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1252,6 +1253,7 @@ step_test(
         "DISPATCH_BUILD_CACHE",
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
+        "DISPATCH_LEG_PREVIOUS_COMMIT",
         "LEGION_BASE_SHA",
         "HOME",
         "LANG",
@@ -1363,7 +1365,10 @@ bun_script_test(
         ("first-rollout", []),
         (
             "previous",
-            ["TWO_BUILDS_PREVIOUS"],
+            [
+                "DISPATCH_LEG_PREVIOUS_COMMIT",
+                "TWO_BUILDS_PREVIOUS",
+            ],
         ),
     ]
 ]

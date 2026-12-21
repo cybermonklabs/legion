@@ -12,10 +12,12 @@
 #
 # Run from packages/dispatch, where DISPATCH_BUILD_CACHE is set, before
 # dispatch-build-prepare.sh prepare previous, which then copies the entry. It resolves the release
-# as prepare does (dispatch-build-prepare.sh resolve previous) and reads the record first. An empty
-# or missing directory fails at once; any other must pass build-dispatch-build.sh's own test of a
-# complete build of that commit, which the script makes on a non-empty directory, building nothing
-# there. It exits 0 where the directory holds that build, and 1 naming what it found.
+# as prepare does (dispatch-build-prepare.sh resolve previous), which gives the commit the leg built
+# where the run script set TWO_BUILDS_PREVIOUS to DISPATCH_LEG_PREVIOUS_COMMIT, and reads the
+# record first. An empty or missing directory fails at once; any other must pass
+# build-dispatch-build.sh's own test of a complete build of that commit, which the script makes on a
+# non-empty directory, building nothing there. It exits 0 where the directory holds that build, and
+# 1 naming what it found.
 set -euo pipefail
 
 target=${TEST_TARGET:-this reader}

@@ -201,7 +201,8 @@
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 #             On a leg whose entry says dispatch_previous, before that ledger, it makes the
-#             previous release's build its readers take, at most once (previous_build).
+#             previous release's build its readers take, at most once, and exports the commit it
+#             resolved as DISPATCH_LEG_PREVIOUS_COMMIT for them (previous_build).
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs, each failed action's stderr and its Go
 #             tests' test2json events (each executed result's file listed in the ledger's
@@ -915,7 +916,10 @@ forward_cut() {
 # CI_LEG_PREVIOUS_BUILD_SECONDS. A failed or cut build leaves the directory holding only the record
 # FAILED, which names the commit; each reader reads it and fails by name
 # (packages/dispatch/e2e/previous-build-check.sh), and the leg's other tests still run. No step
-# saves the build, as only main saves these entries, so a re-run builds it again.
+# saves the build, as only main saves these entries, so a re-run builds it again. The resolved
+# commit is exported as DISPATCH_LEG_PREVIOUS_COMMIT, which both readers inherit and resolve in
+# place of the newest release: they run minutes later, and a release tag that lands on the base in
+# between would otherwise give them another commit than the one the leg built.
 previous_build() {
   local scripts=packages/envoy/scripts dir commit status=0 refusal why
   local bound=${CI_LEG_PREVIOUS_BUILD_SECONDS:-600} started=$SECONDS
@@ -925,6 +929,7 @@ previous_build() {
   [[ $dir == /* ]] ||
     fail "the leg holds a reader of the previous release's build, and DISPATCH_BUILD_CACHE names no directory for it (\"${DISPATCH_BUILD_CACHE:-}\"): ci.yaml's step \"Resolve the earlier Dispatch builds\" sets it"
   if commit=$("$scripts/dispatch-build-prepare.sh" resolve previous); then
+    export DISPATCH_LEG_PREVIOUS_COMMIT=$commit
     if [ -d "$dir" ] && [ -n "$(ls -A -- "$dir")" ]; then
       if refusal=$("$scripts/build-dispatch-build.sh" --commit "$commit" --out "$dir" 2>&1); then
         echo "ci-leg: $job leg $leg: $dir holds a complete build of the previous release, $commit, so nothing builds it"
