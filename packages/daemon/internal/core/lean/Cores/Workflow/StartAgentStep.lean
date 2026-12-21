@@ -33,7 +33,7 @@ def OwedAt (s : State) (t : Task) : Prop :=
 
 theorem liveTask_iff (s : State) (t : Task) :
     LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
-      ((t.wait = "" ∧ ¬ WaitsAt s t) ∨ OwedAt s t) := Iff.rfl
+      ((t.wait = "" ∧ ¬ MemberWaitsAt s t) ∨ OwedAt s t) := Iff.rfl
 
 /-- The loader's contract, but for the tasks of `xs`: a step entering a task has ended its old start and not yet
 recorded its new one. -/
@@ -296,7 +296,7 @@ theorem calm_keeps_but' {X Y : State} {x : String} (hc : Calm X Y) (h : AgentInv
 owed, and keeps every task's held start at its place held, is calm. -/
 theorem calm_of_tasks {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hw : ∀ u ∈ X.tasks, WaitsAt X u → WaitsAt Y u) : Calm X Y := by
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hw : ∀ u ∈ X.tasks, MemberWaitsAt X u → MemberWaitsAt Y u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
   obtain ⟨h1, h2, h3⟩ := hl
   refine ⟨h1, h2, ?_⟩
@@ -307,7 +307,7 @@ theorem calm_of_tasks {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgen
 /-- A change that keeps the agent queue keeps every held start held. -/
 theorem waits_of_eq {X Y : State} (h : Y.agentWaiters = X.agentWaiters) (hg : Y.generation = X.generation)
     (ht : Y.tasks = X.tasks) (ha : Y.ownArchitect = X.ownArchitect) :
-    ∀ u ∈ X.tasks, WaitsAt X u → WaitsAt Y u := by
+    ∀ u ∈ X.tasks, MemberWaitsAt X u → MemberWaitsAt Y u := by
   rintro u - ⟨w, hw, h1, h2, h3⟩
   have hv : invalidAgentWait Y w = invalidAgentWait X w := by
     unfold invalidAgentWait claimOf

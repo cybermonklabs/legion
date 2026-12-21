@@ -35,7 +35,7 @@ owed starts only shrink, and each held start of its earlier self stays held. -/
 theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
     (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
     (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
-    (hW : WaitsAt X u0 → WaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
+    (hW : MemberWaitsAt X u0 → MemberWaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
   obtain ⟨h1, h2, h3⟩ := h
   have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
   refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩

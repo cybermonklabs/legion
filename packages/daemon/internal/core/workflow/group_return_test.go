@@ -77,3 +77,46 @@ func TestAGroupReturnsToTheStepItsReportsOnTheGroupsHeadName(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyAJoinedReturnEndsItsNamedRunBeforeEntry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                       string
+		from, joinedAt, generation int64
+		endFirst                   bool
+	}{
+		{name: "serial", from: 1, generation: 3},
+		{name: "from joined to serial", from: 2, joinedAt: 3, generation: 3},
+		{name: "joined with a named run", from: 1, joinedAt: 2, generation: 3, endFirst: true},
+		{name: "joined without a named run", from: 1, joinedAt: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line := []LineStep{
+				{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+				{Phase: Testing, Role: Tester, Claim: cTester, Together: tc.joinedAt == 2},
+				{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Together: tc.joinedAt == 3},
+			}
+			role, claim := line[tc.from-1].Role, line[tc.from-1].Claim
+			st := stepping{at: 200, s: State{Issue: issueKey, Generation: 3,
+				Tasks:    []Task{{ID: "a", At: tc.from, State: TaskRunning, Line: line}},
+				OpenRuns: []OpenRun{{Task: "a", Place: tc.from, Role: role, Claim: claim, Entry: 1, Generation: 3}},
+			}}
+			worked := StepRecord{Task: "a", Place: tc.from, Role: role, Claim: claim, Entry: 1, Generation: tc.generation}
+			st.returnWork(0, 1, Handoff{}, "retry", Notice{}, worked)
+
+			start, failed := -1, -1
+			for i, e := range st.effects {
+				switch {
+				case e.Kind == EffectOweTask && e.Owe.Task == "a" && e.Owe.Place == 1:
+					start = i
+				case e.Kind == EffectEndStep && e.Step.Result == ResultFailed && e.Step.Task == "a" && e.Step.Generation == tc.generation:
+					failed = i
+				}
+			}
+			if start < 0 || failed < 0 || (failed < start) != tc.endFirst {
+				t.Fatalf("failed end index %d, start index %d, want both with the end first = %t: %s", failed, start, tc.endFirst, encoded(st.effects))
+			}
+		})
+	}
+}

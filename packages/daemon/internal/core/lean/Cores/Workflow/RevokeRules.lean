@@ -789,10 +789,11 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (hids : Progress.IdsPositive ((returnAttested st ti c).2.effects.drop st.effects.length)) :
     ((st.s.tasks.getD ti default).wait ≠ WaitAttestation →
       ¬ OwedAt (returnAttested st ti c).2.s (st.s.tasks.getD ti default)) ∧
-    ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
+    (aTaskVerifies st.s.tasks = false → ∀ id ∈ failedFor st ti,
+      revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
       Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (returnAttested st ti c).2.s
-        ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
+        ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)) := by
   by_cases hv : aTaskVerifies st.s.tasks = true
   · refine ⟨fun hw => ?_, fun hn => by simp [hv] at hn⟩
     rw [returnAttested_held_trace st ti c ha himp hin hf hv]
@@ -857,10 +858,11 @@ def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : 
     failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
     Progress.IdsPositive ((ret st ti c).2.effects.drop st.effects.length) → 0 ≤ st.s.lastEffect.toInt →
     ¬ OwedAt (ret st ti c).2.s (st.s.tasks.getD ti default) ∧
-    ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
+    (aTaskVerifies st.s.tasks = false → ∀ id ∈ failedFor st ti,
+      revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
       Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (ret st ti c).2.s
-        ((ret st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)
+        ((ret st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default))
 
 /-- The copy's `returnAttested` meets the attestation wait. -/
 theorem revoke_meets_wait : RevokeMeetsWait returnAttested := fun st ti c hC hti ha himp hin hf hw hids _ =>
@@ -932,17 +934,19 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
     ∃ pre : Stepping, Settles pre (report s t r) ∧
       (pre.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
       (pre.s.tasks.getD (Case.index s r) default).«at» = (s.tasks.getD (Case.index s r) default).«at» ∧
-      (∀ id ∈ failedOf (failBase s t r) (Case.index s r),
-        revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
-        lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
-        (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default).«at» =
-          lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) ∧
+      (aTaskVerifies (failBase s t r).s.tasks = false →
+        ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
+          revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
+          lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
+          (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default).«at» =
+            lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) ∧
       (Rows.Contract s → (failTask s t r).wait ≠ WaitAttestation → ¬ OwedAt pre.s (failTask s t r)) ∧
-      (Rows.Contract s → ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
-        revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
-        lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
-        Started ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) pre.s
-          (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) := by
+      (Rows.Contract s → aTaskVerifies (failBase s t r).s.tasks = false →
+        ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
+          revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
+          lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
+          Started ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) pre.s
+            (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, -, -, -, k6, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨hi, -⟩ := hv.found

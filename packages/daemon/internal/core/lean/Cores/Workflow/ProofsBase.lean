@@ -1355,18 +1355,23 @@ def staleOwe (s : State) (r : Report) : Owe :=
     phase := (stepAt (Case.task s r) (Case.entry s r).place).1.phase, entry := (Case.entry s r).entry,
     movedBack := (Case.entry s r).movedBack }
 
-/-- Rule 8c on the stepping `reportOn` returns: the start owed again where its task runs free there, then the refusal
-on that stepping, whose group stays. -/
+/-- Rule 8c re-owes a live entry only if its place is free. For a member, its sibling must not hold the agent. -/
+def staleReoweAllowed (s : State) (g : Option GroupTake) (r : Report) : Bool :=
+  let t := Case.task s r
+  let entry := Case.entry s r
+  runsFreeAt s entry.task entry.place && (g.isNone || !memberBusy s t (stepAt t entry.place).1 entry.claim)
+
+/-- Rule 8c on the stepping `reportOn` returns: re-owe when allowed, then refuse without changing its group. -/
 theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
     (h : StaleEntryBehind s r) :
     ∃ w, reportOn { s, effects := [], «at» := t, group := g } r =
-      reportOn.fin (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
+      reportOn.fin (if staleReoweAllowed s g r then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t, group := g } EffectOweEntry (staleOwe s r)
         else { s, effects := [], «at» := t, group := g })
-        (refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
+        (refuse (if staleReoweAllowed s g r then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -1383,6 +1388,7 @@ theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {
     rw [bne_iff_ne, ne_eq, behindClause_eq_empty]
     rintro ⟨h1, h2, h3, h4⟩
     exact hans ⟨by simpa only [bne_iff_ne] using h1, h2, h3, h4⟩
+  unfold staleReoweAllowed
   navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, hra, hgt, hcl]
   first
     | exact ⟨_, rfl⟩
@@ -1390,7 +1396,7 @@ theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {
 
 theorem reportOn_behind {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
+      refuse (if staleReoweAllowed s g r then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -1697,7 +1703,9 @@ theorem report_behind (h : StaleEntryBehind s r) :
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
         else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w := by
-  rw [report_serial hG]; exact reportOn_behind h
+  rw [report_serial hG]
+  simpa only [staleReoweAllowed, Option.isNone_none, Bool.true_or, Bool.and_true] using
+    (reportOn_behind (t := t) (g := none) h)
 
 /-- Past rule 8, rules 10 to 16 refuse the report, spent or not. -/
 theorem report_later (hJ : Judged s r) (hRL : RefusedLater s r) : RefShape s t r (report s t r) := by

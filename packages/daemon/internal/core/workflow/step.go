@@ -168,12 +168,15 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
 			if runsFreeAt(s, entry.Task, entry.Place) {
 				step, _ := stepAt(t, entry.Place)
-				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
-				if owes(s.Owed, r.Claim, entry) {
-					owe.Resent = true
-					st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
-				} else {
-					st.owe(EffectOweEntry, owe)
+				// A joined member can stand at its step while a sibling still occupies its agent.
+				if st.group == nil || !st.memberBusy(t, step, entry.Claim) {
+					owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
+					if owes(s.Owed, r.Claim, entry) {
+						owe.Resent = true
+						st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
+					} else {
+						st.owe(EffectOweEntry, owe)
+					}
 				}
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
@@ -405,8 +408,15 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	worked.Result, worked.ReturnedTo = ResultFailed, target
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	// A group re-entry can end this run before its new start, so name its failed end first.
+	endBeforeEntry := worked.Generation != 0 && grouped(t)
+	if endBeforeEntry {
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	}
 	st.enter(t, true, carried, reason, ended)
-	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	if !endBeforeEntry {
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	}
 }
 
 // returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
@@ -577,13 +587,15 @@ func takesMergeAtMove(s State, t Task) bool {
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
 // no merger is owed, t stands in verifying at its merge, the merger's completion is owed only where a
 // run of the merger given its task stands there (the engine's mergedEntry), and the runner takes the
-// merge after the owner is told of the step the move ended.
+// merge after the owner is told of the step the move ended. The record lists no merger as running
+// in verifying.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 	st.s.MergerOwed = ran && entry.Given
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t.State = TaskVerifying
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.forgetRunningAgent(t.ID)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})

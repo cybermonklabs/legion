@@ -64,6 +64,46 @@ func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 	}
 }
 
+func TestTakingAMergeAlreadyMadeDropsItsOccupant(t *testing.T) {
+	t.Parallel()
+	merger := AgentOccupant{Task: "a", Place: 1, Agent: Merger, ClaimAgent: Merger}
+	other := AgentOccupant{Task: "b", Place: 1, Agent: Tester, ClaimAgent: Tester}
+	start := Owe{Task: "a", Place: 1, Role: Merger, Phase: Merging, Claim: cMerger}
+	for _, tc := range []struct {
+		name      string
+		pullState string
+		wantState TaskState
+		wantRows  []AgentOccupant
+		wantKinds []EffectKind
+	}{
+		{"already merged", PullRequestMerged, TaskVerifying, []AgentOccupant{other}, []EffectKind{EffectTakeMerge}},
+		{"still open", PullRequestOpen, TaskRunning, []AgentOccupant{merger, other}, []EffectKind{EffectOweTask, EffectOpen}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := State{
+				Issue: "L-7", Generation: 3, RunningAgentsKnown: true, RunningAgents: []AgentOccupant{merger, other},
+				Tasks: []Task{
+					{ID: "a", At: 1, State: TaskRunning, PullState: tc.pullState,
+						Line: []LineStep{{Phase: Merging, Role: Merger, Claim: cMerger}}},
+					{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}},
+				},
+			}
+			next, effects := Step(s, NewAwaitAgent(300, start))
+			var kinds []EffectKind
+			for _, e := range effects {
+				kinds = append(kinds, e.Kind)
+			}
+			if !reflect.DeepEqual(kinds, tc.wantKinds) || next.Tasks[0].State != tc.wantState {
+				t.Fatalf("hand-off emitted %v and left task a %q, want %v and %q", kinds, next.Tasks[0].State, tc.wantKinds, tc.wantState)
+			}
+			if !reflect.DeepEqual(next.RunningAgents, tc.wantRows) {
+				t.Errorf("running agents = %+v, want %+v", next.RunningAgents, tc.wantRows)
+			}
+		})
+	}
+}
+
 // A hand-off of the start of a group's first member reads that member's agent as the start runs
 // under it (startIdentity), as a hand-off of a step of no group does: the member's own run stored
 // under an agent-named claim another task runs makes the member wait, and the group's other

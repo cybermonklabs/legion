@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -343,5 +345,102 @@ func TestAStaleJoinedLeadWaitDoesNotGiveItsAgentToTheSibling(t *testing.T) {
 	}
 	if !leadStarted || siblingStarted {
 		t.Fatalf("new generation runs = %+v, want the lead on its agent without the sibling", after.OpenRuns)
+	}
+}
+
+func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, agent, refusal string
+		wait, solo, reowe    bool
+	}{
+		{name: "shared", agent: "planner", refusal: "HANDOFF_STALE_ENTRY"},
+		{name: "already waiting", agent: "planner", refusal: "HANDOFF_STALE_ENTRY", wait: true},
+		{name: "unjoined", agent: "planner", refusal: "HANDOFF_NOT_CURRENT_PHASE", solo: true},
+		{name: "distinct", agent: "implementer", refusal: "HANDOFF_STALE_ENTRY", reowe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, phase.Planning, nil)
+			const planner = "legion-legion-legion-208-planner"
+			const implementer = "legion-legion-legion-208-implementer"
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: []string{"planner", "implementer"}}); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "default", record.TaskPlace{}, record.TaskDone); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "a", contractStep(1), record.TaskRunning); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update plan_steps set agent_key = 'k' where issue = $1 and generation = 7 and task = 'a' and position = 1`, issueKey); err != nil {
+					return err
+				}
+				key := "k"
+				if tc.reowe {
+					key = "other"
+				}
+				if _, err := tx.Exec(ctx, `update plan_steps set together = true, agent_key = $2, agent = $3
+					where issue = $1 and generation = 7 and task = 'a' and position = 2`, issueKey, key, tc.agent); err != nil {
+					return err
+				}
+				records := record.NewStore()
+				task, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "a")
+				if err != nil {
+					return err
+				}
+				_, err = records.StartRun(ctx, tx, task, contractStep(1), record.RunStart{
+					Claim: planner, StartedAt: epoch, Entry: record.RunEntry{Entry: 1, Task: "Plan a.", Given: "Plan a."},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: engine.StepID(issueKey, 7, ref.Place(), ref.Starts()), Task: "a", Step: 1,
+							Kind: record.PlaceStep, Role: "planner", Agent: planner, Generation: 7, StartedAt: &epoch}
+					},
+				})
+				return err
+			})
+			r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "Old work.", Given: "Old work."})
+			r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "Current work.", Given: "Current work."})
+			if tc.wait {
+				r.apply("wait-for-lead", workflow.NewAwaitAgent(0, workflow.Owe{Task: "a", Place: 1, Phase: workflow.Planning, Role: workflow.Planner, Claim: planner}))
+			}
+			if tc.solo {
+				r.write(func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `update plan_steps set together = false
+						where issue = $1 and generation = 7 and task = 'a' and position = 2`, issueKey)
+					return err
+				})
+			}
+			report := workflow.Report{Key: "stale-implementer", Claim: implementer, Role: workflow.Implementer, Task: "a",
+				Generation: 7, Serving: 7, Entry: 1, Commit: "old", Body: `{"head":"old"}`, Record: "rec-old", Version: 1, Session: "ses-implementer"}
+			event := workflow.NewReport(0, report)
+			before := r.load(event)
+			site, found := workflow.ReportSiteOf(before, report)
+			leadRuns := slices.ContainsFunc(before.OpenRuns, func(run workflow.OpenRun) bool {
+				return run.Task == "a" && run.Place == 1 && run.Generation == 7 && run.Claim == planner
+			})
+			if !found || site.Entry.Entry != 2 || site.Entry.Place != 2 || !leadRuns || len(before.Owed) != 0 {
+				t.Fatalf("load did not give the live lead and historical entry 2: report site = %+v, open runs = %+v, owes = %+v",
+					site, before.OpenRuns, before.Owed)
+			}
+			if tc.wait != slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool {
+				return w.Task == "a" && w.Place == 2 && w.Generation == 7 && w.Episode != 0 && w.Claim == implementer &&
+					w.Agent == "planner" && w.ClaimAgent == "implementer" && w.Start.Phase == workflow.Implementing
+			}) {
+				t.Fatalf("want a current implementer wait only in the held control, got %+v", before.AgentWaiters)
+			}
+			got := r.apply(report.Key, event)
+			answer := workflowcore.AnswerOf(got)
+			if answer.Refusal == nil || answer.Refusal.Code != tc.refusal || answer.Recorded {
+				t.Fatalf("stale report answer = %+v, want an unspent %s", answer, tc.refusal)
+			}
+			after := r.load(workflow.Event{})
+			effects := workflowEffects(got.Effects)
+			resent := slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectOweEntry && f.Owe.Task == "a" && f.Owe.Place == 2 && f.Owe.Entry == 2
+			})
+			if tc.reowe != resent || (!tc.reowe && len(after.Owed) != 0) || (tc.reowe && len(after.Owed) != 1) {
+				t.Fatalf("stale report effects = %+v, kept owes = %+v; want re-owe only for the distinct-agent control", effects, after.Owed)
+			}
+		})
 	}
 }

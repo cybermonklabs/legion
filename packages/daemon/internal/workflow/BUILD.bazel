@@ -305,6 +305,7 @@ go_test(
         "join_head_test.go",
         "join_late_review_rejoin_test.go",
         "join_promotion_test.go",
+        "join_return_agent_test.go",
         "join_review_wait_test.go",
         "join_test.go",
         "join_wait_held_approval_test.go",

@@ -148,12 +148,15 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
-  ((¬ GateRead T ∨ GateOpensAt X k) →
-    ∃ B, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
-  (GateRead T → ¬ GateOpensAt X k →
-    (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
-      (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
+  match X.group with
+  | some g => Y = { X with group := some { g with reported := true } }
+  | none =>
+    ((¬ GateRead T ∨ GateOpensAt X k) →
+      ∃ B, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
+        OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
+    (GateRead T → ¬ GateOpensAt X k →
+      (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
+        (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
 /-- `SettleStep` before the restatement. -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
@@ -173,9 +176,11 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
     (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
     (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
-    EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
+    if (settleAt st j).group.isSome then DoneOrSame ((settleAt st j).s.tasks.getD j default) outT
+    else EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
-    outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
+    if (settleAt st j).group.isSome then DoneOrSame ((settleAt st j).s.tasks.getD j default) outT
+    else outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
   (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
   (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
@@ -244,8 +249,12 @@ theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
   unfold MovedStep at h
   unfold OldMovedStep
   dsimp only at h ⊢
+  cases hg : X.group
+  case some g =>
+    simpa only [hg] using h
+  rw [hg] at h
   refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
-  · obtain ⟨h1, h2, -, h4⟩ := h.1 g
+  · obtain ⟨h1, h2, -, h4, -, -⟩ := h.1 g
     exact ⟨passedFrom X k, h1, h2, oldMovesFrom_of h4 ((passedFrom_attests X k).trans hX)⟩
   · obtain ⟨h1, h2, h3, h4⟩ := h.2 g1 g2
     exact ⟨h1, h2, h3, oldHeld_of h4⟩
@@ -319,8 +328,13 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
     · have hM := h.2.1 hm
       unfold MovedStep at hM
       dsimp only at hM
+      cases hxg : X.group
+      case some g =>
+        rw [hxg] at hM
+        rw [hM]
+      rw [hxg] at hM
       by_cases hg : ¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt X k
-      · obtain ⟨-, -, -, m⟩ := hM.1 hg
+      · obtain ⟨-, -, -, m, -, -⟩ := hM.1 hg
         exact (movesFrom_attests m).trans (passedFrom_attests X k)
       · have hg1 : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
         have hg2 : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
@@ -349,7 +363,13 @@ theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effec
 theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m) :
     OldAttestRule st j outT m := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  exact ⟨h1, h2, fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
+  refine ⟨h1, h2, fun a b => ?_, h4, h5, h6, h7⟩
+  have hm := h3 a b
+  by_cases hg : (settleAt st j).group.isSome = true
+  · rw [ite_eq_left hg] at hm ⊢
+    exact hm
+  · rw [ite_eq_right hg] at hm ⊢
+    exact ⟨hm.1, oldMovedOn_of hm.2⟩
 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/
 theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) : OldMovesBody st A := by
@@ -414,6 +434,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     (hMF : OldMovesFrom B 0 (carried0 st) (ending0 st).1 (ending0 st).2 A.s A.effects)
     (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
+    (hgroup : (settleAt st 0).group = none)
     (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
     OldMovesBody st A := by
   obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
@@ -423,7 +444,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     omega
   have hstep : OldMovedStep st 0 (settleAt st 0) A := by
     unfold OldMovedStep
-    dsimp only
+    simp only [hgroup]
     exact ⟨fun _ => ⟨B, hAF, hB, hMF⟩, fun h => absurd h hng⟩
   refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ _ => ⟨fun j hj => ?_, ?_⟩⟩
   · rcases h with h | h
@@ -438,7 +459,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none h1, List.getElem?_eq_none h2]
   · obtain rfl : j = 0 := by omega
     unfold OldAttestRule
-    dsimp only
+    simp only [hgroup, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
     refine ⟨fun h => absurd (hrun.symm.trans h) running_ne_passed', fun h => absurd h hrej, fun _ _ => ⟨hends, ?_⟩,
       fun _ h => absurd h hng, fun h => ?_, fun h => absurd (hrun.symm.trans h) running_ne_passed',
       fun _ _ => Or.inr (Or.inl hmo)⟩
@@ -560,7 +581,7 @@ theorem solo_ends : EndsStep soloCase.s soloTask [endStepOf (workedEnd (ending0 
 theorem solo_moves {A : Stepping} {b : Bool} {extra : List Effect} (h : SoloShape A b extra) :
     OldMovesBody soloCase A :=
   one_move (by decide +kernel) (solo_frame h) rfl (solo_movesFrom h) h.2.2.1 h.2.2.2.1
-    (by rw [h.2.2.2.2.1]; cases b <;> decide +kernel)
+    (by rw [h.2.2.2.2.1]; cases b <;> decide +kernel) (by decide +kernel)
     (endsStep_unId h.2.2.2.2.2.2 (endsStep_append _ solo_ends))
 
 /-- Each output of the shape `SoloShape` that keeps the fields `Kept` names is in `OldSettled`. -/
@@ -956,7 +977,7 @@ theorem retro_movesFrom :
 theorem retro_settled : OldSettled retroCase holdOut :=
   ⟨by decide +kernel,
     one_move (by decide +kernel) retro_frame rfl retro_movesFrom (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 
 /-- Runs and Owed: doc.go:94-98 and 106-107. Entering the retro keeps a run of its role and claim at a new entry,
 owes the task and Owed keeps it (doc.go:620-625); the move holds the start instead only where Beneath, Resting or

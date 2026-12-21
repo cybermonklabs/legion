@@ -152,6 +152,7 @@
       "Cores.Workflow.HandGroupFacts",
       "Cores.Workflow.Faults.StaleAgentReservations",
       "Cores.Workflow.Witnesses.EndHoldMember",
+      "Cores.Workflow.Witnesses.GroupEntryRetirement",
       "Cores.Workflow.Witnesses.MergedGateEvents"
     ],
     "archive": "Cores.Workflow.Link"
@@ -1233,6 +1234,16 @@
       "name": "Workflow.Witnesses.EntryZeroRuns.stale_entry_beside_entry_zero_taken",
       "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
       "test": "TestLean_Witnesses_EntryZeroRuns_stale_entry_beside_entry_zero_taken"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.witness",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_witness"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_control"
     },
     {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",

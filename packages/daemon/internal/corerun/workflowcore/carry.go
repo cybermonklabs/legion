@@ -870,8 +870,8 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 
 // endStep names how the run s ended (Engine.NameStepEnd) and then runs the starts the move queued,
 // so the start ends the run its task left with that end before the start's own run opens: the end
-// reaches Dispatch before the start, as the engine orders them. A move that starts nothing leaves
-// the end to the fact's settle.
+// reaches Dispatch before the start, as the engine orders them. A group re-entry ends an exact
+// old run even if its replacement waits for the agent. Other ends can wait for the fact's settle.
 func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow.StepRecord) error {
 	on, err := c.owedOn(ctx, tx, subject, s.Task, s.Place)
 	if err != nil {
@@ -885,17 +885,16 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
 		return err
 	}
+	if s.Generation != 0 {
+		return c.endOverRun(ctx, tx, subject, s)
+	}
 	_, err = c.runStarts(ctx, tx)
 	return err
 }
 
-// endOverRun ends the run s names, an open run of the issue's own that the core's settle found over
-// (its endOverRuns: Result stopped, the run's Generation): the issue's open run whose generation,
-// task, place, role, claim and entry are s's as the core reads open runs (openRunOf), through the
-// engine's end of a run (Engine.EndRun), which keeps the end the fact named for that run, a move's
-// of the table or a stop's, and writes stopped where it named none. The starts queued before it run
-// first, as before every other carrier; a run one of them ended as it began (the engine's start ends
-// its issue's over runs first) is open no more, and there is nothing left to end.
+// endOverRun ends the exact open run s names, from a settle or a group re-entry. EndRun keeps the
+// result the fact named for that run, or writes stopped. A queued start that already ended the
+// run leaves nothing to end.
 func (c Core) endOverRun(ctx context.Context, tx pgx.Tx, subject string, s workflow.StepRecord) error {
 	if _, err := c.runStarts(ctx, tx); err != nil {
 		return err

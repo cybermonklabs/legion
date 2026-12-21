@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.ProofsAttest
+import Cores.Workflow.Rows.Frame
 import Cores.Workflow.SettleRepeat
 
 /-!
@@ -861,13 +862,19 @@ theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
     rw [hti] at h
     exact h
+  let B := endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)
+  have hB : Same st B := by
+    have h := Rows.endGroupEntryRuns_frame st t ((groupOf t).getLastD t.«at»)
+    exact ⟨congrArg (·.s.tasks) h.stepping, congrArg (·.s.applied) h.stepping,
+      congrArg (·.s.movedAt) h.stepping, h.append⟩
+  have hti' : taskIndex B.s.tasks t.id = (j, true) := by rw [hB.1]; exact hti
   unfold enterGroup
   dsimp only
-  rw [hti]
-  have h1 := frame_set st j { t with groupTaken := [], groupReturnTo := 0 } hid
+  rw [hti']
+  have h1 := frame_set B j { t with groupTaken := [], groupReturnTo := 0 } (by rw [hB.1]; exact hid)
   have h2 := h1.same (same_mootAgentTask _ t.id Core.EntrySuperseded)
-  exact h2.trans (frame_enterMembers _ mb c reason j _ _ _
-    (by rw [mootAgentTask_tasks, taskIndex_of_map h1.1.2.2.1]; exact hti))
+  exact (hB.whole.frame j).trans (h2.trans (frame_enterMembers _ mb c reason j _ _ _
+    (by rw [mootAgentTask_tasks, taskIndex_of_map h1.1.2.2.1]; exact hti')))
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)

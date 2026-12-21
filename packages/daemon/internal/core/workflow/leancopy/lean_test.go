@@ -630,6 +630,17 @@ func TestLean_Witnesses_WorkStandsGap_old_guard_settles_uncompleted(t *testing.T
 	workStandsGap.Check(t, "Workflow.Witnesses.WorkStandsGap.old_guard_settles_uncompleted")
 }
 
+var groupEntryRetirement = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GroupEntryRetirement",
+	"Workflow.Witnesses.GroupEntryRetirement.witness", "Workflow.Witnesses.GroupEntryRetirement.control")
+
+func TestLean_Witnesses_GroupEntryRetirement_witness(t *testing.T) {
+	groupEntryRetirement.Check(t, "Workflow.Witnesses.GroupEntryRetirement.witness")
+}
+
+func TestLean_Witnesses_GroupEntryRetirement_control(t *testing.T) {
+	groupEntryRetirement.Check(t, "Workflow.Witnesses.GroupEntryRetirement.control")
+}
+
 var refusalReceipt = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RefusalReceipt",
 	"Workflow.Faults.RefusalReceipt.refutes", "Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report")
 

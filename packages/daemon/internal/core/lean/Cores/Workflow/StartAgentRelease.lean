@@ -8,7 +8,7 @@ starts apart `OccupantsApart`, and distinct task ids) holds after these events o
 
 - `delivered_keeps`: a delivery closes the owed starts it names (`closeOwed`), which starts nothing.
 - `agentAvailable_keeps`: an agent-available fact, or a held start's work point. The reconciling pass withdraws each
-  stale held start (`reconcile_keeps`): a stale wait holds nothing (`WaitsAt` reads only valid waits, CHECK's ruling of
+  stale held start (`reconcile_keeps`): a stale wait holds nothing (`MemberWaitsAt` reads only valid waits, CHECK's ruling of
   2026-12-21), so no task's liveness changes. The starting pass (`StartPass`, read off the copy by `startPass_loop`)
   starts each held start the event names whose agent is free (`startFrom_keeps`):
   - its task's own wait (`StartFromOwn`, `fromOwn_keeps`) holds the task at its retro, or enters its place: the merge
@@ -342,8 +342,8 @@ theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed �
         exact ⟨o, (hom o fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).1 ho, h1, h2, h3⟩
       · rintro ⟨o, ho, h1, h2, h3⟩
         exact ⟨o, (hom o fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).2 ho, h1, h2, h3⟩
-    have hW : WaitsAt S u ↔ WaitsAt B u := by
-      unfold WaitsAt
+    have hW : MemberWaitsAt S u ↔ MemberWaitsAt B u := by
+      unfold MemberWaitsAt
       constructor
       · rintro ⟨w, hw, h1, h2, h3⟩
         exact ⟨w, (hwm w fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).1 hw, h1, h2,
@@ -634,7 +634,7 @@ theorem ownStart_clears {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
 
 /-! ## The passes of an agent-available fact -/
 
-/-- The reconciling pass withdraws only stale held starts: a stale held start holds nothing (`WaitsAt`), so every
+/-- The reconciling pass withdraws only stale held starts: a stale held start holds nothing (`MemberWaitsAt`), so every
 task's held start at its place stays held, and the invariant holds after it. -/
 theorem reconcile_keeps (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (reconciled s at_).s := by
   have hw : (reconciled s at_).s.agentWaiters =
@@ -808,13 +808,13 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
 
 /-! ## A stale held start read as held
 
-CHECK's ruling of 2026-12-21: a held start counts in `WaitsAt` only while it is valid (`invalidAgentWait` is `""`).
+CHECK's ruling of 2026-12-21: a held start counts in `MemberWaitsAt` only while it is valid (`invalidAgentWait` is `""`).
 Under the reading it replaced, any held start of a task at its place (`WaitsAtAny`), the reconciling pass broke the
 invariant: task `a` stands at its tester (place 2), the first member of a group with a checker, waiting for nothing,
 and its first member's held start, of generation 2, stands in the queue, so `a` read as no live start and needed no
 occupant; task `b` runs its tester under the same claim agent `t`. The agent-available fact of generation 3 withdraws
 the stale held start and starts nothing: `a` is a live start with no occupant, beside `b` under `t` (`witness`). Under
-`WaitsAt` the stale held start holds nothing, so that state is outside `AgentInv` from the start. The control: the held
+`MemberWaitsAt` the stale held start holds nothing, so that state is outside `AgentInv` from the start. The control: the held
 start is of generation 3, valid, and stays held behind `b`; the invariant holds before and after (`control`). -/
 
 namespace StaleWait
@@ -887,7 +887,7 @@ instance (s : State) : Decidable (OccupantsApartAny s) := by unfold OccupantsApa
 def AgentInvAny (s : State) : Prop := RunningSnapshotAny s ∧ OccupantsApartAny s ∧ C5Frames.DistinctTasks s
 
 /-- Under the membership-only reading the state meets the invariant, the fact withdraws the stale held start and starts
-nothing, and the invariant fails after it, with two live starts of the claim agent `t`. Under `WaitsAt` the state is
+nothing, and the invariant fails after it, with two live starts of the claim agent `t`. Under `MemberWaitsAt` the state is
 outside `AgentInv`: its held start is stale. -/
 theorem witness :
     AgentInvAny (state 2) ∧ invalidAgentWait (state 2) (waiter 2) ≠ "" ∧

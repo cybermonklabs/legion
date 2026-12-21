@@ -1501,6 +1501,7 @@ MODULES = {
     "Cores.Workflow.ProofsSettle": [
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.Rows.Frame",
         "Cores.Workflow.SettleRepeat",
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
@@ -1728,6 +1729,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.GateUnreadable": [
         "Cores.Workflow.GateUnreadRules",
+    ],
+    "Cores.Workflow.Witnesses.GroupEntryRetirement": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.Main9982": [
         "Cores.Workflow.Witnesses.MergedGate",
@@ -2003,6 +2007,7 @@ ENTRIES = {
             "Cores.Workflow.SupersedingRules",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.EndHoldMember",
+            "Cores.Workflow.Witnesses.GroupEntryRetirement",
             "Cores.Workflow.Witnesses.MergedGateEvents",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",

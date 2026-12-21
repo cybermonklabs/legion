@@ -71,10 +71,10 @@ set_option linter.unusedSimpArgs false
 nothing (`waitMember`, `Step.lean:201-223`), so only the queue tells that its first member waits. A stale held start
 (of an earlier generation, or superseded) holds nothing: the next agent-available fact withdraws it and starts nothing
 (CHECK's ruling of 2026-12-21, on ReleaseFamily's counterexample). -/
-def WaitsAt (s : State) (t : Task) : Prop :=
+def MemberWaitsAt (s : State) (t : Task) : Prop :=
   ∃ w ∈ s.agentWaiters, w.task = t.id ∧ w.place = t.«at» ∧ invalidAgentWait s w = ""
 
-instance (s : State) (t : Task) : Decidable (WaitsAt s t) := by unfold WaitsAt; infer_instance
+instance (s : State) (t : Task) : Decidable (MemberWaitsAt s t) := by unfold MemberWaitsAt; infer_instance
 
 /-- A task's start is live: the task runs, its agent is not held by its children, and it waits for nothing and its
 start at its place is held in no agent queue, or the core owes it a start at its place and role. "Waits for nothing"
@@ -82,11 +82,11 @@ is the record's own reading of a running step: `pods.RunningColumn` (`pods/pods.
 running or held only where its `step_wait` is empty, so a task that waits for its agent, for a join or for an
 attestation is no running step, and the loader gives it no occupant. A group's first member that waits for its agent
 leaves the task's `step_wait` empty (`waitMember`), and the record lists it as running all the same
-(`core/workflow/group.go:319-322`), but a start held in the queue is no live start (`WaitsAt`). -/
+(`core/workflow/group.go:319-322`), but a start held in the queue is no live start (`MemberWaitsAt`). -/
 def LiveTask (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
     (grouped t = true → tookReport t t.«at» = false) ∧
-    ((t.wait = "" ∧ ¬ WaitsAt s t) ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
+    ((t.wait = "" ∧ ¬ MemberWaitsAt s t) ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
 
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
 
@@ -100,7 +100,7 @@ instance (s : State) (t : Task) : Decidable (LiveTaskOld s t) := by unfold LiveT
 /-- When an already reported group head and a valid start held at the task's place are excluded, liveness reads as
 it did before groups. -/
 theorem liveTask_iff_old {s : State} {t : Task} (hr : grouped t = true → tookReport t t.«at» = false)
-    (h : t.wait = "" → ¬ WaitsAt s t) : LiveTask s t ↔ LiveTaskOld s t := by
+    (h : t.wait = "" → ¬ MemberWaitsAt s t) : LiveTask s t ↔ LiveTaskOld s t := by
   unfold LiveTask LiveTaskOld
   constructor
   · rintro ⟨h1, h2, -, ⟨h3, -⟩ | h3⟩
@@ -119,8 +119,8 @@ def SameValidBut (a b : State) (x : String) : Prop :=
   ∀ w : AgentWaiter, w.task ≠ x → invalidAgentWait b w = invalidAgentWait a w
 
 theorem waitsAt_iff {a b : State} {x : String} (h : SameWaitsBut a b x) (hv : SameValidBut a b x) {u : Task}
-    (hu : u.id ≠ x) : WaitsAt b u ↔ WaitsAt a u := by
-  unfold WaitsAt
+    (hu : u.id ≠ x) : MemberWaitsAt b u ↔ MemberWaitsAt a u := by
+  unfold MemberWaitsAt
   constructor
   · rintro ⟨w, hw, h1, h2, h3⟩
     exact ⟨w, (h w (h1 ▸ hu)).1 hw, h1, h2, by rw [← hv w (h1 ▸ hu)]; exact h3⟩
@@ -425,7 +425,7 @@ theorem liveTask_iff_old_of_ungrouped {s : State} {t : Task} (hd : C5Frames.Dist
 
 theorem liveTask_iff_before_reported_head_of_ungrouped {s : State} {t : Task} (hg : grouped t = false) :
     LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
-      ((t.wait = "" ∧ ¬ WaitsAt s t) ∨
+      ((t.wait = "" ∧ ¬ MemberWaitsAt s t) ∨
         ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role) := by
   constructor
   · rintro ⟨hr, hh, -, hs⟩
@@ -1764,13 +1764,13 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
         simp only [hk, Bool.and_false, Bool.false_and])]
   have hvalid2 : ∀ w, invalidAgentWait out.s w = invalidAgentWait st1.s w :=
     fun w => HandGroup.invalidAgentWait_congr hA2.generation hA2.tasks hA2.architect w
-  have hwaitsDown : WaitsAt out.s t → WaitsAt st1.s t := by
+  have hwaitsDown : MemberWaitsAt out.s t → MemberWaitsAt st1.s t := by
     rintro ⟨w, hw, hwt', hwp, hwv⟩
     rcases hDw w hw with h | h
     · exact ⟨w, h, hwt', hwp, by rw [← hvalid2]; exact hwv⟩
     · exact absurd hwp (hpl h.2)
   have hwaitsUp : ∀ w ∈ st1.s.agentWaiters, w.task = t.id → w.place = t.«at» → invalidAgentWait st1.s w = "" →
-      (∀ g ∈ n2, g.id ≠ w.episode) → WaitsAt out.s t := by
+      (∀ g ∈ n2, g.id ≠ w.episode) → MemberWaitsAt out.s t := by
     intro w hw hwt' hwp hwv hfresh
     exact ⟨w, hA2.keep w hw (fun h => hpl h hwp) (by rw [hd2]; exact hfresh), hwt', hwp,
       by rw [hvalid2]; exact hwv⟩
@@ -1778,7 +1778,7 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
   · -- the first member was started: the hand-off passes it, and its start stands as it stood
     rw [if_pos hms] at hX
     subst st1
-    have hWaits : WaitsAt out.s t ↔ WaitsAt q.s t := by
+    have hWaits : MemberWaitsAt out.s t ↔ MemberWaitsAt q.s t := by
       refine ⟨hwaitsDown, fun ⟨w, hw, hwt', hwp, hwv⟩ => hwaitsUp w hw hwt' hwp hwv fun g hg' he => ?_⟩
       have he0 : w.episode = 0 := by
         by_cases hne : w.episode = 0
@@ -2238,7 +2238,7 @@ end GroupHandoffAnswer
 Task `a` enters place 2 (`enter`), its tester (agent `x`) joined to a checker at 3 (agent `k`); task `b` runs its
 implementer at 2 under `agent`. With `agent` = `x` the tester's agent is busy (`memberBusy`): its start is held in the
 agent queue at `(a, 2)`, and `a` keeps waiting for nothing; the checker starts, its occupant `(a, 3, k)`. Read before
-groups (`LiveTaskOld`), `a` is live and holds `x` beside `b`. Read by the agent queue (`LiveTask`, `WaitsAt`), `a` is no
+groups (`LiveTaskOld`), `a` is live and holds `x` beside `b`. Read by the agent queue (`LiveTask`, `MemberWaitsAt`), `a` is no
 live start, and at most one live start per agent holds (`witness`). The control: `b` under `y`, so the tester starts,
 `a` is live, and at most one live start per agent holds in both readings (`control`). -/
 
@@ -2277,7 +2277,7 @@ reading; by the agent queue `a` is no live start and at most one live start per 
 theorem witness :
     memberBusy (before "x") ((before "x").tasks.getD 0 default) tester "t" = true ∧
     ((after "x").tasks.getD 0 default).state = TaskRunning ∧ ((after "x").tasks.getD 0 default).wait = "" ∧
-    WaitsAt (after "x") ((after "x").tasks.getD 0 default) ∧
+    MemberWaitsAt (after "x") ((after "x").tasks.getD 0 default) ∧
     (∃ o ∈ (after "x").owed, o.task = "a" ∧ o.place = 3) ∧
     ({ task := "a", place := 3, agent := "k", claimAgent := "c", childrenHeld := false } : AgentOccupant) ∈
       (after "x").runningAgents ∧

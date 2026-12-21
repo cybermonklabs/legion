@@ -8586,14 +8586,15 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   · rw [hpre]
     exact revoke_holds (failBase s t r) (Case.index s r) (carried s t r) katt himp hin hf hvt
 
-/-- A failed attestation returns its inputs before the attestations settle, wherever some input failed: each
-revocable failed input goes back, and the task waits for attestation at its place (no rerun at the failing head). -/
+/-- Before settle, a failed attestation returns revocable failed inputs if no task verifies. The attester waits at
+its own place instead of running again at the failing head. -/
 theorem clause_inputsReturn (hG : grouped (Case.task s r) = false) (hv : Valid s r) (ha : s.attests = true)
     (hnl : ¬ LateReviewed s r)
     (hF : FailedAttest s t r)
     (himp : implements (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
-    (hf : failedOf (failBase s t r) (Case.index s r) ≠ []) :
+    (hf : failedOf (failBase s t r) (Case.index s r) ≠ [])
+    (hvf : aTaskVerifies (failBase s t r).s.tasks = false) :
     ReturnsInputs s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨k1, k2, k3, k4, k5, k6, katt⟩ := failBase_frame (t := t) hc ha
@@ -9159,7 +9160,8 @@ theorem clause7_any (hG : grouped (Case.task s r) = false) (hv : Valid s r) (hp 
 theorem clause8_any (hG : grouped (Case.task s r) = false) (hv : Valid s r) (hf : Failed s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Returns s t r (report s t r).1 (report s t r).2)
       (LateReviewOutcome s t r (report s t r) ∨ NormalReturnOutcome s t r (report s t r) ∨
-       ReturnsInputs s t r (report s t r) ∨ StaysToldAttest s t r (report s t r)) := by
+       (ReturnsInputs s t r (report s t r) ∨ HoldsInputs s t r (report s t r)) ∨
+         StaysToldAttest s t r (report s t r)) := by
   refine ⟨fun h => clause8 hG hv h hf, fun ha => ?_⟩
   by_cases hlate : LateReviewed s r
   · exact Or.inl (clause_late hG hv.1 hlate)

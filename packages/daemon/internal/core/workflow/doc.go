@@ -352,8 +352,9 @@
 //   - end_step, report_step and rate_retro: Step asks for a write to the Dispatch step record of one
 //     run, named by its Task, Place, Role, Claim and Entry: end_step, the end a move gave the run
 //     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at), or
-//     the end, Result stopped, of a run a settle finds over, which names the run's Generation too
-//     (0 on every other write); report_step, the Record of a report of a run a move already ended;
+//     the end, Result stopped, of a run a settle finds over. A settle or a group re-entry names
+//     the Generation of an exact open run to end (0 otherwise); report_step, the Record of a
+//     report of a run a move already ended;
 //     rate_retro, the retro's Rating of the plan and its Reason.
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
@@ -492,9 +493,9 @@
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
 //     or is not PullRequest.Head: where entry's task runs at entry's place and waits for nothing,
-//     owe_entry of entry to r.Claim, at every such refusal as the engine re-sends it, with its open
-//     unless Owed already holds that claim, task, place and entry; at a task in any wait, nothing is
-//     owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     and, for a joined member, its agent is free, owe_entry of entry to r.Claim, with its open unless
+//     Owed already holds that claim, task, place and entry. Otherwise nothing is owed. Then refuse
+//     409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the

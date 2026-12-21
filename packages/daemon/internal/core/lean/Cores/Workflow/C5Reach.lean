@@ -817,8 +817,8 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
     exact h1
 
 /-- The hold of a task for a verifying writes its wait, which is no wait for attestation. -/
-theorem waits_waitVerifying {st : Stepping} {ti : Nat} (h : Waits s r st.s.tasks) :
-    Waits s r (waitVerifying st ti).s.tasks := by
+theorem waits_waitVerifying {st : Stepping} {ti : Nat} (h : Waits s src st.s.tasks) :
+    Waits s src (waitVerifying st ti).s.tasks := by
   rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e]
   · exact h
   · exact h.set (WaitOK.of_wait (by show WaitVerifying ≠ WaitAttestation; decide))

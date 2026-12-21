@@ -18,7 +18,7 @@ functions a report's taken path calls around its entries:
 
 Every change in between writes no occupant and starts nothing: its tasks are the input's or alike to them
 (`StartAgentMove.Alike`: the same id, line, place and owner's retro, and where it runs, it runs as before), it owes
-no task that was not owed, and every held start of a task it keeps held (`WaitsAt` reads the task's state, wait,
+no task that was not owed, and every held start of a task it keeps held (`MemberWaitsAt` reads the task's state, wait,
 place, line and owner's retro, `invalidAgentWait_alike`).
 
 Each entry takes the copy's id contract (`move_entry_keeps`'s `h0` and `hpos`): the counter at or above 0 where the
@@ -124,8 +124,8 @@ theorem keeps_refuseSpent (st : Stepping) (r : Report) (code words : String) (h 
 no start in the agent queue at their place (each already a live start where it runs), is calm. -/
 theorem calm_of_owe {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (hw : ∀ u ∈ X.tasks, WaitsAt X u → WaitsAt Y u)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨ ∀ u ∈ X.tasks, u.id = o.task → u.wait = "" ∧ ¬ WaitsAt X u) : Calm X Y := by
+    (hw : ∀ u ∈ X.tasks, MemberWaitsAt X u → MemberWaitsAt Y u)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨ ∀ u ∈ X.tasks, u.id = o.task → u.wait = "" ∧ ¬ MemberWaitsAt X u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
   obtain ⟨h1, h2, h3⟩ := hl
   refine ⟨h1, h2, ?_⟩
@@ -137,7 +137,7 @@ theorem calm_of_owe {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgents
 
 /-- `owe` of a task that waits for nothing and holds no start in the agent queue at its place keeps the invariant. -/
 theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv st.s)
-    (hw : ∀ u ∈ st.s.tasks, u.id = o.task → u.wait = "" ∧ ¬ WaitsAt st.s u) : AgentInv (owe st k o).s := by
+    (hw : ∀ u ∈ st.s.tasks, u.id = o.task → u.wait = "" ∧ ¬ MemberWaitsAt st.s u) : AgentInv (owe st k o).s := by
   rw [owe_eq]
   refine calm_keeps (X := st.s) (calm_of_owe (by rfl) (by rfl) (by rfl) (by rfl) (waits_of_eq rfl rfl rfl rfl) ?_) h
   intro x hx
@@ -149,7 +149,7 @@ theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv 
 /-- The task `id` that `runsFreeAt` finds is the only one of its id; it waits for nothing and holds no valid start in
 the agent queue at its place. -/
 theorem runsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.map (·.id)).Nodup)
-    (h : runsFreeAt s id place = true) : ∀ u ∈ s.tasks, u.id = id → u.wait = "" ∧ ¬ WaitsAt s u := by
+    (h : runsFreeAt s id place = true) : ∀ u ∈ s.tasks, u.id = id → u.wait = "" ∧ ¬ MemberWaitsAt s u := by
   intro u hu hut
   unfold runsFreeAt at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
@@ -769,7 +769,7 @@ theorem returnInput_unfold (st : Stepping) (id : String) (place : Int64) (why : 
 
 /-- Marking a held start's failed input keeps every held start held: `invalidAgentWait` reads no `start.failed`. -/
 theorem setAgentWaitFailure_waits (st : Stepping) (ep : Core.EffectID) (f : FailedInput) (u : Task)
-    (h : WaitsAt st.s u) : WaitsAt (setAgentWaitFailure st ep f).s u := by
+    (h : MemberWaitsAt st.s u) : MemberWaitsAt (setAgentWaitFailure st ep f).s u := by
   rcases ProgressEntry.failure_spec st ep f with he | ⟨j, w, hj, -, he⟩
   · rw [he]
     exact h
@@ -790,9 +790,9 @@ theorem setAgentWaitFailure_waits (st : Stepping) (ep : Core.EffectID) (f : Fail
 
 /-- The return's search for the start it owed (`markAgentWait`) keeps every held start held. -/
 theorem markAgentWait_waits (q : Stepping) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) (u : Task)
-    (h : WaitsAt q.s u) : WaitsAt (markAgentWait q from_ id place why).s u := by
+    (h : MemberWaitsAt q.s u) : MemberWaitsAt (markAgentWait q from_ id place why).s u := by
   unfold markAgentWait
-  refine forIn_invariant _ _ _ (fun r : Stepping => WaitsAt r.s u) h ?_
+  refine forIn_invariant _ _ _ (fun r : Stepping => MemberWaitsAt r.s u) h ?_
   intro e r hr
   simp only [markStep]
   split
