@@ -662,13 +662,13 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			{At: "effect:nats-calls[*].headers", Rule: dropMember("WB-24", "Nats-Rollup", []any{"sub"})},
 		}}))
 		if !failsWith(res, "effect:nats-calls[0].headers compat rule WB-13 body unwrap failed") || !differsAt(res, stream) || bound(res, stream, "compat", "WB-13") {
-			t.Fatalf("a failing path rule must be a difference and leave unbound the member it would have taken out: %v %v", res.Differences, res.Bindings)
+			t.Errorf("a failing path rule must be a difference and leave unbound the member it would have taken out: %v %v", res.Differences, res.Bindings)
 		}
 		if !differsAt(res, "effect:nats-calls[0].headers.X-Planted") {
-			t.Fatalf("a failing path rule must leave every other member of its value compared: %v", res.Differences)
+			t.Errorf("a failing path rule must leave every other member of its value compared: %v", res.Differences)
 		}
 		if differsAt(res, "effect:nats-calls[0].headers.Nats-Rollup") {
-			t.Fatalf("the path rule after a failing one must still apply: %v", res.Differences)
+			t.Errorf("the path rule after a failing one must still apply: %v", res.Differences)
 		}
 
 		// A path rule at a log attribute runs before the attribute's run-scoped check, and takes out
@@ -706,17 +706,17 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			return compareR4WToB(w, r4Observation{Role: "B", Window: rWin, Logs: b}, cfg)
 		}
 		if res := pages(errorLog("list workflow runs (page 1): status 422 run-B", "7")); !res.Equal {
-			t.Fatalf("a path rule at a run-scoped log attribute must apply before its check: %v", res.Differences)
+			t.Errorf("a path rule at a run-scoped log attribute must apply before its check: %v", res.Differences)
 		}
 		if res := pages(errorLog("list workflow runs (page 1): status 500 run-B", "7")); !failsWith(res, "log:error-log[0].error run-scoped binding failed") {
-			t.Fatalf("the rest of the value a path rule rewrote must still meet its run-scoped check: %v", res.Differences)
+			t.Errorf("the rest of the value a path rule rewrote must still meet its run-scoped check: %v", res.Differences)
 		}
 		if res := pages(errorLog("list workflow runs (page 1): status 422 run-B", "-7")); !failsWith(res, "log:error-log[0].elapsed_ms run-scoped binding failed") {
-			t.Fatalf("another attribute of the line must still meet its run-scoped check: %v", res.Differences)
+			t.Errorf("another attribute of the line must still meet its run-scoped check: %v", res.Differences)
 		}
 		res = pages(errorLog("page one: status 422 run-B", "7"))
 		if !failsWith(res, "log:error-log[0].error compat rule WB-36 body unwrap failed") || !failsWith(res, "log:error-log[0].error run-scoped binding failed") {
-			t.Fatalf("a failing path rule at a log attribute must leave the attribute's check to run over the values as they were: %v", res.Differences)
+			t.Errorf("a failing path rule at a log attribute must leave the attribute's check to run over the values as they were: %v", res.Differences)
 		}
 	})
 
@@ -921,6 +921,38 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 		}
 		if res := compareIdentifierAnswersUnrecorded(w, b, identifierComparisonConfig{Mode: compareWToB}); res.Equal {
 			t.Fatal("with no rule the bodies must differ")
+		}
+
+		// Where both bodies are empty every rule still runs, so each one that fails is named.
+		refusalOnW := identifierCompatibilityRule{ID: "WB-12a", UnwrapBody: func(left, right any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
+			if left == nil {
+				return nil, nil, false, fmt.Errorf("WB-12a requires W's refusal")
+			}
+			return left, right, false, nil
+		}}
+		w204 := answer(lWin, http.MethodDelete, http.StatusNoContent, "", nil)
+		res := compareIdentifierAnswersUnrecorded(w204, b, withRules(compareWToB, identifierWToBRules{Answer: []identifierCompatibilityRule{rule, refusalOnW}}))
+		if !failsWith(res, "compat rule WB-12b body unwrap failed") || !failsWith(res, "compat rule WB-12a body unwrap failed") {
+			t.Errorf("two rules failing on two empty bodies must both fail: %v", res.Differences)
+		}
+	})
+
+	t.Run("a-failing-answer-rule-leaves-the-body-compared", func(t *testing.T) {
+		w := answer(lWin, http.MethodPost, http.StatusOK, `{"a":1,"key":"K-1"}`+"\n", nil)
+		b := answer(rWin, http.MethodPost, http.StatusOK, `{"a":2,"key":"K-1","needs":[],"visibility":"private"}`+"\n", nil)
+		failing := identifierCompatibilityRule{ID: "WB-17", UnwrapBody: func(_, _ any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$.rank_revision", Kind: "compat", Source: "WB-17"})
+			return nil, nil, false, fmt.Errorf("WB-17 permits only B's rank_revision 0")
+		}}
+		res := compareIdentifierAnswersUnrecorded(w, b, withRules(compareWToB, identifierWToBRules{Answer: []identifierCompatibilityRule{failing, dropMember("WB-16", "needs", []any{})}}))
+		if !failsWith(res, "compat rule WB-17 body unwrap failed") || bound(res, "$.rank_revision", "compat", "WB-17") {
+			t.Errorf("a failing answer rule must be a difference that binds nothing: %v %v", res.Differences, res.Bindings)
+		}
+		if !differsAt(res, "$.a") || !differsAt(res, "$.visibility") {
+			t.Errorf("a failing answer rule must leave every other member of the body compared: %v", res.Differences)
+		}
+		if differsAt(res, "$.needs") {
+			t.Errorf("the answer rule after a failing one must still apply: %v", res.Differences)
 		}
 	})
 
