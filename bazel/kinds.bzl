@@ -14,7 +14,6 @@ KINDS = {
     "github": struct(directories = [".github"]),
     "workflows": struct(directories = [".github/workflows"]),
     "mise_config": struct(directories = [".config/mise", ".mise"]),
-    "native_source": struct(name_suffixes = [".c", ".h", ".s", ".S", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".proto"]),
 
     # Envoy's text guards, temporary-directory check, caller census and module walks,
     # the Dispatch operating-limits check, and the workspace checksum check.

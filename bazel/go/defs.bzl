@@ -243,7 +243,18 @@ def all_files():
     if not native.existing_rule("tree"):
         _aggregates()
 
+# The selector fields a kind may set (bazel/kinds.bzl), as tree_files reads them.
+_KIND_FIELDS = ["dir_names", "directories", "exclude_name_suffixes", "name_prefixes", "name_suffixes", "names"]
+
+def _suffix_globs(suffix):
+    """Globs for a file whose own name ends with suffix. Bazel's `*` does not match a leading dot
+    (https://github.com/bazelbuild/bazel/issues/10197), and tree_files' endswith does."""
+    return ["**/*" + suffix, "**/.*" + suffix] + (["**/" + suffix] if suffix.startswith(".") else [])
+
 def _kind_globs(selectors, package):
+    unknown = [field for field in dir(selectors) if field not in _KIND_FIELDS and field not in ["to_json", "to_proto"]]
+    if unknown:
+        fail("bazel/kinds.bzl: a kind sets %s, which the kind trees do not read" % ", ".join(unknown))
     dir_names = getattr(selectors, "dir_names", [])
     if dir_names and any([part in dir_names for part in package.split("/")]):
         return ["**"]
@@ -254,13 +265,14 @@ def _kind_globs(selectors, package):
         "**/" + prefix + "*"
         for prefix in getattr(selectors, "name_prefixes", [])
     ] + [
-        "**/*" + suffix
+        pattern
         for suffix in getattr(selectors, "name_suffixes", [])
+        for pattern in _suffix_globs(suffix)
     ] + [
         "**/" + name + "/**"
         for name in dir_names
     ]
-    for directory in getattr(selectors, "directories", []):
+    for directory in [directory.rstrip("/") for directory in getattr(selectors, "directories", [])]:
         if package == directory or package.startswith(directory + "/"):
             return ["**"]
         elif not package:
@@ -290,7 +302,11 @@ def _aggregates():
     for kind, selectors in KINDS.items():
         name = kind + "_tree"
         patterns = _kind_globs(selectors, package)
-        exclude = ["**/*" + suffix for suffix in getattr(selectors, "exclude_name_suffixes", [])]
+        exclude = [
+            pattern
+            for suffix in getattr(selectors, "exclude_name_suffixes", [])
+            for pattern in _suffix_globs(suffix)
+        ]
         own = native.glob(patterns, exclude = exclude, allow_empty = True) if patterns else []
         native.filegroup(
             name = name,
