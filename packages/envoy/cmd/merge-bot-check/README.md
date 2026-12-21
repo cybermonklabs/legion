@@ -43,9 +43,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   App 5341305. It fails any other check, a check pinned to another App or a
   check that names no App. A record with no enforcement, no rules or no
   required checks gives UNKNOWN.
-  One approving review can be required with or without the verification
-  check. Zero approving reviews require the verification check in both the
-  ruleset and the rules GitHub applies to `main`.
+  One approving review may be required with either verification name or none.
+  Zero approving reviews require `Dispatch verification` in both the ruleset
+  and the rules GitHub applies to `main`; `Legion verification` does not replace a review.
   The ruleset must have no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`

@@ -11,6 +11,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+func TestTheQueueCapIsKeptUnderEitherWindowName(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	caps := mergewindow.QueueCaps{repo: 2}
+	for _, row := range []struct {
+		name   string
+		checks []string
+		want   int
+	}{
+		{"merge-window", []string{"ci-ok", "merge-window"}, 2},
+		{"Legion merge order", []string{"ci-ok", "Legion merge order"}, 2},
+		{"no window check", []string{"ci-ok"}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := mergewindow.Snapshot{Repo: repo, RequiredChecks: row.checks, QueueCap: 9}
+			if got := caps.Apply(s).QueueCap; got != row.want {
+				t.Fatalf("queue cap with required checks %v = %d, want %d", row.checks, got, row.want)
+			}
+		})
+	}
+}
+
 // capped is a window of acme/widgets whose rules require the window check, whose queue cap is
 // limit and whose merge queue holds entries, front first.
 func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.PullRequest) mergewindow.Snapshot {

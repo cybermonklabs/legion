@@ -681,8 +681,8 @@ retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires `ci-ok`, `pr-title` and `private-names`
   from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification` or
-  `Legion verification` from App 5341305. One approving review may be required with or without
-  the verification check; zero approving reviews require the check in both the ruleset and the
+  `Legion verification` from App 5341305. One approving review may be required with either name
+  or none. Zero approving reviews require `Dispatch verification` in both the ruleset and the
   rules GitHub applies to `main`. The pull request rule must always keep code-owner review.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,

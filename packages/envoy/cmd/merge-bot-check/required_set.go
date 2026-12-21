@@ -31,7 +31,7 @@ var cutoverChecks = map[string]int64{
 	"private-names":                     githubActionsAppID,
 	"merge-bot":                         legionAppID,
 	contracts.DispatchVerificationCheck: dispatchAppID,
-	contracts.LegionVerificationCheck:   dispatchAppID,
+	contracts.LegionVerificationCheck:   dispatchAppID, // Tolerated beside a review; it cannot replace one.
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -278,7 +278,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) (requir
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, app)
 		case *check.IntegrationID != app:
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, app)
-		case check.Context == contracts.DispatchVerificationCheck || check.Context == contracts.LegionVerificationCheck:
+		case check.Context == contracts.DispatchVerificationCheck:
 			requiresVerification = true
 		}
 	}

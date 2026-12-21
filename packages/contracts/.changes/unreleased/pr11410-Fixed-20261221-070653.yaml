@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch OpenAPI documents list all six merge and approval check names that cannot be used as CI proof in a Verification document, and describe how either merge-window check name keeps a configured queue cap in effect.
+time: 2026-12-21T07:06:53.251602727Z
+custom:
+    Issue: pr11410

@@ -25,9 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"makes, which a replacement, judged against the document it replaces, relaxes: 400 INVALID_MARKDOWN for a "+
 			"block id named on two blocks or an element this build cannot create yet, 400 INVALID_ASK_BLOCK for an ask "+
 			"that breaks its content rule, 413 REQUEST_TOO_LARGE for text whose rendering is past the bytes or the "+
-			"elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that names merge-bot or "+
-			"merge-window, carries a run, takes a when other than before_merge, names no negative control or names "+
-			"ci-ok (ci-ok, or ci-ok (<why>)) in its ci_check, or any "+
+			"elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that names a Dispatch merge "+
+			"or approval check (Dispatch verification, Legion verification, legion-verdict, Legion merge order, "+
+			"merge-window or merge-bot), carries a run, takes a when other than before_merge, names no negative control "+
+			"or names ci-ok (ci-ok, or ci-ok (<why>)) in its ci_check, or any "+
 			"check whose ci_repo is not one "+
 			"GitHub owner/repo. Valid ordinary applicability needs no ci_check. A text that breaks two of the rules is "+
 			"refused with the first the seed makes. A body without new_document is answered as the most permissive "+

@@ -182,7 +182,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"today", "cutover-base", nil, 0, ""},
 		{"stage-d-a", "stage-d-a", nil, 0, ""},
 		{"stage-d-b", "cutover", nil, 0, ""},
-		{"cutover", "stage-d-a", withLegacyVerification(5341305), 0, ""},
+		{"legion-verification-with-review", "stage-d-a", withLegacyVerification(5341305), 0, ""},
 		{"verification-not-required-on-main", "cutover", func(r *requiredSetRecord) {
 			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
@@ -257,10 +257,10 @@ func TestRequiredSetFromFile(t *testing.T) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = nil
 		}, 3, "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
 		{"no-review-no-check", "cutover-base", withApprovingReviewCount(0), 1, noApprovalFailure},
+		{"legion-verification-no-review", "cutover", withLegacyVerification(5341305), 1, noApprovalFailure},
 		{"ruleset-approving-review-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = nil
 		}, 3, "ruleset 12331919's pull_request rule records no required_approving_review_count"},
-		{"ruleset-no-approving-review-legion-verification", "cutover", withLegacyVerification(5341305), 0, ""},
 		{"cutover-extra-other", "cutover", withCheck("unexpected-check", legionAppID), 1, "unexpected-check"},
 		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
 		{"ci-no-merge-group", "cutover", withCI(ciWithoutMergeGroup), 1, ".github/workflows/ci.yaml has no merge_group trigger"},
