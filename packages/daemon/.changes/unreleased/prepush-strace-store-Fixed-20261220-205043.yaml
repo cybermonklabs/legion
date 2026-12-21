@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `scripts/e2e/daemon-go-job.sh` reads the prepush strace recorder from
+  `out/builds/prepush-strace/<inputs>/`, one build for every project, so a client whose settings
+  name another project than `infra` no longer refuses for a build the bucket holds. When gcloud
+  cannot list or read the recorder's `install-identity.json`, or cannot copy the binary, the client
+  says the read or copy failed, not that the bucket holds no recorder.
+time: 2026-12-20T20:50:43Z
+custom:
+  Issue: prepush-strace-store

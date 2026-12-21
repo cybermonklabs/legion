@@ -163,7 +163,8 @@ go_test(
     # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
     # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which build the listener, are gcp_natslive_test's.
+    # The natslive files, which run the listener and the clustered hub's programs, are
+    # gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],

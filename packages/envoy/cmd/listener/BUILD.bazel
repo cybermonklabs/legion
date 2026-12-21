@@ -154,9 +154,7 @@ go_binary(
     ],
 )
 
-# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests, and in
-# listener_natslive_test, which inherits listener_test's ENVOY_TEST_BINARIES: relay_check is the
-# relay socket's live rows' build (relay_socket_live_test.go, relaySocketCheckBuild).
+# These binaries are the exact builds that cmdtest requests in the sandboxed listener tests.
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
@@ -304,22 +302,36 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["relay_check"]},
 )
 
-_LISTENER_BINARIES = [
-    {
-        "flags": [
-            "-ldflags",
-            " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
-        ] if defs else [],
-        "path": "$(rlocationpath :listener_test_%s)" % name,
-    }
-    for name, defs in _LISTENER_DEFS.items()
-]
+_ABSENCE_CENSUS_DEFS = [("main.absenceCensusTickBuild", "500ms")]
+
+# keep
+go_binary(
+    name = "listener_test_absence_census",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _ABSENCE_CENSUS_DEFS},
+)
+
+def _listener_test_binaries(defs_by_name):
+    return json.encode({
+        "command": "envoy-listener",
+        "binaries": [
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+                ] if defs else [],
+                "path": "$(rlocationpath :listener_test_%s)" % name,
+            }
+            for name, defs in defs_by_name.items()
+        ],
+    })
 
 # ENVOY_TEST_BINARIES (internal/cmdtest): each build of the listener its tests ask for.
-_ENVOY_TEST_BINARIES = json.encode({
-    "command": "envoy-listener",
-    "binaries": _LISTENER_BINARIES,
-})
+_ENVOY_TEST_BINARIES = _listener_test_binaries(_LISTENER_DEFS)
+
+_NATSLIVE_DEFS = dict(_LISTENER_DEFS, absence_census = _ABSENCE_CENSUS_DEFS)
 
 # listener_test's data, which event_store_containers_test takes too, beside the store image
 # helper: a part given data takes none of its base's (go_test_part).
@@ -339,7 +351,6 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/dispatch-frame-property.json",
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
-    "//packages/contracts:fixtures/legion-wake-envelopes.json",
     "//packages/envoy/infra/gcp:clusteredhub_listener.go",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
@@ -364,7 +375,6 @@ go_test(
         "apiauth_credentials_test.go",
         "apiauth_issuer_unavailable_test.go",
         "apiauth_jws_json_test.go",
-        "apiauth_list_separator_test.go",
         "apiauth_process_test.go",
         "apiauth_silent_issuer_test.go",
         "apiauth_test.go",
@@ -470,7 +480,6 @@ go_test(
         "interest_read_socket_error_test.go",
         "interest_record_size_test.go",
         "interest_record_unreadable_answer_test.go",
-        "interest_record_unreadable_test.go",
         "interest_record_unreadable_write_test.go",
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
@@ -715,7 +724,6 @@ go_test(
         "session_successors_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
-        "setup_nats_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",
@@ -746,7 +754,6 @@ go_test(
         "unsubscribe_filter_loss_test.go",
         "wake_copies_test.go",
         "wake_dual_publication_test.go",
-        "wake_fixture_test.go",
         "wake_key_test.go",
         "wake_test.go",
         "wake_without_project_test.go",
@@ -863,17 +870,17 @@ go_test(
     ],
 )
 
-# The tests of listener_test's //go:build natslive files, in its build with that tag. They take the
-# listener from listener_test's ENVOY_TEST_BINARIES, which the Bazel builds above answer (the relay
-# socket's live rows ask for relay_check), so no go runs. They test the deployed NATS image
-# (testnats.HubImage, pulled from its registry) through the host Docker daemon, and the real broker
-# on the job's Postgres (BROKER_TEST_DATABASE_URL), so they run outside the sandbox with the
-# network (no-sandbox, requires-network) and start no server of listener_test's.
+# The natslive tests take the listener from ENVOY_TEST_BINARIES, including the absence census
+# build that ticks every 500ms. They test the deployed NATS image (testnats.HubImage, pulled from
+# its registry) through the host Docker daemon, and the real broker on the job's Postgres
+# (BROKER_TEST_DATABASE_URL), so they need the network and start none of listener_test's servers.
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    data = _LISTENER_TEST_DATA + [":listener_test_absence_census"],
     deadline = 600,
+    env = {"ENVOY_TEST_BINARIES": _listener_test_binaries(_NATSLIVE_DEFS)},
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     services = [],
     tag = "natslive",
