@@ -346,8 +346,8 @@ var runRole = builtSQL(runRoleSQL("step_starts"))
 // expressions of the issue's key and generation, read from its step-run rows (step_starts). Only
 // a run whose stored role runs as phase.Step participates: a built-in step of another task can
 // precede it in task id order without replacing the role the issue serves at step.
-// It reads the first open custom-step run in task id order, including a held task's open run,
-// else the latest run of the custom step a stopped task stands at. A step waiting for its agent
+// It reads the first open custom-step run in task id order, including a held task's open run, since
+// a held task's run stays open while its hold stands. A step waiting for its agent
 // has no run until its start is delivered. The subquery finds at most one row, and a later plan
 // version that changes or removes the step leaves the stored run's role unchanged.
 //
@@ -360,9 +360,8 @@ func stepRoleSQL(key, generation string) string {
 	return `coalesce((select ` + runRoleSQL("r") + ` from step_starts r
 		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
 		and (case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + `) = 'step'
-		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
-		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
+		and r.run = 'open'
+		order by r.task, r.starts desc limit 1), '')`
 }
 
 var stepRolePhasesSQL = builtSQL(runfence.StepRoleCasesSQL())
@@ -372,13 +371,13 @@ var stepRolePhasesSQL = builtSQL(runfence.StepRoleCasesSQL())
 // children, never from the copy of its phase (issues.phase): the SQL statement of the step half of
 // the one function of where an issue stands (workflow's derivedStanding over issuePhaseOfTasks and
 // tasksPhaseBesides, with TaskStanding and PhaseAt), so a change of that rule changes both. Each
-// task in the state running, held or stopped stands at the phase its place derives: the phase the
+// task in the state running or held stands at the phase its place derives: the phase the
 // role of its plan step there runs as (plan.RunsAs, stepRolePhasesSQL), retro, merging, or
 // admitted at no act. Where a task runs, the issue stands where the running task first by its
 // rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
 // on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
 // task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands, at its retro where it is
+// held from where the held task first in that order stands, at its retro where it is
 // held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
 // term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
 // which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
@@ -396,7 +395,7 @@ func standsAtStepSQL(issue string) string {
 				when '` + PlaceStep + `' then coalesce((select case s.role` + string(stepRolePhasesSQL) + ` from plan_steps s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position), '')
 				else '` + string(phase.Admitted) + `' end as at) a`) +
-		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
+		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held')) p) w
 		where not w.owner and (w.state = 'running' or not w.owned)
 		order by w.state <> 'running', ` + orderRankSQL("w.at") + `, w.task limit 1), false)`)
 }

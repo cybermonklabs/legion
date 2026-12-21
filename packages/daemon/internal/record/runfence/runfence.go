@@ -160,5 +160,5 @@ func eligibleSQL(reportedJoin string) string {
 	}
 	return `(candidate.lead_role is null or not candidate.place = any(candidate.join_reported)` + reported + `)
 		and not exists (select 1 from plan_tasks t where t.issue = candidate.issue and t.generation = candidate.generation
-			and t.task = candidate.task and t.state in ('held', 'stopped'))`
+			and t.task = candidate.task and t.state = 'held')`
 }
