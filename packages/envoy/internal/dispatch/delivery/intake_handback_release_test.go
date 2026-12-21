@@ -190,27 +190,27 @@ type holderAndStandby struct {
 }
 
 // startHolderAndStandby starts a holder on holderURL, its NATS client given options, whose GitHub
-// holds the fetch of pull request inFlight (startIntakeProcessWith) and whose clocks are fakes only
-// the row moves; waits until it has bound the durable, which publisher reads, and its first try for
-// the hold has ended (firstTryEnded), which writes the hold's token and releases the consumer lease
-// after the server reports the durable bound; keeps the hold's row live on the database's clock as
-// the renewals a hold clock the row does not move never make would (keepHoldRowLive), past anything
-// the row waits for; and starts a standby on natsURL, whose try as it starts must leave it standing
-// by (holdTries.standBy). Every row on it asserts the holder's stop going on without a call NATS
-// cannot answer under the link the row holds, so both processes wait for each call production's
-// callWait, on a fake of the row's (fakeCallClock), which the row moves past each such call's wait
-// (passStop, passCallWait); the standby's calls, on a link that moves, answer.
+// holds the fetch of pull request inFlight (startIntakeProcessWithDayLongRows) and whose clocks are
+// fakes only the row moves; waits until it has bound the durable, which publisher reads, and its
+// first try for the hold has ended (firstTryEnded), which writes the hold's token and releases the
+// consumer lease after the server reports the durable bound; and starts a standby on natsURL, whose
+// try as it starts must leave it standing by (holdTries.standBy). The holder's takes and renewals
+// give its row a day on the database's clock, so the row stays live past anything the row waits for
+// however much wall time passes, through every renewal a move of the hold clock brings, and a stop
+// that does not free the hold leaves it live. Every row on it asserts the holder's stop going on
+// without a call NATS cannot answer under the link the row holds, so both processes wait for each
+// call production's callWait, on a fake of the row's (fakeCallClock), which the row moves past each
+// such call's wait (passStop, passCallWait); the standby's calls, on a link that moves, answer.
 func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *bus.Client, holderURL, natsURL string, inFlight int, options ...bus.ConnectOption) holderAndStandby {
 	t.Helper()
 	started := holderAndStandby{stopClock: fakeIntakeClock(), holdClock: fakeIntakeClock(), callClock: fakeCallClock(t), standby: newHoldTries()}
 	var holderTried <-chan struct{}
-	started.holder = startIntakeProcessWith(t, pool, holderURL, func(number int) bool { return number == inFlight }, func(intake *Intake) {
+	started.holder = startIntakeProcessWithDayLongRows(t, pool, holderURL, func(number int) bool { return number == inFlight }, func(intake *Intake) {
 		intake.clock, intake.holdClock = started.stopClock, started.holdClock
 		holderTried = firstTryEnded(intake)
 	}, options...)
 	awaitBoundDurable(t, publisher)
 	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
-	keepHoldRowLive(t, pool, started.holder.intake.holder)
 	startIntakeProcessWith(t, pool, natsURL, nil, started.standby.on)
 	started.standby.standBy(t, "the standby, while the holder held the durable", 0)
 	return started
@@ -391,18 +391,18 @@ func passStopOn(t *testing.T, stopClock, holdClock, callClock *clocktest.Fake, s
 
 // renewHoldOnItsClock moves the holder's hold clock to the hold's first renewal, intakeHoldRenew
 // past the take, once the renewal has armed it (duty.Hold), and waits until that renewal has landed:
-// the hold's row expires intakeHoldTTL past a statement's now() between a moment of the database's
-// clock read before the move and the read, which the expiry keepHoldRowLive set a day ahead is not.
+// the hold's row expires holdRowDay past a statement's now() between a moment of the database's
+// clock read before the move and the read (the holder's rows last a day, startHolderAndStandby), which
+// the take's expiry is not.
 // The row has moved the hold clock no further than a flush's bound before (passStop), so no renewal
 // has run. A hold whose renewals stopped arms none, and the wait for it gives up naming it.
 //
-// duty's renewal reads no expiry: `update duty_holds set expires_at = now() + make_interval(secs =>
-// $3) where name = $1 and holder = $2` (duty's renewHold) lands on a row of this holder's that has
-// lapsed as well as on a live one, and makes it live again. So a renewal that landed is a renewal
-// before the row's expiry only when its now() came before the expiry the row had as the move began,
-// read with the database's clock before the move: the row fails when it came at or after it, a
-// lapsed row revived, which a standby could have taken in between. It then keeps the row live again
-// (keepHoldRowLive), as the renewals after it would, since nothing moves the clock to them.
+// duty's renewal renews only a live row of this holder's (duty's renewHold: `... where name = $1 and
+// holder = $2 and expires_at > clock_timestamp()`), so a renewal that landed read the row before its
+// expiry. The row checks that too, against the expiry the row had as the move began, read with the
+// database's clock before the move: it fails when the renewal's now() came at or after it, a lapsed
+// row renewed, which a standby could have taken in between. The renewal stamped the row a day ahead,
+// as the holder's takes and renewals do (startHolderAndStandby), so it stays live after it.
 func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 	t.Helper()
 	var since, expiry time.Time
@@ -421,16 +421,15 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 			select expires_at, expires_at - make_interval(secs => $2) between $3 and clock_timestamp(),
 				expires_at - make_interval(secs => $2) < $5
 			from duty_holds where name = $1 and holder = $4
-		`, intakeHoldName(bus.DispatchDeliveryDurable), intakeHoldTTL.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
+		`, intakeHoldName(bus.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
 			t.Fatalf("read the delivery durable's hold: %v", err)
 		}
 		return fmt.Sprintf("the hold expires at %s; the move began after %s", expires.Format(time.RFC3339Nano), since.Format(time.RFC3339Nano)), renewed
 	})
 	if !beforeExpiry {
 		t.Fatalf("the hold's renewal landed at %s on the database's clock, not before the expiry %s the row had as the move began: it revived a lapsed row rather than renewing a live one",
-			expires.Add(-intakeHoldTTL).Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
+			expires.Add(-holdRowDay).Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}
-	keepHoldRowLive(t, r.pool, r.holder.intake.holder)
 }
 
 // standbyTakesOverOnceReleased moves the holder's hold clock to each tick the finalizer of its

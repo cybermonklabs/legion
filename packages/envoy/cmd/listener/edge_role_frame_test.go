@@ -66,7 +66,7 @@ func TestAnEdgeRelaySendsEveryRoleFrameToItsSession(t *testing.T) {
 					http.StatusOK, "the other session's claim of "+role+" through the edge")
 			case byRelease:
 				if _, err := rig.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role},
-					store.RoleReleaseAuthority{Force: true}); err != nil {
+					store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 					t.Fatalf("release %s from %s: %v", role, holder, err)
 				}
 			case byReap:
