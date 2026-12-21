@@ -89,23 +89,13 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	}
 }
 
-// roleClaimLost is A4's harm where Envoy's code loses the first claim: the second claim's write
-// lands over it. It names no answered ask on a patched server, so its trials fail until one does.
-var roleClaimLost = lastseqfault.Expectation{Harms: []string{"lost"}, Ask: lastseqfault.AwaitingAnswer}
-
-// roleClaimExpect is what A4's trials show where it is not the default, by shape.
+// roleClaimExpect is what A4's planted controls show where it is not the default, by shape. A4's
+// harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
-		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.Envoy}: roleClaimLost,
-		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.Envoy}:  roleClaimLost,
 		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedNoGate}: {
 			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
 		},
-	},
-	lastseqfault.BeforeLanding: {
-		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.Envoy}: roleClaimLost,
-		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.Envoy}:  roleClaimLost,
-		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.Envoy}:  roleClaimLost,
 	},
 }
 

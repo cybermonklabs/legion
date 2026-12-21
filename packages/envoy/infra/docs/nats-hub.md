@@ -1073,6 +1073,33 @@ it makes only an absent bucket, leaves a bucket that is there as it is, and need
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
 
+### Moving the hub's nats-server
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an
+empty subject can be stored over a live one
+([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)). Each service on
+the hub serves only while `bus.HubGate` passes the hub's build against `natsversion`'s hub rule
+(`packages/envoy/README.md`, "The hub's nats-server build"), so the pull request that moves a hub's
+`natsImage` to another nats-server carries three things:
+
+- The order: each service's release whose rule passes the new image is deployed first, and the
+  hub moves after, so no service is refused by its hub mid-move.
+- The regression run, for a move at or above a minimum the rule sets. Envoy's tests run the
+  nats-server release that production runs, so `packages/envoy/go.mod`'s nats-server and
+  `testnats.HubImage` move to the new release first, in a cybermonklabs/legion pull request that
+  also ports the hooks to it (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and
+  updates the fault cases' expected outcomes. Its merge-group run of `lastseqfault_test` and
+  `lastseqfault_listener_test` is the regression run, and it merges before the pin moves. Where
+  that run shows harm, the release goes on the rule's refused list instead.
+- Any edit to the rule: its minimum, its patched builds or its refused list. A patched build leaves
+  the list only by a reviewed pull request, and the list keeps it until then, so a rollback to that
+  build is not refused.
+
+The minimum is set in the pull request that moves every stack's hub to the NATS release that
+carries the fix, once every stack's hub runs it. Below the minimum, a pin move passes where the
+person declined a patch, and where the person chose a patch it passes only to a listed patched
+build.
+
 ## What a first Google Cloud deployment proves
 
 The unit tests run the hub under Pulumi's mocks, check its cloud-config against the golden, and

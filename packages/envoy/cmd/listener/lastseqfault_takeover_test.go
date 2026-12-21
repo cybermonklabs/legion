@@ -226,7 +226,6 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 			lines := []string{fmt.Sprintf("premise: the first record's passes copied only role messages 1 and 2, and did not finish in the %s before the successor's re-claim", lsfReclaimAfter)}
 			return append(lines, race.afterFault(ctx, t, trial).effects...)
 		},
-		Expect: handoverSkipped(),
 	})
 }
 
@@ -372,20 +371,6 @@ func inFlightExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
 	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.BeforeLanding}).Trials() {
 		if trial.Variant == lastseqfault.PlantedSuccess || trial.Variant == lastseqfault.PlantedNoGate {
 			expect[trial] = lastseqfault.Expectation{None: inFlightNoControl(trial.Fault)}
-		}
-	}
-	return expect
-}
-
-// handoverSkipped is what row A2's trials show in the after-landing shape where it is not the
-// default: under every fault Envoy's code skips role messages 3 and 4, which no pass copies to the
-// kept lane once the successor's handover record lands over the first. It names no answered ask on
-// a patched server, so its trials fail until one does.
-func handoverSkipped() map[lastseqfault.Trial]lastseqfault.Expectation {
-	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
-	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
-		if trial.Variant == lastseqfault.Envoy {
-			expect[trial] = lastseqfault.Expectation{Harms: []string{"skipped"}, Ask: lastseqfault.AwaitingAnswer}
 		}
 	}
 	return expect

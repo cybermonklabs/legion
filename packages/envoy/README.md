@@ -602,6 +602,29 @@ are in [`consumernames/README.md`](consumernames/README.md).
   selection bucket and its sentinel, with the cutover done, before the listener serves, and checks
   the same answers as the default run.
 
+## The hub's nats-server build
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an empty subject can be stored over a live one ([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)).
+`natsversion`'s hub rule names the builds that carry the fix in two forms: a minimum NATS release, which every later release by semver passes, a prerelease counting as before its release; and the builds patched for the hub, each named as its server's INFO names it, `version` with `git_commit` (a patched build marks its own version, such as `2.15.4-envoy.1`).
+It also holds the releases refused whatever the minimum, for a release whose fault cases show harm, and the release hold, which refuses every hub until a minimum or a patched build lifts it.
+The rule is unset until the hold or the first fixed build, and while it is the check passes every hub and reads nothing.
+
+A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read.
+`bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
+The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.
+So during a hub rollout a service can serve while a server that is not fixed leads the streams it uses.
+Each service asks `Serving` before any lease, claim, consumer or NATS Services endpoint subscription, so a replica that may not serve holds no endpoint subscription and answers no `$SRV` ping.
+Its readiness reports the hub check beside the replica's own health (starting, disconnected, draining) and no other start fact, calling `Serving(ctx)` with the probe's own deadline, since `Serving` waits up to `natsversion.VersionWait` while the connection is away.
+Its workload rolls with `maxUnavailable: 0`, and each service wires these itself.
+
+nats.go keeps no `git_commit` of the INFO it reads, so the bus keeps the first line each socket it dials receives.
+Every connection of `bus.Connect`, `bus.ConnectOwningStream` and `bus.Dial` dials so, and its INFO comes before any TLS: the bus never sets nats.go's TLS-first handshake, and the hub's servers configure no TLS.
+A service on the hub therefore connects through one of them.
+A connection the bus did not dial, or whose INFO came inside TLS, has no INFO kept, and the gate refuses it as unread once the rule is set.
+
+Harm Envoy's own code shows under the fault rests on a record in `internal/lastseqfault/asks` (`packages/envoy/scripts/README.md`, the LoadLastSeq fault targets): an answered ask, under its Dispatch link, or the check's minimum, under its NATS release's page, `https://github.com/nats-io/nats-server/releases/tag/v<version>`.
+A harm declared against a patch fails while the hub's rule is unset, and one against a minimum record, which names its release's build and all three kinds, fails unless the rule's own minimum passes that release: a listed patched build alone does not.
+
 ## Contract source of truth
 
 The authoritative event contract lives in `packages/contracts/`.

@@ -38,10 +38,11 @@
 // must then report that the faulted call was not the check.
 //
 // Every fault lands at a point of the trial's sequence, never on a clock, so each run gives the
-// same result. Each case states what each trial must show (Case.Expect): by default no harm from
-// Envoy's code and harm from each control; harm that Envoy's code shows is expected only against
-// an answered ask on a patched server whose record (Asks) names its kind. A trial whose outcome
-// differs from its expectation fails, either way.
+// same result. By default Envoy's code shows no harm and each control shows harm; each case states
+// where a control's trial differs (Case.Expect). Harm that Envoy's code shows is declared only in
+// package asks, which builds without the build tag, against the record of an answered ask on a
+// patched server that names its kind (asks.Declared, asks.Asks). A trial whose outcome differs
+// from its expectation fails, either way.
 //
 // A case lives in a test file of the package whose code it runs, or of this one, built only under
 // the odatrace build tag, in a test named TestLastSeqFault… that calls Run once with its Case. Its
@@ -75,8 +76,10 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // Fault is one of the three faults every case runs under, named as its subtest is.
@@ -205,9 +208,10 @@ type Case struct {
 	// reads its lane's cursor; it fixes the trials of a BeforeLanding case (trialSets).
 	Shape      Shape
 	ReadsFirst bool
-	// Expect is the outcome each trial of the case must show where it is not the default: no
-	// harm from Envoy's code, harm from each planted control, and no harm from the faulted read.
-	// The judge fails a trial whose outcome differs from its expectation, either way.
+	// Expect is what each planted control must show where it is not the default, harm. Harm of
+	// Envoy's code is declared in asks.Declared alone, by row, owner and shape, which Run adds
+	// here; by default Envoy's code and the faulted read show no harm. The judge fails a trial whose
+	// outcome differs from its expectation, either way.
 	Expect map[Trial]Expectation
 }
 
@@ -216,36 +220,40 @@ type Expectation struct {
 	// Harms are the outcomes the trial shows, of "two_holders", "skipped" and "lost": all of them
 	// and no other.
 	Harms []string
-	// Ask is, for harm Envoy's code shows, the link of the person's answered question on a patched
-	// server that carries it, which Asks records. Harm of Envoy's code fails the trial unless Asks
-	// records its ask, answered, with each of its kinds, so no change can declare a harm of its own
-	// and pass.
+	// Ask is, for harm Envoy's code shows, the link of the record of asks.Asks it rests on. Harm of
+	// Envoy's code fails the trial unless that record holds the person's answer and each of its
+	// kinds, so no change can declare a harm of its own and pass.
 	Ask string
 	// None is, for a planted control that shows no harm, why no planted change can act in that
 	// trial.
 	None string
 }
 
-// An Ask is the record of the person's answer to a question on a patched server for harm Envoy's
-// code shows: the answer, AnswerDecline or AnswerPatch, and the kinds of harm the question names,
-// of "two_holders", "skipped" and "lost".
-type Ask struct {
-	Answer string
-	Kinds  []string
+// expectations are c's expectations: its own, of its planted controls, and each harm of Envoy's
+// code that declared (asks.Declared) declares for its row, owner and shape.
+func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, error) {
+	expect := map[Trial]Expectation{}
+	for trial, want := range c.Expect {
+		if trial.Variant == Envoy || trial.Variant == FaultedRead {
+			return nil, fmt.Errorf("row %s's Expect names %s: harm of Envoy's code is declared in asks.Declared, and the faulted read shows none", c.Row, trial)
+		}
+		expect[trial] = want
+	}
+	for _, d := range declared {
+		if d.Row != c.Row || d.Owner != c.Owner || d.Shape != string(c.Shape) {
+			continue
+		}
+		trial := Trial{Fault: Fault(d.Fault), Placement: Placement(d.Placement), Variant: Envoy}
+		if !slices.Contains(c.Trials(), trial) {
+			return nil, fmt.Errorf("asks.Declared names %s for row %s's %s case, which is no trial of it", trial, c.Row, c.Shape)
+		}
+		if _, ok := expect[trial]; ok {
+			return nil, fmt.Errorf("asks.Declared names %s for row %s's %s case twice", trial, c.Row, c.Shape)
+		}
+		expect[trial] = Expectation{Harms: d.Harms, Ask: d.Ask}
+	}
+	return expect, nil
 }
-
-// Asks are the answered asks on a patched server, by link, as the pull request that first
-// declares a harm against one copies its answer and kinds from Dispatch, which the cases cannot
-// read. A row whose harm is of a kind an ask names declares that harm against the same link.
-var Asks = map[string]Ask{}
-
-// The answers of an ask on a patched server for a harm Envoy's code shows. AwaitingAnswer is the
-// link a harm declares while its ask is not answered: Asks records no such ask, so its trial fails.
-const (
-	AnswerDecline  = "decline a patch"
-	AnswerPatch    = "patch, with the hub's fix pending"
-	AwaitingAnswer = "awaiting the person's answer"
-)
 
 // A Reading is one read a Case's Read made.
 type Reading struct {
@@ -317,44 +325,49 @@ type Outcome struct {
 	// Shape and ReadsFirst are the case's (Case.Shape, Case.ReadsFirst), which fix its trials.
 	// GuardClosed says whether the guard of a writer that reads before it writes closes this run's
 	// harm, by the shape alone, and Guard why (guardCloses).
-	Shape       Shape  `json:"shape"`
-	ReadsFirst  bool   `json:"reads_first"`
-	GuardClosed bool   `json:"guard_closed"`
-	Guard       string `json:"guard"`
-	TwoHolders  bool   `json:"two_holders"`
-	Skipped     bool   `json:"skipped"`
-	SkippedWhy  string `json:"skipped_why,omitempty"`
-	Lost        bool   `json:"lost"`
-	LostWhy     string `json:"lost_why,omitempty"`
-	Harm        bool   `json:"harm"`
-	Interpreted string `json:"interpreted"`
-	// Expected is the trial's expectation (Case.Expect), and Ask and Answer, for expected harm of
-	// Envoy's code, the ask on a patched server for it and the person's answer.
+	Shape             Shape  `json:"shape"`
+	ReadsFirst        bool   `json:"reads_first"`
+	GuardClosed       bool   `json:"guard_closed"`
+	Guard             string `json:"guard"`
+	TwoHolders        bool   `json:"two_holders"`
+	MessageSkipped    bool   `json:"message_skipped"`
+	MessageSkippedWhy string `json:"message_skipped_why,omitempty"`
+	Lost              bool   `json:"lost"`
+	LostWhy           string `json:"lost_why,omitempty"`
+	Harm              bool   `json:"harm"`
+	Interpreted       string `json:"interpreted"`
+	// Expected is the trial's expectation, and Ask and Answer, for expected harm of Envoy's code,
+	// the link of the record of asks.Asks it rests on and the answer that record holds.
 	Expected string `json:"expected"`
 	Ask      string `json:"ask,omitempty"`
 	Answer   string `json:"answer,omitempty"`
 }
 
 // Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its
-// own, and fails a subtest whose outcome is not its trial's expectation (Case.Expect): by default
-// no harm from Envoy's code, harm from each planted control, and no harm from the faulted read.
-// The transient fault's subtest of Envoy's code also fails unless the check took the fault or the
-// second writer wrote nothing, and the faulted read's unless the check did not. It skips t where
-// no report is named (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t.
+// own, and fails a subtest whose outcome is not its trial's expectation: by default no harm from
+// Envoy's code and the faulted read and harm from each planted control; harm of Envoy's code as
+// asks.Declared declares it; and each control's outcome as Case.Expect states it. The transient
+// fault's subtest of Envoy's code also fails unless the check took the fault or the second writer
+// wrote nothing, and the faulted read's unless the check did not. It skips t where no report is
+// named (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t.
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	if c.Shape != AfterLanding && c.Shape != BeforeLanding {
 		t.Fatalf("row %s's case names no shape: give AfterLanding or BeforeLanding", c.Row)
 	}
+	expect, err := c.expectations(asks.Declared)
+	if err != nil {
+		t.Fatal(err)
+	}
 	trials := c.Trials()
-	for trial, want := range c.Expect {
+	for trial, want := range expect {
 		switch {
 		case !slices.Contains(trials, trial):
 			t.Fatalf("row %s's expectation names %s, which is no trial of its case", c.Row, trial)
 		case slices.ContainsFunc(want.Harms, func(h string) bool { return !slices.Contains(harmNames, h) }):
 			t.Fatalf("row %s's expectation of %s names a harm that is not %s", c.Row, trial, strings.Join(harmNames, ", "))
-		case want.None != "" && (trial.Variant == Envoy || trial.Variant == FaultedRead || len(want.Harms) > 0):
-			t.Fatalf("row %s's expectation of %s gives None, which only a planted control showing no harm takes", c.Row, trial)
+		case want.None != "" && len(want.Harms) > 0:
+			t.Fatalf("row %s's expectation of %s gives None and harms: None is a planted control's that shows no harm", c.Row, trial)
 		}
 	}
 	if reportPath() == "" {
@@ -362,9 +375,9 @@ func Run(t *testing.T, c Case) {
 	}
 	for _, run := range trials {
 		t.Run(string(run.Fault)+"/"+string(run.Placement)+"/"+string(run.Variant), func(t *testing.T) {
-			want := c.Expect[run]
+			want := expect[run]
 			out := runOnce(t, c, run)
-			out.Expected, out.Ask, out.Answer = expected(run, want), want.Ask, Asks[want.Ask].Answer
+			out.Expected, out.Ask, out.Answer = expected(run, want), want.Ask, asks.Asks[want.Ask].Answer
 			report(t, out)
 			judge(t, run, want, out)
 		})
@@ -389,7 +402,7 @@ var harmNames = []string{"two_holders", "skipped", "lost"}
 // shown is the harms out shows, in harmNames' order.
 func shown(out Outcome) []string {
 	var harms []string
-	for i, ok := range []bool{out.TwoHolders, out.Skipped, out.Lost} {
+	for i, ok := range []bool{out.TwoHolders, out.MessageSkipped, out.Lost} {
 		if ok {
 			harms = append(harms, harmNames[i])
 		}
@@ -429,14 +442,17 @@ func expected(run Trial, want Expectation) string {
 // judge fails t where the run's outcome is not its expectation.
 func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
 	t.Helper()
-	for _, p := range problems(run, want, out, Asks) {
+	for _, p := range problems(run, want, out, asks.Asks, natsversion.CurrentHubRule()) {
 		t.Error(p)
 	}
 }
 
-// problems are the ways the run's outcome is not its expectation, with the asks recorded in asks,
-// none where it is.
-func problems(run Trial, want Expectation, out Outcome, asks map[string]Ask) []string {
+// problems are the ways the run's outcome is not its expectation, with the records of answers in
+// records and the hub's rule, none where it is. A harm declared against a patch stands only while
+// rule is set, and one against a minimum record only while rule's Minimum is set and passes the
+// record's release, a patched build alone counting for nothing: until then no service's check keeps
+// a hub without the fix from serving.
+func problems(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, rule natsversion.HubRule) []string {
 	var found []string
 	add := func(format string, args ...any) { found = append(found, fmt.Sprintf(format, args...)) }
 	got, wanted := shown(out), sortedHarms(want.Harms)
@@ -445,11 +461,17 @@ func problems(run Trial, want Expectation, out Outcome, asks map[string]Ask) []s
 		if !slices.Equal(got, wanted) {
 			add("under %s Envoy's code shows %s, and the case expects %s: %s", run, harmText(got), harmText(wanted), out.Interpreted)
 		}
-		if ask, recorded := asks[want.Ask]; len(wanted) > 0 {
+		if ask, recorded := records[want.Ask]; len(wanted) > 0 {
 			switch {
 			case !recorded:
 				add("the case expects %s from Envoy's code under %s against the ask %q, which no record of an answered ask holds", harmText(wanted), run, want.Ask)
-			case ask.Answer != AnswerDecline && ask.Answer != AnswerPatch:
+			case ask.Answer == asks.AnswerMinimum && want.Ask != asks.ReleasePage(ask.Build.Version):
+				add("the case expects %s from Envoy's code under %s against the minimum record %q, which is not its release's page %q", harmText(wanted), run, want.Ask, asks.ReleasePage(ask.Build.Version))
+			case ask.Answer == asks.AnswerPatch && !rule.Set():
+				add("the case expects %s from Envoy's code under %s against the ask %q, answered %q, while the hub's rule is unset", harmText(wanted), run, want.Ask, ask.Answer)
+			case ask.Answer == asks.AnswerMinimum && !(natsversion.HubRule{Minimum: rule.Minimum, Refused: rule.Refused}).Passes(ask.Build):
+				add("the case expects %s from Envoy's code under %s against the minimum record %q, whose release %q the hub's rule's minimum %q does not pass", harmText(wanted), run, want.Ask, ask.Build.Version, rule.Minimum)
+			case ask.Answer != asks.AnswerDecline && ask.Answer != asks.AnswerPatch && ask.Answer != asks.AnswerMinimum:
 				add("the case expects %s from Envoy's code under %s against the ask %q, whose record holds no answer of the person's (%q)", harmText(wanted), run, want.Ask, ask.Answer)
 			}
 			for _, h := range wanted {
@@ -651,9 +673,9 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	out.TwoHolders = len(out.Acting) > 1 || out.ActedAfterReplaced != ""
 	out.Lost, out.LostWhy = lost(out.Stored, first, second)
 	if c.Skipped != nil {
-		out.Skipped, out.SkippedWhy = c.Skipped(ctx, t, rig, run, first, second)
+		out.MessageSkipped, out.MessageSkippedWhy = c.Skipped(ctx, t, rig, run, first, second)
 	}
-	out.Harm = out.TwoHolders || out.Skipped || out.Lost
+	out.Harm = out.TwoHolders || out.MessageSkipped || out.Lost
 	out.Interpreted = interpret(out)
 	return out
 }
@@ -929,8 +951,8 @@ func interpret(out Outcome) string {
 	if out.ActedAfterReplaced != "" {
 		harms = append(harms, "two holders acting: "+out.ActedAfterReplaced)
 	}
-	if out.Skipped {
-		harms = append(harms, "a role message skipped: "+out.SkippedWhy)
+	if out.MessageSkipped {
+		harms = append(harms, "a role message skipped: "+out.MessageSkippedWhy)
 	}
 	if out.Lost {
 		harms = append(harms, "a value lost: "+out.LostWhy)

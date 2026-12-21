@@ -6,8 +6,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/lastseqfault",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
@@ -26,9 +28,11 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

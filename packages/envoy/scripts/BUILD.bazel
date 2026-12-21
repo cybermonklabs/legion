@@ -811,14 +811,15 @@ harness_test(
 )
 
 # The LoadLastSeq fault cases (nats-io/nats-server#9072), one target per package, so the merge
-# group runs them side by side: forced-order.sh builds the hooked nats-server 2.15.4 and runs the
-# package's TestLastSeqFault… tests against it, without the race detector (-norace), since no
-# outcome of theirs may rest on timing. Each case judges each trial against its own expectation
-# (lastseqfault.Case.Expect), so a target is red only where an outcome differs from what the case
-# states. merge-group-placement keeps them off pull requests; a merge group whose change reaches
-# their closure runs them. The cases make a block unreadable by its mode, which root ignores, and
-# skip where they cannot run: LASTSEQFAULT_REQUIRE=1 makes each skip fail, so a run as root fails.
-# Each writes its report to the test's outputs, with the checkout's HEAD as its commit.
+# group runs them side by side: forced-order.sh builds the hooked nats-server the module links and
+# runs the package's TestLastSeqFault… tests against it, without the race detector (-norace), since
+# no outcome of theirs may rest on timing. Each trial is judged against its declared outcome (its
+# case's Expect for a control, internal/lastseqfault/asks for Envoy's code), so a target is red
+# where an outcome differs from the declared one. merge-group-placement keeps them off pull
+# requests; a merge group whose change reaches their closure runs them. The cases make a block
+# unreadable by its mode, which root ignores, and skip where they cannot run: LASTSEQFAULT_REQUIRE=1
+# makes each skip fail, so a run as root fails. Each writes its report to the test's outputs, with
+# the checkout's HEAD as its commit.
 # keep
 harness_test(
     name = "lastseqfault_test",

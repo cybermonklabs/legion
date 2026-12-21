@@ -1161,6 +1161,8 @@ filegroup(
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+        "//packages/envoy/internal/lastseqfault/asks:all_files",
         "//packages/envoy/internal/legionagents:all_files",
         "//packages/envoy/internal/legionclaim:all_files",
         "//packages/envoy/internal/lint:all_files",
