@@ -65,7 +65,7 @@
 //     pull request's reviews or comments (`list` and `pull`) and to the `reviews` or `comments` of
 //     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
 //     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold.
-// A successful label addition logs `labelsAdded: {pull, names}` and changes later PR reads.
+// A successful label addition changes later PR reads.
 // A successful review logs `review: {pull, event, body, comments, head}`; each inline comment
 // carries its path and body.
 // A successful merge marks that pull request MERGED in later route answers and logs as
@@ -305,7 +305,6 @@ let route: (typeof routes)[number] | undefined;
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 let enqueue = false;
-let labelsAdded: { pull: number; names: string[] } | undefined;
 const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
 const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 let review:
@@ -566,7 +565,6 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
     ...(reply === undefined ? {} : { reply }),
     ...(resolved === undefined ? {} : { resolved }),
     ...(enqueue ? { enqueue } : {}),
-    labelsAdded,
     review,
     ...(mergedHead === undefined ? {} : { mergedHead }),
     exit: status,
@@ -821,7 +819,6 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     }
     if (typeof pull === "number" && names.length > 0) {
       const addedNames = [...new Set(names)];
-      labelsAdded = { pull, names: addedNames };
       function withLabels(value: unknown): unknown {
         if (Array.isArray(value)) return value.map(withLabels);
         const entry = recordOf(value);
