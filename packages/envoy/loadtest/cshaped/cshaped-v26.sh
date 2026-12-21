@@ -42,6 +42,9 @@ case $COMMENT_PER_START in
 esac
 DRY_RUN=${DRY_RUN:-0}
 FILL_SECONDS=${FILL_SECONDS:-3600}
+# The bound of each wait for a settled ask kept count (#10660, kept-settle.sh): a server's first start
+# over a restored copy counts every ask, about 2.3 minutes on the lnzqp copy.
+KEPT_SETTLE_SECONDS=${KEPT_SETTLE_SECONDS:-1800}
 SWEEP_STOP_AFTER=${SWEEP_STOP_AFTER:-100}
 FORMS="stored stored_or_live noform"
 LIVE_FORMS="stored_or_live noform"
@@ -414,8 +417,9 @@ live_meta() {
 
 # live_warmup <side>: before the side's first timed start, a server of that side, the head's with
 # its worker off, starts once on its restored copy (the head's applies its own migrations, the
-# base's its migration and its start-up refresh), reads each issue in each form, settles, stops;
-# then the database is vacuumed and analyzed.
+# base's its migration and its start-up refresh), reads each issue in each form, settles, stays up
+# until the ask kept count is settled (kept_settle), stops; then the database is vacuumed and
+# analyzed. Every timed start after it begins on that settled count.
 live_warmup() {
   local side=$1 name binary db port before hz k f n
   local -a env=()
@@ -438,6 +442,8 @@ live_warmup() {
     done
   done
   settle_traced "$db"
+  kept_settle "$name" "$KEPT_SETTLE_SECONDS" -h 127.0.0.1 -p "$(pg_port "$db")" -U postgres -d "$db" ||
+    fail "the ask kept count of $db did not settle in the $side's warm-up start"
   stop_server "$name"
   q "$db" 'vacuum analyze' > /dev/null || fail "vacuum analyze $db"
   live_record "$name" "$(live_meta warmstart -1 "$side" '' "$name" "$hz" 0 '{}' "$(live_qnull "$db")" none '[]' 0 true)"

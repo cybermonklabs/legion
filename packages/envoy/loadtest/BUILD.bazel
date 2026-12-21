@@ -238,8 +238,10 @@ go_test(
         anchored(ALONE),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        # cshaped_test.go runs a function of the c-shaped Job script.
+        # cshaped_test.go runs functions of the c-shaped Job script and of its pieces.
+        "cshaped/copy-templates-h6.sh",
         "cshaped/cshaped-v26.sh",
+        "cshaped/kept-settle.sh",
         "//packages/envoy/cmd/listener",  # keep
         # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep

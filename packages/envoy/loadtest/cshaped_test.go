@@ -1182,3 +1182,114 @@ func TestCshapedJudgeOneCommentPerStart(t *testing.T) {
 		t.Errorf("%d head instances with their counts, want one per judged pair, %d", len(j.CommentCounts), judged)
 	}
 }
+
+// cshapedScriptFunc is the shell function name as the script at path defines it.
+func cshapedScriptFunc(t *testing.T, path, name string) string {
+	t.Helper()
+	script, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	start := strings.Index(text, "\n"+name+"() {\n")
+	if start < 0 {
+		t.Fatalf("%s defines no %s", path, name)
+	}
+	end := strings.Index(text[start:], "\n}\n")
+	return text[start+1 : start+end+3]
+}
+
+// cshapedSettleStubs stand in for the servers and the database: each prints what it was asked,
+// and kept_settle answers KEPT_STATUS.
+const cshapedSettleStubs = `
+q() { case $2 in *pg_stat_activity*) echo 0 ;; *) echo 7 ;; esac; }
+pg_port() { case $1 in *_b) echo 5433 ;; *) echo 5432 ;; esac; }
+say() { :; }
+owed() { :; }
+table_writes() { :; }
+live_read() { :; }
+live_record() { :; }
+live_meta() { :; }
+live_qnull() { :; }
+live_start() { LIVE_HEALTHZ=0; echo "start $1 $3"; }
+start_server() { echo "start $1 $3"; }
+settle_traced() { echo "settle $*"; }
+kept_settle() { echo "kept $*"; return "${KEPT_STATUS:-0}"; }
+stop_server() { echo "stop $1"; }
+fail() { echo "FAILED $*"; exit 1; }
+`
+
+// cshapedSettleOrder runs body after the stubs and returns its lines that name a start, a settle,
+// the kept count's wait, a stop or a failure, in order.
+func cshapedSettleOrder(t *testing.T, body, keptStatus string) []string {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", cshapedSettleStubs+body)
+	cmd.Env = append(os.Environ(), "KEPT_STATUS="+keptStatus)
+	out, _ := cmd.Output()
+	var lines []string
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "start ") || strings.HasPrefix(line, "settle ") ||
+			strings.HasPrefix(line, "kept ") || strings.HasPrefix(line, "stop ") || strings.HasPrefix(line, "FAILED ") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestCshapedScriptWarmupWaitsForASettledKeptCount runs the Job script's live_warmup for each side:
+// its server stays up after its settle until the ask kept count of that side's database is settled
+// (kept_settle on that database's own Postgres, the bound KEPT_SETTLE_SECONDS), then stops; a wait
+// that ends unsettled fails the Job before the stop, so no timed start follows it.
+func TestCshapedScriptWarmupWaitsForASettledKeptCount(t *testing.T) {
+	t.Parallel()
+	fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_warmup")
+	vars := "HEAD_PASSES_ENV=()\nLIVE_HEAD_DB=live LIVE_BASE_DB=live_b HEAD_BIN=h BASE_BIN=b THREE=A LIVE_FORMS=noform SZ_WARMUP_START=1 LIVE_SEQ=0 KEPT_SETTLE_SECONDS=1800\n"
+	for _, c := range []struct{ side, name, db, port string }{{"head", "h-warmup", "live", "5432"}, {"base", "b-warmup", "live_b", "5433"}} {
+		got := cshapedSettleOrder(t, vars+fn+"live_warmup "+c.side+"\n", "0")
+		want := []string{"start " + c.name + " " + c.db, "settle " + c.db,
+			"kept " + c.name + " 1800 -h 127.0.0.1 -p " + c.port + " -U postgres -d " + c.db, "stop " + c.name}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s warm-up: %q, want %q", c.side, got, want)
+		}
+		got = cshapedSettleOrder(t, vars+fn+"live_warmup "+c.side+"\n", "1")
+		if len(got) != 4 || !strings.HasPrefix(got[3], "FAILED the ask kept count of "+c.db+" did not settle") {
+			t.Errorf("%s warm-up with an unsettled count: %q, want the Job failed before the stop", c.side, got)
+		}
+	}
+}
+
+// TestCshapedPieceBootSettleWaitsForASettledKeptCount runs copy-templates-h6.sh's boot_settle: the
+// record's first start of the base on copy and of the head on copy_head stays up after its settle
+// until the ask kept count is settled, so every clone of either starts on a settled count; a wait
+// that ends unsettled fails the Job before the stop.
+func TestCshapedPieceBootSettleWaitsForASettledKeptCount(t *testing.T) {
+	t.Parallel()
+	fn := cshapedScriptFunc(t, "cshaped/copy-templates-h6.sh", "boot_settle")
+	for _, c := range []struct{ name, db, fill, settle string }{{"settle-base", "copy", "", "settle copy"}, {"settle-head", "copy_head", " fill", "settle copy_head fill"}} {
+		run := fn + "boot_settle " + c.name + " bin " + c.db + " 8801 7" + c.fill + "\n"
+		got := cshapedSettleOrder(t, run, "0")
+		want := []string{"start " + c.name + " " + c.db, c.settle, "kept " + c.name + " 1800 -h 127.0.0.1 -U postgres -d " + c.db, "stop " + c.name}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
+		got = cshapedSettleOrder(t, run, "2")
+		if len(got) != 4 || !strings.HasPrefix(got[3], "FAILED the ask kept count of "+c.db+" did not settle") {
+			t.Errorf("%s with a failed reading: %q, want the Job failed before the stop", c.name, got)
+		}
+	}
+}
+
+// TestCshapedKeptSettleKeysTheWorkersRow holds the wait's reading to the kept count worker's key
+// (refs/kept_counts_worker.go at b57518e8): an ask's row is target_kind 'ask' and its id as text.
+func TestCshapedKeptSettleKeysTheWorkersRow(t *testing.T) {
+	t.Parallel()
+	out, err := exec.Command("bash", "-c", "source cshaped/kept-settle.sh && declare -F kept_settle > /dev/null && printf '%s' \"$KEPT_SETTLE_SQL\"").Output()
+	if err != nil {
+		t.Fatalf("source kept-settle.sh: %v", err)
+	}
+	for _, want := range []string{"c.target_kind = 'ask' and c.target_id = a.id::text", "s.missing = 0 and s.marks = 0 and s.pending = 0", "'kept=absent settled=t'"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the wait's SQL holds no %q", want)
+		}
+	}
+}
