@@ -84,10 +84,13 @@
 #                        item-block, held, listed, reserved, document-moved, deleted) and both
 #                        builds are compared after each write; the stages are named t2/<row>.
 #
-# Negative control: replacing `refs/visibility.go`'s `visibleWhere` body with
-# `(true or ` + param + `::jsonb is null)` makes this build show a node reserved for another author
-# to readers who may not see it, so the run fails naming that reader, the route, the form and the
-# first differing lines.
+# Negative control: replacing the bodies of both `refs/visibility.go`'s `visibleHeldRow` and its
+# `visibleWhere` with `(true or ` + authorIs + `)` makes this build show nodes reserved for another
+# author to readers who may not see them, so the run fails at initial-comparison naming that
+# reader, the route, the form and the first differing lines (bob's
+# GET /api/v1/issues/{key}/references of PUB-1, for one). `visibleWhere` alone is no control: each
+# node loader tests a node's stored row through `visibleHeldRow` and holds a reserved node back
+# itself, so the run passes every stage.
 #
 # The sample mode (--sample FILE), for a restored production-size copy. FILE holds issue keys, one
 # a line (blank lines and lines starting with # left out); the caller chooses them (for example,
@@ -120,14 +123,15 @@
 #                        assert every reader's answers for every sampled issue equal its answers
 #                        without the links on both builds and both builds agree.
 #
-# Negative control: replacing `refs/visibility.go`'s `visibleWhere` body with
-# `(true or ` + param + `::jsonb is null)`, as in the fixture mode, makes this build count the
-# planted block's link for its document, so the run fails at planted-reserved naming the reader,
-# the route, the form and the issue. Replacing only `refs/graph.go`'s `readEdgeRows` predicate over
-# an inbound edge's citer (its `VisibleEnd` call) with that expression leaves the run passing,
-# since each node loader holds a reserved node back itself; and replacing it with a bare `true`
-# leaves the read's credential argument unused, which pgx refuses ("expected 1 arguments, got 2"),
-# so every inbound read of an issue answers 500 and the run fails at initial-comparison.
+# Negative control: the fixture mode's, which this mode reads through the same comparison. It
+# fails the run at planted-reserved at the latest, whose four links come from reserved nodes, naming
+# the reader, the route, the form and the issue, and at initial-comparison where a sampled issue's
+# own links already hold a node reserved for another author. Replacing only `edgeRowsStatement`'s
+# predicate over an inbound edge's citer (its `gatedEnd` call, `refs/graph.go`) with
+# `(true or ` + param + `::jsonb is null)` leaves the run passing, since each node loader holds a
+# reserved node back itself; and replacing it with a bare `true` leaves the read's credential
+# argument unused, which pgx refuses ("expected 1 arguments, got 2"), so every inbound read of an
+# issue answers 500 and the run fails at initial-comparison.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
