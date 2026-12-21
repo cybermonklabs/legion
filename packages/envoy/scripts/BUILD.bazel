@@ -4,6 +4,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
@@ -197,6 +198,22 @@ harness_test(
     deadline = 900,
     env = {"DEV_POSTGRES_SERVER": "$(rlocationpath //bazel/postgres:bin_postgres)"},
     tags = ["x86_64"],
+)
+
+# A test job's leg that holds it, with that leg's test Docker (requires-docker): dev-postgres.sh
+# against a real server of its pinned image, which it creates allowing 10 prepared transactions and
+# preparing one, reuses as it is, and refuses where a server of the same image allows none. That
+# Docker cannot pull, so the image is the one //bazel/images:ci_pgvector_textsearch loads, which
+# MODULE.bazel pulls at the digest dev-postgres.sh pins; the harness maps that one reference to the
+# loaded tag it reads here and refuses every other.
+tool_harness_test(
+    name = "dev_postgres_runtime_test",
+    src = "dev-postgres.runtime.test.sh",
+    data = [":files"],
+    deadline = 900,
+    env = {"DEV_POSTGRES_RUNTIME_IMAGE_TAG": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
+    images = ["//bazel/images:ci_pgvector_textsearch"],
+    tags = ["requires-docker"],
 )
 
 # Job test-x86_64: the credential-isolation test for dev-stack.sh (fakes go/psql/curl/env/python3;
@@ -647,6 +664,17 @@ exports_files(
 exports_files(
     ["excerpt-writes.sh"],
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
+)
+
+# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "dev-postgres.runtime.test.sh",
+        "dev-postgres.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The forced-order runs of the daemon's and envoy's forced-order packages:

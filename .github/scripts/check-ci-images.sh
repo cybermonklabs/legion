@@ -522,6 +522,10 @@ REACH = (
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
+    # dev-postgres.sh, which //packages/envoy/scripts:dev_postgres_runtime_test runs against the
+    # test Docker, and that harness, which starts the same image itself.
+    "packages/envoy/scripts/dev-postgres.sh",
+    "packages/envoy/scripts/dev-postgres.runtime.test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/automatic-upgrade-kind.sh",
     "scripts/e2e/role-profile-kind.sh",
@@ -542,6 +546,13 @@ IMAGE_FROM = {
         "(packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
+    ),
+    ("packages/envoy/scripts/dev-postgres.runtime.test.sh", "loaded"): (
+        "the target's env sets it to the tag bazel/images/tags.bzl gives "
+        "//bazel/images:ci_pgvector_textsearch, which rule 11 holds to MODULE.bazel's oci.pull "
+        "of that name and to its row; the harness refuses to run unless that tag is the one of "
+        "the digest packages/envoy/scripts/dev-postgres.sh pins, which is in the reach above and "
+        "whose reference this check reads"
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "

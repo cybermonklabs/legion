@@ -130,6 +130,12 @@ See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mecha
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
+`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
+An already-applied migration takes no xid at that recheck.
+Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
+The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
+Older observers remain correct: the migration takes its xid before an event default can draw an id.
+
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: it runs at boot, and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
 [`api.RepairIssueAsks`](../api/issue_ask_repair.go) is the exception: it runs at boot and on `api.IssueAskRepairInterval`, never on a read, because it can write documents.

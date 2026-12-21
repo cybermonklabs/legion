@@ -61,6 +61,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/envoy:all_files",
         "//packages/envoy/internal/dispatch/evals/independent:all_files",
         "//packages/envoy/internal/dispatch/evals/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/eventidtest:all_files",
         "//packages/envoy/internal/dispatch/events:all_files",
         "//packages/envoy/internal/dispatch/files:all_files",
         "//packages/envoy/internal/dispatch/files/filestest:all_files",

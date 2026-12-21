@@ -11,9 +11,10 @@
 # the old container stays, stopped and renamed, its removal left to the person as the refusal's
 # last line of text; the script itself never stops, renames, removes, starts or creates anything
 # for it. A `dispatch-pg` on the pinned image is reused only where its server, read once it accepts
-# connections, preloads both pg_stat_statements and pg_textsearch and runs with
-# pg_textsearch.compress_segments off. A server missing either library, or with the compression on,
-# is refused with the same commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
+# connections, preloads both pg_stat_statements and pg_textsearch, allows at least 10 prepared
+# transactions and runs with pg_textsearch.compress_segments off. A server missing either library or
+# that capacity, or with the compression on, is refused with the same commands. The printed listing,
+# dump, dump check, run and restore lines are replayed through bash
 # to prove they paste as they read.
 # Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
 # packages/dispatch's shellQuote test reads too, so the two copies of the rule cannot drift apart.
@@ -26,8 +27,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
-readonly pinned_id="sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a"
+readonly pinned_id="sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -36,8 +37,9 @@ readonly url="DATABASE_URL=postgres://postgres:dispatch@127.0.0.1:55432/dispatch
 
 # The fake docker. FAKE_CONTAINER=absent makes `container inspect` fail; otherwise the container
 # runs image FAKE_IMAGE_ID (created as FAKE_CONFIG_IMAGE) and is running when FAKE_RUNNING=true,
-# and its server accepts connections, preloads FAKE_PRELOAD (its shared_preload_libraries) and runs
-# with pg_textsearch.compress_segments FAKE_COMPRESSION.
+# and its server accepts connections, preloads FAKE_PRELOAD (its shared_preload_libraries), allows
+# FAKE_MAX_PREPARED prepared transactions and runs with pg_textsearch.compress_segments
+# FAKE_COMPRESSION.
 # The pinned image is present when FAKE_PINNED_PRESENT=true.
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -63,6 +65,7 @@ case "$1 $2" in
       *" pg_isready -h 127.0.0.1 -U postgres") printf '127.0.0.1:5432 - accepting connections\n' ;;
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf '%s\n' "$FAKE_PRELOAD" ;;
       *" psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments") printf '%s\n' "$FAKE_COMPRESSION" ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show max_prepared_transactions") printf '%s\n' "$FAKE_MAX_PREPARED" ;;
       *) echo "fake docker: unexpected exec: $*" >&2; exit 2 ;;
     esac
     ;;
@@ -92,8 +95,8 @@ run_case() {
   : >"$calls"
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_PINNED_ID="$pinned_id" \
-    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off \
-    FAKE_COMMAND='["-c","shared_preload_libraries=pg_stat_statements,pg_textsearch","-c","pg_textsearch.compress_segments=off"]' FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
+    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off FAKE_MAX_PREPARED=10 \
+    FAKE_COMMAND='["-c","shared_preload_libraries=pg_stat_statements,pg_textsearch","-c","pg_textsearch.compress_segments=off","-c","max_prepared_transactions=10"]' FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
     "$@" bash "$script" >"$out" 2>"$err" || status=$?
 }
 # Fails the case unless the script ran no docker command that changes anything.
@@ -102,18 +105,20 @@ read_only() {
 }
 
 run_case FAKE_CONTAINER=absent
-if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off" "$calls"; then
-  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off"
+if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_prepared_transactions=10" "$calls"; then
+  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off, 10 prepared transactions"
 else
-  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off, URL printed\n'
+  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off, 10 prepared transactions, URL printed\n'
 fi
 
-run_case
-if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! read_only; then
-  fail "a running dispatch-pg on the pinned image: reused as it is"
-else
-  printf 'PASS: a running dispatch-pg on the pinned image: reused, nothing run or started\n'
-fi
+for max_prepared in 10 12; do
+  run_case FAKE_MAX_PREPARED="$max_prepared"
+  if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! read_only; then
+    fail "a running dispatch-pg on the pinned image with max_prepared_transactions=$max_prepared: reused as it is"
+  else
+    printf 'PASS: a running dispatch-pg on the pinned image with max_prepared_transactions=%s: reused, nothing run or started\n' "$max_prepared"
+  fi
+done
 
 run_case FAKE_RUNNING=false
 if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "start dispatch-pg" "$calls" || grep -q '^run ' "$calls"; then
@@ -139,17 +144,20 @@ else
 fi
 
 # A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
-# wait for it, read its shared_preload_libraries, then reuse it.
+# wait for it, read its shared_preload_libraries and max_prepared_transactions, then reuse it.
 readonly preload_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries"
+readonly prepared_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show max_prepared_transactions"
 run_case FAKE_RUNNING=false FAKE_PRELOAD='pg_textsearch, auto_explain, pg_stat_statements'
 started="$(grep -nxF "start dispatch-pg" "$calls" | cut -d: -f1 || true)"
 waited="$(grep -nxF "exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres" "$calls" | cut -d: -f1 || true)"
 read_at="$(grep -nxF "$preload_read" "$calls" | cut -d: -f1 || true)"
+prepared_at="$(grep -nxF "$prepared_read" "$calls" | cut -d: -f1 || true)"
 if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || grep -q '^run ' "$calls" || [ -z "$started" ] \
-  || [ -z "$waited" ] || [ -z "$read_at" ] || [ "$started" -ge "$waited" ] || [ "$waited" -ge "$read_at" ]; then
-  fail "a stopped dispatch-pg on the pinned image with both libraries: started, waited for, its preload read, reused"
+  || [ -z "$waited" ] || [ -z "$read_at" ] || [ -z "$prepared_at" ] \
+  || [ "$started" -ge "$waited" ] || [ "$waited" -ge "$read_at" ] || [ "$waited" -ge "$prepared_at" ]; then
+  fail "a stopped dispatch-pg on the pinned image with both libraries: started, waited for, its preload and prepared capacity read, reused"
 else
-  printf 'PASS: a stopped dispatch-pg on the pinned image with both libraries: started, waited for, shared_preload_libraries read, reused\n'
+  printf 'PASS: a stopped dispatch-pg on the pinned image with both libraries: started, waited for, shared_preload_libraries and max_prepared_transactions read, reused\n'
 fi
 
 # A stale container from an earlier pin: pgvector on PostgreSQL 16. Its dump goes
@@ -173,7 +181,7 @@ readonly sequence=(
   "$trailer_command"
   "docker stop dispatch-pg"
   "docker rename dispatch-pg $backup"
-  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off"
+  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_prepared_transactions=10"
   "$wait_ready"
   "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < '$dump'"
   "$list_databases"
@@ -269,7 +277,7 @@ replayed_run="$(replay "$printed_run" </dev/null)"
 replayed_restore="$(replay "$printed_restore" </dev/null)"
 want_list="$(printf '%s\n' exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')"
 want_dump="$(printf '%s\n' exec dispatch-pg pg_dumpall -U postgres --clean --if-exists)"
-want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)"
+want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_prepared_transactions=10)"
 want_restore="$(printf '%s\n' exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - "$want_dump")"
 if [ -z "$printed_list" ] || [ -z "$printed_dump" ] || [ -z "$printed_trailer" ] || [ -z "$printed_run" ] \
   || [ -z "$printed_restore" ] || [ "$replayed_list" != "$want_list" ] || [ -n "$replayed_dump" ] \
@@ -361,6 +369,35 @@ if [ "$status" -ne 1 ] || [ -s "$out" ] || ! grep -qxF "start dispatch-pg" "$cal
   fail "a stopped dispatch-pg on the pinned image preloading another module: started to be read, refused with the dump-and-restore sequence, which starts nothing"
 else
   printf 'PASS: a stopped dispatch-pg on the pinned image preloading another module: started to be read, refused with the dump-and-restore sequence in order, which starts nothing\n'
+fi
+
+# A server on the pinned image that allows fewer than 10 prepared transactions is refused naming
+# that capacity, whichever its preloads: the refusal only reads the running container, offers the
+# in-place change and its restart, and prints the same move, whose replacement allows 10.
+in_place="\`docker exec dispatch-pg psql -h 127.0.0.1 -U postgres -c 'alter system set max_prepared_transactions = 10'\`, then \`docker restart dispatch-pg\`"
+for max_prepared in 0 9 '' invalid -1; do
+  for preload in pg_stat_statements,pg_textsearch pg_stat_statements; do
+    run_case TMPDIR="$spaced_tmp" FAKE_MAX_PREPARED="$max_prepared" FAKE_PRELOAD="$preload"
+    if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$prepared_read" "$calls" \
+      || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server reports max_prepared_transactions as '$max_prepared'; at least 10 is required." "$err" \
+      || ! grep -qF "$in_place" "$err" \
+      || [ -n "$(line_of "docker start dispatch-pg")" ] || ! in_order "${pinned_sequence[@]}"; then
+      fail "a running dispatch-pg with max_prepared_transactions='$max_prepared' and preloads '$preload': refused naming the capacity and the in-place change, with the dump-and-restore sequence, nothing changed"
+    else
+      printf "PASS: a running dispatch-pg with max_prepared_transactions='%s' and preloads '%s': refused naming the capacity and the in-place change, with the dump-and-restore sequence in order, nothing changed\n" "$max_prepared" "$preload"
+    fi
+  done
+done
+
+# The same, stopped: the script starts it to read its capacity, so the printed sequence starts
+# nothing.
+run_case TMPDIR="$spaced_tmp" FAKE_RUNNING=false FAKE_MAX_PREPARED=0
+if [ "$status" -ne 1 ] || [ -s "$out" ] || ! grep -qxF "start dispatch-pg" "$calls" || grep -qE '^(run|stop|rm|rename|create) ' "$calls" \
+  || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server reports max_prepared_transactions as '0'; at least 10 is required." "$err" \
+  || [ -n "$(line_of "docker start dispatch-pg")" ] || ! in_order "${pinned_sequence[@]}"; then
+  fail "a stopped dispatch-pg with max_prepared_transactions=0: started to be read, refused with the dump-and-restore sequence, which starts nothing"
+else
+  printf 'PASS: a stopped dispatch-pg with max_prepared_transactions=0: started to be read, refused with the dump-and-restore sequence in order, which starts nothing\n'
 fi
 
 # dev-postgres.sh's own `quote`, taken from the script as it ships (it runs on load, so it is not
