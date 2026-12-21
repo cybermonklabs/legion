@@ -9,8 +9,8 @@ import Cores.Workflow.Faults.Compare
 `load` decodes the state a comparison starts from; `stepBytes` applies one encoded event to the
 state Lean keeps and answers the next state with the encoding of it and the effects; `roundtrip` decodes,
 marks and encodes a value of one workflow type for the codec's test. The two fault exports are
-`stepBytes` over the planted comparison faults of `Faults/Compare.lean`. `readAnswerBytes` is the engine's write
-of a read's answer as the copy models it (`answeredTask`), for the comparison of the keys it stores with Go's.
+`stepBytes` over the planted comparison faults of `Faults/Compare.lean`. `readAnswerBytes` serves the copy's models of
+a read by kind (its doc comment): the engine's write of a read's answer, and the loader's read of a digest-only read.
 -/
 
 namespace Workflow.Link

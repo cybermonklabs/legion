@@ -152,10 +152,11 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 // with a rating of the plan, the daemon takes that completion (retroOf holds it to 200), and the
 // issue goes on to its merge and reaches done. Before that completion, the owner's session asks
 // what its claim owes (`POST /legion/v1/claims/owed`) and is told it owes work, with no architect
-// above it named. The retro starts beside the merge, so the walk waits for e's retro by name
-// (nextStepOf) and holds the merger's prompt, which may reach it first, for the rest of the walk.
+// above it named. The retro starts beside the merge and the order their prompts reach the walk is no
+// contract, so the walk waits for e's retro by name (nextStepOf) and holds the merger's prompt for the
+// rest of the walk.
 //
-// Its control, the rule before this release: in enter (internal/workflow/effects_handoffs.go)
+// Control: route the retro to the implementer. In enter (internal/workflow/effects_handoffs.go)
 // `place.Kind == record.PlaceRetro && ownersRetro(s.walk)` read as
 // `place.Kind == record.PlaceRetro && false`, under which the retro's entry records, and its start
 // reaches, the implementer's own claim, A's implementer (`implementer`), which never worked e, and
