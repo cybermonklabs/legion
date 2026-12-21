@@ -139,6 +139,7 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 
 - `join-tailnet`: `'true'` (the default) joins with `tailscale/github-action`, which runs `tailscaled` under `sudo`.
   `userspace` is for a job in a container, which cannot start `tailscaled` as root: the report step runs `userspace.sh`, which downloads Tailscale's static build at the version the host join uses, held to its pinned SHA-256, and starts `tailscaled --tun=userspace-networking` as the job's own user. It joins with the same federated identity, and gives only `ci-report` and the dispatch command its local HTTP proxy. GitHub's token endpoint and API stay outside the proxy. It logs the ephemeral node out after the writes.
+  The userspace proxy resolves only IP addresses, MagicDNS names and Tailscale Service names, never the tailnet's split-DNS zones, so for a `userspace` caller `config`'s `url` names Dispatch by its Tailscale Service name; a host that only split DNS answers fails each write at its lookup, and each failed write's error annotation names the lookup.
   A failed join is a notice, and the writes still go to `url`. `'false'` joins nothing.
 
 The action takes `report` or `outcomes`, at most one, beside `bazel-results`; `bazel-selection` takes no other.
