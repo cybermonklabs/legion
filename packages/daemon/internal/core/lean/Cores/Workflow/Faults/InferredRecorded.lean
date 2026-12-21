@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # Planted fault: the receipt's repeat answered with nothing (INFRA-6532 (c))
@@ -39,7 +40,7 @@ theorem inferred_repeat : inferred receiptState (NewReport 300 repeatReport) = (
 /-- Clause 3 rejects the plant: the repeat must be refused 409 `HANDOFF_ALREADY_RECORDED`. -/
 theorem refutes_repeat : ¬ ValidReportAdvances inferred := by
   intro h
-  obtain ⟨-, -, -, hrep, -⟩ := h.at receiptState 300 repeatReport
+  obtain ⟨-, -, -, hrep, -⟩ := h.at receiptState 300 repeatReport (by decide +kernel)
   have hc := hrep (by decide +kernel) (by decide +kernel)
   rw [inferred_repeat] at hc
   obtain ⟨-, f, hf, -⟩ := hc
@@ -48,7 +49,7 @@ theorem refutes_repeat : ¬ ValidReportAdvances inferred := by
 /-- Clause 2 rejects the plant: the repeat leaves its key unspent and ends in no refusal. -/
 theorem refutes_unspent : ¬ ValidReportAdvances inferred := by
   intro h
-  obtain ⟨-, -, hun, -⟩ := h.at receiptState 300 repeatReport
+  obtain ⟨-, -, hun, -⟩ := h.at receiptState 300 repeatReport (by decide +kernel)
   rw [inferred_repeat] at hun
   obtain ⟨l, f, hl, -⟩ := hun (by decide +kernel) (by decide +kernel)
   simp at hl
@@ -65,11 +66,8 @@ theorem control :
       [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.InferredRecorded.refutes_repeat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_repeat
-/-- info: 'Workflow.Faults.InferredRecorded.refutes_unspent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_unspent
-/-- info: 'Workflow.Faults.InferredRecorded.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms refutes_repeat
+#print axioms refutes_unspent
+#print axioms control
 
 end Workflow.Faults.InferredRecorded

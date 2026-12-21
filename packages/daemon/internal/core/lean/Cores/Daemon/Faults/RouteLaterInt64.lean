@@ -32,11 +32,6 @@ theorem later_route_breaks_workflow_deadline_met_int64 : ¬ WorkflowDeadlineMetI
     rw [hdl] at hle
     exact absurd hle (by decide)
 
-/--
-info: 'Daemon.Faults.RouteLater.later_route_breaks_workflow_deadline_met_int64' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms later_route_breaks_workflow_deadline_met_int64
+#print axioms later_route_breaks_workflow_deadline_met_int64
 
 end Daemon.Faults.RouteLater

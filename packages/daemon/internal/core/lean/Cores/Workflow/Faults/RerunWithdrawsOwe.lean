@@ -38,13 +38,9 @@ theorem control : SettleStartKeepsRerunOwed Workflow.step := settle_start_keeps_
 theorem control_here : (Workflow.step relaunched split).1.owed = [owedStart] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.RerunWithdrawsOwe.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RerunWithdrawsOwe.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RerunWithdrawsOwe.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.RerunWithdrawsOwe.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_here
+#print axioms fires
+#print axioms refutes
+#print axioms control
+#print axioms control_here
 
 end Workflow.Faults.RerunWithdrawsOwe

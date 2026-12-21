@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+set_option maxErrors 100000
 
 /-!
 # What entering a task writes of the tasks
@@ -409,10 +410,90 @@ theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · simp only [tellEnded_tasks]
+  · repeat' split <;> simp only [id_pure, id_run, emit_tasks, tellEnded_tasks]
   · split
     · tasks_kept
     · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm
+
+private theorem ite_group {c : Prop} [Decidable c] (a b : Stepping) :
+    (if c then a else b).group = if c then a.group else b.group := by
+  split <;> rfl
+
+private theorem ite_id_group {c : Prop} [Decidable c] (a b : Id Stepping) :
+    Stepping.group (@ite (Id Stepping) c _ a b) = if c then Stepping.group a else Stepping.group b := by
+  split <;> rfl
+
+private theorem tellEnded_group (st : Stepping) (n : Notice) : (tellEnded st n).group = st.group := by
+  unfold tellEnded
+  split <;> rfl
+
+private theorem emit_group (st : Stepping) (f : Effect) : (emit st f).2.group = st.group := rfl
+
+private theorem owe_group (st : Stepping) (k : EffectKind) (o : Owe) : (owe st k o).group = st.group := rfl
+
+private theorem rememberRunningAgent_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    (rememberRunningAgent st t step claim).group = st.group := by
+  unfold rememberRunningAgent
+  split <;> rfl
+
+private theorem mootOwed_group (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    (mootOwed st m by_).group = st.group := by
+  unfold mootOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => p.1.group = st.group) rfl
+      (fun _ _ hp => by split <;> exact hp)
+
+private theorem mootAgentWaits_group (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    (mootAgentWaits st of by_).group = st.group := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.group = st.group) rfl ?_
+  intro _ p hp
+  split
+  · exact hp
+  · split <;> exact hp
+
+private theorem mootAgentTask_group (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask st task by_).group = st.group := by
+  unfold mootAgentTask
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.group = st.group) rfl ?_
+  intro _ p hp
+  split
+  · exact hp
+  · split <;> exact hp
+
+private theorem mootAgentMember_group (st : Stepping) (id : String) (p : Int64) (by_ : Core.Withdrawal) :
+    (mootAgentMember st id p by_).group = st.group :=
+  mootAgentWaits_group st _ by_
+
+private theorem waitMember_group (st : Stepping) (t : Task) (p : Int64) (step : LineStep) (o : Owe)
+    (since : Core.Time) : (waitMember st t p step o since).group = st.group :=
+  mootAgentMember_group st t.id p Core.EntrySuperseded
+
+private theorem takeMerge_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
+    (takeMerge st t step claim ended).group = st.group := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_group, tellEnded_group]
+
+private theorem enterReady_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    (enterReady st t step claim mb c reason ended fromAgent failed).group = st.group := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
+    tellEnded_group, owe_group, rememberRunningAgent_group, mootOwed_group, mootAgentTask_group,
+    mootAgentMember_group, takeMerge_group]
+
+/-- Entering a member leaves the caller's group take unchanged. -/
+theorem enterMember_group (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (fa : Bool) (fd : FailedInput) : (enterMember st t p mb c reason told fa fd).group = st.group := by
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
+    tellEnded_group, waitMember_group, mootOwed_group, enterReady_group]
+
+#print axioms enterMember_group
 
 /-- The members' entries, each at a step place, write no task. -/
 theorem enterMembers_tasks (t : Task) (mb : Bool) (c : Handoff) (reason : String) :

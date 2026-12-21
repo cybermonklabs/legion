@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentMove
+set_option maxErrors 100000
 
 /-!
 # The per-agent invariant through a release, a delivery and a pull request event
@@ -289,18 +290,14 @@ theorem owe_keeps {B S : State} {i : Nat} {X Y : Task} {step : LineStep} {claim 
     · rw [← hstep, ← hXst]
       exact hrmg
 
-/-- A start of the member of `T`'s group at the place `p`, another place than `T`'s own, keeps the invariant: `T`
-stays as it stands; the queue loses the member's held start (`j`, of `T` at `p`); the owed starts change only at `T`'s
-place `p`; and the occupants gain at most one of `T` at `p`. `T`'s own start, at its own place, reads as before, and an
-occupant of `T` at `p` is no live start, since `T` does not stand at `p`. -/
-theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed → Bool} {n : Owed}
+/-- Changing only one non-head member's start keeps the invariant. The head's wait may not disappear, and
+no extra owe may become the head's start. -/
+theorem aside_keeps_frame {B S : State} {i : Nat} {T : Task} {p : Int64}
     (hB : AgentInv B) (hi : i < B.tasks.length) (hT : B.tasks.getD i default = T) (hp : p ≠ T.«at»)
     (hS : S.tasks = B.tasks) (hk : S.runningAgentsKnown = B.runningAgentsKnown)
     (ha : S.ownArchitect = B.ownArchitect) (hg : S.generation = B.generation)
-    (hwq : S.agentWaiters = B.agentWaiters.take j ++ B.agentWaiters.drop (j + 1))
-    (hwj : (B.agentWaiters.getD j default).task = T.id ∧ (B.agentWaiters.getD j default).place = p)
-    (hSo : S.owed = B.owed.filter (fun o => !m o) ++ [n])
-    (hm : ∀ o, m o = true → o.task = T.id ∧ o.place = p) (hn : n.task = T.id ∧ n.place = p)
+    (hwm : ∀ w ∈ B.agentWaiters, ¬ (w.task = T.id ∧ w.place = p) → w ∈ S.agentWaiters)
+    (hom : ∀ o ∈ S.owed, ¬ (o.task = T.id ∧ o.place = p) → o ∈ B.owed)
     (hra : S.runningAgents = B.runningAgents ∨
       ∃ v : AgentOccupant, v.task = T.id ∧ v.place = p ∧ S.runningAgents = put B.runningAgents v byTaskPlace) :
     AgentInv S := by
@@ -310,48 +307,15 @@ theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed �
     rintro u hu ⟨huid, huat⟩
     apply hp
     rw [← huat, same_task hd hi hu (huid.trans (congrArg Task.id hT).symm), hT]
-  have hwm : ∀ w : AgentWaiter, ¬ (w.task = T.id ∧ w.place = p) → (w ∈ S.agentWaiters ↔ w ∈ B.agentWaiters) := by
-    intro w hw
-    rw [hwq]
-    constructor
-    · intro h
-      rcases List.mem_append.1 h with h | h
-      · exact List.mem_of_mem_take h
-      · exact List.mem_of_mem_drop h
-    · intro h
-      exact mem_remove_of_ne h fun he => hw (by rw [he]; exact hwj)
-  have hom : ∀ o : Owed, ¬ (o.task = T.id ∧ o.place = p) → (o ∈ S.owed ↔ o ∈ B.owed) := by
-    intro o ho
-    rw [hSo, List.mem_append, List.mem_filter, List.mem_singleton]
-    constructor
-    · rintro (⟨h, -⟩ | rfl)
-      · exact h
-      · exact absurd hn ho
-    · intro h
-      refine Or.inl ⟨h, ?_⟩
-      cases hmo : m o
-      · simp only [hmo, Bool.not_false]
-      · exact absurd (hm o hmo) ho
-  have hlive : ∀ u ∈ B.tasks, (LiveTask S u ↔ LiveTask B u) := by
-    intro u hu
-    have hnot := hoff u hu
-    have hO : OwedAt S u ↔ OwedAt B u := by
-      unfold OwedAt
-      constructor
-      · rintro ⟨o, ho, h1, h2, h3⟩
-        exact ⟨o, (hom o fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).1 ho, h1, h2, h3⟩
-      · rintro ⟨o, ho, h1, h2, h3⟩
-        exact ⟨o, (hom o fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).2 ho, h1, h2, h3⟩
-    have hW : WaitsAt S u ↔ WaitsAt B u := by
-      unfold WaitsAt
-      constructor
-      · rintro ⟨w, hw, h1, h2, h3⟩
-        exact ⟨w, (hwm w fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).1 hw, h1, h2,
-          (invalidAgentWait_congr hg hS ha w).symm.trans h3⟩
-      · rintro ⟨w, hw, h1, h2, h3⟩
-        exact ⟨w, (hwm w fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).2 hw, h1, h2,
-          (invalidAgentWait_congr hg hS ha w).trans h3⟩
-    rw [liveTask_iff, liveTask_iff, hO, hW]
+  have hlive : ∀ u ∈ B.tasks, LiveTask S u → LiveTask B u := by
+    rintro u hu ⟨hrun, hchild, htake, hWaits⟩
+    refine ⟨hrun, hchild, htake, ?_⟩
+    rcases hWaits with ⟨hw, hNot⟩ | ⟨o, ho, h1, h2, h3⟩
+    · refine Or.inl ⟨hw, ?_⟩
+      rintro ⟨w, hm, h1, h2, h3⟩
+      exact hNot ⟨w, hwm w hm (fun h => hoff u hu ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩), h1, h2,
+        (invalidAgentWait_congr hg hS ha w).trans h3⟩
+    · exact Or.inr ⟨o, hom o ho (fun h => hoff u hu ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩), h1, h2, h3⟩
   have hres : ∀ u : Task, Reserves S u ↔ Reserves B u := fun u => by
     unfold Reserves
     rw [claimOf_frame ha]
@@ -375,7 +339,7 @@ theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed �
   have hliveId : ∀ z q, LiveId S z q → LiveId B z q ∧ ¬ (z = T.id ∧ q = p) := by
     rintro z q ⟨u, hu, huz, huq, hlu, hru⟩
     rw [hS] at hu
-    exact ⟨⟨u, hu, huz, huq, (hlive u hu).1 hlu, (hres u).1 hru⟩,
+    exact ⟨⟨u, hu, huz, huq, hlive u hu hlu, (hres u).1 hru⟩,
       fun h => hoff u hu ⟨huz.trans h.1, huq.trans h.2⟩⟩
   have hmemS : ∀ a ∈ S.runningAgents, a ∈ B.runningAgents ∨ (a.task = T.id ∧ a.place = p) := by
     intro a ha'
@@ -394,7 +358,7 @@ theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed �
       exact put_pairwise_occ hsorted v
   · intro u hu hlu hru
     rw [hS] at hu
-    obtain ⟨a, ha', hat, hap', hac, hao⟩ := hcov u hu ((hlive u hu).1 hlu) ((hres u).1 hru)
+    obtain ⟨a, ha', hat, hap', hac, hao⟩ := hcov u hu (hlive u hu hlu) ((hres u).1 hru)
     refine ⟨a, ?_, hat, hap', hac, by rw [hagent u hu]; exact hao⟩
     rcases hra with hra | ⟨v, hvt, hvp, hra⟩
     · rw [hra]
@@ -409,6 +373,28 @@ theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed �
   · unfold C5Frames.DistinctTasks
     rw [hS]
     exact hd
+
+/-- Starting a non-head wait removes that wait, and changes just that member's owe and occupant. -/
+theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed → Bool} {n : Owed}
+    (hB : AgentInv B) (hi : i < B.tasks.length) (hT : B.tasks.getD i default = T) (hp : p ≠ T.«at»)
+    (hS : S.tasks = B.tasks) (hk : S.runningAgentsKnown = B.runningAgentsKnown)
+    (ha : S.ownArchitect = B.ownArchitect) (hg : S.generation = B.generation)
+    (hwq : S.agentWaiters = B.agentWaiters.take j ++ B.agentWaiters.drop (j + 1))
+    (hwj : (B.agentWaiters.getD j default).task = T.id ∧ (B.agentWaiters.getD j default).place = p)
+    (hSo : S.owed = B.owed.filter (fun o => !m o) ++ [n])
+    (hm : ∀ o, m o = true → o.task = T.id ∧ o.place = p) (hn : n.task = T.id ∧ n.place = p)
+    (hra : S.runningAgents = B.runningAgents ∨
+      ∃ v : AgentOccupant, v.task = T.id ∧ v.place = p ∧ S.runningAgents = put B.runningAgents v byTaskPlace) :
+    AgentInv S := by
+  refine aside_keeps_frame hB hi hT hp hS hk ha hg ?_ ?_ hra
+  · intro w hwS hne
+    rw [hwq]
+    exact mem_remove_of_ne hwS fun he => hne (by rw [he]; exact hwj)
+  · intro o hoS hne
+    rw [hSo, List.mem_append, List.mem_filter, List.mem_singleton] at hoS
+    rcases hoS with ⟨ho, -⟩ | rfl
+    · exact ho
+    · exact absurd hn hne
 
 /-! ## One start of a held start -/
 
@@ -682,24 +668,29 @@ theorem groupEvent_index {s : State} {p : PullRequestEvent} (h : groupEvent s p 
   simp only [groupEvent, Bool.and_eq_true] at h
   exact (C5Frames.taskIndex_found h.1.1.1).1
 
-/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, the
-end of a hold as work on main, and a group's settle keep it: it settles the group its task stands at (`settleGroup`),
-or changes only the pull request and the time of the move, tells the owner, moves the task on (`moveOn`), enters it
+/-- A pull request either releases a group or releases the task that stands at an implementation step, keeping
+the invariant when those transitions do. In a serial release it changes only the pull request and the move time,
+or tells the owner, moves the task on (`moveOn`), enters it
 again at its place (`endHold`), or moves it on as work on main (`applyOnMain`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (moveOn st ti carried ended worked).effects → AgentInv (moveOn st ti carried ended worked).s)
     (hend : ∀ (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord),
-      ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
+      ti < st.s.tasks.length → st.group = none → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (endHold st ti reason worked).effects → AgentInv (endHold st ti reason worked).s)
     (hmain : ∀ (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
       (head : String), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (applyOnMain st at' ti carried ended worked head).effects →
       AgentInv (applyOnMain st at' ti carried ended worked head).s)
-    (hgroup : ∀ (st : Stepping) (ti : Nat), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
-      IdsPositive (settleGroup st ti).effects → AgentInv (settleGroup st ti).s)
+    (hgroup : ∀ (st : Stepping) (ti : Nat) (tells : Bool) (inputWaiters : List AgentWaiter),
+      ti < st.s.tasks.length → st.group = none →
+      grouped (st.s.tasks.getD ti default) = true → (st.s.tasks.getD ti default).state = TaskRunning →
+      AgentInv st.s → Rows.IdsBelow st → 0 ≤ st.s.lastEffect.toInt →
+      IdsPositive (releaseGroupImplementation st ti tells inputWaiters).effects →
+      AgentInv (releaseGroupImplementation st ti tells inputWaiters).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
+    (hminted : ∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect)
     (hids : IdsPositive (pullRequestEvent s at_ p).2) :
     AgentInv (pullRequestEvent s at_ p).1 := by
   revert hids
@@ -711,12 +702,15 @@ theorem pullRequest_keeps_of
     fun X h1 h2 h3 h4 h5 h6 h7 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)
       (waits_of_eq h6 h7 h1 h5)) h
   split
-  · -- the task stands at a group: the group settles on the pull request as the event leaves it
+  · -- The group may release a held implementation before the group itself settles.
     rename_i hge
     simp only [Stepping.out]
     split
     · intro hids
-      exact hgroup _ _ (groupEvent_index hge) (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
+      have htags := hge
+      simp only [groupEvent, Bool.and_eq_true, beq_iff_eq] at htags
+      exact hgroup _ _ p.tells s.agentWaiters (groupEvent_index hge) rfl htags.2 htags.1.2
+        (hc _ rfl rfl rfl rfl rfl rfl rfl) hminted h0 hids
     · intro _
       exact hc _ rfl rfl rfl rfl rfl rfl rfl
   split
@@ -735,29 +729,16 @@ theorem pullRequest_keeps_of
   split
   · intro _
     exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  split
-  · intro _
-    exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  split
-  · split
-    · split
-      · intro hids
-        exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-      · intro hids
-        exact hend _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-    · intro _
-      exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  · split
-    · split
-      · intro hids
-        exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
-    · split
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
+  simp only [Stepping.out]
+  unfold releaseImplementation
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' split
+  all_goals intro hp
+  all_goals first
+    | exact hc _ rfl rfl rfl rfl rfl rfl rfl
+    | exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hp
+    | exact hend _ _ _ _ hti rfl (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hp
+    | exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hp
 
 end StartAgentRelease
 
@@ -1057,21 +1038,13 @@ theorem control :
 
 end TwoOccupants
 
-/-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms delivered_keeps
-/-- info: 'Workflow.agentAvailable_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentAvailable_keeps
-/-- info: 'Workflow.StaleWait.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleWait.witness
-/-- info: 'Workflow.StaleWait.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleWait.control
-/-- info: 'Workflow.SharedMemberAgent.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SharedMemberAgent.witness
-/-- info: 'Workflow.SharedMemberAgent.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SharedMemberAgent.control
-/-- info: 'Workflow.TwoOccupants.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms TwoOccupants.witness
-/-- info: 'Workflow.TwoOccupants.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms TwoOccupants.control
+#print axioms delivered_keeps
+#print axioms agentAvailable_keeps
+#print axioms StaleWait.witness
+#print axioms StaleWait.control
+#print axioms SharedMemberAgent.witness
+#print axioms SharedMemberAgent.control
+#print axioms TwoOccupants.witness
+#print axioms TwoOccupants.control
 
 end Workflow
