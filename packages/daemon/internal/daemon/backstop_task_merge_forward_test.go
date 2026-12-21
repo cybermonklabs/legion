@@ -28,11 +28,14 @@ import (
 // held, owes nothing and is armed none (getsBackstop, which reads the hold on the claim's own task
 // as the owed route and the workflow read it: record.FillIdleClaimsAt). The rows are written
 // through the record directly, so the release reads two tasks already standing at their steps.
+// Task z, needing a and b and never started, is the plan's one task that no task needs, as intake
+// requires (record.HoldPlanSinks); it has no pull request of its own.
 //
 // The fault it catches is borrowing the merging task's hold for every claim. The control is
 // FillIdleClaimsAt keeping pr = merge in its found-run branch instead of selecting the task pull
-// request whose Branch equals run.Branch. This plan has no merging task, so crit-b's hold is lost
-// and its backstop is armed too.
+// request whose Branch equals run.Branch. This plan's merging task, z, has no pull request
+// (record.Store.MergePullRequest answers nil), so crit-b's hold is lost and its backstop is armed
+// too.
 func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,6 +60,10 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 			record.PlanStep{Issue: issue.Key, Generation: 1, Task: task, Position: 2, Role: string(roles[task]), Type: types[task],
 				Agent: agents[task]})
 	}
+	tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+		State: record.TaskWaiting, Needs: []string{"a", "b"}})
+	steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review",
+		Agent: "review-z"})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
