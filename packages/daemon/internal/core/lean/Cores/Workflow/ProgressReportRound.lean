@@ -24,8 +24,9 @@ the fact's settle takes the merge (S3OnMain to Main 2026-12-20; LEGION's yes at 
 there). Its lemma comes with that change of the copy.
 
 The round's other writes that `C5Reach.ReachAt` reads are here too: the clear of the round's obligation
-(`keeps_clearRound`), the round's wait on GitHub (`keeps_waitOnGitHub`), and the return out of the merge's reruns at a
-rerun's report (`keeps_rerunReturn`).
+(`keeps_clearRound`), the end of the round's obligation (`fr_endRound`), and the return out of the merge's reruns at a
+rerun's report (`keeps_rerunReturn`). A move off the merge reads that the task owes no rerun there: the round's moves
+on and returns are off its review step's rerun, which at the merge is where its round stands (`roundStands`).
 -/
 
 namespace Workflow.ProgressReport
@@ -128,19 +129,8 @@ theorem fr_endRound (st : Stepping) (ti : Nat) : Fr st (endRound st ti) := by
   · exact (fr_emit _ _).trans (fr_task _ ti _ rfl)
   · exact Fr.refl _
 
-/-- The round's wait on GitHub: the end of its obligation, then at most the read of the merge state. -/
-theorem fr_waitOnGitHub (st : Stepping) (ti : Nat) : Fr st (waitOnGitHub st ti) := by
-  unfold waitOnGitHub
-  dsimp only
-  split
-  · exact (fr_endRound st ti).trans (fr_emit _ _)
-  · exact fr_endRound st ti
-
 theorem keeps_clearRound {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (ti : Nat) :
     ProgressEntry.Keeps P (clearRound st ti) := h.fr (fr_clearRound st ti)
-
-theorem keeps_waitOnGitHub {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (ti : Nat) :
-    ProgressEntry.Keeps P (waitOnGitHub st ti) := h.fr (fr_waitOnGitHub st ti)
 
 /-- A frame keeps what the round's moves read of the task at each index. -/
 theorem fr_moves {a b : Stepping} (f : Fr a b) {ti : Nat} (hi : ti < a.s.tasks.length)
@@ -236,7 +226,7 @@ theorem keeps_rerunReturn {P : List (String × Int64)} {st : Stepping} (h : Prog
   have hg := getD_clearReruns (st := st) hi
   refine returnWork_keeps (clearReruns_keepsEx h hi hT.1) (by rw [length_clearReruns]; exact hi)
     ⟨by rw [hg]; exact hT.1, by rw [hg, stepAt_reruns]; exact hT.2⟩
-    (fun hr => by rw [hg, stepAt_reruns]; exact hto hr) ?_ c reason n w
+    (fun hr => by rw [hg, stepAt_reruns]; exact hto hr) (fun _ => by rw [hg]; all_goals rfl) ?_ c reason n w
   intro x hx hne
   rcases List.mem_cons.mp hx with rfl | hx
   · exact (hne (by rw [hg])).elim
@@ -247,10 +237,11 @@ theorem keeps_rerunReturn {P : List (String × Int64)} {st : Stepping} (h : Prog
 /-- The pass of a stale step drops it from its task's reruns once the task's running agent is forgotten (the first
 writes of `rerunPassed`, the forget read first, `forget_withTasks`): the task keeps its state, wait and places, and is
 exempt at its place until what follows owes its next rerun or takes its merge. The task may wait at its merge (for its
-attestation, or a sink's join: LEGION's A2), but not for its agent there. -/
+attestation, or a sink's join: LEGION's A2), but not for its agent there; it stands at its merge (`hstand`), so the
+reruns it keeps stand there (`RerunsAtMerge`). -/
 theorem dropRerun_keepsEx {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
-    (hw : (st.s.tasks.getD ti default).wait ≠ WaitAgent) :
+    (hw : (st.s.tasks.getD ti default).wait ≠ WaitAgent) (hstand : standing (st.s.tasks.getD ti default) = Merging) :
     ProgressEntry.Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P)
       { forgetRunningAgent st (st.s.tasks.getD ti default).id with
         s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with
@@ -272,21 +263,25 @@ theorem dropRerun_keepsEx {P : List (String × Int64)} {st : Stepping} (h : Prog
     (Or.inl ⟨List.mem_cons_self, hw⟩)
     (Or.inr fun p hp => by
       rw [stepAt_reruns]; exact hc.contract.rerunPlaces _ hT p (List.mem_of_mem_drop hp))
+    (hE := fun _ => Or.inr fun _ => hstand)
 
 /-! ## The round -/
 
 set_option backward.split false in
 /-- **The review round keeps the invariant within a fact**, from what `moveOn`, `returnWork` (its exemptions leaving
 the list) and `rerunPassed` keep of the round's task, running at a step; at the pass of a rerun the task stands at its
-merge (`reviewRerun`). -/
+merge (`reviewRerun`). Off its review step's rerun the task owes no rerun at its merge (`hmr`: there the round stands
+only as that rerun, `roundStands`), so its moves on and returns leave no rerun off the merge. -/
 theorem settleRound_keeps_of
     (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
       ∀ c n w, ProgressEntry.Keeps P (moveOn st ti c n w))
     (hRet : ∀ {P Q : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
       ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
       (∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) →
       ∀ c reason n w, ProgressEntry.Keeps Q (returnWork st ti 0 c reason n w))
     (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
@@ -297,6 +292,8 @@ theorem settleRound_keeps_of
     {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length)
     (hr : (st.s.tasks.getD ti default).state = TaskRunning)
     (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → reviewRerun (st.s.tasks.getD ti default) = false →
+      (st.s.tasks.getD ti default).reruns = [])
     (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
     ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w) := by
   have hstand : reviewRerun (st.s.tasks.getD ti default) = true → standing (st.s.tasks.getD ti default) = Merging := by
@@ -304,26 +301,35 @@ theorem settleRound_keeps_of
     unfold reviewRerun at hrr
     simp only [Bool.and_eq_true, beq_iff_eq] at hrr
     exact hrr.1
-  have hM : ∀ X : Stepping, Fr st X → ∀ c' n' w', ProgressEntry.Keeps P (moveOn X ti c' n' w') := by
-    intro X f c' n' w'
+  -- off its review step's rerun the task, in a frame of `st`, owes no rerun at its merge
+  have hoff : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true →
+      standing (X.s.tasks.getD ti default) = Merging → (X.s.tasks.getD ti default).reruns = [] := by
+    intro X f hnr hm
+    obtain ⟨-, -, -, m4⟩ := fr_moves f hi hr hok
+    rw [(view_eq (view_getD f.1.tasks ti)).2.2.2.2.2.2.2.2.2.2]
+    exact hmr (m4.symm.trans hm) (Bool.of_not_eq_true hnr)
+  have hM : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ c' n' w',
+      ProgressEntry.Keeps P (moveOn X ti c' n' w') := by
+    intro X f hnr c' n' w'
     obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    exact hMove (h.fr f) m1 m2 m3 c' n' w'
+    exact hMove (h.fr f) m1 m2 m3 (hoff X f hnr) c' n' w'
   have hP : ∀ X : Stepping, Fr st X → standing (st.s.tasks.getD ti default) = Merging → ∀ place w',
       ProgressEntry.Keeps P (rerunPassed X ti place w') := by
     intro X f hs place w'
     obtain ⟨m1, m2, m3, m4⟩ := fr_moves f hi hr hok
     exact hPass (h.fr f) m1 m2 m3 (m4.trans hs) place w'
-  have hRt : ∀ X : Stepping, Fr st X → ∀ reason, ProgressEntry.Keeps P (returnWork X ti 0 c reason n w) := by
-    intro X f reason
+  have hRt : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ reason,
+      ProgressEntry.Keeps P (returnWork X ti 0 c reason n w) := by
+    intro X f hnr reason
     obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    exact hRet (h.fr f) m1 m2 m3 (fun x hx _ => hx) c reason n w
+    exact hRet (h.fr f) m1 m2 m3 (hoff X f hnr) (fun x hx _ => hx) c reason n w
   have hB : ∀ X : Stepping, Fr st X → ∀ reason,
       ProgressEntry.Keeps P (returnWork (clearReruns X ti) ti 0 c reason n w) := by
     intro X f reason
     obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
     have hg := getD_clearReruns (st := X) m1
     refine hRet (clearReruns_keepsEx (h.fr f) m1 m2) (by rw [length_clearReruns]; exact m1) (by rw [hg]; exact m2)
-      (by rw [hg, stepAt_reruns]; exact m3) ?_ c reason n w
+      (by rw [hg, stepAt_reruns]; exact m3) (fun _ => by rw [hg]; all_goals rfl) ?_ c reason n w
     intro x hx hne
     rcases List.mem_cons.mp hx with rfl | hx
     · exact (hne (by rw [hg])).elim
@@ -340,16 +346,16 @@ theorem settleRound_keeps_of
   repeat' split
   -- a rejection on work on main: the pass of its rerun, or the move on, after the reviewer is told
   · exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
-  · exact hM _ (fr_tellRejection _ _ _ _) _ _ _
+  · exact hM _ (fr_tellRejection _ _ _ _) ‹_› _ _ _
   -- a rejection that returns nothing tells the reviewer; one that returns work returns the task, at a rerun out of the
   -- merge's reruns first
   · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
   · exact hB _ frj _
-  · exact hRt _ frj _
+  · exact hRt _ frj ‹_› _
   -- an approval: the pass of a rerun, or the wait, or the move on
   · exact hP _ (Fr.refl _) (hstand ‹_›) _ _
   · exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
-  · exact hM _ fra _ _ _
+  · exact hM _ fra ‹_› _ _ _
   -- a stuck round tells; any other round opens
   · exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
   · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
@@ -359,7 +365,8 @@ theorem settleRound_keeps_of
 #guard_msgs in #print axioms settleRound_keeps_of
 
 /-- **The review round keeps the invariant within a fact**, given what the pass of a rerun keeps (`hPass`, the one move
-not proved here; see the module's note): the moves on and the returns are `ProgressEntry`'s. -/
+not proved here; see the module's note): the moves on and the returns are `ProgressEntry`'s. Off its review step's
+rerun the task owes no rerun at its merge (`hmr`), as where the round stands (`roundStands`). -/
 theorem settleRound_keeps
     (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
       ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
@@ -369,13 +376,15 @@ theorem settleRound_keeps
     {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st)
     (hi : ti < st.s.tasks.length) (hr : (st.s.tasks.getD ti default).state = TaskRunning)
     (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → reviewRerun (st.s.tasks.getD ti default) = false →
+      (st.s.tasks.getD ti default).reruns = [])
     (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
     ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w) :=
   settleRound_keeps_of
-    (fun h hi hr hok c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
-    (fun h hi hr hok hPQ c reason n w =>
-      returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) hPQ c reason n w)
-    hPass h hi hr hok row by_ at' c n w
+    (fun h hi hr hok hmr c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w)
+    (fun h hi hr hok hmr hPQ c reason n w =>
+      returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) hmr hPQ c reason n w)
+    hPass h hi hr hok hmr row by_ at' c n w
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps

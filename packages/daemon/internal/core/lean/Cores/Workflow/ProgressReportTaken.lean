@@ -52,11 +52,15 @@ theorem Still.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
 /-- A taken report that moves its task keeps every property each of rule 17's writes, its moves and the end of the
 round's obligation keep: since S3 the pass of a rerun (`rerunPassed`, where the report is a rerun's, `Case.rerun`),
 of the merge's reruns (`clearReruns`, then `returnWork`), and the round settled once its obligation is cleared
-(`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
+(`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). A move on and a return leave a task that stands at no merge, and
+the round settles at the merge only as a rerun's at a reviewing step (each move's guard, `ReachAt`). -/
 theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
-    (hmove : ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
-    (hret : ∀ st c reason n w, Pre s t r st → K st → K (returnWork st (Case.index s r) r.returnTo c reason n w))
-    (hround : ∀ st row by_ at' c n w, Pre s t r st → K st →
+    (hmove : ∀ st c n w, Pre s t r st → Case.stands s r ≠ Merging → K st → K (moveOn st (Case.index s r) c n w))
+    (hret : ∀ st c reason n w, Pre s t r st → Case.stands s r ≠ Merging → K st →
+      K (returnWork st (Case.index s r) r.returnTo c reason n w))
+    (hround : ∀ st row by_ at' c n w, Pre s t r st →
+      (Case.stands s r = Merging → Case.rerun s r = true ∧
+        (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing) → K st →
       K (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w))
     (hpass : ∀ st place w, Pre s t r st → Case.rerun s r = true → K st →
       K (rerunPassed st (Case.index s r) place w))
@@ -66,9 +70,9 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
     {st : Stepping} (h : ReachAt s t r st) : K st := by
   induction h with
   | pre h => exact hpre _ h
-  | moveOn c n w hp => exact hmove _ c n w hp (hpre _ hp)
-  | returnWork c reason n w hp => exact hret _ c reason n w hp (hpre _ hp)
-  | settleRound row by_ at' c n w hp => exact hround _ row by_ at' c n w hp (hpre _ hp)
+  | moveOn c n w hp hg => exact hmove _ c n w hp hg (hpre _ hp)
+  | returnWork c reason n w hp hg => exact hret _ c reason n w hp hg (hpre _ hp)
+  | settleRound row by_ at' c n w hp hg => exact hround _ row by_ at' c n w hp hg (hpre _ hp)
   | rerunPassed place w hp hr => exact hpass _ place w hp hr (hpre _ hp)
   | rerunReturn c reason n w hp => exact hback _ c reason n w hp (hpre _ hp)
   | endRound _ ih => exact hwait _ ih
@@ -81,10 +85,13 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
 /-- **A taken report's output is a settled stepping that keeps every property rule 17's writes, its moves and the end
 of the round's obligation where `Moves` holds of a current report, and the settle keep.** -/
 theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
-    (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
-    (hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
+    (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → Case.stands s r ≠ Merging → K st →
+      K (moveOn st (Case.index s r) c n w))
+    (hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → Case.stands s r ≠ Merging → K st →
       K (returnWork st (Case.index s r) r.returnTo c reason n w))
-    (hround : Current s r → Moves s r → ∀ st row by_ at' c n w, Pre s t r st → K st →
+    (hround : Current s r → Moves s r → ∀ st row by_ at' c n w, Pre s t r st →
+      (Case.stands s r = Merging → Case.rerun s r = true ∧
+        (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing) → K st →
       K (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w))
     (hpass : Current s r → Moves s r → ∀ st place w, Pre s t r st → Case.rerun s r = true → K st →
       K (rerunPassed st (Case.index s r) place w))

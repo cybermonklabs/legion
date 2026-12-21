@@ -385,13 +385,13 @@ theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   fields_unfold [Workflow.holdRetro]
   repeat' fields_step
 
-theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
+theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Fields a st) : Fields a (awaitChildren st ti t mb c reason n) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
-theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Fields a st) :
-    Fields a (holdsStart st t mb c n).2 := by
+theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Fields a st) : Fields a (holdsStart st t mb c reason n).2 := by
   show FieldsP a _
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
@@ -459,10 +459,10 @@ theorem reruns_reread {l : List Task} {x : String} {u : Task} (hu : u.id = x) (h
 
 /-- Where `holdsStart` holds nothing, the task of `t`'s id it leaves owes no rerun, where `t` and the task of its id
 before owe none: it is that task, or `t` with its told retro holds cleared. -/
-theorem reruns_holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (hh : ¬ (holdsStart st t mb c n).1 = true)
+theorem reruns_holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (hh : ¬ (holdsStart st t mb c reason n).1 = true)
     (hr : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).reruns = []) (ht : t.reruns = []) :
-    ((holdsStart st t mb c n).2.s.tasks.getD (taskIndex (holdsStart st t mb c n).2.s.tasks t.id).1
+    ((holdsStart st t mb c reason n).2.s.tasks.getD (taskIndex (holdsStart st t mb c reason n).2.s.tasks t.id).1
       default).reruns = [] := by
   cases hro : (retroHoldOf st.s t).2
   · cases hch : childrenHold st t n.phase
@@ -538,11 +538,11 @@ theorem returnLacking_keeps (st : Stepping) :
 
 /-- Where no hold stands, `holdsStart` holds nothing, and at most resets the record of the holds told
 (`ProgressSettle.holdsStart_free`). -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    (holdsStart st t mb c n).1 = false ∧
-      ((holdsStart st t mb c n).2 = st ∨
-        (holdsStart st t mb c n).2 =
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
+    (holdsStart st t mb c reason n).1 = false ∧
+      ((holdsStart st t mb c reason n).2 = st ∨
+        (holdsStart st t mb c reason n).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
     unfold retroHoldOf
@@ -647,7 +647,7 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:801`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    (heldW st i).start.reason default
 
 /-- The release where a hold holds the start (`Step.lean:803-805`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
@@ -736,7 +736,7 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
   have hRids : (released st i).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hRt]; exact SettleFrame.map_id_set rfl
   obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
+    (heldW st i).start.report (heldW st i).start.reason default hb hr hc
   have hHr : (heldHold st i).2.s.rows = st.s.rows := by
     rcases hH with h | h <;> rw [h] <;> rfl
   obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =
@@ -947,7 +947,8 @@ theorem inv2_startPass {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.re
       have hr1 : (released b.1 b.2).s.resting = [] := hb0.1.2.2.2.2.1.trans hr
       have hc1 : (released b.1 b.2).s.openChildren = [] := hb0.1.2.2.2.2.2.1.trans hc
       have hfree := (holdsStart_free (released b.1 b.2) { heldT b.1 b.2 with wait := "" }
-        (heldW b.1 b.2).start.movedBack (heldW b.1 b.2).start.report default hb1 hr1 hc1).1
+        (heldW b.1 b.2).start.movedBack (heldW b.1 b.2).start.report (heldW b.1 b.2).start.reason default hb1 hr1
+        hc1).1
       split
       · rename_i hh
         exact absurd (hfree.symm.trans hh) (by decide)

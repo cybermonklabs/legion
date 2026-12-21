@@ -134,8 +134,8 @@ theorem waitWithdrawals_last (issue : String) (g : Int64) (which : AgentWaiter �
 theorem grows_withdrawAgentWaits (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
     ProgressEntry.Grows st (withdrawAgentWaits st which by_) := by
   rw [withdrawAgentWaits_spec]
-  refine ⟨(waitWithdrawals st.s.issue st.s.generation which by_ st.s.lastEffect st.s.agentWaiters).map (·.id),
-    by simp, ?_⟩
+  refine ProgressEntry.grows_append
+    (waitWithdrawals st.s.issue st.s.generation which by_ st.s.lastEffect st.s.agentWaiters) rfl ?_
   rcases waitWithdrawals_last st.s.issue st.s.generation which by_ st.s.lastEffect st.s.agentWaiters with h | h
   · left; rw [h]; simp
   · exact Or.inr h
@@ -440,24 +440,14 @@ theorem standing_running {t : Task} {ph : Phase} (h : standing t = ph) (h1 : ph 
         · exact h4 h.symm
         · exact h5 h.symm
 
-theorem stepAt_default {t : Task} {p : Int64} (h : (stepAt t p).2 = false) : (stepAt t p).1 = default := by
-  unfold stepAt at h ⊢
-  split <;> simp_all
-
-/-- A running task that stands at no merge stands at no merge step. -/
-theorem phaseAt_off {t : Task} (hrun : t.state = TaskRunning) (hm : standing t ≠ Merging) : phaseAt t ≠ Merging := by
-  unfold phaseAt
-  cases hok : (stepAt t t.«at»).2
-  · rw [stepAt_default hok]; decide
-  · rw [← rerun_standing hrun hok]; exact hm
-
 /-- The reruns of the task at `ti` written (`J`, steps of its line that are no merge), the task exempt at its place:
 its state, wait, place and line stay, so its held start stands; an occupant of it holds no stale step's start where it
-stands off its merge, owes no rerun, or no occupant names it. -/
+owes no rerun or no occupant names it. The task stands at its merge (`hstand`: the reset reruns only there, S3's Go
+095e77b9 guard mirrored by `S3OnMain.MirrorReset`), so its reruns stand at it (`RerunsAtMerge`). -/
 theorem putReruns_keeps {Q : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps Q st) {ti : Nat}
     (hi : ti < st.s.tasks.length) {T : Task} (ht : st.s.tasks.getD ti default = T) (J : List Int64)
-    (hQ : (T.id, T.«at») ∈ Q) (hJ : StaleSteps T J)
-    (hocc : phaseAt T ≠ Merging ∨ J = [] ∨ ∀ o ∈ st.s.runningAgents, o.task ≠ T.id) :
+    (hQ : (T.id, T.«at») ∈ Q) (hJ : StaleSteps T J) (hstand : standing T = Merging)
+    (hocc : J = [] ∨ ∀ o ∈ st.s.runningAgents, o.task ≠ T.id) :
     ProgressEntry.Keeps Q { st with s.tasks := putTask st.s.tasks ti { T with reruns := J } } := by
   subst ht
   have hT : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
@@ -468,16 +458,12 @@ theorem putReruns_keeps {Q : List (String × Int64)} {st : Stepping} (h : Progre
     (hc.noHolds.2.2.2.2.1 (st.s.tasks.getD ti default) hT)
     (by exact Ledger.always hc.ledger (st.s.tasks.getD ti default) hT) ?_
     (fun x hx _ => hx) (Or.inl ⟨hQ, ?_⟩)
-    (Or.inr fun p hp => by rw [ProgressReport.stepAt_reruns]; exact hJ p hp)
+    (Or.inr fun p hp => by rw [ProgressReport.stepAt_reruns]; exact hJ p hp) (hE := Or.inr fun _ => hstand)
   · intro o ho hot
     obtain ⟨u, hu, huid, hcase⟩ := hc.occupants.2 o ho
     have he : u = st.s.tasks.getD ti default := C5Frames.eq_of_ids_nodup hN hu hT (huid.trans hot)
     rw [he] at hcase
-    rcases hocc with hph | hJ0 | hno
-    · rcases hcase with ⟨hidle, hstp, -⟩ | ⟨hs, hw, -⟩
-      · exact Or.inl ⟨hidle, by rw [ProgressReport.stepAt_reruns]; exact hstp,
-          fun w _ hcl => noRerun (t := { st.s.tasks.getD ti default with reruns := J }) (Or.inl hph) hcl.1⟩
-      · exact Or.inr ⟨hs, hw, fun hm => absurd hm hph⟩
+    rcases hocc with hJ0 | hno
     · subst hJ0
       rcases hcase with ⟨hidle, hstp, -⟩ | ⟨hs, hw, -⟩
       · exact Or.inl ⟨hidle, by rw [ProgressReport.stepAt_reruns]; exact hstp,
@@ -522,7 +508,7 @@ theorem rerunWait_keepsEx {P : List (String × Int64)} {S : Stepping} (h : Progr
   refine ProgressEntry.Keeps.step (Or.inr hI : ProgressEntry.Keeps P S) hg fun _ => ?_
   by_cases h0 : S.s.lastEffect + Int64.ofNat (waitMs S { t with «at» := p }).length + 1 = 0
   · left
-    refine ⟨_, List.mem_append_right _ List.mem_cons_self, ?_⟩
+    refine ⟨_, List.mem_append_right _ List.mem_cons_self, Or.inl ?_⟩
     show S.s.lastEffect + Int64.ofNat (waitMs S { t with «at» := p }).length + 1 ≤ 0
     rw [h0]; exact Int64.le_refl _
   right
@@ -533,6 +519,10 @@ theorem rerunWait_keepsEx {P : List (String × Int64)} {S : Stepping} (h : Progr
       agentWaiters := put (S.s.agentWaiters.filter (·.task != t.id))
         (newWait S { t with «at» := p } (stepAt t p).1 { (default : Owe) with claim, reason } since) waitCmp } := by
     refine core_waiters hc (by same_rfl) (fun w hm => ?_) ?_ ?_ ?_
+      (fun hW => waitsOne_put (waitsOne_sub hW List.filter_sublist rfl) (fun w hm he => by
+        have := (List.mem_filter.mp hm).2
+        simp only [bne_iff_ne, ne_eq, decide_eq_true_eq] at this
+        exact this he) fun w hw => waitCmp_ne hw)
     · rcases ProgressEntry.mem_put_cases hm with hm | rfl
       · have hm' := (List.mem_filter.mp hm).1
         exact ⟨hc.contract.episodes w hm', hc.noHolds.2.2.2.2.2 w hm', hc.contract.noMergeWaits w hm'⟩
@@ -614,6 +604,10 @@ theorem rerunStart_keepsEx {P : List (String × Int64)} {X : Stepping} (hI : Inv
     have hKM2 := hKR1.trans (offKept_mootOwed _ _ Core.EntrySuperseded hmp)
     have hE := rerunTail_keeps hM2 (by rw [hKM2.1]; exact htm) hrun hw hstep hP
       (fun w hw' => by rw [mootRows_waiters, hM1w] at hw'; exact none_of_filter (u := t) w hw') p (stepAt t p).1
+      (fun o ho h1 h2 h3 => by
+        rw [mootOwed_eq] at ho
+        have h := (List.mem_filter.mp ho).2
+        simp [h1, h2, h3] at h)
       (claimOf X.s t p) false default why default
     have hKE := hKM2.trans (offKept_tail _ ({ t with «at» := p } : Task) (stepAt t p).1 (claimOf X.s t p) false
       default why default p)
@@ -642,15 +636,6 @@ theorem oweRerun_none {X : Stepping} {ti : Nat} {t : Task} (ht : X.s.tasks.getD 
     (hhd : t.reruns.head? = none) (why : String) : oweRerun X ti why = X := by
   unfold oweRerun
   simp only [ht, hhd]
-
-theorem oweRerun_off {X : Stepping} {ti : Nat} {t : Task} (ht : X.s.tasks.getD ti default = t)
-    (hm : standing t ≠ Merging) (why : String) : oweRerun X ti why = X := by
-  unfold oweRerun
-  simp only [ht]
-  split
-  · rfl
-  · have hf : (standing t == Merging) = false := by simpa using hm
-    simp [hf]
 
 theorem oweRerun_some {X : Stepping} {ti : Nat} {t : Task} (ht : X.s.tasks.getD ti default = t) {p : Int64}
     (hhd : t.reruns.head? = some p) (hok : (stepAt t p).2 = true) (hm : standing t = Merging) (why : String) :
@@ -779,7 +764,7 @@ theorem putStart_keeps {P : List (String × Int64)} {X : Stepping} {T : Task}
     exact this
   have K1f : ProgressEntry.Keeps ((T.id, T.«at») :: P) { X with s.runningAgents := ra } := by
     rw [← hra]; exact forgetRunningAgent_keeps (Or.inr hI) _
-  have K2 := putReruns_keeps K1f hi ht J List.mem_cons_self hJ (Or.inr (Or.inr hgone))
+  have K2 := putReruns_keeps K1f hi ht J List.mem_cons_self hJ hm (Or.inr hgone)
   rcases K2 with hb2 | hI2
   · exact Or.inl (hb2.grows (grows_withTasks (grows_rerunStart _ _ _ _ _) _))
   have hiY : ti < (putTask X.s.tasks ti { T with reruns := J }).length := by simpa [putTask] using hi
@@ -806,18 +791,15 @@ theorem putStart_keeps {P : List (String × Int64)} {X : Stepping} {T : Task}
     rw [forget_none _ _ hgone'] at K3
     exact K3
 
-/-- **A reset's rerun keeps the invariant** (`rerunAgain`), but at the open sites A and C and at a task off its merge
-whose reruns hold its own place (`hE`). The task is written exempt at its place: the withdrawal of its reruns' unrun
-starts (`supersede_keeps`, none at its own place) and the joined reruns (`putReruns_keeps`, steps of its line that are
-no merge: its old reruns and the stale places, `stale_steps`). Off its merge nothing starts and the task carries what
-it did (its owed start at its place, its held start and its open run stay). Idle at its merge, the first joined rerun
-is started (`putStart_keeps`); with none joined, its merge clause stands without reruns, which it had none of. -/
-theorem rerunAgain_keeps_of (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
+/-- **A reset's rerun at a task that stands at its merge keeps the invariant** (`rerunAgain`; the reset reruns only
+there, S3's Go 095e77b9 guard mirrored by `S3OnMain.MirrorReset`), but at the open sites A and C. The task is written
+exempt at its place: the withdrawal of its reruns' unrun starts (`supersede_keeps`, none at its own place) and the
+joined reruns (`putReruns_keeps`, steps of its line that are no merge: its old reruns and the stale places,
+`stale_steps`). Idle at its merge, the first joined rerun is started (`putStart_keeps`); with none joined, its merge
+clause stands without reruns, which it had none of. -/
+theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
-    (hstale : StaleOf st ti stale) (newCommit : Bool)
-    (hE : standing (st.s.tasks.getD ti default) ≠ Merging →
-      (st.s.tasks.getD ti default).«at» ∈ (st.s.tasks.getD ti default).reruns →
-      ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit)) :
+    (hstale : StaleOf st ti stale) (hm : standing (st.s.tasks.getD ti default) = Merging) (newCommit : Bool) :
     ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_rerunAgain st ti why stale newCommit))
@@ -827,7 +809,7 @@ theorem rerunAgain_keeps_of (hA : SiteA) (hC : SiteC) {P : List (String × Int64
   have hS := hstale (hc.contract.parts.1.1.2.2 _ (getD_mem hi))
   obtain ⟨T, hTdef⟩ : ∃ T, st.s.tasks.getD ti default = T := ⟨_, rfl⟩
   have hTm : T ∈ st.s.tasks := hTdef ▸ getD_mem hi
-  rw [hTdef] at hS hE
+  rw [hTdef] at hS hm
   have hJ : StaleSteps T (joinReruns T stale) := fun p hp =>
     (joined_mem hp).elim (hc.contract.rerunPlaces T hTm p) (hS p)
   obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8, fown, fwait⟩ := supersede_fields st T
@@ -856,128 +838,64 @@ theorem rerunAgain_keeps_of (hA : SiteA) (hC : SiteC) {P : List (String × Int64
       (fun hr' => Or.inr (Or.inl (openRunAt_of hr' rfl hr hg)))
     rw [ho]
     exact fown o hm fun _ => h2 ▸ hat
-  by_cases hm : standing T = Merging
-  · by_cases hid : Idle T
-    · by_cases hdel : newCommit = false ∧ ∃ first, (joinReruns T stale).head? = some first ∧ first ∈ T.reruns ∧
-          rerunDelivered st.s T first = true
-      · obtain ⟨rfl, hd⟩ := hdel
-        exact hC P st ti why stale h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hid)
-          (by rw [hTdef]; exact hd)
-      have hrun : T.state = TaskRunning := hid.1
-      have hw : T.wait = "" := hid.2
-      have hok : (stepAt T T.«at»).2 = true :=
-        (standing_running hm (by decide) (by decide) (by decide) (by decide) (by decide)).2
-      have hph : phaseAt T = Merging := by unfold phaseAt; rw [← rerun_standing hrun hok]; exact hm
-      have hat : T.«at» ∉ T.reruns := fun hm' => (hc.contract.rerunPlaces T hTm _ hm').2 hph
-      have hcond : (newCommit || !rerunDelivers st.s T stale) = true := by
-        cases hn : newCommit
-        · have hd : rerunDelivers st.s T stale = false := by
-            unfold rerunDelivers
-            cases hh : (joinReruns T stale).head? with
-            | none => rfl
-            | some first =>
-              dsimp only
-              cases hc2 : (T.reruns.contains first && rerunDelivered st.s T first)
-              · rfl
-              · exfalso
-                rw [Bool.and_eq_true] at hc2
-                exact hdel ⟨hn, first, hh, by simpa using hc2.1, hc2.2⟩
-          simp [hd]
-        · rfl
-      rw [rerunAgain_eq, hTdef, if_pos hcond]
-      refine tellMerger_keeps ?_ ti
-      have K1 := supersede_keeps hP1 hTm List.mem_cons_self hat
-      cases hh : (joinReruns T stale).head? with
-      | none =>
-        have hJ0 : joinReruns T stale = [] := List.head?_eq_none_iff.mp hh
-        rw [oweRerun_none ht2 hh, hX2]
-        have K2 := putReruns_keeps K1 hi1 ht1 (joinReruns T stale) List.mem_cons_self hJ (Or.inr (Or.inl hJ0))
-        refine K2.dischargeOr hT2m (fun _ => ?_) hPQ
-        by_cases hnp : (T.id, T.«at») ∈ P
-        · exact Or.inl hnp
-        · right
-          have hR0 : T.reruns = [] := by
-            cases hR : T.reruns with
-            | nil => rfl
-            | cons q rest =>
-              have hq : q ∈ T.reruns := by rw [hR]; exact List.mem_cons_self
-              have := reruns_joined (stale := stale) hq (hc.contract.rerunPlaces T hTm q hq).1
-              rw [hJ0] at this
-              exact absurd this List.not_mem_nil
-          refine carried_idle hrun hw hok (fun hpm hpm2 => ?_) (hidle hnp hid hat _ rfl f2 f3 f4) fun p hra => ?_
-          · rcases (Ledger.carried hc.ledger T hTm hnp).2.2.2.2.2.2.1 hid hpm hpm2 with h1 | h1 | h1
-            · exact Or.inl h1
-            · exact Or.inr (Or.inl (f4.trans h1))
-            · exact absurd hR0 h1
-          · exact absurd hra (noRerun (t := { T with reruns := joinReruns T stale }) (Or.inr hJ0))
-      | some first =>
-        rw [hX2]
-        exact putStart_keeps K1 hi1 ht1 hrun hw hok hph hm hJ hh
-          (fun hnp => hidle hnp hid hat (supersedeReruns st T) rfl f2 f3 f4) why
-    · exact hA P st ti why stale newCommit h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hid)
-  · by_cases hat : T.«at» ∈ T.reruns
-    · exact hE hm hat
-    have K1 := supersede_keeps hP1 hTm List.mem_cons_self hat
-    have hocc : phaseAt T ≠ Merging ∨ joinReruns T stale = [] ∨
-        ∀ o ∈ (supersedeReruns st T).s.runningAgents, o.task ≠ T.id := by
-      by_cases hrun : T.state = TaskRunning
-      · exact Or.inl (phaseAt_off hrun hm)
-      · right; right
-        intro o ho hot
-        rw [f6] at ho
-        obtain ⟨u, hu, huid, hcase⟩ := hc.occupants.2 o ho
-        have hu' : u = T := C5Frames.eq_of_ids_nodup hN hu hTm (huid.trans hot)
-        rw [hu'] at hcase
-        rcases hcase with ⟨hidl, -⟩ | ⟨hs, -⟩
-        · exact hrun hidl.1
-        · exact hrun hs
-    have K2 := putReruns_keeps K1 hi1 ht1 (joinReruns T stale) List.mem_cons_self hJ hocc
-    rw [rerunAgain_eq, hTdef]
-    have hX2' : ∀ c : Bool, (if c = true then oweRerun (putJoined st ti stale) ti why else putJoined st ti stale) =
-        putJoined st ti stale := by
-      intro c
-      split
-      · exact oweRerun_off ht2 hm why
+  by_cases hid : Idle T
+  · by_cases hdel : newCommit = false ∧ ∃ first, (joinReruns T stale).head? = some first ∧ first ∈ T.reruns ∧
+        rerunDelivered st.s T first = true
+    · obtain ⟨rfl, hd⟩ := hdel
+      exact hC P st ti why stale h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hid)
+        (by rw [hTdef]; exact hd)
+    have hrun : T.state = TaskRunning := hid.1
+    have hw : T.wait = "" := hid.2
+    have hok : (stepAt T T.«at»).2 = true :=
+      (standing_running hm (by decide) (by decide) (by decide) (by decide) (by decide)).2
+    have hph : phaseAt T = Merging := by unfold phaseAt; rw [← rerun_standing hrun hok]; exact hm
+    have hat : T.«at» ∉ T.reruns := fun hm' => (hc.contract.rerunPlaces T hTm _ hm').2 hph
+    have hcond : (newCommit || !rerunDelivers st.s T stale) = true := by
+      cases hn : newCommit
+      · have hd : rerunDelivers st.s T stale = false := by
+          unfold rerunDelivers
+          cases hh : (joinReruns T stale).head? with
+          | none => rfl
+          | some first =>
+            dsimp only
+            cases hc2 : (T.reruns.contains first && rerunDelivered st.s T first)
+            · rfl
+            · exfalso
+              rw [Bool.and_eq_true] at hc2
+              exact hdel ⟨hn, first, hh, by simpa using hc2.1, hc2.2⟩
+        simp [hd]
       · rfl
-    rw [hX2', hX2]
-    refine tellMerger_keeps (K2.dischargeOr hT2m (fun _ => ?_) hPQ) ti
-    by_cases hnp : (T.id, T.«at») ∈ P
-    · exact Or.inl hnp
-    right
-    obtain ⟨c1, c2, c3, c4, c5, c6, -, -, c9, -⟩ := Ledger.carried hc.ledger T hTm hnp
-    have hoff : Idle T → phaseAt T ≠ Merging := fun hidl => phaseAt_off hidl.1 hm
-    refine ⟨c1, c2, c3, fun hx => ?_, c5, c6, fun hidl hpm _ => absurd hpm (hoff hidl),
-      fun hidl => hidle hnp hidl hat { supersedeReruns st T with
-        s.tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } } rfl f2 f3 f4,
-      fun hr hwa => ?_, fun p hra => absurd hra.2.1 (hoff hra.1)⟩
-    · show (supersedeReruns st T).s.attests = true
-      rw [f8]; exact c4 hx
-    · obtain ⟨w, hw, h1, h2, h3, h4, h5, h6⟩ := heldStart_iff.mp (c9 hr hwa)
-      have hti : (taskIndex st.s.tasks w.task).1 = ti := by
-        rw [h1, ← hTdef, C5Frames.taskIndex_nodup hN hi]
-      have hv : invalidAgentWait { (supersedeReruns st T).s with
-          tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } } w =
-          invalidAgentWait st.s w :=
-        ProgressReport.invalidAgentWait_reruns (a := st.s) (b := { (supersedeReruns st T).s with
-            tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } }) f3 f5
-          (by
-            show (putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale }).map (·.id) =
-              st.s.tasks.map (·.id)
-            rw [f1]
-            exact map_id_set' (by rw [hTdef]))
-          w (joinReruns T stale)
-          (by
-            rw [hti, hTdef]
-            exact ProgressEntry.getD_putTask_self hi1 _)
-          (by rw [hti, hTdef]; exact hwa) (by rw [hti, hTdef]; exact h2.symm)
-      exact heldStart_iff.mpr ⟨w, fwait w hw fun _ _ => h2, h1, h2, h3.trans f3.symm, h4, hv.trans h5, h6⟩
-
-/-- A reset's rerun at a task that stands at its merge keeps the invariant, but at the open sites A and C. -/
-theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
-    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
-    (hstale : StaleOf st ti stale) (hm : standing (st.s.tasks.getD ti default) = Merging) (newCommit : Bool) :
-    ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) :=
-  rerunAgain_keeps_of hA hC h hi why hstale newCommit fun hm' => absurd hm hm'
+    rw [rerunAgain_eq, hTdef, if_pos hcond]
+    refine tellMerger_keeps ?_ ti
+    have K1 := supersede_keeps hP1 hTm List.mem_cons_self hat
+    cases hh : (joinReruns T stale).head? with
+    | none =>
+      have hJ0 : joinReruns T stale = [] := List.head?_eq_none_iff.mp hh
+      rw [oweRerun_none ht2 hh, hX2]
+      have K2 := putReruns_keeps K1 hi1 ht1 (joinReruns T stale) List.mem_cons_self hJ hm (Or.inl hJ0)
+      refine K2.dischargeOr hT2m (fun _ => ?_) hPQ
+      by_cases hnp : (T.id, T.«at») ∈ P
+      · exact Or.inl hnp
+      · right
+        have hR0 : T.reruns = [] := by
+          cases hR : T.reruns with
+          | nil => rfl
+          | cons q rest =>
+            have hq : q ∈ T.reruns := by rw [hR]; exact List.mem_cons_self
+            have := reruns_joined (stale := stale) hq (hc.contract.rerunPlaces T hTm q hq).1
+            rw [hJ0] at this
+            exact absurd this List.not_mem_nil
+        refine carried_idle hrun hw hok (fun hpm hpm2 => ?_) (hidle hnp hid hat _ rfl f2 f3 f4) fun p hra => ?_
+        · rcases (Ledger.carried hc.ledger T hTm hnp).2.2.2.2.2.2.1 hid hpm hpm2 with h1 | h1 | h1
+          · exact Or.inl h1
+          · exact Or.inr (Or.inl (f4.trans h1))
+          · exact absurd hR0 h1
+        · exact absurd hra (noRerun (t := { T with reruns := joinReruns T stale }) (Or.inr hJ0))
+    | some first =>
+      rw [hX2]
+      exact putStart_keeps K1 hi1 ht1 hrun hw hok hph hm hJ hh
+        (fun hnp => hidle hnp hid hat (supersedeReruns st T) rfl f2 f3 f4) why
+  · exact hA P st ti why stale newCommit h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hid)
 
 /-! ## The reset of the approval and the reset event -/
 
@@ -1124,17 +1042,14 @@ theorem roundStands_standing {t : Task} (h : roundStands t = true) :
 
 /-- **The round after the event keeps the invariant** (`roundAfter`), given the pass of a rerun (`PassKeeps`) and but at
 the open site of a passed task (`SiteBSettle`): where the round stands, a deferred technical read ended (a row), the
-round settles (`ProgressReport.settleRound_keeps`: the task runs at its review step or at its merge's review rerun);
-then the end of the round obligation (`endRound`) or the round's wait on GitHub (`waitOnGitHub`). -/
+round settles (`ProgressReport.settleRound_keeps`: the task runs at its review step or at its merge's review rerun, so
+at its merge the round is its review step's rerun, `roundStands`); then the end of the round obligation
+(`endRound`). -/
 theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (by_ : String) :
     ProgressEntry.Keeps P (roundAfter st ti by_) := by
-  have hT : ∀ y : Stepping, ProgressEntry.Keeps P y →
-      ProgressEntry.Keeps P (if (by_ == CauseMergeState) = true then endRound y ti else waitOnGitHub y ti) := by
-    intro y hy
-    split
-    · exact hy.fr (ProgressReport.fr_endRound _ _)
-    · exact ProgressReport.keeps_waitOnGitHub hy _
+  have hT : ∀ y : Stepping, ProgressEntry.Keeps P y → ProgressEntry.Keeps P (endRound y ti) := fun y hy =>
+    hy.fr (ProgressReport.fr_endRound _ _)
   have hS : ∀ Y : Stepping, ProgressEntry.Fr st Y → Y.s.tasks = st.s.tasks →
       roundStands (st.s.tasks.getD ti default) = true →
       ∀ row b a c n w, ProgressEntry.Keeps P (settleRound Y ti row b a c n w) := by
@@ -1147,8 +1062,15 @@ theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (Stri
       · exact standing_running hm (by decide) (by decide) (by decide) (by decide) (by decide)
     have hiY : ti < Y.s.tasks.length := by rw [hYt]; exact hi
     rcases hro.1 with hrun | hpass
-    · exact ProgressReport.settleRound_keeps hPass (h.fr f) hiY (by rw [hYt]; exact hrun)
-        (by rw [hYt]; exact hro.2) row b a c n w
+    · refine ProgressReport.settleRound_keeps hPass (h.fr f) hiY (by rw [hYt]; exact hrun)
+        (by rw [hYt]; exact hro.2) ?_ row b a c n w
+      -- at its merge the round stands as its review step's rerun
+      rw [hYt]
+      intro hm hnr
+      have h1 := hrs
+      unfold roundStands at h1
+      rw [hnr, Bool.or_false, hm] at h1
+      exact absurd h1 (by decide)
     · exact hBs P Y ti row b a c n w (h.fr f) hiY (by rw [hYt]; exact hpass) (by rw [hYt]; exact hrs)
   unfold roundAfter
   dsimp only [Id.run]
@@ -1171,7 +1093,8 @@ theorem moveOn_implementing_keeps : ∀ (P : List (String × Int64)) (st : Stepp
   rcases hK with hb | hi
   · exact Or.inl (hb.grows (ProgressEntry.grows_moveOn st ti c n w))
   · obtain ⟨hs, hok⟩ := ProgressEvents.standing_implementing hst
-    refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun x hx _ => hx) c n w
+    refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun hm => absurd (hst.symm.trans hm) (by decide))
+      (fun x hx _ => hx) c n w
     rcases hs with hs | hs
     · exact Or.inl ⟨hs, hok⟩
     · exact Or.inr ⟨hs, (hi.2.2.1 _ (getD_mem hlt)).1 hs⟩
@@ -1226,10 +1149,8 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : Si
 
 /-- info: 'Workflow.ProgressRoundEvent.putStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms putStart_keeps
-/--
-info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms rerunAgain_keeps_of
+/-- info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunAgain_keeps
 /-- info: 'Workflow.ProgressRoundEvent.resetOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetOn_keeps
 /-- info: 'Workflow.ProgressRoundEvent.changeOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

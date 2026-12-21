@@ -420,6 +420,21 @@ def PassedMergesNothing (s : State) : Prop :=
 
 instance (s : State) : Decidable (PassedMergesNothing s) := by unfold PassedMergesNothing; infer_instance
 
+/-- Every reviewing step of a line is the reviewer's (S3, S3OnMain for Main, 2026-12-21; the clause E's keep reads in
+the report path). A line's phases are the record's line (`record.Line`, Go `corerun/workflowcore/line.go:39`;
+`record/plan.go:761-763`), which is `plan.Line` (`plan/plan.go:664-673`): it sets each step's phase to
+`plan.RunsAs(step.Role)`, and `RunsAs` (`plan/plan.go:561-569`) with `builtinRoles` (`plan/plan.go:517-521`) gives
+the reviewing phase to the `reviewer` role alone. The copy's line step takes its role from the same plan step
+(`PlaceRoleAt`, `record/plan.go:863-868`, through `lineSteps`, `line.go:160-181`); a joined step is its own plan step
+with its own role. Without it a report at a stale reviewing step of another role takes the reviewing branch
+(`Step.lean`'s report), `reviewRerun` reads the reviewer's place and finds none, and the settle moves the task off its
+merge with its rerun kept, which breaks `RerunsAtMerge`. No core event writes a line. The loaded state has it by the
+loader premise 'a reviewing step is the reviewer's' (`ContractL`, `ProgressStated.lean`). -/
+def ReviewingIsReviewer (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.phase = Reviewing → step.role = Reviewer
+
+instance (s : State) : Decidable (ReviewingIsReviewer s) := by unfold ReviewingIsReviewer; infer_instance
+
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
@@ -472,10 +487,12 @@ contract keeps its shape for the proofs that read its parts by position), and ev
 still has to run again at its merge is a step of its line that is no merge (`RerunPlaces`), and beside it (S3, Main's
 decision of 2026-12-21; kept in the pair's place so that `OneMerge` keeps its position): every start owed is fresh
 against the runs of its place and role (`OwesFresh`, C1), one held start per task (`WaitsOnePerTask`), a task with
-reruns stands at its merge (`RerunsAtMerge`, E), and a passed task merges nothing (`PassedMergesNothing`). -/
+reruns stands at its merge (`RerunsAtMerge`, E), a passed task merges nothing (`PassedMergesNothing`), and every
+reviewing step is the reviewer's (`ReviewingIsReviewer`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
-    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s) ∧
+    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s ∧
+      ReviewingIsReviewer s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
@@ -628,18 +645,23 @@ record holds that wait as the task's own (`step_wait = 'agent'`, `rerunWait`,
 `corerun/workflowcore/settle_inputs.go:115-117`), the running column lists no task that waits
 (`pods/pods.go:389-391`), and the loader skips the running step of such a task (`corerun/workflowcore/load.go:116-118`,
 all at CoreDeletions-2's fa84a527); in the core the rerun's start forgets the task's running agent before it holds
-(`oweRerun`) and a passed rerun forgets it (`rerunPassed`). A task an occupant names while it waits for its join owes
-no rerun where it stands at its merge: the join is the rejoin's (`rejoinAttester`, `Step.lean:704-726`; Go
-`core/workflow/attest.go:1152-1175` at CoreDeletions-2's 095e77b9), which clears the reruns, at the task's first
-attesting place (an attester) or, for a sink task whose line only merges, at its merge (`firstAttesting` is 1); a reset
-joins reruns only to a task standing at its merge (`resetApproval`, Go `approval.go` at 095e77b9), which a task waiting
-for its join is not. -/
+(`oweRerun`) and a passed rerun forgets it (`rerunPassed`). A task an occupant names while it waits for its join
+stands, where it stands at its merge, with no rerun or at the occupant's place its first stale step (S3's A2, Main's
+yes of 2026-12-21; the old form, `phaseAt t = Merging → t.reruns = []`, read the join as the rejoin's alone): the
+rejoin (`rejoinAttester`, `Step.lean:704-726`) clears the reruns, and a reset lets the first stale step of a task at its
+merge run again in place while the task waits there for its join (`oweRerun`, under `standing`), whose start remembers
+the step's agent at the step's place (`enterReady` on the task as it stood there, `rememberRunningAgent`). The loader
+lists that rerun's agent at the rerun's place for a task waiting at its merge for its join (Go
+`corerun/workflowcore/load.go:136-165` at c0164aad, `rerunAt`, `settle_inputs.go:96-102`; S3's A2 test, red ca6501ca,
+green at c0164aad's head), the loader premise 'a waiting task's running rerun is listed' (`InvL`,
+`ProgressStated.lean`). `Faults/WaitingRerunUnlisted` is the loader without it. -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
       (Idle t ∧ (stepAt t t.«at»).2 = true ∧ (∀ w ∈ s.agentWaiters, ¬ (MergeRerunAt t w.place ∧ RerunW s t w.place w)) ∨
-        t.state = TaskRunning ∧ t.wait = WaitJoin ∧ (phaseAt t = Merging → t.reruns = []))
+        t.state = TaskRunning ∧ t.wait = WaitJoin ∧
+          (phaseAt t = Merging → t.reruns = [] ∨ t.reruns.head? = some a.place))
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/

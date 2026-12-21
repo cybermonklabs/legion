@@ -766,13 +766,13 @@ theorem Ph.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' ph_step
 
-theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ph st) : Ph (awaitChildren st ti t mb c n) := by
+theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Ph st) : Ph (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ph_step
 
-theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ph st) :
-    Ph (holdsStart st t mb c n).2 := by
+theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Ph st) : Ph (holdsStart st t mb c reason n).2 := by
   show PhP _
   ok_unfold [Workflow.holdsStart]
   repeat' ph_step
@@ -1015,11 +1015,6 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
   repeat' ph_step
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
-
-/-- The round's read of GitHub's merge state (`read_merge_state`), its round obligation ended first (`endRound`). -/
-theorem Ph.waitOnGitHub {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitOnGitHub st ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' ph_step
 
 theorem Ph.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ph st) :
     Ph (withdrawAgentWaits st which by_) := by

@@ -63,15 +63,21 @@ the end of the round's obligation (`endRound`; since CoreDeletions-2's 4acf7572 
 state only for a deferred technical read, a plain effect). Since INFRA-6532 spec R7 (revised 2026-12-19) the reviewer's
 completion clears its task's round before the round settles (`clearRound`). A choice keeps its condition in each branch
 (`ite`), so the pass of a rerun reads that the report is a rerun's (S3OnMain 2026-12-20: Go's `rerunPassed` forgets the
-task's running agent, fa84a527, which keeps the loader's contract only where the task stands at its merge). -/
+task's running agent, fa84a527, which keeps the loader's contract only where the task stands at its merge). A move on
+and a return come only at a phase that is no merge, so the task stands at no merge (`RerunsAtMerge` then reads that it
+owes no rerun), and the round settles at the merge only as the report of a rerun at a reviewing step: each move keeps
+the phase the report moves at. -/
 inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : Pre s t r st → ReachAt s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Pre s t r st →
-      ReachAt s t r (moveOn st (Case.index s r) c n w)
+      Case.stands s r ≠ Merging → ReachAt s t r (moveOn st (Case.index s r) c n w)
   | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
-      Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
+      Pre s t r st → Case.stands s r ≠ Merging →
+      ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st →
+      (Case.stands s r = Merging → Case.rerun s r = true ∧
+        (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing) →
       ReachAt s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
   | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Pre s t r st → Case.rerun s r = true →
       ReachAt s t r (rerunPassed st (Case.index s r) place w)
@@ -122,6 +128,44 @@ theorem Pre.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f :
 theorem ReachAt.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : ReachAt s t r st) (hq : Quiet f) : ReachAt s t r (emit st f).2 := ReachAt.plain f hq h
 
+/-- A move at the phase `p` off a rerun's report: the task stands at `p`, no merge. -/
+theorem off_of_phase {s : State} {r : Report} {X p : Phase} (hn : ¬ Case.rerun s r = true)
+    (h : ((if Case.rerun s r = true then X else standing (Case.task s r)) == p) = true) (hp : p ≠ Merging) :
+    Case.stands s r ≠ Merging := by
+  rw [if_neg hn] at h
+  exact fun hm => hp ((beq_iff_eq.mp h).symm.trans hm)
+
+/-- A move at the phase `p` or `q` off a rerun's report: the task stands at one of them, no merge. -/
+theorem off_of_phases {s : State} {r : Report} {X p q : Phase} (hn : ¬ Case.rerun s r = true)
+    (h : ((if Case.rerun s r = true then X else standing (Case.task s r)) == p ||
+      (if Case.rerun s r = true then X else standing (Case.task s r)) == q) = true) (hp : p ≠ Merging)
+    (hq : q ≠ Merging) : Case.stands s r ≠ Merging := by
+  rw [if_neg hn] at h
+  simp only [Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with h | h
+  · exact fun hm => hp (h.symm.trans hm)
+  · exact fun hm => hq (h.symm.trans hm)
+
+/-- The round settles at the reviewing phase: at the merge, only as the report of a rerun at a reviewing step. -/
+theorem settle_of_phase {s : State} {r : Report}
+    (h : ((if Case.rerun s r = true then (stepAt (Case.task s r) (Case.place s r)).1.phase
+      else standing (Case.task s r)) == Reviewing) = true) :
+    Case.stands s r = Merging → Case.rerun s r = true ∧
+      (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing := by
+  intro hm
+  by_cases hr : Case.rerun s r = true
+  · rw [if_pos hr] at h
+    exact ⟨hr, beq_iff_eq.mp h⟩
+  · rw [if_neg hr] at h
+    exact absurd ((beq_iff_eq.mp h).symm.trans hm) (by decide)
+
+/-- Closes the guard of a move of the report's task (`ReachAt.moveOn`, `ReachAt.returnWork`, `ReachAt.settleRound`)
+from the branch the walk took: the phase the report moves at. -/
+macro "off_merge" : tactic => `(tactic| first
+  | exact Workflow.C5Reach.off_of_phase ‹_› ‹_› (by decide)
+  | exact Workflow.C5Reach.off_of_phases ‹_› ‹_› (by decide) (by decide)
+  | exact Workflow.C5Reach.settle_of_phase ‹_›)
+
 open Lean Elab Tactic Meta in
 /-- One step of `ReachAt` or `Pre` by the head of the stepping the goal names. -/
 elab "reach_at_step" : tactic => do
@@ -142,11 +186,11 @@ elab "reach_at_step" : tactic => do
     | some ``ite, true => `(tactic| apply Pre.ite)
     | some ``ite, false => `(tactic| refine ReachAt.ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
-    | some ``Workflow.moveOn, false => `(tactic| apply ReachAt.moveOn)
+    | some ``Workflow.moveOn, false => `(tactic| refine ReachAt.moveOn _ _ _ ?_ (by off_merge))
     | some ``Workflow.returnWork, false =>
       if (x.getArg! 0).isAppOf ``Workflow.clearReruns then `(tactic| apply ReachAt.rerunReturn)
-      else `(tactic| apply ReachAt.returnWork)
-    | some ``Workflow.settleRound, false => `(tactic| apply ReachAt.settleRound)
+      else `(tactic| refine ReachAt.returnWork _ _ _ _ ?_ (by off_merge))
+    | some ``Workflow.settleRound, false => `(tactic| refine ReachAt.settleRound _ _ _ _ _ _ ?_ (by off_merge))
     | some ``Workflow.rerunPassed, false => `(tactic| apply ReachAt.rerunPassed)
     | some ``Workflow.endRound, false => `(tactic| apply ReachAt.endRound)
     | _, false => `(tactic| apply ReachAt.pre)

@@ -778,7 +778,12 @@ theorem Contract0.rerunsAtMerge {s : State} (h : Contract0 s) : RerunsAtMerge s 
 /-- `Contract0`'s passed tasks, which merge nothing (`PassedMergesNothing`). -/
 theorem Contract0.passedMergesNothing {s : State} (h : Contract0 s) : PassedMergesNothing s := by
   unfold Contract0 Contract at h
-  exact h.2.2.2.2.1.2.2.2.2.2
+  exact h.2.2.2.2.1.2.2.2.2.2.1
+
+/-- `Contract0`'s reviewing steps, each the reviewer's (`ReviewingIsReviewer`). -/
+theorem Contract0.reviewingIsReviewer {s : State} (h : Contract0 s) : ReviewingIsReviewer s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.1.2.2.2.2.2.2
 
 /-- A task stands at no merge where it owes none (`RerunsAtMerge`): the form a write of a task off its merge reads. -/
 theorem Contract0.reruns_nil {s : State} (h : Contract0 s) {t : Task} (ht : t ∈ s.tasks)
@@ -842,10 +847,10 @@ theorem merges_of_doneState {s : State} {t : Task} (h : doneState s t = TaskPass
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
     (h11 : NoMergeWaits s) (h12 : RerunPlaces s) (h13 : OwesFresh s) (h14 : WaitsOnePerTask s)
-    (h15 : RerunsAtMerge s) (h16 : PassedMergesNothing s) : Contract0 s := by
+    (h15 : RerunsAtMerge s) (h16 : PassedMergesNothing s) (h17 : ReviewingIsReviewer s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15, h16⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15, h16, h17⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -969,8 +974,15 @@ theorem waitsOne_put {a : State} {L : List AgentWaiter} {v : AgentWaiter}
     exact hv w (List.mem_filter.mp hw).1 he
   · exact h
 
+/-- Every reviewing step is the reviewer's, read only of the tasks' lines (`key3`): no core event writes a line. -/
+theorem reviewingIsReviewer_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key3)
+    (h : ReviewingIsReviewer a) : ReviewingIsReviewer b := by
+  intro t htb step hs hp
+  obtain ⟨u, hu, -, hl, -⟩ := mem_of_key ht htb
+  exact h u hu step (by rw [hl]; exact hs) hp
+
 /-- `Contract0` in `b` from `a`'s, where the tasks' ids, lines and needs and the running steps' flag stay: the
-contract's other parts are given. -/
+contract's other parts are given, and every reviewing step stays the reviewer's (`reviewingIsReviewer_key`). -/
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
     (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h12 : RerunPlaces b)
@@ -978,6 +990,7 @@ theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a
     Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
   exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12 h13 h14 h15 h16
+    (reviewingIsReviewer_key ht h.reviewingIsReviewer)
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
@@ -1404,23 +1417,26 @@ theorem put_occupants_sorted {l : List AgentOccupant} (hl : l.Pairwise (fun a b 
 /-- `rememberRunningAgent` records nothing, or puts an occupant of the task's id, not held by children. -/
 theorem rememberRunningAgent_cases (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     rememberRunningAgent st t step claim = st ∨
-      ∃ v : AgentOccupant, v.task = t.id ∧ v.childrenHeld = false ∧ rememberRunningAgent st t step claim =
-        { st with s.runningAgents := put st.s.runningAgents v fun a b => compare a.task b.task } := by
+      ∃ v : AgentOccupant, v.task = t.id ∧ v.place = t.«at» ∧ v.childrenHeld = false ∧
+        rememberRunningAgent st t step claim =
+          { st with s.runningAgents := put st.s.runningAgents v fun a b => compare a.task b.task } := by
   unfold rememberRunningAgent
   split
   · exact Or.inl rfl
-  · exact Or.inr ⟨_, rfl, rfl, rfl⟩
+  · exact Or.inr ⟨_, rfl, rfl, rfl, rfl⟩
 
-/-- `rememberRunningAgent` keeps the invariant where the task it records runs at its step waiting for nothing (or a
-join). -/
+/-- `rememberRunningAgent` keeps the invariant where the task it records runs at its step waiting for nothing, or
+waits for a join with, at its merge, no rerun or its first stale step at the recorded place (`t.at`: the rerun's start
+records the task as it stood there, `oweRerun`). -/
 theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (t : Task)
     (step : LineStep) (claim : String)
     (ht : ∃ u ∈ st.s.tasks, u.id = t.id ∧
       (Idle u ∧ (stepAt u u.«at»).2 = true ∧
           (∀ w ∈ st.s.agentWaiters, ¬ (MergeRerunAt u w.place ∧ RerunW st.s u w.place w)) ∨
-        u.state = TaskRunning ∧ u.wait = WaitJoin ∧ (phaseAt u = Merging → u.reruns = []))) :
+        u.state = TaskRunning ∧ u.wait = WaitJoin ∧
+          (phaseAt u = Merging → u.reruns = [] ∨ u.reruns.head? = some t.«at»))) :
     Keeps P (rememberRunningAgent st t step claim) := by
-  rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvc, he⟩
+  rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvp, hvc, he⟩
   · rw [he]; exact h
   · rw [he]
     refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
@@ -1429,7 +1445,7 @@ theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} 
     have ho' : o ∈ put st.s.runningAgents v (fun a b => compare a.task b.task) := by dsimp only at ho; exact ho
     rcases mem_put_cases ho' with ho | ho
     · exact hc.occupants.2 o ho
-    · rw [ho, hvt]
+    · rw [ho, hvt, hvp]
       exact ht
 
 theorem grows_rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
@@ -1960,7 +1976,9 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     have hm' : o ∈ a.runningAgents := hS.running ▸ hm
     obtain ⟨t, htm, htid, hti⟩ := o2 o hm'
     by_cases htu : t.id = u.id
-    · exact ⟨u, hub, htu ▸ htid, ho o hm' (htid.symm.trans htu)⟩
+    · obtain ⟨u1, u2, u3⟩ | ⟨j1, j2, j3⟩ := ho o hm' (htid.symm.trans htu)
+      · exact ⟨u, hub, htu ▸ htid, Or.inl ⟨u1, u2, u3⟩⟩
+      · exact ⟨u, hub, htu ▸ htid, Or.inr ⟨j1, j2, fun hm => Or.inl (j3 hm)⟩⟩
     · refine ⟨t, hstay t htm htu, htid, ?_⟩
       rcases hti with ⟨hidle, hstp, hn⟩ | hj
       · refine Or.inl ⟨hidle, hstp, fun w hw hcl => ?_⟩

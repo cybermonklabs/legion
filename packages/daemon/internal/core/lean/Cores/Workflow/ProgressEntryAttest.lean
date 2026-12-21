@@ -80,6 +80,7 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
         s.tasks := putTask st.s.tasks i { st.s.tasks.getD i default with state := TaskDone, wait := "" } } := by
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
   refine putTask_keeps h hi _ rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
+    (hE := fun hI => Or.inr fun h => absurd ((invAt_iff.mp hI).1.contract.passed_reruns_nil hTm hp) h)
   · intro hI
     exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩
@@ -264,7 +265,8 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
         (fun a b => a.task < b.task) := by
       rw [mootOwed_eq]; exact hc.occupants.1
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
-      ?_ ?_
+      ?_ ?_ (hE := fun _ => Or.inl ⟨by rw [hmt, hT], by rw [hmt, hT], by rw [hmt, hT]⟩)
+      (hpm := fun _ => Or.inl (by rw [hmt, hT]))
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
     · intro hs
@@ -431,6 +433,9 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
         (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
         (Or.inl (by obtain ⟨-, -, -, -, -, -, -, -, -, -, hr⟩ := view_eq hv; rw [hT0]; exact hr))
+        (hE := fun _ => Or.inl ⟨by obtain ⟨-, -, -, -, -, -, -, -, -, -, hr⟩ := view_eq hv; rw [hT0]; exact hr,
+          by rw [hT0]; exact hst, by rw [hT0]; exact hat⟩)
+        (hpm := fun _ => Or.inl (by rw [hT0]; exact hst))
       · intro hI
         have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm
         dsimp only
@@ -494,7 +499,8 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
           T'.needs = (st.s.tasks.getD ti default).needs ∧ T'.«at» = (st.s.tasks.getD ti default).«at» ∧
           T'.state = (st.s.tasks.getD ti default).state ∧
           T'.ownersRetro = (st.s.tasks.getD ti default).ownersRetro ∧
-          T'.agentHeldByChildren = (st.s.tasks.getD ti default).agentHeldByChildren) := by
+          T'.agentHeldByChildren = (st.s.tasks.getD ti default).agentHeldByChildren ∧
+          T'.reruns = (st.s.tasks.getD ti default).reruns) := by
   refine ⟨(SettleFrame.passAttested_frame st ti).1.1.length, ?_⟩
   have hv := passRecorded_view st ti
   have hw0 := passRecorded_wait st ti
@@ -514,7 +520,7 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
   generalize hT0 : st.s.tasks.getD ti default = T at hT hv hw0 ⊢
-  obtain ⟨hid, hline, hneeds, hat, hst, -, hretro, hheld, -⟩ := view_eq hv
+  obtain ⟨hid, hline, hneeds, hat, hst, -, hretro, hheld, -, -, hrr⟩ := view_eq hv
   split
   · rename_i hg
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
@@ -534,23 +540,23 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
       · intro _
         dsimp only
         rw [getD_putTask_self hiM, hMt]
-        exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld⟩
+        exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld, hrr⟩
       · rename_i hw
         intro _
         dsimp only
         rw [hMt] at hw ⊢
         simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hw
-        exact ⟨hw, hid, hline, hneeds, hat, hst, hretro, hheld⟩
+        exact ⟨hw, hid, hline, hneeds, hat, hst, hretro, hheld, hrr⟩
   · split
     · intro _
       dsimp only
       rw [getD_putTask_self hi]
-      exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld⟩
+      exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld, hrr⟩
     · rename_i hch
       intro _
       dsimp only
       rw [hT0]
-      exact ⟨hw0 (by simpa using hch), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨hw0 (by simpa using hch), rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The axioms check -/
 

@@ -49,7 +49,7 @@ namespace Progress
 agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
 (`ProgressEntry.waitAgent_keeps`). Its part `RerunPlaces` (every place a task still has to run again is a step that is
 no merge) is the loader premise 'loaded reruns are non-merge steps' (LEGION's yes, 2026-12-20 18:32Z; `Progress.lean`'s
-`RerunPlaces` cites the Go and its test); every core event keeps it. Four more loader premises stand beside it, each
+`RerunPlaces` cites the Go and its test); every core event keeps it. Five more loader premises stand beside it, each
 named, and every core event keeps each part they load (`Progress.lean` cites the Go that keeps it):
 - 'loaded owes are fresh' (`OwesFresh`): every start owed is owed at an entry not below that of any run of its task,
   place and role of an entry above 0. S3's Go loads the owes from the obligation table and the runs from the run rows
@@ -70,10 +70,18 @@ named, and every core event keeps each part they load (`Progress.lean` cites the
   main). LEGION's yes 2026-12-21 04:46Z; backed by `TestAVersionThatGivesTheMergeToAPassedTaskIsRefused`
   (`workflow/plan_merge_passed_test.go:25`; red daemon-go-2fkn8 with `mergeMovedToPassed` removed, green
   daemon-go-zkcdb) and `TestAMergingTaskPastItsLastPlaceIsDoneNotPassed` (`core/workflow/done_state_test.go` at
-  20f9ea3c; red daemon-go-6r7xq with `doneState`'s `!Merges` removed, green daemon-go-zkcdb). -/
+  20f9ea3c; red daemon-go-6r7xq with `doneState`'s `!Merges` removed, green daemon-go-zkcdb).
+- 'a reviewing step is the reviewer's' (`ReviewingIsReviewer`): every step of a line whose phase is reviewing is the
+  reviewer's. S3's Go loads a line's phases from the plan (`record.Line`, `corerun/workflowcore/line.go:39`;
+  `record/plan.go:761-763`; `plan.Line`, `plan/plan.go:664-673`), which gives each step the phase `plan.RunsAs` of its
+  role, reviewing for the `reviewer` role alone (`plan/plan.go:517-521, 561-569`), and the step's role from the same
+  plan step (`PlaceRoleAt`, `record/plan.go:863-868`, through `lineSteps`, `line.go:160-181`). No core event writes a
+  line. DELETE's yes for INFRA-3570's owner, 2026-12-21; Go test `TestLoadedReviewingStepBelongsToReviewer`
+  (S3Owner2: the plant failed only its reviewer subtest; the tester control passed). -/
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
-    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s) ∧
+    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s ∧
+      ReviewingIsReviewer s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
@@ -82,7 +90,11 @@ theorem passedMergesNothing_of_mergeContract {s : State} (h : DoneKept.MergeCont
   h.notPassed
 
 /-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
-hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
+hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. The running steps carry the loader
+premise 'a waiting task's running rerun is listed' (`Occupants`' join case, S3's A2, Main's yes of 2026-12-21): for a
+task waiting at its merge for its join whose first stale step runs again in place, the loader lists that rerun's agent
+at the rerun's place (Go `corerun/workflowcore/load.go:136-165` at c0164aad; S3's A2 test, red ca6501ca, green at
+c0164aad's head); `Faults/WaitingRerunUnlisted` is the loader without it. -/
 def InvL (s : State) : Prop :=
   ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
