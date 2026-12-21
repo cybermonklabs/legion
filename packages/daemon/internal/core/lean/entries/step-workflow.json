@@ -701,6 +701,11 @@
       "test": "TestLean_ReviewCompletion_skipsFinalReviewer"
     },
     {
+      "name": "Workflow.Witnesses.Round.settled_binding_requires_completion",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_bindingNeedsCurrentCompletion"
+    },
+    {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
@@ -7736,9 +7741,14 @@
       "test": "TestLean_Ak_roundAfter"
     },
     {
-      "name": "Workflow.ApprovalBool.step_merges_only_on_yes",
+      "name": "Workflow.ApprovalBool.tellMerger_requires_approval",
       "module": "Cores.Workflow.ApprovalBool",
-      "test": "TestLean_ApprovalBool_step_merges_only_on_yes"
+      "test": "TestLean_ApprovalBool_tellMerger_requires_approval"
+    },
+    {
+      "name": "Workflow.ApprovalBool.tellMerger_reviewerless_uses_loaded_head",
+      "module": "Cores.Workflow.ApprovalBool",
+      "test": "TestLean_ApprovalBool_tellMerger_reviewerless_uses_loaded_head"
     },
     {
       "name": "Workflow.ApprovalBool.step_reset_reads_no",
@@ -11236,6 +11246,13 @@
       "module": "Cores.Workflow.Witnesses.Round",
       "refutes": "Workflow.Witnesses.Round.forward_skips_final_reviewer",
       "witness": "Workflow.Witnesses.Round.final_recovery_plant_refuted"
+    },
+    {
+      "id": "review-bind-legacy-vote",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.settled_binding_requires_completion",
+      "witness": "Workflow.Witnesses.Round.stored_vote_binding_plant_refuted"
     },
     {
       "id": "go-started-waiter-kept",

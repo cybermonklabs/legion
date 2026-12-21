@@ -275,6 +275,18 @@ def settledReviewRun : Run := { run "a" 2 Reviewer 1 with pullRequest := 7 }
 def boundReviewHead (row : Row) (entry : Run) : String :=
   settledApprovalHead (reviewAttestationApproved Reviewing row entry true) row entry
 
+/-- Releasing a wait can bind only the selected reviewing run's completed decision and its own pull request. -/
+theorem binding_names_the_completed_run (phase : Phase) (row : Row) (entry : Run) (ran : Bool)
+    (h : settledApprovalHead (reviewAttestationApproved phase row entry ran) row entry ≠ "") :
+    phase = Reviewing ∧ ran = true ∧ row.decision.entry = entry.entry ∧
+      row.decision.state = DecisionApproved ∧ completionDecided row row.decision = true ∧ 0 < entry.pullRequest := by
+  unfold settledApprovalHead at h
+  split at h
+  · rename_i guard
+    simpa only [reviewAttestationApproved, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+      gt_iff_lt, and_assoc] using guard
+  · exact absurd rfl h
+
 theorem settled_review_uses_current_completion :
     boundReviewHead settledReviewRow settledReviewRun = "h2" := by decide +kernel
 
@@ -287,9 +299,22 @@ theorem settled_review_ignores_earlier_entry :
 def bareApprovalBinds (row : Row) (entry : Run) : String :=
   settledApprovalHead (row.decision.state == DecisionApproved) row entry
 
-theorem stored_vote_binding_plant_refuted :
-    bareApprovalBinds { settledReviewRow with decision.review := 31 } settledReviewRun ≠
-      boundReviewHead { settledReviewRow with decision.review := 31 } settledReviewRun := by decide +kernel
+def FromCurrentCompletion (bind : Row → Run → String) : Prop :=
+  ∀ row entry, bind row entry ≠ "" →
+    row.decision.entry = entry.entry ∧ completionDecided row row.decision = true ∧ 0 < entry.pullRequest
+
+theorem settled_binding_requires_completion : FromCurrentCompletion boundReviewHead := by
+  intro row entry h
+  obtain ⟨_, _, hentry, _, hcompletion, hpull⟩ :=
+    binding_names_the_completed_run Reviewing row entry true h
+  exact ⟨hentry, hcompletion, hpull⟩
+
+theorem stored_vote_binding_plant_refuted : ¬ FromCurrentCompletion bareApprovalBinds := by
+  intro h
+  let vote := { settledReviewRow with decision.review := 31 }
+  have hbind : bareApprovalBinds vote settledReviewRun ≠ "" := by decide +kernel
+  have hnot : completionDecided vote vote.decision ≠ true := by decide +kernel
+  exact hnot (h vote settledReviewRun hbind).2.1
 
 #print axioms github_review_inert
 #print axioms github_approval_refuted

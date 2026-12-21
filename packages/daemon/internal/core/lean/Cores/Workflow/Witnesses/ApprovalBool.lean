@@ -3,10 +3,10 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # The table of the approval's reset events (`resetBy`)
 
-A new commit that is no merge of main resets approval and stales the reviewers' and testers' passes.
-Changes that keep the head, including a base change, and merges of main do not reset approval. A
-GitHub review, including a dismissal or request for changes, is not a workflow verdict and does not
-even reach the reset classifier. The reviewer's authorized completion can set or clear approval.
+New work at a different head resets approval and stales the reviewers' and testers' passes,
+unless it returns to the exact approved commit. Changes that keep the head and forward
+merges do not reset approval. GitHub reviews do not reach the reset classifier; an
+authorized review completion can set or clear approval.
 
 The merger told to hold while the approval reads no hears why it last reset, in brackets, and no brackets where it
 never reset (`hold_words_never_reset`, `hold_words_reset`; `holdWhy`, `Step.lean`).
@@ -25,7 +25,7 @@ def at_head (head base : String) : PullRequest := { pull head MergeStateClean wi
 /-- 1. A new commit that is no merge of main resets, and the testers' passes go stale with the reviewers'. -/
 theorem new_work_resets :
     resetBy (.change (at_head "h2" "main") (at_head "h3" "main") true) =
-      some ("a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true) := by
+      some ("the head changed without a forward merge of main", true) := by
   decide
 
 /-- An approved own pull request at its merge. -/
@@ -65,6 +65,45 @@ theorem base_change_with_work_flag_keeps :
 /-- An event that leaves the head where it was resets nothing. -/
 theorem same_head_keeps : resetBy (.change (at_head "h2" "main") (at_head "h2" "main") true) = none := by
   decide
+
+/-- Even with the new-work flag, returning from `h3` to the exact approved commit `h2`
+keeps the binding and the prior reset reason. -/
+theorem return_to_approved_head_keeps :
+    let old := { at_head "h3" "main" with approval := { yes := true, head := "h2" }, resetWhy := "prior reason" }
+    let p : PullRequestEvent := { task := "a", tells := false, pullRequest := at_head "h2" "main", newWork := true }
+    resetBy (.change old p.pullRequest p.newWork) = none ∧
+      (gatePull old p).approval = old.approval ∧ (gatePull old p).resetWhy = old.resetWhy := by
+  decide
+
+/-- The yes bit alone is not an approval bound to the return destination. -/
+theorem return_without_binding_resets :
+    let old := { at_head "h3" "main" with approval := { yes := true } }
+    let p : PullRequestEvent := { task := "a", tells := false, pullRequest := at_head "h2" "main", newWork := true }
+    (gatePull old p).approval = default ∧
+      (gatePull old p).resetWhy = "the head changed without a forward merge of main" := by
+  decide
+
+/-- An open pull request with no reviewer or reruns can get a merge mark without approval. -/
+theorem reviewerless_merge_without_approval :
+    let s := atMerge default
+    let tasks := s.tasks.map fun t => { t with line := t.line.filter (·.role != Reviewer), «at» := 2 }
+    let st := stepping { s with tasks }
+    let out := tellMerger st 0
+    out.s.pullRequest.mergerTold = "merge@h2" ∧ out.s.pullRequest.approval = st.s.pullRequest.approval := by
+  decide +kernel
+
+/-- At a merge that has a reviewer, an unchanged legacy no-approval record emits nothing. -/
+theorem unbound_legacy_merge_is_noop :
+    let st := stepping (atMerge default)
+    tellMerger st 0 = st := by
+  decide +kernel
+
+/-- An expiry when no round stands does not consume the incoming changed-head snapshot. -/
+theorem expired_round_snapshot_is_noop :
+    let p : PullRequestEvent := { task := "a", tells := false, cause := CauseDeferredReviewExpired,
+      pullRequest := at_head "h3" "main", newWork := true }
+    step approvedAtMerge (NewPullRequest 300 p) = (approvedAtMerge, []) := by
+  decide +kernel
 
 /-- A GitHub approval does not affect state or effects. -/
 theorem approval_keeps :

@@ -364,44 +364,51 @@ func seedRuns(seed uint64) []seedRun {
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
 	holdStart, holdEvents := generateChildrenHold(seed)
+	linkedStart, linkedEvents := generateLinkedReview(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"children hold", holdStart, holdEvents})
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"children hold", holdStart, holdEvents},
+		seedRun{"linked review", linkedStart, linkedEvents})
 }
 
-// generateChildrenHold draws, on a stream of its own, task a at its review (place 4) of the default
-// line, typed or not, its own pull request open at h2, and the reviewer's row holding a decision at h2:
-// a request for changes with words or with none, by a person or not, or a person's approval; and none,
-// one or two Dispatch children of the issue open. The event is the reviewer's completion. A request for
-// changes returns a to its implementing step, and an open child holds that start (awaitChildren): the
-// wait's reason names the request's words (heldCause, Go 59e7a828) and the await_children owe carries
-// them (Owe.Reason, Go 839b3874). An approval moves a on to its retro, which an open child holds.
+// Exercise children holds on both kinds of review completion, without seeding a decision the report did not make.
 func generateChildrenHold(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6546))
 	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo, Number: 42,
 		Branch: "legion/LEG-7", MergeState: workflow.MergeStateClean}
-	var d workflow.ReviewDecision
-	switch r.IntN(4) {
-	case 0, 1:
-		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
-			Body: []string{"rename the widget", "fix the é"}[r.IntN(2)], Person: r.IntN(2) == 0}
-	case 2:
-		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Person: r.IntN(2) == 0}
-	default:
-		d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Person: true}
+	rep := caseReviewer()
+	if r.IntN(4) < 3 {
+		rep.Verdict = workflow.VerdictFail
+		rep.Body = []string{"rename the widget", "fix the é"}[r.IntN(2)]
 	}
-	s := caseReviewing(d, pr, r.IntN(2) == 0)
+	s := caseReviewing(workflow.ReviewDecision{}, pr, r.IntN(2) == 0)
 	switch r.IntN(3) {
 	case 1:
 		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	case 2:
 		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}, {Key: "LEG-9", Status: "backlog", Cycle: genTree}}
 	}
-	return s, []workflow.Event{workflow.NewReport(200, caseReviewer())}
+	return s, []workflow.Event{workflow.NewReport(200, rep)}
+}
+
+func generateLinkedReview(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6549))
+	own := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo, Number: 42}
+	linked := own
+	linked.Number, linked.Draft = 43, r.IntN(2) == 0
+	s := caseReviewing(workflow.ReviewDecision{}, own, r.IntN(2) == 0)
+	s.Linked = []workflow.PullRequest{linked}
+	verdicts := []string{workflow.DecisionApproved, workflow.DecisionChangesRequested, workflow.ReviewDismissed}
+	event := workflow.NewPullRequest(200, workflow.PullRequestEvent{
+		Task: "a", Cause: workflow.CauseReview, PullRequest: linked,
+		Review: workflow.Review{Repo: linked.Repo, Number: linked.Number, Head: linked.Head,
+			ID: 11, CanWrite: true, State: verdicts[r.IntN(len(verdicts))]},
+	})
+	return s, []workflow.Event{event}
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -517,7 +524,8 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 		s.Runs = append(s.Runs, caseRun("c", 1, workflow.Reviewer, 1))
 		row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: reviewer, Commit: "c1",
 			Summary: "reviewed", Record: "rec-c-review", Version: 1, Report: `{"head":"c1"}`, Session: "s-reviewer",
-			Completed: 150, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}}
+			Completed: 150, Verdict: workflow.VerdictPass,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Entry: 1}}
 		switch r.IntN(3) {
 		case 0:
 			s.Rows = append(s.Rows, row)
@@ -1218,8 +1226,7 @@ func (g *stepGen) reviewRound() {
 	g.s.OutOfWorkflow = r.IntN(2) == 0
 }
 
-// reviewDecisions gives the reviewer's row of a task at reviewing a decision of the pull request's
-// head: an approval the round may move on, or a request for changes it returns.
+// reviewDecisions gives a reviewing task a completed decision or leaves the row without one.
 func (g *stepGen) reviewDecisions() {
 	r := g.r
 	for _, t := range g.s.Tasks {
@@ -1229,7 +1236,12 @@ func (g *stepGen) reviewDecisions() {
 		row := g.row(t.ID, t.At, t.Line[t.At-1].Role)
 		switch r.IntN(4) {
 		case 0, 1:
-			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: g.s.PullRequest.Head}
+			row.Commit, row.Verdict, row.Completed = g.s.PullRequest.Head, workflow.VerdictPass, g.at
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: row.Commit, Entry: 1}
+			if i, ok := genLatest(g.s.Runs, t.ID, t.At, row.Role); ok {
+				row.Decision.Entry = g.s.Runs[i].Entry
+			}
+			g.s.PullRequest.Approval = workflow.Approval{Yes: true, Head: row.Commit}
 			switch pr := &g.s.PullRequest; r.IntN(4) {
 			case 0:
 				// GitHub reports the approved head as one it will not merge from, which the round tells.
@@ -1239,7 +1251,9 @@ func (g *stepGen) reviewDecisions() {
 				g.holdingMergeState(pr)
 			}
 		case 2:
-			row.Decision = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: g.s.PullRequest.Head, Body: "fix it"}
+			row.Commit, row.Verdict, row.Completed = g.s.PullRequest.Head, workflow.VerdictFail, g.at
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: row.Commit,
+				Body: "fix it", Entry: 1}
 		}
 		g.putRow(row)
 	}
@@ -1658,7 +1672,12 @@ func (g *stepGen) tree() {
 		}
 		if step := t.Line[t.At-1]; step.Phase == workflow.Reviewing && s.PullRequest.Head != "" && r.IntN(2) == 0 {
 			row := g.row(t.ID, t.At, step.Role)
-			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: s.PullRequest.Head}
+			row.Commit, row.Verdict, row.Completed = s.PullRequest.Head, workflow.VerdictPass, g.at
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: row.Commit, Entry: 1}
+			if i, ok := genLatest(s.Runs, t.ID, t.At, row.Role); ok {
+				row.Decision.Entry = s.Runs[i].Entry
+			}
+			s.PullRequest.Approval = workflow.Approval{Yes: true, Head: row.Commit}
 			if s.PullRequest.MergeState == "" {
 				s.PullRequest.MergeState = workflow.MergeStateClean
 			}
@@ -1984,7 +2003,7 @@ func (g *stepGen) report() workflow.Report {
 		rep.Commit = s.PullRequest.Head
 	}
 	switch step.Phase {
-	case workflow.Testing, workflow.StepPhase:
+	case workflow.Testing, workflow.StepPhase, workflow.Reviewing:
 		rep.Verdict = workflow.VerdictPass
 		if r.IntN(5) < 2 {
 			rep.Verdict = workflow.VerdictFail
@@ -2048,7 +2067,7 @@ func (g *stepGen) leftReport() (workflow.Report, bool) {
 	step := t.Line[u.Place-1]
 	rep := workflow.Report{Key: g.key(), Claim: u.Claim, Role: u.Role, Task: u.Task, Generation: s.Generation, Serving: s.Generation,
 		Entry: u.Entry, Commit: g.head(), Summary: "left behind"}
-	if step.Phase == workflow.Testing || step.Phase == workflow.StepPhase {
+	if step.Phase == workflow.Testing || step.Phase == workflow.StepPhase || step.Phase == workflow.Reviewing {
 		rep.Verdict = workflow.VerdictPass
 	}
 	if genWriter(step.Phase) == u.Role {
@@ -2072,18 +2091,11 @@ func (g *stepGen) attesting(rep *workflow.Report, t workflow.Task, place int64) 
 	if !genImplements(t) && len(t.Needs) > 0 && rep.Verdict == workflow.VerdictPass && r.IntN(2) == 0 {
 		rep.Verdict = workflow.VerdictFail
 	}
-	if rep.Role == workflow.Reviewer {
-		rep.Verdict = ""
-	}
 	inputs := slices.Clone(t.Needs)
 	if genImplements(t) || len(inputs) == 0 {
 		inputs = []string{t.ID}
 	}
-	approved := false
-	if row, ok := g.rowOf(t.ID, place, workflow.Reviewer); ok {
-		approved = row.Decision.State == workflow.DecisionApproved
-	}
-	if rep.Verdict == workflow.VerdictFail || rep.Role == workflow.Reviewer && !(approved && r.IntN(3) != 0) || r.IntN(6) == 0 {
+	if rep.Verdict == workflow.VerdictFail || r.IntN(6) == 0 {
 		switch r.IntN(6) {
 		case 0, 1:
 			rep.FailedTasks = inputs[:1]
@@ -2153,9 +2165,7 @@ func (g *stepGen) moves(t workflow.Task) bool {
 	case workflow.Implementing:
 		return pr.State == workflow.PullRequestOpen || pr.State == workflow.PullRequestMerged
 	case workflow.Reviewing:
-		row, _ := g.rowOf(t.ID, t.At, step.Role)
-		return row.Decision.State == workflow.DecisionChangesRequested ||
-			row.Decision.State == workflow.DecisionApproved && row.Decision.Head == pr.Head
+		return pr.State == workflow.PullRequestOpen && pr.Head != ""
 	}
 	return true
 }
@@ -2290,7 +2300,7 @@ var stepRules = []string{
 	"review step completed at a commit of more than 40 hex characters",
 	"reviewer's completion at the conflicting head, out of the workflow",
 	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
-	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
+	"linked GitHub review leaves the round unchanged", "reviewer's approval attests its inputs",
 	"merged-forward refusal while the head's own ask holds the reporter",
 	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
 	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
@@ -2607,8 +2617,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				seen["review history filed"] = true
 			}
 		}
-		// The merge state's holds (mergeOutcomeOf), told on the pull request whose decision gains
-		// them: the task's own, through a row, or a linked one.
+		// Approval and merge-state evidence belong to the task's own pull request.
 		told := map[string][]workflow.PullRequest{}
 		gained := func(was, now workflow.ReviewDecision, pr workflow.PullRequest) {
 			for _, hold := range []string{"mergeable-null", "review-requested"} {
@@ -2621,11 +2630,11 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			old, _ := genRowOf(before.Rows, row)
 			gained(old.Decision, row.Decision, before.PullRequest)
 		}
-		for i := range min(len(before.Linked), len(after.Linked)) {
-			if len(after.Linked[i].Decision.Told) > len(before.Linked[i].Decision.Told) {
-				seen["stuck round told on a linked pull request"] = true
-			}
-			gained(before.Linked[i].Decision, after.Linked[i].Decision, before.Linked[i])
+		if e.Kind == workflow.EventPullRequest && e.PullRequest.Cause == workflow.CauseReview &&
+			slices.ContainsFunc(before.Linked, func(pr workflow.PullRequest) bool {
+				return pr.Repo == e.PullRequest.Review.Repo && pr.Number == e.PullRequest.Review.Number
+			}) && len(effects) == 0 && reflect.DeepEqual(before, after) {
+			seen["linked GitHub review leaves the round unchanged"] = true
 		}
 		if len(told["review-requested"]) > 0 {
 			seen["stuck round told for review requests"] = true
@@ -2689,8 +2698,8 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		if t, ok := genTask(before.Tasks, rep.Task); ok && rep.Role == workflow.Reviewer && t.At >= 1 {
 			// approveAttestation: the evidence a reviewer's approval adds; a request for changes adds
 			// pass evidence too (keepAttestations), so the decision must be an approval.
-			row, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer})
-			if row.Decision.State == workflow.DecisionApproved && slices.ContainsFunc(after.Evidence, func(a workflow.Attestation) bool {
+			row, _ := genRowOf(after.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer})
+			if rep.Verdict == workflow.VerdictPass && row.Decision.State == workflow.DecisionApproved && slices.ContainsFunc(after.Evidence, func(a workflow.Attestation) bool {
 				return a.Verdict == workflow.VerdictPass && !slices.Contains(before.Evidence, a)
 			}) {
 				seen["reviewer's approval attests its inputs"] = true
@@ -2970,7 +2979,7 @@ func caseReport(key, role string, entry int64, verdict, summary, body string) wo
 }
 
 func caseReviewer() workflow.Report {
-	r := caseReport("reviewer", workflow.Reviewer, 1, "", "reviewed", caseReviewBody)
+	r := caseReport("reviewer", workflow.Reviewer, 1, workflow.VerdictPass, "reviewed", caseReviewBody)
 	r.Record = "rec-review"
 	return r
 }
@@ -3168,12 +3177,11 @@ func stepCases() []stepCase {
 		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
 
 	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
-	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	linkedRejects := caseReviewing(workflow.ReviewDecision{}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
-	// The same linked request for changes on a draft: the round leaves the draft out (mergesInRound),
-	// so the approval of the own pull request moves the task on to its retro.
-	draftRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	// Neither an open link nor a draft can reject the task's own approval.
+	draftRejects := caseReviewing(workflow.ReviewDecision{}, reviewPull, false)
 	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
@@ -3229,9 +3237,10 @@ func stepCases() []stepCase {
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	// Task a at its review, the reviewer asking for changes in words, a child of the issue open (admit's
 	// TestParentWaitsHoldsEveryPhaseStart at Go 59e7a828).
-	reviewOpen := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
-		Body: "rename the widget", Person: true}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2",
-		Repo: genRepo, Number: 42, MergeState: workflow.MergeStateClean}, false)
+	reviewOpen := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen,
+		Head: "h2", Repo: genRepo, Number: 42, MergeState: workflow.MergeStateClean}, false)
+	reviewOpenReport := caseReviewer()
+	reviewOpenReport.Verdict, reviewOpenReport.Body = workflow.VerdictFail, "rename the widget"
 	reviewOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	busy := caseAt(3, false)
 	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
@@ -3424,17 +3433,16 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "review_linked_changes_return",
+			name:   "review_linked_changes_leave_own_approval_intact",
 			start:  linkedRejects,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the round a linked pull request rejects", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
-					workflow.EffectNotice, workflow.EffectEndStep)
-				s, owed, ended := states[0], effects[0][0].Owe, effects[0][3].Step
-				if owed.Reason != "fix the linked one" || owed.Place != 2 || !owed.MovedBack || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass+1 ||
-					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
-					t.Fatalf("the rejected round owed %+v, ended %+v and left Pass %d; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, Pass raised by one",
-						owed, ended, s.Tasks[0].Pass)
+				wantKinds(t, "a linked rejection does not reject the own round", effects[0], workflow.EffectBindApproval,
+					workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				s, owed, ended := states[0], effects[0][1].Owe, effects[0][4].Step
+				if owed.Place != 5 || owed.MovedBack || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass ||
+					ended.Result != workflow.ResultPassed || s.Rows[3].Decision.State != workflow.DecisionApproved {
+					t.Fatalf("linked vote changed the own approval: owed=%+v, ended=%+v, task=%+v", owed, ended, s.Tasks[0])
 				}
 			},
 		},
@@ -3443,9 +3451,9 @@ func stepCases() []stepCase {
 			start:  draftRejects,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the round a linked draft's request for changes is left out of", effects[0], workflow.EffectOweTask,
-					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
-				if s, owed := states[0], effects[0][0].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
+				wantKinds(t, "a linked draft cannot reject the own round", effects[0], workflow.EffectBindApproval,
+					workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if s, owed := states[0], effects[0][1].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
 					s.Tasks[0].Pass != draftRejects.Tasks[0].Pass {
 					t.Fatalf("the round with a linked draft owed %+v and left a at %d, Pass %d; want the retro owed at place 5, not moved back, Pass unchanged",
 						owed, s.Tasks[0].At, s.Tasks[0].Pass)
@@ -3459,7 +3467,7 @@ func stepCases() []stepCase {
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				// A round that waits on GitHub's merge state holds no obligation, so the completion asks
 				// no round (INFRA-6532 spec R7, revised 2026-12-19; the copy's witness_completion_waits).
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose,
+				wantKinds(t, "an approval at the conflicting head", effects[0], workflow.EffectClose,
 					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
 				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
@@ -3687,7 +3695,7 @@ func stepCases() []stepCase {
 			// (heldCause), and the await_children owe carries them (Owe.Reason).
 			name:   "review_changes_open_child_holds_start",
 			start:  reviewOpen,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			events: []workflow.Event{workflow.NewReport(200, reviewOpenReport)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				i := slices.IndexFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren })
 				if i < 0 {
@@ -4086,11 +4094,7 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// A request for changes during the rejoin's join, then a held approval, through the settle: after the
-			// rejoin a maintainer requested changes again (a returned, c waiting for its attestation), then approved c1
-			// while c waited, and a passed again. c's row holds only the kept completion, no report on this join, so the
-			// settle joins c again at attempt 3, the person's approval held on its row. A Go whose settle passes a
-			// person's approval on the kept completion moves c on; one that does not rejoin on it leaves c waiting.
+			// A leftover person's approval cannot release the wait or survive another join.
 			name:   "rejoin_unreported_person_approval_rejoins",
 			start:  rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
 			events: []workflow.Event{workflow.NewSettle(300)},
@@ -4098,30 +4102,33 @@ func stepCases() []stepCase {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.Wait != workflow.WaitJoin || c.JoinAttempt != 3 {
 					t.Errorf("after a passed again c = state %s, wait %q, attempt %d; want it joined again at attempt 3", c.State, c.Wait, c.JoinAttempt)
 				}
-				if d := states[0].Rows[0].Decision; d.State != workflow.DecisionApproved || !d.Person {
-					t.Errorf("c's reviewer's row's decision after the rejoin = %+v, want the person's approval held", d)
+				if d := states[0].Rows[0].Decision; !reflect.DeepEqual(d, workflow.ReviewDecision{}) {
+					t.Errorf("c's reviewer's row after the rejoin = %+v, want no decision", d)
 				}
 			},
 		},
 		{
-			// The held approval's end: after that rejoin c's join ended and its reviewer, on the new join (entry 2),
-			// reports at c1: the held approval decides the round on that report, and c passes.
-			name:   "rejoin_held_approval_decides",
+			// The new entry decides the round by its own completion, not the old person's approval.
+			name:   "rejoin_new_completion_decides",
 			start:  rejoinRoundHeld(false),
-			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReport())},
+			events: []workflow.Event{workflow.NewReport(400, rejoinApprovalReportAt("c1"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
-					t.Errorf("after c's reviewer's report on the new join c = state %s, wait %q; want it passed on the held approval", c.State, c.Wait)
+					t.Errorf("after the new completion c = state %s, wait %q; want it passed", c.State, c.Wait)
 				}
 			},
 		},
 		{
-			// The head check, the control of rejoin_held_approval_decides: the new join moved c's head to c2, and its
-			// reviewer reports at c2. The held approval of c1 approves nothing there: c stays at its reviewer.
-			name:   "rejoin_held_approval_moved_head_control",
+			// A report of the previous head cannot decide the new join's round.
+			name:   "rejoin_old_head_verdict_refused",
 			start:  rejoinRoundHeld(true),
-			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReportAt("c2"))},
+			events: []workflow.Event{workflow.NewReport(400, rejoinApprovalReportAt("c1"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectRefuse && f.Refuse.Code == "REVIEW_HEAD_MOVED"
+				}) {
+					t.Fatalf("the old-head approval was not refused: %+v", effects[0])
+				}
 				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.At != 1 || c.Wait != "" {
 					t.Errorf("after c's reviewer's report at the moved head c = state %s, place %d, wait %q; want it running at its reviewer", c.State, c.At, c.Wait)
 				}
@@ -4144,24 +4151,26 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The rejoined reviewer's report, control: c's join ended and its reviewer, on the new join (entry 2),
-			// completes at c1 on the row the rejoin cleared: with no decision the round is undecided, a stays passed,
-			// c runs at its reviewer.
-			name:   "rejoined_report_undecided_control",
+			// A completion with no verdict cannot decide the new entry's round.
+			name:   "rejoined_report_without_verdict_refused",
 			start:  rejoinRoundJoined(workflow.ReviewDecision{}),
 			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectRefuse && f.Refuse.Code == "REVIEWER_VERDICT_REQUIRED"
+				}) {
+					t.Fatalf("the missing verdict was not refused: %+v", effects[0])
+				}
 				if a, c := states[0].Tasks[0], states[0].Tasks[1]; a.State != workflow.TaskPassed || a.Pass != 1 || c.State != workflow.TaskRunning {
 					t.Errorf("after c's reviewer's report a = state %s, pass %d, c = state %s; want a passed at pass 1 and c running", a.State, a.Pass, c.State)
 				}
 			},
 		},
 		{
-			// The rejoined reviewer's report, other control: the reviewer's own approval of c1, then its completion,
-			// passes c.
+			// The authorized completion, with no prior decision, passes c.
 			name:   "rejoined_own_approval_control",
-			start:  rejoinRoundJoined(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "lgtm"}),
-			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
+			start:  rejoinRoundJoined(workflow.ReviewDecision{}),
+			events: []workflow.Event{workflow.NewReport(300, rejoinApprovalReportAt("c1"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
 					t.Errorf("after the reviewer's own approval and report c = state %s; want it passed", c.State)
@@ -4825,10 +4834,7 @@ func rejoinRoundJoined(d workflow.ReviewDecision) workflow.State {
 	return s
 }
 
-// rejoinRoundHeld is the state of rejoinRoundWaiting with a person's approval at c1, as the copy's settle leaves it
-// (c joined again at attempt 3, the approval held on its row), after c's join ended and its reviewer started on
-// the new join (entry 2); moved, the join moved c's pull request's head to c2. The state is the Go step's, as both
-// copies start from it.
+// rejoinRoundHeld runs the rejoin with a stale approval, then starts a reviewer on the new join.
 func rejoinRoundHeld(moved bool) workflow.State {
 	s, _ := workflow.Step(rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
 		workflow.NewSettle(300))
@@ -4850,10 +4856,16 @@ func rejoinRoundReportAt(head string) workflow.Report {
 		Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
 }
 
+func rejoinApprovalReportAt(head string) workflow.Report {
+	r := rejoinRoundReportAt(head)
+	r.Verdict = workflow.VerdictPass
+	return r
+}
+
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.
 func lateReviewReport() workflow.Report {
 	return workflow.Report{Key: "rev-late", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
+		Entry: 1, Commit: "c1", Verdict: workflow.VerdictPass, Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
 		Version: 1, Session: "s-rev"}
 }
 

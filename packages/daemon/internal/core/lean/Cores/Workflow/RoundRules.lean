@@ -153,12 +153,12 @@ theorem completionDecided_iff (row : Row) (d : ReviewDecision) :
 where it is the issue's own pull request. Its outcome, and where stuck, its cause. -/
 def pullRule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Option PullRequest) (own : Bool) :
     RoundOutcome × StuckCause :=
-  if CompletionDecides row d ∧ row.verdict = VerdictFail ∧ d.state = DecisionChangesRequested then
+  if CompletionDecides row d ∧ d.state = DecisionChangesRequested then
     (.roundRejected, .stuckNone)
   else match pr? with
   | none => (.roundOpen, .stuckNone)
   | some pr =>
-    if CompletionDecides row d ∧ row.verdict = VerdictPass ∧ d.state = DecisionApproved ∧ Stands pr own d.head then
+    if CompletionDecides row d ∧ d.state = DecisionApproved ∧ Stands pr own d.head then
       if pr.state = PullRequestClosed then (.roundOpen, .stuckNone)
       else if pr.state = PullRequestMerged then (.roundApproved, .stuckNone)
       else if deferredFor row pr = true then (.roundOpen, .stuckNone)
@@ -194,10 +194,21 @@ theorem roundWaits_iff (d : ReviewDecision) (pr : PullRequest) (own : Bool) :
 
 theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Option PullRequest) (own : Bool) :
     ((pullRound t row d pr? own).outcome, (pullRound t row d pr? own).cause) = pullRule t row d pr? own := by
+  have hCompleted : (!(row.completed != 0 && row.commit != "")) = true ↔ ¬ Completed row := by
+    simp [Completed, Bool.eq_false_iff]
+  have hDecided : (!completionDecided row d) = true ↔ ¬ CompletionDecides row d := by
+    rw [← completionDecided_iff]
+    simp
+  have hWaits (pr : PullRequest) : (!roundWaitsOnMergeState d pr own) = true ↔ ¬ WaitsOnMergeState d pr own := by
+    rw [← roundWaits_iff]
+    simp
+  have hTold (pr : PullRequest) :
+      (!(mergeOutcomeOf pr t).told) = true ↔ ¬ (mergeAt pr t).told = true := by
+    rw [mergeOutcomeOf_eq]
+    simp
   unfold pullRound pullRule
-  simp only [Id.run, pure, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne,
-    completionDecided_iff, approvalStands_iff, roundWaits_iff, approvalSetAside_iff, mergeOutcomeOf_eq,
-    Completed, and_assoc]
+  simp only [Id.run, pure, hCompleted, hDecided, hWaits, hTold, Bool.and_eq_true, beq_iff_eq,
+    completionDecided_iff, approvalStands_iff, approvalSetAside_iff, and_assoc]
   cases pr? <;> dsimp only <;> (repeat' split) <;> first
     | rfl
     | (exfalso; simp_all [Completed, Bool.eq_false_iff, completionDecided_iff, roundWaits_iff])
@@ -251,13 +262,11 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
   unfold reviewRound roundRule
   by_cases hs : roundStands T = true
   · have hr := (roundStands_iff T).mp hs
-    by_cases hp : s.pullRequest.state = "" <;>
-      simpa only [Id.run, pure, hs, hr, hp, Bool.not_true, Bool.false_eq_true, bne_iff_ne, ↓reduceIte,
-        not_true_eq_false, not_false_eq_true] using
-        (judged_pull t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true)
+    simpa only [hs, hr, bne_iff_ne, ↓reduceIte, not_true_eq_false] using
+      judged_pull t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true
   · have hsf := Bool.eq_false_iff.mpr hs
     have hr : ¬ RoundStands T := fun hr => hs ((roundStands_iff T).mpr hr)
-    simp [hsf, hr, Id.run, pure] <;> rfl
+    simp [hsf, hr] <;> rfl
 
 theorem roundRule_outcome (s : State) (T : Task) (row : Row) (t : Core.Time) :
     (roundRule s T row t).1 = (reviewRound s T row t).outcome := by
@@ -320,10 +329,9 @@ theorem drafts_alone_judge_nothing : DraftsAloneJudgeNothing reviewRound := by
 theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time) :
     (reviewRound s T row t).other = 0 := by
   unfold reviewRound
-  simp only [Id.run, pure]
   split
+  · apply pullRound_other
   · rfl
-  · split <;> apply pullRound_other
 
 /-- info: 'Workflow.RoundRules.mergeOutcomeOf_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mergeOutcomeOf_eq

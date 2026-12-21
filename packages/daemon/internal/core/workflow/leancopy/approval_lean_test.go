@@ -53,7 +53,8 @@ func TestLean_Ak_tellMerger(t *testing.T) { approvalKept.Check(t, "Workflow.Ak.t
 func TestLean_Ak_roundAfter(t *testing.T) { approvalKept.Check(t, "Workflow.Ak.roundAfter") }
 
 var approvalBool = leanlink.NewTheorems("../../lean", "Cores.Workflow.ApprovalBool",
-	"Workflow.ApprovalBool.step_merges_only_on_yes",
+	"Workflow.ApprovalBool.tellMerger_requires_approval",
+	"Workflow.ApprovalBool.tellMerger_reviewerless_uses_loaded_head",
 	"Workflow.ApprovalBool.step_reset_reads_no",
 	"Workflow.ApprovalBool.step_yes_only_by_approving_review",
 	"Workflow.ApprovalBool.step_merge_of_main_keeps",
@@ -65,8 +66,11 @@ var approvalBool = leanlink.NewTheorems("../../lean", "Cores.Workflow.ApprovalBo
 	"Workflow.ApprovalBool.gatePull_approval",
 	"Workflow.ApprovalBool.resetBy_change_isSome")
 
-func TestLean_ApprovalBool_step_merges_only_on_yes(t *testing.T) {
-	approvalBool.Check(t, "Workflow.ApprovalBool.step_merges_only_on_yes")
+func TestLean_ApprovalBool_tellMerger_requires_approval(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.tellMerger_requires_approval")
+}
+func TestLean_ApprovalBool_tellMerger_reviewerless_uses_loaded_head(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.tellMerger_reviewerless_uses_loaded_head")
 }
 func TestLean_ApprovalBool_step_reset_reads_no(t *testing.T) {
 	approvalBool.Check(t, "Workflow.ApprovalBool.step_reset_reads_no")

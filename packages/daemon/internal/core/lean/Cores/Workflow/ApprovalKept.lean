@@ -3,23 +3,17 @@ import Cores.Workflow.SettleRules
 import Cores.Workflow.C5Settle
 
 /-!
-# The approval of the task's own pull request moves only on the pull request event
+# The approval and its head binding through the workflow
 
-INFRA-3570 spec v117, R13, with the owner's answer to D7 (INFRA-3570 ask cb294037): the approval of a task's own pull
-request is yes or no (`Approval`). It stays no until a review that approves the head sets it to yes (`startApproval`),
-and an event that resets it sets it to no when the event happens (`resetApproval`, `resetOn`). The copy writes
-`State.pullRequest.approval` only on the pull request event: on S3's review and change paths (`reviewOn`, `changeOn`),
-and in the implementing gate's own event (`gatePull`, `pullRequestEvent_approval`). Every other event keeps it
-(`step_approval_kept_off_pull`): no report, delivery, settle, run end or agent event sets an approval to yes, or resets
-one.
+`Ak` keeps the whole approval, including the head it names. A taken review completion can
+set or clear approval (`report_approvalKept`); snapshots keep it unless they reset it
+(`pullRequestEvent_approval`, `resetOn`) or recover an approving completion at the prior
+head (`carryLegacyApproval_frame`). Other workflow events keep it (`step_approval_kept_off_pull`).
 
-`Ak F st` is the frame the proof walks the step's functions with, as `Rf` walks them for the open runs
-(`StartRunFrame.lean`): the stepping's approval is `F.approval`, and where that reads no, the merger's mark is
-`F.mark` (the mark the walk started from) or a hold (`HoldOr`): while the approval reads no, no merger is told to merge
-(`ApprovalBool.lean` reads this for "a merge of a head happens only when the approval reads yes"). `ak_step` takes one
-step of it by the head of the goal's term. The approval's writers (`startApproval`, `resetApproval`, `resetOn`,
-`gatePull`, `reviewOn`, `changeOn`) have no frame lemma; `tellMerger` writes the merger's mark beside the approval, and
-a hold where the approval reads no.
+`Ak F st` keeps the full approval. If it reads no, the merger's mark is either `F.mark`
+or a well-shaped mark written by `tellMerger`. On a plan with no reviewer, the merger
+can be told to merge without an approval; the writer's exact guard is separate from
+this frame. `ak_step` walks the frame through the step's other functions.
 -/
 
 namespace Workflow
@@ -28,8 +22,9 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The frame -/
 
-/-- The merger's mark `m` is `m0`, or a hold of some head (`tellMerger`'s `hold@<head>`). -/
-def HoldOr (m0 m : String) : Prop := m = m0 ∨ ∃ h, m = "hold" ++ "@" ++ h
+/-- The original mark, a hold, or a merge. `tellMerger` checks when it may write each mark. -/
+def MergerMark (m0 m : String) : Prop :=
+  m = m0 ∨ ∃ h, m = "hold" ++ "@" ++ h ∨ m = "merge" ++ "@" ++ h
 
 /-- What a walk keeps of the own pull request: its approval, and the merger's mark it started from. -/
 structure Frame where
@@ -39,10 +34,9 @@ structure Frame where
 /-- The frame of a step's input `s`. -/
 def Frame.of (s : State) : Frame := ⟨s.pullRequest.approval, s.pullRequest.mergerTold⟩
 
-/-- The approval of the stepping's own pull request is `F.approval`, and where it reads no, the merger's mark is
-`F.mark` or a hold. -/
+/-- Keep the exact approval and record the shape of any new mark when the approval reads no. -/
 def Ak (F : Frame) (st : Stepping) : Prop :=
-  st.s.pullRequest.approval = F.approval ∧ (F.approval.yes = false → HoldOr F.mark st.s.pullRequest.mergerTold)
+  st.s.pullRequest.approval = F.approval ∧ (F.approval.yes = false → MergerMark F.mark st.s.pullRequest.mergerTold)
 
 def AkP (A : Frame) (p : Bool × Stepping) : Prop := Ak A p.2
 
@@ -65,10 +59,9 @@ variable {A : Frame}
 theorem ak_init (s : State) (t : Core.Time) : Ak (Frame.of s) { s, effects := [], «at» := t } :=
   ⟨rfl, fun _ => Or.inl rfl⟩
 
-/-- A stepping whose approval reads `A.approval`, and whose mark is `A.mark` or a hold where it reads no, keeps the
-frame. -/
+/-- A write that preserves both components keeps the frame. -/
 theorem ak_eq {st : Stepping} (h : st.s.pullRequest.approval = A.approval)
-    (hm : A.approval.yes = false → HoldOr A.mark st.s.pullRequest.mergerTold) : Ak A st := ⟨h, hm⟩
+    (hm : A.approval.yes = false → MergerMark A.mark st.s.pullRequest.mergerTold) : Ak A st := ⟨h, hm⟩
 
 theorem ak_emit {st : Stepping} {f : Effect} (h : Ak A st) : Ak A (emit st f).2 := by
   unfold emit
@@ -452,6 +445,15 @@ theorem Ak.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' ak_step
 
+/-- An expiry can tell the owner the round is stuck, but keeps the approval and merger's mark. -/
+theorem Ak.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : Ak A st) : Ak A (tellDeferredReviewExpired st t row at') := by
+  ok_unfold [Workflow.tellDeferredReviewExpired]
+  repeat' ak_step
+  all_goals
+    ok_unfold [Workflow.tellStuck]
+    repeat' ak_step
+
 theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Ak A st) :
     Ak A (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
@@ -525,18 +527,19 @@ theorem Ak.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' ak_step
 
-/-- The head the merger is told of at the merge: `hold` where the approval reads no (A8, R13). -/
+/-- The merger's mark is unchanged or has the status the writer selected at this head. -/
 theorem tellMerger_mark (st : Stepping) (ti : Nat) :
-    (tellMerger st ti).s.pullRequest.mergerTold = st.s.pullRequest.mergerTold ∨
-      (tellMerger st ti).s.pullRequest.mergerTold =
-        (if (st.s.pullRequest.approval.yes && (st.s.tasks.getD ti default).reruns.isEmpty) = true then "merge"
-          else "hold") ++ "@" ++ st.s.pullRequest.head := by
+    let pr := st.s.pullRequest
+    (tellMerger st ti).s.pullRequest.mergerTold = pr.mergerTold ∨
+      (tellMerger st ti).s.pullRequest.mergerTold = "hold" ++ "@" ++ pr.head ∨
+      (tellMerger st ti).s.pullRequest.mergerTold = "merge" ++ "@" ++ pr.head := by
   unfold Workflow.tellMerger
-  simp only [Id.run]
+  simp only [Id.run, id_pure, id_bind, id_run]
   repeat' split
   all_goals first
     | exact Or.inl rfl
-    | exact Or.inr rfl
+    | exact Or.inr (Or.inl rfl)
+    | exact Or.inr (Or.inr rfl)
 
 theorem tellMerger_approval (st : Stepping) (ti : Nat) :
     (tellMerger st ti).s.pullRequest.approval = st.s.pullRequest.approval := by
@@ -545,14 +548,80 @@ theorem tellMerger_approval (st : Stepping) (ti : Nat) :
   repeat' split
   all_goals rfl
 
-/-- S3: telling the merger emits a role message and writes the merger's mark beside the approval; where the approval
-reads no, the mark is a hold. -/
+/-- Telling the merger does not change or rebind the approval. -/
 theorem Ak.tellMerger {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (tellMerger st ti) := by
   refine ⟨(tellMerger_approval st ti).trans h.1, fun hy => ?_⟩
-  rcases tellMerger_mark st ti with hm | hm
+  rcases tellMerger_mark st ti with hm | hm | hm
   · rw [hm]; exact h.2 hy
-  · rw [hm, h.1, hy]
-    exact Or.inr ⟨_, rfl⟩
+  · exact Or.inr ⟨_, Or.inl hm⟩
+  · exact Or.inr ⟨_, Or.inr hm⟩
+
+/-- Necessary conditions for a fresh merge mark at the actual writer. These conditions
+do not assert that an approval bit by itself authorizes a reviewed merge. -/
+def MergerMergeReady (st : Stepping) (ti : Nat) : Prop :=
+  let t := st.s.tasks.getD ti default
+  let pr := st.s.pullRequest
+  standing t = Merging ∧ pr.state = PullRequestOpen ∧ t.reruns.isEmpty = true ∧
+    (rolePlace t Reviewer = 0 ∨ pr.approval.yes = true)
+
+theorem tellMerger_new_merge (st : Stepping) (ti : Nat) :
+    ((tellMerger st ti).s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold ∧
+      (tellMerger st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head) →
+    MergerMergeReady st ti ∧ st.s.pullRequest.mergerTold ≠ "merge@" ++ st.s.pullRequest.head := by
+  have hold_ne : "hold" ++ "@" ++ st.s.pullRequest.head ≠ "merge@" ++ st.s.pullRequest.head := by
+    intro h
+    have hh := congrArg (fun s => s.toList.head?) h
+    simp at hh
+  have merge_mark : "merge" ++ "@" ++ st.s.pullRequest.head = "merge@" ++ st.s.pullRequest.head := rfl
+  unfold Workflow.tellMerger MergerMergeReady
+  simp only [Id.run, id_pure, id_bind, id_run]
+  generalize st.s.tasks.getD ti default = t
+  by_cases hs : standing t = Merging <;>
+    by_cases hp : st.s.pullRequest.state = PullRequestOpen <;>
+    by_cases hr : rolePlace t Reviewer = 0 <;>
+    cases hy : st.s.pullRequest.approval.yes <;>
+    cases he : t.reruns.isEmpty <;>
+    simp [hs, hp, hr, hy, he, hold_ne, merge_mark, emit]
+  all_goals repeat' split <;> simp_all [emit, eq_comm]
+
+/-- The plan used by a fresh merge mark is the plan of an actual input task if the
+writer is reached in a stepping whose task lines come from that input. -/
+theorem tellMerger_new_merge_from_input {s : State} (st : Stepping) (ti : Nat)
+    (hl : C5Frames.LinesFrom s st.s.tasks)
+    (hf : (tellMerger st ti).s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold)
+    (hm : (tellMerger st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head) :
+    let t := st.s.tasks.getD ti default
+    MergerMergeReady st ti ∧ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line := by
+  have hr := (tellMerger_new_merge st ti ⟨hf, hm⟩).1
+  refine ⟨hr, ?_⟩
+  rcases C5Frames.linked_getD hl ti with ⟨hnil, -, -⟩ | ⟨original, hmem, hid, hline, -, -, -⟩
+  · have hstep := C5Frames.stepAt_nil (p := (st.s.tasks.getD ti default).«at») hnil
+    have hs := hr.1
+    unfold standing at hs
+    simp only [hstep, Bool.false_eq_true, ↓reduceIte] at hs
+    repeat' split at hs <;> contradiction
+  · exact ⟨original, hmem, hid, hline⟩
+
+/-- A reviewer-bearing task with an unbound legacy record and no owed review is left alone. -/
+theorem tellMerger_legacy_keeps (st : Stepping) (ti : Nat)
+    (hr : rolePlace (st.s.tasks.getD ti default) Reviewer ≠ 0)
+    (hy : st.s.pullRequest.approval.yes = false) (hw : st.s.pullRequest.resetWhy = "")
+    (he : (st.s.tasks.getD ti default).reruns.isEmpty = true) :
+    tellMerger st ti = st := by
+  simp [Workflow.tellMerger, hr, hy, hw, he, Id.run, id_pure, id_bind, id_run]
+
+/-- A fresh merge mark is recorded even without a merger claim. Only a nonempty claim
+allows the writer to append a message for that mark. -/
+theorem tellMerger_new_merge_effect_count (st : Stepping) (ti : Nat)
+    (hf : (tellMerger st ti).s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold)
+    (hm : (tellMerger st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head) :
+    let t := st.s.tasks.getD ti default
+    (tellMerger st ti).effects.length =
+      st.effects.length + if claimOf st.s t t.«at» = "" then 0 else 1 := by
+  unfold Workflow.tellMerger at hf ⊢
+  simp only [Id.run, id_pure, id_bind, id_run] at hf ⊢
+  by_cases hc : claimOf st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» = "" <;>
+    (repeat' split) <;> simp_all [emit, claimOf]
 
 theorem Ak.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ak A st) :
     Ak A (holdRerun st view step claim reason) := by
@@ -590,6 +659,13 @@ theorem Ak.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ak A st)
 theorem Ak.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ak A st) : Ak A (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
+  repeat' ak_step
+
+/-- Binding a review approval on the move appends an effect; it does not write the core's approval. -/
+theorem Ak.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Ak A st) :
+    Ak A (moveOnWithApproval st ti c n w head pull) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' ak_step
 
 theorem Ak.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ak A st) :
@@ -637,6 +713,9 @@ theorem Ak.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
     Ak A (settleRound st ti row by_ at' c n w rt) := by
   ok_unfold [Workflow.settleRound]
   repeat' ak_step
+  all_goals
+    ok_unfold [Workflow.tellStuck]
+    repeat' ak_step
 
 /-- A merge's end of the hold (`endHold`) writes the task, enters its place again and ends the held run: no pull
 request. -/
@@ -675,6 +754,65 @@ theorem Ak.roundAfter {A : Frame} {st : Stepping} {ti : Nat} {by_ : String} (h :
     Ak A (roundAfter st ti by_) := by
   ok_unfold [Workflow.roundAfter]
   repeat' ak_step
+
+/-- The legacy record must be at an open merge with a real reviewer step before the merger,
+no approval or reset reason yet, and no rerun already owed. -/
+def carryBlocked (s : State) (ti : Nat) (pr : PullRequest) : Bool :=
+  let t := s.tasks.getD ti default
+  let place := rolePlace t Reviewer
+  !isStepPlace t place || place >= t.«at» || standing t != Merging || pr.state != PullRequestOpen ||
+    s.pullRequest.approval.yes || s.pullRequest.resetWhy != "" || !t.reruns.isEmpty
+
+/-- The selected reviewer row records an approving completion at `fromHead`. -/
+def carryApproved (s : State) (ti : Nat) (fromHead : String) : Bool :=
+  let t := s.tasks.getD ti default
+  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
+  completionDecided row row.decision && row.decision.state == DecisionApproved && row.decision.head == fromHead
+
+/-- The approval after checking a legacy record against a destination snapshot. The destination
+supplies the open state, not an approval or reset reason. -/
+def carriedApproval (s : State) (ti : Nat) (pr : PullRequest) (fromHead : String) : Approval :=
+  if carryBlocked s ti pr then s.pullRequest.approval
+  else if carryApproved s ti fromHead then { yes := true, head := fromHead }
+  else s.pullRequest.approval
+
+/-- A blocked legacy recovery does not touch the state or emit an effect. -/
+theorem carryLegacyApproval_blocked (st : Stepping) (ti : Nat) (fromHead : String)
+    (h : carryBlocked st.s ti st.s.pullRequest = true) : carryLegacyApproval st ti fromHead = st := by
+  unfold carryBlocked at h
+  simp only [carryLegacyApproval, Id.run, id_pure, id_bind, id_run, h, ↓reduceIte]
+
+/-- If recovery is eligible but the row does not prove approval of the prior head,
+the writer uses the selected reviewer step for a rerun instead of setting approval. -/
+theorem carryLegacyApproval_owes_reviewer (st : Stepping) (ti : Nat) (fromHead : String)
+    (hb : carryBlocked st.s ti st.s.pullRequest = false) (hd : carryApproved st.s ti fromHead = false) :
+    carryLegacyApproval st ti fromHead =
+      let place := rolePlace (st.s.tasks.getD ti default) Reviewer
+      let why := "no recorded approval names the prior head"
+      rerunAgain { st with s.pullRequest.resetWhy := why } ti why [place] false := by
+  unfold carryBlocked at hb
+  unfold carryApproved at hd
+  simp only [carryLegacyApproval, Id.run, id_pure, id_bind, id_run, hb, hd, Bool.false_eq_true, ↓reduceIte]
+
+theorem carryLegacyApproval_frame (st : Stepping) (ti : Nat) (fromHead : String) {m0 : String}
+    (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
+    Ak ⟨carriedApproval st.s ti st.s.pullRequest fromHead, m0⟩ (carryLegacyApproval st ti fromHead) := by
+  unfold carryLegacyApproval carriedApproval carryBlocked carryApproved
+  dsimp only [Id.run, id_pure, id_bind, id_run]
+  split
+  · rename_i h
+    simp only [h, ↓reduceIte]
+    exact ⟨rfl, fun _ => hm⟩
+  · rename_i h
+    simp only [h, ↓reduceIte]
+    split
+    · rename_i hd
+      simp only [hd, ↓reduceIte]
+      have hh := beq_iff_eq.mp (Bool.and_eq_true.mp hd).2
+      exact ⟨congrArg (fun head => ({ yes := true, head } : Approval)) hh, fun hno => by cases hno⟩
+    · rename_i hd
+      simp only [hd, ↓reduceIte]
+      exact Ak.rerunAgain ⟨rfl, fun _ => hm⟩
 
 theorem Ak.settlePass {st : Stepping} (h : Ak A st) : Ak A (settlePass st) := by
   ok_unfold [Workflow.settlePass]
@@ -715,16 +853,14 @@ theorem Ak.returnLacking {st : Stepping} (h : Ak A st) : Ak A (returnLacking st)
 
 /-! ## Every event -/
 
-/-- The output `out` of a step reads the frame `F`: its own pull request's approval is `F.approval`, and where that
-reads no, the merger's mark is `F.mark` or a hold. -/
+/-- The output reads the same frame as the stepping that produced it. -/
 def KeptAs (F : Frame) (out : State × List Effect) : Prop :=
-  out.1.pullRequest.approval = F.approval ∧ (F.approval.yes = false → HoldOr F.mark out.1.pullRequest.mergerTold)
+  out.1.pullRequest.approval = F.approval ∧ (F.approval.yes = false → MergerMark F.mark out.1.pullRequest.mergerTold)
 
 /-- An output whose state is a stepping's reads the frame that stepping keeps. -/
 theorem keptAs_of {st : Stepping} {e : List Effect} (h : Ak A st) : KeptAs A (st.s, e) := h
 
-/-- The output of a step keeps the approval of `s`'s own pull request, and where it reads no, the merger's mark is
-`s`'s or a hold. -/
+/-- The output keeps the input's entire approval, including its head binding. -/
 def ApprovalKept (s : State) (out : State × List Effect) : Prop := KeptAs (Frame.of s) out
 
 theorem approvalKept_of {s : State} {st : Stepping} (h : Ak (Frame.of s) st) :

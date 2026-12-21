@@ -211,10 +211,10 @@ def settledApprovalHead (approved : Bool) (row : Row) (entry : Run) : String :=
 def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option PullRequest) (own : Bool) : Round := Id.run do
   let completed := row.completed != 0 && row.commit != ""
   let decided := completionDecided row d
-  if decided && row.verdict == VerdictFail && d.state == DecisionChangesRequested then
+  if decided && d.state == DecisionChangesRequested then
     return { (default : Round) with outcome := .roundRejected, body := d.body }
   let some pr := pr | return default
-  if decided && row.verdict == VerdictPass && d.state == DecisionApproved && approvalStands pr own d.head then
+  if decided && d.state == DecisionApproved && approvalStands pr own d.head then
     if pr.state == PullRequestClosed then
       return default
     else if pr.state == PullRequestMerged then
@@ -255,13 +255,10 @@ def roundStands (t : Task) : Bool :=
 def roundHeld (t : Task) : Bool :=
   t.state == TaskHeld && roundStands { t with state := TaskRunning }
 
-def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
-  if !roundStands t then
-    return default
-  let mut own : Option PullRequest := none
-  if s.pullRequest.state != "" then
-    own := some s.pullRequest
-  return pullRound «at» row row.decision own true
+def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round :=
+  if roundStands t then
+    pullRound «at» row row.decision (if s.pullRequest.state != "" then some s.pullRequest else none) true
+  else default
 
 def openMergeForHead (pr : PullRequest) : Bool :=
   let mf := pr.mergeForward

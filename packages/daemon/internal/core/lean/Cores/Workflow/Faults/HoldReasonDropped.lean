@@ -52,13 +52,15 @@ def child : OpenChild := { key := "LEG-8", status := "todo", cycle := "" }
 /-- The reviewer's step ended: the move left reviewing. -/
 def reviewEnded : Notice := { (default : Notice) with kind := "phase-finished", phase := Reviewing, role := Reviewer }
 
-/-- The reviewer's request for changes at `h2`, in `words`, by a person. -/
+/-- The request for changes recorded by the reviewer's first completion at `h2`. -/
 def rejected : ReviewDecision :=
-  { (default : ReviewDecision) with state := DecisionChangesRequested, head := "h2", body := words, person := true }
+  { (default : ReviewDecision) with state := DecisionChangesRequested, head := "h2", body := words, entry := 1 }
+
+def row : Row := { Workflow.Witnesses.Round.reviewRow rejected with completed := 200, verdict := VerdictFail }
 
 /-- Task `a` at its review (2), the reviewer's row holding `rejected`, `child` open. -/
 def atReviewOpen : Stepping :=
-  stepping { withRow (at_ 2 1 MergeStateClean) rejected with openChildren := [child] }
+  stepping { at_ 2 1 MergeStateClean with rows := [row], openChildren := [child] }
 
 /-- Task `a` returned to its implementation (1), its count of returns raised. -/
 def returned : Task := { task "a" line 1 with pass := 1 }
@@ -94,13 +96,12 @@ theorem control_here :
         (fun f => f.kind == EffectAwaitChildren && f.owe.reason == words) = true ∧
       (Workflow.awaitChildren atReviewOpen 0 returned true default words reviewEnded).s.childrenWait.reason =
         childrenWaitReason atReviewOpen.s.issue ("a review asked for changes: " ++ words) atReviewOpen.s.openChildren ∧
-      (Workflow.settleRound atReviewOpen 0 (reviewRow rejected) byCompletion 300 default reviewEnded default).s.tasks.map
+      (Workflow.settleRound atReviewOpen 0 row byCompletion 300 default reviewEnded default 1).s.tasks.map
         (fun u => (u.«at», u.state)) = [(1, TaskAwaitingChildren)] ∧
-      (Workflow.settleRound atReviewOpen 0 (reviewRow rejected) byCompletion 300 default reviewEnded
-        default).s.childrenWait.reason =
+      (Workflow.settleRound atReviewOpen 0 row byCompletion 300 default reviewEnded default 1).s.childrenWait.reason =
         childrenWaitReason atReviewOpen.s.issue ("a review asked for changes: " ++ words) atReviewOpen.s.openChildren ∧
-      (Workflow.settleRound atReviewOpen 0 (reviewRow rejected) byCompletion 300 default reviewEnded
-        default).effects.any (fun f => f.kind == EffectAwaitChildren && f.owe.reason == words) = true := by
+      (Workflow.settleRound atReviewOpen 0 row byCompletion 300 default reviewEnded default 1).effects.any
+        (fun f => f.kind == EffectAwaitChildren && f.owe.reason == words) = true := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.HoldReasonDropped.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

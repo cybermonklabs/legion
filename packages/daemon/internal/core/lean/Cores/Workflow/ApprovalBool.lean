@@ -4,26 +4,21 @@ import Cores.Workflow.PullRequestRules
 /-!
 # The approval is yes or no: what one step of the copy does to it
 
-INFRA-3570 spec v117, R13, with the owner's answer to D7 (INFRA-3570 ask cb294037, 2026-12-19 00:48:34Z; LEGION
-00:52:59Z): the approval of a task's own pull request is yes or no. Only a review that decides and approves the head of
-the task's own pull request sets yes; the reset events of `resetBy` (a new commit that is no merge of main, a dismissal,
-a request for changes) set no when they happen; a change of base resets nothing, and a merge of main never resets. The
-merger is told merge only where the approval reads yes and no stale step runs again (`tellMerger`).
+The approval records both a yes/no decision and the commit that was approved. Live workflow events
+can turn no into yes in two ways: a taken approving review completion at the held head, or a
+forward merge that recovers an approving completion recorded at its prior head.
 
-Three guarantees, each over the copy's whole `step`, at every state and every event:
+`tellMerger_requires_approval` rules out a fresh merge mark without approval for the task
+the writer reads, when that task has a reviewer. `step_reset_reads_no` covers changes
+classified by `resetBy`: new work at a different head,
+except a return to the exact commit already approved. `step_yes_only_by_approving_review`
+identifies both sources of a new yes and the head bound to it. `step_merge_of_main_keeps`
+keeps the whole approval unless that recovery applies; `step_base_change_keeps` keeps it
+unconditionally when the head stays the same. GitHub review events leave state and effects unchanged.
 
-1. `step_merges_only_on_yes`: a step that newly tells the merger to merge a head leaves the approval reading yes.
-2. `step_reset_reads_no`: a reset event (`ResetEvent`: a change of the task's own pull request that `resetBy` names, a
-   dismissal of a review of it, a request for changes that decides, R27) leaves the approval reading no; and
-   `step_yes_only_by_approving_review`: an approval that reads no reads yes after a step only where the step's event is a
-   review that approves the head of the task's pull request. Together: after a reset the approval stays no until such a
-   review.
-3. `step_merge_of_main_keeps` and `step_base_change_keeps`: a change with no new work (a merge of main, extra edits
-   included) and a change that leaves the head where it was (a change of base) leave the approval as it was.
-
-The proofs walk the step with `ApprovalKept`'s frame `Ak`: every function but the approval's writers keeps the
-approval, and where it reads no, the merger is told only to hold. The writers are read here: `gatePull` (the gate's own
-event), `changeOn` with `resetOn`, and `reviewOn` with `resetOn` and `startApproval`.
+The proofs use the exact approval frame `Ak` from `ApprovalKept`. The old `reviewOn` helper
+is not on the live event path; its local frame still describes the helper itself.
+The review-completion path is framed separately from the snapshot's commit change.
 
 `Faults/ApprovalBool.lean` plants five faults, each refuted with a control; `Witnesses/ApprovalBool.lean` holds the
 table of `resetBy`.
@@ -37,20 +32,32 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The definitions' facts -/
 
-theorem approval_ext {a b : Approval} (h : a.yes = b.yes) : a = b := by
-  cases a; cases b; cases h; rfl
+theorem approval_ext {a b : Approval} (hy : a.yes = b.yes) (hh : a.head = b.head) : a = b := by
+  cases a; cases b; cases hy; cases hh; rfl
 
 theorem resetBy_change (o n : PullRequest) (w : Bool) :
     resetBy (.change o n w) =
-      if (w && n.head != o.head) = true then
-        some ("a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true)
+      if (w && n.head != o.head &&
+          !(o.approval.yes && o.approval.head != "" && n.head == o.approval.head)) = true then
+        some ("the head changed without a forward merge of main", true)
       else none := rfl
 
-/-- A change resets only where the event carries new work at a new head. -/
+/-- New work at a different head resets unless it returns to the exact nonempty approved head. -/
 theorem resetBy_change_isSome (o n : PullRequest) (w : Bool) :
-    (resetBy (.change o n w)).isSome = (w && n.head != o.head) := by
+    (resetBy (.change o n w)).isSome = (w && n.head != o.head &&
+      !(o.approval.yes && o.approval.head != "" && n.head == o.approval.head)) := by
   rw [resetBy_change]
-  cases (w && n.head != o.head) <;> rfl
+  split <;> simp_all
+
+theorem resetBy_change_at_approved_head (o n : PullRequest) (w : Bool)
+    (hy : o.approval.yes = true) (hb : o.approval.head ≠ "") (hh : n.head = o.approval.head) :
+    resetBy (.change o n w) = none := by
+  have hb' : (o.approval.head != "") = true := bne_iff_ne.mpr hb
+  simp [resetBy_change, hy, hb', hh]
+
+private theorem resetBy_change_head (old new new' : PullRequest) (w : Bool) (h : new'.head = new.head) :
+    resetBy (.change old new' w) = resetBy (.change old new w) := by
+  simp only [resetBy_change, h]
 
 theorem resetBy_review_isSome (rv : Review) :
     (resetBy (.review rv)).isSome = (rv.state == "dismissed" || rv.state == DecisionChangesRequested) := by
@@ -62,18 +69,20 @@ theorem resetBy_review_isSome (rv : Review) :
     · have h2' : ¬ rv.state = "changes_requested" := h2
       simp [h1, h2', DecisionChangesRequested]
 
-/-- The approval the gate's own event and a change of the task's own pull request leave: the state's, set to no where
-it read yes and the event carries new work at a new head. -/
+/-- The gate keeps the entire approval unless a change resets a yes to the default approval. -/
 def changed (old : PullRequest) (p : PullRequestEvent) : Approval :=
-  if (old.approval.yes && p.newWork && p.pullRequest.head != old.head) = true then { yes := false } else old.approval
+  if (resetBy (.change old p.pullRequest p.newWork)).isSome && old.approval.yes then default else old.approval
 
 theorem gatePull_approval (old : PullRequest) (p : PullRequestEvent) :
     (gatePull old p).approval = changed old p := by
   unfold gatePull changed
   dsimp only
-  rw [resetBy_change]
-  cases hw : p.newWork <;> cases hh : (p.pullRequest.head != old.head) <;> cases hy : old.approval.yes <;>
-    simp [hw, hh, hy]
+  rw [resetBy_change_head old p.pullRequest _ p.newWork rfl]
+  cases hr : resetBy (.change old p.pullRequest p.newWork) with
+  | none => rfl
+  | some reason =>
+    rcases reason with ⟨why, testing⟩
+    cases hy : old.approval.yes <;> simp [hy]
 
 theorem gatePull_mergerTold (old : PullRequest) (p : PullRequestEvent) :
     (gatePull old p).mergerTold = old.mergerTold := by
@@ -94,16 +103,12 @@ theorem changed_yes {old : PullRequest} {p : PullRequestEvent} (h : (changed old
 theorem changed_keeps {old : PullRequest} {p : PullRequestEvent}
     (h : p.newWork = false ∨ p.pullRequest.head = old.head) : changed old p = old.approval := by
   unfold changed
-  rcases h with h | h <;> simp [h]
+  rcases h with h | h <;> simp [resetBy_change, h]
 
 /-- A reset event leaves no. -/
 theorem changed_no {old : PullRequest} {p : PullRequestEvent}
     (h : (resetBy (.change old p.pullRequest p.newWork)).isSome = true) : (changed old p).yes = false := by
-  rw [resetBy_change_isSome] at h
-  unfold changed
-  cases hy : old.approval.yes
-  · simp [hy]
-  · simp [hy, h]
+  cases hy : old.approval.yes <;> simp [changed, h, hy] <;> rfl
 
 /-! ## The writers, in the frame -/
 
@@ -115,14 +120,14 @@ theorem ak_exact {st : Stepping} {a : Approval} {m0 : String} (ha : st.s.pullReq
 /-- `resetApproval` leaves no where the approval read yes, else the approval as it was; a stepping whose mark is `m0`
 or a hold keeps the frame of what it leaves, whether or not the task stands at its merge (Go 095e77b9). -/
 theorem resetApproval_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool)
-    {m0 : String} (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
-    Ak ⟨if st.s.pullRequest.approval.yes = true then { yes := false } else st.s.pullRequest.approval, m0⟩
+    {m0 : String} (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
+    Ak ⟨if st.s.pullRequest.approval.yes = true then default else st.s.pullRequest.approval, m0⟩
       (resetApproval st ti why stale newCommit) := by
   unfold resetApproval
   by_cases hy : st.s.pullRequest.approval.yes = true
   · simp only [hy, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    have h0 : Ak ⟨{ yes := false }, m0⟩
-        { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } := ⟨rfl, fun _ => hm⟩
+    have h0 : Ak ⟨(default : Approval), m0⟩
+        { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why } := ⟨rfl, fun _ => hm⟩
     split
     · exact Ak.rerunAgain h0
     · exact h0
@@ -131,7 +136,7 @@ theorem resetApproval_frame (st : Stepping) (ti : Nat) (why : String) (stale : L
     exact ⟨rfl, fun _ => hm⟩
 
 theorem resetApproval_no_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool)
-    {m0 : String} (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
+    {m0 : String} (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
     ∃ A', Ak ⟨A', m0⟩ (resetApproval st ti why stale newCommit) ∧ A'.yes = false := by
   refine ⟨_, resetApproval_frame st ti why stale newCommit hm, ?_⟩
   by_cases hy : st.s.pullRequest.approval.yes = true
@@ -141,7 +146,7 @@ theorem resetApproval_no_frame (st : Stepping) (ti : Nat) (why : String) (stale 
 /-- `resetOn` of a reset event leaves no: it resets an approval that reads yes, and where it reads no a new commit at
 the merge runs the stale steps again (`rerunAgain`), keeping it; of another event, the stepping as it was. -/
 theorem resetOn_frame (st : Stepping) (ti : Nat) (x : OwnEvent) {m0 : String}
-    (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
+    (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
     ∃ A', Ak ⟨A', m0⟩ (resetOn st ti x) ∧
       ((resetBy x).isSome = true → A'.yes = false) ∧ ((resetBy x).isSome = false → A' = st.s.pullRequest.approval) := by
   unfold resetOn
@@ -162,7 +167,7 @@ theorem resetOn_frame (st : Stepping) (ti : Nat) (x : OwnEvent) {m0 : String}
 
 /-- `startApproval` sets yes only where its decision approves the head; it sets no or keeps the approval otherwise. -/
 theorem startApproval_frame (st : Stepping) (d : ReviewDecision) (rv : Review) {m0 : String}
-    (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
+    (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
     ∃ A', Ak ⟨A', m0⟩ (startApproval st d rv) ∧
       (A'.yes = true → st.s.pullRequest.approval.yes = true ∨
         d.state = DecisionApproved ∧ d.head ≠ "" ∧ d.head = st.s.pullRequest.head) ∧
@@ -361,12 +366,16 @@ def Decides (s : State) (ti : Nat) (rv : Review) : Prop :=
 def OwnReview (s : State) (rv : Review) : Prop :=
   s.pullRequest.state ≠ "" ∧ rv.repo = s.pullRequest.repo ∧ rv.number = s.pullRequest.number
 
+/-- An expiry can send a notice but does not consume a pull request snapshot. -/
+def snapshotSkips (s : State) (p : PullRequestEvent) : Bool :=
+  (p.cause == CauseDeferredReviewExpired) || roundSkips s p
+
 /-- The task's own pull request moved to a new-work head that this event processes. -/
 def ResetEvent (s : State) (e : Event) : Prop :=
   e.kind = EventPullRequest ∧ (taskIndex s.tasks e.pullRequest.task).2 = true ∧
   e.pullRequest.cause ≠ CauseReview ∧ State.ownsPullRequest s e.pullRequest.pullRequest = true ∧
     (resetBy (.change s.pullRequest e.pullRequest.pullRequest e.pullRequest.newWork)).isSome = true ∧
-    roundSkips s e.pullRequest = false
+    snapshotSkips s e.pullRequest = false
 
 /-- The approval of `x` reads no. -/
 def NoOk (x : Stepping) : Prop := x.s.pullRequest.approval.yes = false
@@ -454,55 +463,64 @@ theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho 
 
 /-! ## The step -/
 
-/-- `resetOn` of the change of the task's own pull request from `old` to the stepping's: the approval reads no where it
-read yes and the change carries new work at a new head, else as it was. -/
+/-- A reset changes a yes to the default approval; the already-no path may rerun but
+keeps the entire old approval. If the change is not a reset, `resetOn` is the identity. -/
 theorem resetOn_change_frame (X : Stepping) (ti : Nat) (old : PullRequest) (w : Bool) {m0 : String}
-    (hm : HoldOr m0 X.s.pullRequest.mergerTold) (ha : X.s.pullRequest.approval = old.approval) :
-    Ak ⟨if (old.approval.yes && w && X.s.pullRequest.head != old.head) = true then { yes := false } else old.approval,
+    (hm : MergerMark m0 X.s.pullRequest.mergerTold) (ha : X.s.pullRequest.approval = old.approval) :
+    Ak ⟨if (resetBy (.change old X.s.pullRequest w)).isSome && old.approval.yes then default else old.approval,
       m0⟩ (resetOn X ti (.change old X.s.pullRequest w)) := by
-  unfold resetOn
-  rw [resetBy_change]
-  by_cases hc : (w && X.s.pullRequest.head != old.head) = true
-  · simp only [hc, ↓reduceIte]
-    have hrerun : ∀ (c : Bool), Ak ⟨old.approval, m0⟩
-        (if c = true then rerunAgain X ti X.s.pullRequest.resetWhy (stalePlaces X.s (X.s.tasks.getD ti default) true)
-          true else X) := by
-      intro c
+  cases hr : resetBy (.change old X.s.pullRequest w) with
+  | none =>
+    simpa only [resetOn, hr, Option.isSome, Bool.false_and, Bool.false_eq_true, ↓reduceIte] using
+      (show Ak ⟨old.approval, m0⟩ X from ⟨ha, fun _ => hm⟩)
+  | some reason =>
+    rcases reason with ⟨why, testing⟩
+    simp only [resetOn, hr, Option.isSome, Bool.true_and]
+    by_cases hy : old.approval.yes = true
+    · have hx : X.s.pullRequest.approval.yes = true := by simpa only [ha] using hy
+      simpa only [hx, hy, ↓reduceIte] using
+        (resetApproval_frame X ti why (stalePlaces X.s (X.s.tasks.getD ti default) testing) testing hm)
+    · have hx : ¬ X.s.pullRequest.approval.yes = true := by simpa only [ha] using hy
+      simp only [hx, hy, ↓reduceIte]
       split
-      · exact Ak.rerunAgain (show Ak ⟨old.approval, m0⟩ X from ⟨ha, fun _ => hm⟩)
+      · exact Ak.rerunAgain ⟨ha, fun _ => hm⟩
       · exact ⟨ha, fun _ => hm⟩
-    cases hy : old.approval.yes
-    · have hx : X.s.pullRequest.approval.yes = false := by rw [ha]; exact hy
-      simp only [hx, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Bool.not_false]
-      exact hrerun _
-    · have hx : X.s.pullRequest.approval.yes = true := by rw [ha]; exact hy
-      have hif : (true && w && X.s.pullRequest.head != old.head) = true := by
-        rw [Bool.true_and]; exact hc
-      have h := resetApproval_frame X ti
-        "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
-        (stalePlaces X.s (X.s.tasks.getD ti default) true) true hm
-      simp only [hx, ↓reduceIte] at h
-      simp only [hx, hif, ↓reduceIte]
-      exact h
-  · have hc' : (w && X.s.pullRequest.head != old.head) = false := by simpa using hc
-    simp only [hc', Bool.false_eq_true, ↓reduceIte]
-    have hf : (old.approval.yes && w && X.s.pullRequest.head != old.head) = false := by
-      rw [Bool.and_assoc, hc', Bool.and_false]
-    simp only [hf, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨ha, fun _ => hm⟩
 
-/-- A change of a pull request (any cause but a review): the approval `changed` leaves on the task's own pull request
-where the event reaches it, else the approval as it was; the merger's mark is the input's or a hold where it reads no. -/
+theorem resetOn_return_exact_noop (X : Stepping) (ti : Nat) (old : PullRequest) (w : Bool)
+    (hy : old.approval.yes = true) (hb : old.approval.head ≠ "") (hh : X.s.pullRequest.head = old.approval.head) :
+    resetOn X ti (.change old X.s.pullRequest w) = X := by
+  simp only [resetOn, resetBy_change_at_approved_head old X.s.pullRequest w hy hb hh]
+
+/-- A non-gate change can also recover approval on a forward head move. -/
+def changedAt (s : State) (ti : Nat) (p : PullRequestEvent) : Approval :=
+  if p.newWork then changed s.pullRequest p
+  else if s.pullRequest.head != p.pullRequest.head then carriedApproval s ti p.pullRequest s.pullRequest.head
+  else s.pullRequest.approval
+
 theorem changeOn_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : String}
-    (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
-    Ak ⟨if State.ownsPullRequest st.s p.pullRequest = true then changed st.s.pullRequest p
-      else st.s.pullRequest.approval, m0⟩
-      (changeOn st ti p) := by
+    (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
+    Ak ⟨if State.ownsPullRequest st.s p.pullRequest = true then changedAt st.s ti p
+      else st.s.pullRequest.approval, m0⟩ (changeOn st ti p) := by
   unfold changeOn
   simp only [Id.run, id_pure, id_bind, id_run]
   split
   · apply Ak.tellMerger
-    exact resetOn_change_frame _ ti st.s.pullRequest p.newWork hm rfl
+    unfold changedAt
+    by_cases hw : p.newWork = true
+    · simp only [hw, ↓reduceIte]
+      have h := resetOn_change_frame
+        { st with s.pullRequest := { p.pullRequest with
+          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
+          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
+          seenId := st.s.pullRequest.seenId } } ti st.s.pullRequest true hm rfl
+      rw [resetBy_change_head st.s.pullRequest p.pullRequest _ true rfl] at h
+      simpa only [hw, changed] using h
+    · simp only [hw, ↓reduceIte]
+      by_cases hh : (st.s.pullRequest.head != p.pullRequest.head) = true
+      · simp only [hh, ↓reduceIte]
+        exact carryLegacyApproval_frame _ ti st.s.pullRequest.head hm
+      · simp only [hh, ↓reduceIte]
+        exact ⟨rfl, fun _ => hm⟩
   · split <;> exact ⟨rfl, fun _ => hm⟩
 
 /-- The gate's own event as the frame reads it: `changed` on the task's own pull request, else nothing. -/
@@ -521,38 +539,56 @@ theorem pullRequestEvent_kept (s : State) (t : Core.Time) (p : PullRequestEvent)
     simp only [hf, Bool.false_eq_true, ↓reduceIte]
     exact ⟨rfl, fun _ => Or.inl rfl⟩
 
-/-- The widened event of a change (any cause but a review, `roundEvent`) that the round's guard does not skip
-(`roundSkips`): the gate's own event at implementing, else `changeOn` and the round's settle. -/
+/-- A widened fact uses the gate at implementing and the change path at other places. -/
+def roundChanged (s : State) (ti : Nat) (p : PullRequestEvent) : Approval :=
+  if standing (s.tasks.getD ti default) == Implementing then changed s.pullRequest p else changedAt s ti p
+
+/-- The widened event of a change that reads the snapshot: the gate's own event at implementing,
+else `changeOn` and round settlement. -/
 theorem roundEvent_change_read (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview)
-    (hk : roundSkips s p = false) :
+    (hk : snapshotSkips s p = false) :
     KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true then
-        changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩ (roundEvent s t p) := by
+        roundChanged s (taskIndex s.tasks p.task).1 p else s.pullRequest.approval, s.pullRequest.mergerTold⟩
+      (roundEvent s t p) := by
   have hcb : (p.cause == CauseReview) = false := by simpa using hc
-  unfold roundSkips at hk
+  have hex : (p.cause == CauseDeferredReviewExpired) = false := by
+    cases he : (p.cause == CauseDeferredReviewExpired) <;> simp_all [snapshotSkips]
+  have hsk : roundSkips s p = false := by simpa [snapshotSkips, hex] using hk
+  unfold roundSkips at hsk
   unfold roundEvent
   cases hx : taskIndex s.tasks p.task with
   | mk ti found =>
-    simp only [hx] at hk
+    simp only [hx] at hsk
     cases found
     · simp only [hcb, Bool.not_false, ↓reduceIte, Id.run, id_pure, id_run, Bool.false_eq_true, and_false]
       exact ⟨rfl, fun _ => Or.inl rfl⟩
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hcb, hk,
+    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hcb, hsk, hex,
         bne_iff_ne, ne_eq, and_true, Bool.and_true]
       by_cases hs : (standing (s.tasks.getD ti default) == Implementing) = true
-      · simp only [hs, ↓reduceIte]
+      · simp only [roundChanged, hs, ↓reduceIte]
         exact pullRequestEvent_kept s t p
-      · simp only [hs, ↓reduceIte, Bool.false_eq_true]
+      · simp only [roundChanged, hs, ↓reduceIte, Bool.false_eq_true]
         have h := changeOn_frame { s, effects := [], «at» := t } ti p (m0 := s.pullRequest.mergerTold) (Or.inl rfl)
         exact keptAs_of (ak_ite h (Ak.roundAfter h))
 
-/-- The widened event of a change (any cause but a review, `roundEvent`): nothing where the round's guard skips it
-(`roundSkips`, a fact only the round reads where no round stands or is held), else `roundEvent_change_read`. Restated
-for Go 8b3e3a2f (old form: the condition `owns ∧ found`). -/
+theorem roundEvent_expiry_frame (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hex : p.cause = CauseDeferredReviewExpired) : ApprovalKept s (roundEvent s t p) := by
+  have hcb : (CauseDeferredReviewExpired == CauseReview) = false := by decide
+  unfold roundEvent
+  simp only [hex, hcb, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run]
+  repeat' split
+  all_goals first
+    | exact approvalKept_same s
+    | (apply approvalKept_of
+       repeat' (first | exact ak_init s t | ak_step))
+
+/-- A widened fact either keeps the approval or uses the path that consumes its snapshot. -/
 theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
     KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true ∧
-        roundSkips s p = false then changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩
+        snapshotSkips s p = false then roundChanged s (taskIndex s.tasks p.task).1 p
+        else s.pullRequest.approval, s.pullRequest.mergerTold⟩
       (roundEvent s t p) := by
-  cases hk : roundSkips s p
+  cases hk : snapshotSkips s p
   · have h := roundEvent_change_read s t p hc hk
     by_cases ho : State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true
     · rw [ite_eq_left ho] at h
@@ -561,27 +597,34 @@ theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc
     · rw [ite_eq_right ho] at h
       rw [ite_eq_right fun h' => ho ⟨h'.1, h'.2.1⟩]
       exact h
-  · rw [roundEvent_skips hk, ite_eq_right fun h' => Bool.noConfusion h'.2.2]
-    exact ⟨rfl, fun _ => Or.inl rfl⟩
+  · rw [ite_eq_right fun h' => Bool.noConfusion h'.2.2]
+    by_cases hex : p.cause = CauseDeferredReviewExpired
+    · exact roundEvent_expiry_frame s t p hex
+    · have hsk : roundSkips s p = true := by simpa [snapshotSkips, hex] using hk
+      rw [roundEvent_skips hsk]
+      exact approvalKept_same s
 
-/-- The output of a change of a pull request as the frame reads it. Restated for Go 8b3e3a2f (old form: the condition
-`owns ∧ (cause = "" ∨ found)`): a fact only the round reads where no round stands or is held changes nothing. -/
+/-- The original gate cause uses the gate regardless of the task's place. -/
+def observedChange (s : State) (p : PullRequestEvent) : Approval :=
+  if p.cause = "" then changed s.pullRequest p else roundChanged s (taskIndex s.tasks p.task).1 p
+
+/-- The gate and widened snapshot paths share the same exact approval frame. -/
 theorem pullRequestStep_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
     KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (p.cause = "" ∨ (taskIndex s.tasks p.task).2 = true) ∧
-        roundSkips s p = false then changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩
+        snapshotSkips s p = false then observedChange s p else s.pullRequest.approval, s.pullRequest.mergerTold⟩
       (pullRequestStep s t p) := by
   unfold pullRequestStep
   by_cases hc0 : p.cause = ""
-  · have hk : roundSkips s p = false := by
-      unfold roundSkips
-      rw [hc0, roundOnly_gate, Bool.false_and, Bool.false_and]
+  · have hd : (("" : String) == CauseDeferredReviewExpired) = false := by decide
+    have hk : snapshotSkips s p = false := by
+      simp only [snapshotSkips, roundSkips, hc0, hd, roundOnly_gate, Bool.false_or, Bool.false_and]
     have hc0b : (p.cause == "") = true := by simpa using hc0
     rw [ite_eq_left hc0b]
     have h := pullRequestEvent_kept s t p
     by_cases ho : State.ownsPullRequest s p.pullRequest = true
     · rw [ite_eq_left ho] at h
       rw [ite_eq_left ⟨ho, Or.inl hc0, hk⟩]
-      exact h
+      simpa only [observedChange, hc0, ↓reduceIte] using h
     · rw [ite_eq_right ho] at h
       rw [ite_eq_right fun h' => ho h'.1]
       exact h
@@ -589,10 +632,10 @@ theorem pullRequestStep_change (s : State) (t : Core.Time) (p : PullRequestEvent
     rw [ite_eq_right hc0']
     have h := roundEvent_change s t p hc
     by_cases ho : State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true ∧
-        roundSkips s p = false
+        snapshotSkips s p = false
     · rw [ite_eq_left ho] at h
       rw [ite_eq_left ⟨ho.1, Or.inr ho.2.1, ho.2.2⟩]
-      exact h
+      simpa only [observedChange, hc0, ↓reduceIte] using h
     · rw [ite_eq_right ho] at h
       rw [ite_eq_right fun h' => ho ⟨h'.1, h'.2.1.resolve_left hc0, h'.2.2⟩]
       exact h
@@ -607,8 +650,8 @@ theorem pullRequestStep_review (s : State) (t : Core.Time) (p : PullRequestEvent
   have hc0 : (p.cause == "") = false := by rw [hc]; decide
   simp only [pullRequestStep, hc0, Bool.false_eq_true, ↓reduceIte, roundEvent_review s t p hc]
 
-/-- Every step leaves an approval `A'` of the frame of the step's input's mark: where it reads no, the merger was told
-only to hold. -/
+/-- Every step has an exact approval frame; a no approval does not determine the kind of
+merger mark on a review-free plan. See `tellMerger_new_merge` for the writer's necessary conditions. -/
 theorem step_frame (s : State) (e : Event) : ∃ A', KeptAs ⟨A', s.pullRequest.mergerTold⟩ (step s e) := by
   by_cases hk : e.kind = EventPullRequest
   · have hs : step s e = pullRequestStep s e.«at» e.pullRequest := by
@@ -633,25 +676,85 @@ theorem hold_ne_merge (x y : String) : "hold" ++ "@" ++ x ≠ "merge@" ++ y := b
 
 /-! ## The three guarantees -/
 
-/-- (1) INFRA-3570 spec v117, R13 and A8: a merge of a head happens only when the approval reads yes. A step that newly
-tells the merger to merge the head leaves the approval reading yes. -/
-theorem step_merges_only_on_yes (s : State) (e : Event)
-    (hnew : (step s e).1.pullRequest.mergerTold ≠ s.pullRequest.mergerTold)
-    (hmerge : (step s e).1.pullRequest.mergerTold = "merge@" ++ (step s e).1.pullRequest.head) :
-    (step s e).1.pullRequest.approval.yes = true := by
-  obtain ⟨A', ha, hm⟩ := step_frame s e
-  rw [ha]
-  cases hy : A'.yes
-  · rcases hm hy with h | ⟨h, hh⟩
-    · exact absurd h hnew
-    · rw [hmerge] at hh
-      exact absurd hh.symm (hold_ne_merge _ _)
-  · rfl
+/-- Where the task has a reviewer, a fresh merge mark requires yes. The exact writer law
+also covers tasks with no reviewer, rather than attributing an inherited mark to this call. -/
+theorem tellMerger_requires_approval (st : Stepping) (ti : Nat)
+    (hreviewer : rolePlace (st.s.tasks.getD ti default) Reviewer ≠ 0)
+    (hnew : (tellMerger st ti).s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold)
+    (hmerge : (tellMerger st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head) :
+    (tellMerger st ti).s.pullRequest.approval.yes = true := by
+  rw [tellMerger_approval]
+  have h := (tellMerger_new_merge st ti ⟨hnew, hmerge⟩).1
+  exact h.2.2.2.resolve_left hreviewer
+
+/-- An open pull request supplied by the loader has a head. Intake rejects missing heads on
+opened, reopened and synchronized facts; loading copies the stored `HeadSHA` unchanged. -/
+def LoadedOpenPullHasHead (s : State) : Prop :=
+  s.pullRequest.state = PullRequestOpen → s.pullRequest.head ≠ ""
+
+/-- Where no reviewer exists, a fresh merge mark still names the loaded open head and requires no stale steps. -/
+theorem tellMerger_reviewerless_uses_loaded_head (st : Stepping) (ti : Nat)
+    (_hreviewer : rolePlace (st.s.tasks.getD ti default) Reviewer = 0) (hload : LoadedOpenPullHasHead st.s)
+    (hnew : (tellMerger st ti).s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold)
+    (hmerge : (tellMerger st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head) :
+    st.s.pullRequest.state = PullRequestOpen ∧ st.s.pullRequest.head ≠ "" ∧
+      (st.s.tasks.getD ti default).reruns.isEmpty = true := by
+  have h := (tellMerger_new_merge st ti ⟨hnew, hmerge⟩).1
+  exact ⟨h.2.1, hload h.2.1, h.2.2.1⟩
 
 theorem step_pull (s : State) (e : Event) (hk : e.kind = EventPullRequest) :
     step s e = pullRequestStep s e.«at» e.pullRequest := by
   unfold step
   simp [hk, EventPullRequest, EventReport, EventDelivered]
+
+private theorem observedChange_newWork (s : State) (p : PullRequestEvent) (hw : p.newWork = true) :
+    observedChange s p = changed s.pullRequest p := by
+  simp [observedChange, roundChanged, changedAt, hw]
+
+/-- A forward move may recover a completed approval, bound to the prior head, not the destination. -/
+def ForwardApproval (s : State) (p : PullRequestEvent) (a : Approval) : Prop :=
+  let ti := (taskIndex s.tasks p.task).1
+  let t := s.tasks.getD ti default
+  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
+  p.newWork = false ∧ s.pullRequest.head ≠ p.pullRequest.head ∧ s.pullRequest.approval.yes = false ∧
+    carryBlocked s ti p.pullRequest = false ∧ completionDecided row row.decision = true ∧
+    row.decision.state = DecisionApproved ∧ row.decision.head = s.pullRequest.head ∧
+    a = { yes := true, head := s.pullRequest.head }
+
+private theorem observedChange_kept_or_forward (s : State) (p : PullRequestEvent) (hw : p.newWork = false) :
+    observedChange s p = s.pullRequest.approval ∨ ForwardApproval s p (observedChange s p) := by
+  unfold observedChange roundChanged
+  split
+  · exact Or.inl (changed_keeps (Or.inl hw))
+  split
+  · exact Or.inl (changed_keeps (Or.inl hw))
+  unfold changedAt
+  simp only [hw, Bool.false_eq_true, ↓reduceIte]
+  split
+  · rename_i hh
+    unfold carriedApproval
+    split
+    · exact Or.inl rfl
+    · rename_i hb
+      have hb' : carryBlocked s (taskIndex s.tasks p.task).1 p.pullRequest = false := by simpa using hb
+      split
+      · rename_i hd
+        have hn : s.pullRequest.approval.yes = false := by
+          cases hy : s.pullRequest.approval.yes
+          · rfl
+          · simp [carryBlocked, hy] at hb'
+        simp only [carryApproved, Bool.and_eq_true, beq_iff_eq] at hd
+        exact Or.inr ⟨hw, bne_iff_ne.mp hh, hn, hb', hd.1.1, hd.1.2, hd.2, rfl⟩
+      · exact Or.inl rfl
+  · exact Or.inl rfl
+
+/-- A step can only obtain a new yes from an exact taken completion or prior-head recovery. -/
+def ApprovalSource (s : State) (e : Event) (a : Approval) : Prop :=
+  (e.kind = EventReport ∧ Taken s e.report ∧ Case.decidesReview s e.report = true ∧
+    s.pullRequest.state ≠ "" ∧ e.report.verdict = VerdictPass ∧ e.report.commit ≠ "" ∧
+    e.report.commit = s.pullRequest.head ∧ a = { yes := true, head := e.report.commit }) ∨
+  (e.kind = EventPullRequest ∧ e.pullRequest.cause ≠ CauseReview ∧
+    ForwardApproval s e.pullRequest a)
 
 /-- (2) R13 (v117, D7): a reset event leaves the approval reading no. -/
 theorem step_reset_reads_no (s : State) (e : Event) (h : ResetEvent s e) :
@@ -659,64 +762,95 @@ theorem step_reset_reads_no (s : State) (e : Event) (h : ResetEvent s e) :
   obtain ⟨hk, hf, hc, ho, hreset, hsk⟩ := h
   rw [step_pull s e hk, (pullRequestStep_change s e.«at» e.pullRequest hc).1,
     ite_eq_left ⟨ho, Or.inr hf, hsk⟩]
+  have hw : e.pullRequest.newWork = true := by
+    cases hw : e.pullRequest.newWork
+    · simp [resetBy_change, hw] at hreset
+    · rfl
+  rw [observedChange_newWork _ _ hw]
   exact changed_no hreset
 
-/-- Only a taken, current review completion can turn a no approval into yes at the task's own head. -/
 theorem step_yes_only_by_approving_review (s : State) (e : Event) (hno : s.pullRequest.approval.yes = false)
     (hyes : (step s e).1.pullRequest.approval.yes = true) :
-    e.kind = EventReport ∧ Taken s e.report ∧ Case.decidesReview s e.report = true ∧
-      e.report.verdict = VerdictPass ∧ e.report.commit ≠ "" ∧ e.report.commit = s.pullRequest.head := by
+    ApprovalSource s e (step s e).1.pullRequest.approval := by
   by_cases hk : e.kind = EventPullRequest
-  · rw [step_pull s e hk] at hyes
+  · rw [step_pull s e hk] at hyes ⊢
     by_cases hc : e.pullRequest.cause = CauseReview
     · rw [pullRequestStep_review s e.«at» e.pullRequest hc, hno] at hyes
       cases hyes
-    · rw [(pullRequestStep_change s e.«at» e.pullRequest hc).1] at hyes
-      split at hyes
-      · rw [changed_yes hyes] at hno; cases hno
-      · rw [hno] at hyes; cases hyes
+    · rw [(pullRequestStep_change s e.«at» e.pullRequest hc).1] at hyes ⊢
+      by_cases he : State.ownsPullRequest s e.pullRequest.pullRequest = true ∧
+          (e.pullRequest.cause = "" ∨ (taskIndex s.tasks e.pullRequest.task).2 = true) ∧
+          snapshotSkips s e.pullRequest = false
+      · simp only [he, ↓reduceIte] at hyes ⊢
+        cases hw : e.pullRequest.newWork
+        · rcases observedChange_kept_or_forward s e.pullRequest hw with heq | hf
+          · rw [heq, hno] at hyes
+            cases hyes
+          · exact Or.inr ⟨hk, hc, hf⟩
+        · rw [observedChange_newWork _ _ hw] at hyes
+          exact absurd (changed_yes hyes) (by simp [hno])
+      · simp only [he, ↓reduceIte, hno] at hyes
+        cases hyes
   by_cases hr : e.kind = EventReport
   · have hs : step s e = report s e.«at» e.report := by simp [step, hr]
-    rw [hs] at hyes
     obtain ⟨a, hf, ha⟩ := report_approvalKept s e.«at» e.report
-    rw [hf.1] at hyes
+    rw [hs, hf.1] at hyes ⊢
     rcases ha with ha | ⟨ht, ha⟩
-    · rw [ha, hno] at hyes; cases hyes
-    rw [ha] at hyes
-    unfold completionApproval at hyes
-    split at hyes
-    next h =>
+    · rw [ha, hno] at hyes
+      cases hyes
+    rw [ha] at hyes ⊢
+    unfold completionApproval completionPull at hyes ⊢
+    by_cases h : (Case.decidesReview s e.report && s.pullRequest.state != "" &&
+        s.pullRequest.head == e.report.commit) = true
+    · simp only [h, ↓reduceIte] at hyes ⊢
       simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at h
       have hd := h.1.1
-      have hv : e.report.verdict = VerdictPass := beq_iff_eq.mp hyes
-      have reviews : Case.reviews s e.report = true := by
-        unfold Case.decidesReview at hd
-        exact (Bool.and_eq_true.mp (Bool.and_eq_true.mp hd).1).1
-      have hgate := (review_gate_clear ht.2).1
-      unfold Case.reviewGate reviewAdmission at hgate
-      simp only [reviews, ↓reduceIte] at hgate
-      have commit : e.report.commit ≠ "" := by
-        intro hcommit
-        unfold reviewRefusal at hgate
-        simp only [hcommit, beq_self_eq_true, ↓reduceIte] at hgate
-        repeat' split at hgate
-        all_goals contradiction
-      exact ⟨hr, ht, hd, hv, commit, h.2.symm⟩
-    next h =>
-      rw [hno] at hyes
+      by_cases hp : (e.report.verdict == VerdictPass) = true
+      · simp only [hp, ↓reduceIte]
+        have reviews : Case.reviews s e.report = true := by
+          unfold Case.decidesReview at hd
+          exact (Bool.and_eq_true.mp (Bool.and_eq_true.mp hd).1).1
+        have hgate := (review_gate_clear ht.2).1
+        unfold Case.reviewGate reviewAdmission at hgate
+        simp only [reviews, ↓reduceIte] at hgate
+        have commit : e.report.commit ≠ "" := by
+          intro hcommit
+          unfold reviewRefusal at hgate
+          simp only [hcommit, beq_self_eq_true, ↓reduceIte] at hgate
+          repeat' split at hgate
+          all_goals contradiction
+        exact Or.inl ⟨hr, ht, hd, h.1.2, beq_iff_eq.mp hp, commit, h.2.symm, rfl⟩
+      · simp only [hp, ↓reduceIte] at hyes
+        cases hyes
+    · simp only [h, ↓reduceIte, hno] at hyes
       cases hyes
   · rw [step_approval_kept_off_pull s e hk hr, hno] at hyes
     cases hyes
 
-/-- (3) R13 (v117, D7): a change with no new work, a merge of main extra edits included, leaves the approval as it was.
--/
+/-- A change with no new work keeps the entire approval unless it recovers a prior-head completion. -/
 theorem step_merge_of_main_keeps (s : State) (e : Event) (hk : e.kind = EventPullRequest)
     (hc : e.pullRequest.cause ≠ CauseReview) (hw : e.pullRequest.newWork = false) :
-    (step s e).1.pullRequest.approval = s.pullRequest.approval := by
+    (step s e).1.pullRequest.approval = s.pullRequest.approval ∨
+      ForwardApproval s e.pullRequest (step s e).1.pullRequest.approval := by
   rw [step_pull s e hk, (pullRequestStep_change s e.«at» e.pullRequest hc).1]
   split
-  · exact changed_keeps (Or.inl hw)
-  · rfl
+  · exact observedChange_kept_or_forward s e.pullRequest hw
+  · exact Or.inl rfl
+
+/-- An existing yes at the exact approved commit survives a return to it, including a non-forward move. -/
+theorem step_return_to_approved_head_keeps (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hc : e.pullRequest.cause ≠ CauseReview) (hy : s.pullRequest.approval.yes = true)
+    (hb : s.pullRequest.approval.head ≠ "") (hh : e.pullRequest.pullRequest.head = s.pullRequest.approval.head) :
+    (step s e).1.pullRequest.approval = s.pullRequest.approval := by
+  cases hw : e.pullRequest.newWork
+  · rcases step_merge_of_main_keeps s e hk hc hw with h | h
+    · exact h
+    · exact absurd h.2.2.1 (by simp [hy])
+  · rw [step_pull s e hk, (pullRequestStep_change s e.«at» e.pullRequest hc).1]
+    split
+    · rw [observedChange_newWork _ _ hw]
+      simp [changed, resetBy_change_at_approved_head _ _ _ hy hb hh]
+    · rfl
 
 /-- (3) R13 (v117, D7): a change that leaves the head where it was, a change of the base branch, leaves the approval as
 it was. -/
@@ -725,7 +859,8 @@ theorem step_base_change_keeps (s : State) (e : Event) (hk : e.kind = EventPullR
     (step s e).1.pullRequest.approval = s.pullRequest.approval := by
   rw [step_pull s e hk, (pullRequestStep_change s e.«at» e.pullRequest hc).1]
   split
-  · exact changed_keeps (Or.inr hh)
+  · have hg := changed_keeps (p := e.pullRequest) (Or.inr hh)
+    simp [observedChange, roundChanged, changedAt, hg, hh]
   · rfl
 
 end Workflow.ApprovalBool
