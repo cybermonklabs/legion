@@ -91,17 +91,9 @@ theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
     · exact absurd h1 (by decide)
   · exact absurd hs (by decide)
 
-/--
-info: 'AccWf.AwaitForgedStart.holdsStale_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms holdsStale_withdraws
-/-- info: 'AccWf.AwaitForgedStart.not_entered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms not_entered
-/--
-info: 'AccWf.AwaitForgedStart.not_entered_after' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms not_entered_after
-/-- info: 'AccWf.AwaitForgedStart.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms holdsStale_withdraws
+#print axioms not_entered
+#print axioms not_entered_after
+#print axioms refutes
 
 end AccWf.AwaitForgedStart

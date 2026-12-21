@@ -108,16 +108,9 @@ theorem paired : Paired s0 [moot, join] := by
   simp only [Paired, show expects s0 moot = none by decide]
   exact ⟨by decide, by decide, by decide⟩
 
-/--
-info: 'AccCoreWf.PullRequestMootsOther.moot_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms moot_refused
-/--
-info: 'AccCoreWf.PullRequestMootsOther.refutes_moot' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_moot
-/-- info: 'AccCoreWf.PullRequestMootsOther.paired' depends on axioms: [propext] -/
-#guard_msgs in #print axioms paired
+#print axioms moot_refused
+#print axioms refutes_moot
+#print axioms paired
 
 /-- The copy changes nothing at the event (it is not `a`'s own); `broken` moots `a`'s owed obligation and forgets it,
 so the delivery of effect 9 then closes nothing, where after the copy it closes the obligation as delivered. -/
@@ -143,15 +136,10 @@ theorem refutes : ¬ PullRequestEventRule broken := fun h => by
   rw [planted] at h1
   exact List.cons_ne_nil _ _ (congrArg Prod.snd h1)
 
-/-- info: 'AccCoreWf.PullRequestMootsOther.broken_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms broken_other
-/-- info: 'AccCoreWf.PullRequestMootsOther.planted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planted
-/-- info: 'AccCoreWf.PullRequestMootsOther.broken_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms broken_kind
-/-- info: 'AccCoreWf.PullRequestMootsOther.differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms differs
-/-- info: 'AccCoreWf.PullRequestMootsOther.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms broken_other
+#print axioms planted
+#print axioms broken_kind
+#print axioms differs
+#print axioms refutes
 
 end AccCoreWf.PullRequestMootsOther

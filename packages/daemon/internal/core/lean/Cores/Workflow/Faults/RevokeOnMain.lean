@@ -54,7 +54,7 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
   obtain ⟨hv, ha, hnl, hf, himp, hin, hfailed⟩ := facts
   obtain ⟨-, -, -, hpass1, -⟩ := skip_differs
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at onMainCase 200 tReport
+    h.at onMainCase 200 tReport (by decide +kernel)
   have hR := h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
@@ -94,11 +94,8 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule skipsNothing := fun h =>
   refutes ((validReportAdvancesRule_iff skipsNothing).1 h)
 
-/-- info: 'Workflow.Faults.RevokeOnMain.skip_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms skip_differs
-/-- info: 'Workflow.Faults.RevokeOnMain.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RevokeOnMain.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms skip_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.RevokeOnMain

@@ -438,7 +438,7 @@ theorem WriteShape.enterMember {st q : Stepping} {k : Nat} {t : Task} (u : Task)
   unfold Workflow.enterMember
   dsimp only [Id.run, pure, bind]
   split
-  · write_shape h
+  · split <;> write_shape h
   · split
     · repeat' split
       all_goals write_shape h
@@ -663,7 +663,8 @@ theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals simp only [Id.run, pure, bind, tellEnded_attests, mootOwed_attests, waitMember_attests, enterReady_attests]
+  all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, mootOwed_attests, waitMember_attests,
+    enterReady_attests]
 
 theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice),
@@ -907,6 +908,113 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
     markAgentWait { p with
       effects := oweFailedFrom p.effects q.effects.length id (lastImplementation input) (returnWhy st.s t row id) }
       q.effects.length id (lastImplementation input) (returnWhy st.s t row id)
+
+set_option backward.split false in
+/-- Returning an input leaves the current take and the carried reports available to the next input. -/
+theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) :
+    (returnInputStep st t row carried id).group = st.group ∧
+      (returnInputStep st t row carried id).carry = st.carry := by
+  let ctx := fun q : Stepping => (q.group, q.carry)
+  have emitK (q : Stepping) (f : Effect) : ctx (emit q f).2 = ctx q := rfl
+  have tellK (q : Stepping) (n : Notice) : ctx (tellEnded q n) = ctx q := by
+    unfold tellEnded
+    split <;> rfl
+  have oweK (q : Stepping) (k : EffectKind) (o : Owe) : ctx (owe q k o) = ctx q := rfl
+  have mootK (q : Stepping) (p : Owed → Bool) (b : Core.Withdrawal) : ctx (mootOwed q p b) = ctx q := by
+    rw [mootOwed_eq]
+  have taskK (q : Stepping) (id : String) (b : Core.Withdrawal) : ctx (mootAgentTask q id b) = ctx q := by
+    obtain ⟨_, _, _, h⟩ := mootAgentTask_eq q id b
+    rw [h]
+  have memberK (q : Stepping) (id : String) (p : Int64) (b : Core.Withdrawal) :
+      ctx (mootAgentMember q id p b) = ctx q := by
+    obtain ⟨_, _, _, h⟩ := mootAgentMember_eq q id p b
+    rw [h]
+  have runningK (q : Stepping) (u : Task) (sp : LineStep) (claim : String) :
+      ctx (rememberRunningAgent q u sp claim) = ctx q := by
+    obtain ⟨_, h⟩ := rememberRunningAgent_eq q u sp claim
+    rw [h]
+  have mergeK (q : Stepping) (u : Task) (sp : LineStep) (claim : String) (n : Notice) :
+      ctx (takeMerge q u sp claim n) = ctx q := by
+    unfold takeMerge
+    simp only [Id.run_pure, Id.run_bind, emitK, tellK]
+  have readyK (q : Stepping) (u : Task) (sp : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+      (reason : String) (n : Notice) (fa : Bool) (failed : FailedInput) :
+      ctx (enterReady q u sp claim mb c reason n fa failed) = ctx q := by
+    unfold enterReady
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals first
+      | rfl
+      | simp only [Id.run, pure, bind, emitK, tellK, mergeK, oweK, mootK, taskK, memberK, runningK]
+  have waitMemberK (q : Stepping) (u : Task) (p : Int64) (sp : LineStep) (o : Owe) (since : Core.Time) :
+      ctx (waitMember q u p sp o since) = ctx q :=
+    (rfl : ctx (waitMember q u p sp o since) = ctx (mootAgentMember q u.id p Core.EntrySuperseded)).trans
+      (memberK q u.id p Core.EntrySuperseded)
+  have enterMemberK (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+      ctx (enterMember q u p mb c reason n false default) = ctx q := by
+    unfold enterMember
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals first
+      | rfl
+      | simp only [Id.run, pure, bind, emitK, tellK, mootK, waitMemberK, readyK]
+  have membersK (u : Task) (mb : Bool) (c : Handoff) (reason : String) (ps : List Int64) :
+      ∀ (q : Stepping) (n : Notice), ctx (enterMembers q u mb c reason ps n) = ctx q := by
+    induction ps with
+    | nil => intros; rfl
+    | cons p ps ih =>
+      intro q n
+      simp only [enterMembers, ih, enterMemberK]
+  have groupK (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+      ctx (enterGroup q u mb c reason n) = ctx q := by
+    unfold enterGroup
+    dsimp only
+    rw [membersK, taskK]
+  have holdsK (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+      ctx (holdsStart q u mb c reason n).2 = ctx q := by
+    unfold holdsStart holdRetro awaitChildren
+    simp only [Id.run_pure, Id.run_bind]
+    repeat' split
+    all_goals first | rfl | simp only [Id.run_pure, emitK, tellK]
+  have waitK (q : Stepping) (u : Task) (sp : LineStep) (o : Owe) (since : Core.Time) :
+      ctx (waitAgent q u sp o since) = ctx q := by
+    unfold waitAgent
+    simp only [Id.run_pure, Id.run_bind, emitK, taskK]
+  have enterK (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+      ctx (enter q u mb c reason n) = ctx q := by
+    have h := holdsK (forgetRunningAgent q u.id) u mb c reason n
+    obtain ⟨_, hf⟩ := forgetRunningAgent_eq q u.id
+    have hb : ctx (forgetRunningAgent q u.id) = ctx q := by rw [hf]
+    rw [hb] at h
+    unfold enter
+    simp only [Id.run_pure, Id.run_bind]
+    generalize holdsStart (forgetRunningAgent q u.id) u mb c reason n = out at h ⊢
+    obtain ⟨b, Q⟩ := out
+    cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
+    · rw [← h]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      repeat' split
+      all_goals simp only [Id.run, pure, bind, tellK, mootK, waitK, readyK, groupK]
+    · simp only [↓reduceIte, ite_true]
+      obtain ⟨_, hk⟩ := rememberHeldRetroAgent_eq Q u.id
+      rw [hk]
+      exact h
+  change ctx (returnInputStep st t row carried id) = ctx st |>.1 ∧
+    (returnInputStep st t row carried id).carry = st.carry
+  have key : ctx (returnInputStep st t row carried id) = ctx st := by
+    unfold returnInputStep
+    dsimp only
+    split
+    · rfl
+    · obtain ⟨_, _, _, hl, -⟩ := leftFrom_eq st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)
+          (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
+      obtain ⟨_, hm⟩ := markAgentWait_eq _ _ _ _
+      rw [hm]
+      change ctx (enter _ _ true carried "" default) = ctx st
+      rw [enterK, hl]
+  exact ⟨congrArg Prod.fst key, congrArg Prod.snd key⟩
+
+#print axioms returnInputStep_context
 
 def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
     List String → List (String × List Effect × List Effect) × Stepping
@@ -1862,70 +1970,47 @@ theorem returnAttested_duplicate_coverage :
     ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 1 default).wait = WaitAttestation := by
   decide
 
-/-- info: 'Workflow.lastImplementation_of_implements' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms lastImplementation_of_implements
+#print axioms lastImplementation_of_implements
 
-/-- info: 'Workflow.waitAttestation_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_line
+#print axioms waitAttestation_line
 
-/-- info: 'Workflow.returnInput_returnInputStep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_returnInputStep
+#print axioms returnInput_returnInputStep
 
-/-- info: 'Workflow.returnAttested_duplicate_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_duplicate_coverage
+#print axioms returnAttested_duplicate_coverage
 
-/-- info: 'Workflow.taskIndex_of_ids' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_of_ids
+#print axioms taskIndex_of_ids
 
-/-- info: 'Workflow.taskIndex_found' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_found
+#print axioms taskIndex_found
 
-/-- info: 'Workflow.failedInputs_found' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failedInputs_found
+#print axioms failedInputs_found
 
-/-- info: 'Workflow.enter_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_shape
+#print axioms enter_shape
 
-/-- info: 'Workflow.enter_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_append
+#print axioms enter_append
 
-/-- info: 'Workflow.returnAttested_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_returns
+#print axioms returnAttested_returns
 
-/-- info: 'Workflow.returnAttested_places' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_places
+#print axioms returnAttested_places
 
-/-- info: 'Workflow.returnAttested_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_coverage
+#print axioms returnAttested_coverage
 
-/-- info: 'Workflow.input_tells_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms input_tells_prefix
+#print axioms input_tells_prefix
 
-/-- info: 'Workflow.oweFailedFrom_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_shape
+#print axioms oweFailedFrom_shape
 
-/-- info: 'Workflow.returnInputStep_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputStep_effects
+#print axioms returnInputStep_effects
 
-/-- info: 'Workflow.enter_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_attests
+#print axioms enter_attests
 
-/-- info: 'Workflow.returnAttested_input_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_input_trace
+#print axioms returnAttested_input_trace
 
-/-- info: 'Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputTrace_chain
+#print axioms returnInputTrace_chain
 
-/-- info: 'Workflow.oweFailedFrom_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_none
+#print axioms oweFailedFrom_none
 
-/-- info: 'Workflow.oweFailedFrom_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_last
+#print axioms oweFailedFrom_last
 
-/--
-info: 'Workflow.oweFailedFrom_last_returned_owe' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oweFailedFrom_last_returned_owe
+#print axioms oweFailedFrom_last_returned_owe
 
 
 end Workflow

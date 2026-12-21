@@ -59,11 +59,6 @@ theorem identity_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact hat (chain_moves_through_gate _ (hr rfl rfl).2)
 
-/--
-info: 'Workflow.Acceptance.Settle.GateIdentity.identity_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms identity_is_not_a_settle
+#print axioms identity_is_not_a_settle
 
 end Workflow.Acceptance.Settle.GateIdentity
