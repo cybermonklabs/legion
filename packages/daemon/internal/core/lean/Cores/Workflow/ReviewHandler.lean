@@ -753,6 +753,56 @@ def reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) : State × L
 def reviewFact (s : State) («at» : Core.Time) (v : ReviewFact) : State :=
   (step (reviewHandler s «at» v).1 (NewSettle «at»)).1
 
+/-! ## The reviewer's step of a join (Go `settleJoin`, `workflow/join.go`)
+
+Plan validation refuses every join (Joins, above), so no state of the copy holds one: `LineStep` has no `Together`,
+`Task` no `JoinReported`, and the copy holds no walk of `settleJoin`. Its reading of the reviewer's step of a
+tester+reviewer join (`joinedStep`, `passed`, `head`) is copied alone, over the engine's readings at the join that the
+copy's state cannot hold (`JoinReadings`), so that the copy holds it to the core's reading of a review step's report.
+-/
+
+/-- What `settleJoin` reads at a join that the copy's state cannot hold: GitHub's round at the join (`reviewRound` at
+`roundAt`: its outcome, whether a head or decision needs another review, whether only GitHub's merge state holds it,
+whether a push is on its way while it holds an approval), the head the reviewer's run started at, else the commit the
+work came from (`told`: `cmp.Or(run.StartCommit, from)`), and the head of the issue's pull request, `none` where there
+is none (`pr`). -/
+structure JoinReadings where
+  outcome : RoundOutcome
+  invalidated : Bool
+  waitsOnMergeState : Bool
+  codeOnItsWay : Bool
+  told : String
+  pull : Option String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The reviewer's `joinedStep` as `settleJoin` reads it: `waits` where the join waits for the step (`settleJoin`
+returns), else whether the step passed (`passed()`), the head its report is of (`head()`), and the round's flags
+`settleJoin` reads after it (`invalidated`, `waiting`, `onItsWay`). -/
+structure JoinedReviewer where
+  waits : Bool
+  passed : Bool
+  head : String
+  invalidated : Bool
+  waiting : Bool
+  onItsWay : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `settleJoin`'s reading of the reviewer's step (`join.go:200-235`, `:350-357` at the phase-2 base 22b71388):
+GitHub's round decides it. It passes on the round's approval or on an approval that waits only on GitHub's merge state
+(`waiting`, the merge-state wait of a round no review invalidated), and its report is of the decision's head, or of the
+pull request's head (`told`, which the pull request's head replaces) where the round rejects with no request for
+changes on the row. -/
+def engineJoinedReviewer (s : State) (t : Task) (row : Row) (r : JoinReadings) : JoinedReviewer :=
+  let told := r.pull.getD r.told
+  let waiting := r.waitsOnMergeState && !r.invalidated
+  { (default : JoinedReviewer) with
+    passed := r.outcome == .roundApproved || waiting
+    head := if r.outcome == .roundRejected && row.decision.state != DecisionChangesRequested then told
+      else row.decision.head
+    invalidated := r.invalidated
+    waiting := waiting
+    onItsWay := r.codeOnItsWay }
+
 namespace ReviewHandler
 
 open SettleAttest
@@ -1191,6 +1241,67 @@ theorem handler_inputs_off_main :
 
 /-- info: 'Workflow.ReviewHandler.handler_inputs_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_inputs_off_main
+
+/-! ## A join of work on main (INFRA-6532 t-g1-wom, phase 2)
+
+Go's `TestAJoinOfWorkOnMainReadsTheReviewersReportNotGitHubsRound` (`workflow/`, infra-6532/t-g1-wom-p2-go 71ea1ca8),
+on the copy's reading of the reviewer's step of a join (`engineJoinedReviewer`). -/
+
+/-- `m`'s own pull request merged at `m1` as the issue's work, on a plan that does not attest (Go's `defaultAtJoin`,
+#42 merged). -/
+def joinOnMain : State :=
+  { reviewing with attests := false, pullRequest := { cleanPull with state := PullRequestMerged },
+                   tasks := [inputA, { reviewer with pullState := PullRequestMerged }] }
+
+/-- `m`'s reviewer completed at `m1` with its verdict fail, its row holding the review App's approval of `m1`. -/
+def failedOverApproval : Row :=
+  { reportedRow with verdict := VerdictFail,
+                     decision := { (default : ReviewDecision) with state := DecisionApproved, head := "m1" } }
+
+/-- GitHub's round at the join as the engine reads it: the approval of `m1`, the pull request's head, ends it. -/
+def approvedAtJoin : JoinReadings :=
+  { outcome := .roundApproved, invalidated := false, waitsOnMergeState := false, codeOnItsWay := false, told := "",
+    pull := some "m1" }
+
+/-- **The case.** Where GitHub does not decide the reviewer's step, its report alone decides it at the join. `m`'s own
+pull request merged: the reviewer's completion with verdict fail fails the step, whatever GitHub's approval of `m1`,
+at `m1`, the commit it reported (Go's test: the join returns to implementing). A reviewer that has not completed holds
+the join. `a`, the one input `m`'s step attests, on main and `m`'s own work not: the step passes on its verdict at the
+head its review read (`joinedHead` `m1`), though GitHub's round is open on a decision of `m0` it set aside, which
+starts nothing again. Before 71ea1ca8 GitHub's round decided each: the approval passed the failed step, the step that
+had not completed passed, and the set-aside decision held the step open at `m0`. The control is
+`handler_join_off_main`. -/
+theorem handler_join_on_main :
+    engineJoinedReviewer joinOnMain { reviewer with pullState := PullRequestMerged } failedOverApproval approvedAtJoin =
+      { (default : JoinedReviewer) with passed := false, head := "m1" } ∧
+    engineJoinedReviewer joinOnMain { reviewer with pullState := PullRequestMerged }
+        { failedOverApproval with commit := "", record := "" } approvedAtJoin =
+      { (default : JoinedReviewer) with waits := true } ∧
+    engineJoinedReviewer inputOnBase reviewerOffBase
+        { failedOverApproval with verdict := VerdictPass,
+                                  decision := { failedOverApproval.decision with head := "m0" } }
+        { approvedAtJoin with outcome := .roundOpen, invalidated := true } =
+      { (default : JoinedReviewer) with passed := true, head := "m1" } := by
+  decide +kernel
+
+/-- info: 'Workflow.ReviewHandler.handler_join_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handler_join_on_main
+
+/-- **The control.** `m`'s work not on main: GitHub decides the step, and its round does, as before. Its approval of
+`m1` passes the step at `m1` whatever the reviewer's verdict (the core reads none there, `verdictOf`); with `a` off
+main, the round open on a decision of `m0` it set aside fails the step and has it read again. -/
+theorem handler_join_off_main :
+    engineJoinedReviewer { joinOnMain with tasks := [inputA, reviewer] } reviewer failedOverApproval approvedAtJoin =
+      { (default : JoinedReviewer) with passed := true, head := "m1" } ∧
+    engineJoinedReviewer approvalOffBase reviewerOffBase
+        { failedOverApproval with verdict := VerdictPass,
+                                  decision := { failedOverApproval.decision with head := "m0" } }
+        { approvedAtJoin with outcome := .roundOpen, invalidated := true } =
+      { (default : JoinedReviewer) with head := "m0", invalidated := true } := by
+  decide +kernel
+
+/-- info: 'Workflow.ReviewHandler.handler_join_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handler_join_off_main
 
 end ReviewHandler
 
