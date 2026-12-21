@@ -50,11 +50,11 @@ Two patches under those directories have no control test, each for the reason `e
 
 The expectation of each c-old-clients control's run lives in its step's table, which `live-conversation.ts --control <name>` reads: [`testdata/old-clients-step1-controls.json`](../testdata/old-clients-step1-controls.json) with `--main-web`, and [`testdata/old-clients-step2-controls.json`](../testdata/old-clients-step2-controls.json) on step 2's flags.
 The driver exits 3 only where the run ends as the control's row names, and 2 with the row's lines among its failures otherwise ([Old clients](live-conversation.md#old-clients)).
-Step 2's control runs from a checkout of the head with its patch applied, since the stack builds the plugins from it:
+Step 2's control runs from a checkout of the head with its patch applied, since the stack builds the plugins from it, and with `ANTHROPIC_BASE_URL` set to the model gateway, as the served kit sets it: without the gateway no reply ends on an error, so the failed-reply notice's case fails on another line than the table names and the run exits 2, not 3.
 
 ```sh
 git apply scripts/e2e/testdata/old-clients-step2-no-failed-reply-notice.patch
-SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+ANTHROPIC_BASE_URL="$MODEL_GATEWAY" SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
   bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --older-dispatch --web-dist "$MAIN_WEB" \
   --web-revision "$MAIN" --control old-clients-step2-no-failed-reply-notice  # expect exit 3
 ```

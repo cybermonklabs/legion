@@ -1076,7 +1076,7 @@ It prints `invalid proof` and exits 2 where it proves nothing: `main`'s view cou
 Step 2 runs this checkout's plugins against `main`'s Dispatch and web app, `--older-dispatch` without `--baseline`, with `ANTHROPIC_BASE_URL` set to the model gateway, as the served kit sets it:
 
 ```sh
-SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+ANTHROPIC_BASE_URL="$MODEL_GATEWAY" SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
   bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --older-dispatch --web-dist "$MAIN_WEB" \
   --web-revision "$MAIN"  # expect exit 0
 ```

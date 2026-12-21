@@ -136,7 +136,7 @@ export function typedBlockCase(
 }
 
 /** `reports` with each case whose operation failed (`failures`) failed with it. */
-function judged(reports: Report[], failures: ReadonlyMap<string, string>): Report[] {
+export function judged(reports: Report[], failures: ReadonlyMap<string, string>): Report[] {
   for (const report of reports) {
     const failed = failures.get(report.operation);
     if (failed === undefined) continue;

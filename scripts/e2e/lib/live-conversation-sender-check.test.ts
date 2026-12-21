@@ -4450,14 +4450,14 @@ test("On main's web a failed reply's notice is an event row under Oh My Pi right
   ).toEqual([wrongShape]);
 });
 
-test("A case that starts folded passes opened from a notice's fold, which drew none of its body, or from a long event's preview, and fails where the read never found it folded or it stayed folded", () => {
+test("A case that starts folded passes opened from a notice's fold, which drew none of its body, or from a long event's preview, and fails where the read never found it folded, it stayed folded, or a fold that is no notice's drew none of the body", () => {
   const notice = { ...failedReplyNotice(cutOperation), foldInitially: true };
-  const misses = (drawn: Row, web: Web = webOf(false)) =>
+  const misses = (drawn: Row, web: Web = webOf(false), sent: Fields[] = cutFrames) =>
     assess(
       notice,
       { row: notice.select?.(cutJournal()) },
       cutPage.map((shown) => (shown === noticeRow ? drawn : shown)),
-      capturedOf(cutFrames),
+      capturedOf(sent),
       "shown",
       new Set(),
       false,
@@ -4471,6 +4471,19 @@ test("A case that starts folded passes opened from a notice's fold, which drew n
   expect(
     misses({ ...opened, event: { ...opened.event, expanded: "false" }, foldedBody: "" })
   ).toEqual(["opened from folded"]);
+  // A message a sender delivered folds to a preview of its body, so a fold that drew none of it
+  // was never shown folded.
+  const delivered = cutFrames.map((sent) =>
+    sent === noticeFrame
+      ? { ...sent, message: { ...fields(sent.message), sender: "person@example.test" } }
+      : sent
+  );
+  expect(misses({ ...opened, foldedBody: "" }, webOf(false), delivered)).toEqual([
+    "opened from folded",
+  ]);
+  expect(misses({ ...opened, foldedBody: "Error: ECONNRESET…" }, withEventRows, delivered)).toEqual(
+    []
+  );
 });
 
 /** A journal of `records`, one a line, in a file of the test's own. */

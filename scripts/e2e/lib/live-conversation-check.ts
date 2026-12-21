@@ -853,13 +853,20 @@ export function assess(
   const first = wireText[0];
   const displayBody = body?.join("\n") || null;
   const preview = dom?.foldedBody;
-  // Opened from a fold that drew none of the body, as a notice's, or a preview of it that ends in
-  // an ellipsis, as a long event's.
+  // A runtime notice, an event no sender delivered that is neither a Pi Envoy card nor a
+  // compaction, as the head's web reads one.
+  const notice =
+    message.sender === undefined &&
+    isAgentStreamEventId(text(message.id)) &&
+    !isAgentStreamPiCardId(text(message.id)) &&
+    message.eventKind !== "compaction";
+  // Opened from a fold that drew none of the body, as only a notice's does, or a preview of it
+  // that ends in an ellipsis, as a long event's.
   const openedFromFolded =
     dom?.event.expanded === "true" &&
     preview !== undefined &&
     displayBody !== null &&
-    (preview === "" ||
+    ((preview === "" && notice) ||
       (preview.endsWith("…") &&
         preview.length > 1 &&
         preview.length < displayBody.length &&
@@ -1278,6 +1285,20 @@ export type Report = {
 /** The failure of a Pi mode's case drawn at or above a case whose `message_end` the journal
  *  ended before its own (`Check.nativeOrder`). */
 const nativeOrderReversed = "native message_end order reversed against";
+
+/** `failures` as a report holds them: their words, in order, and the class of each that has one
+ *  (`failureClasses`). */
+export function reportedFailures(
+  failures: readonly Failure[]
+): Pick<Report, "failures" | "failureClasses"> {
+  const failureClasses = Object.fromEntries(
+    failures.flatMap(({ text, class: of }) => (of === undefined ? [] : [[text, of] as const]))
+  );
+  return {
+    failures: failures.map(({ text }) => text),
+    ...(Object.keys(failureClasses).length > 0 && { failureClasses }),
+  };
+}
 
 /** The failures of `report` of class `of` (`Report`'s `failureClasses`), in their order. */
 export function failuresOf(
@@ -3140,14 +3161,10 @@ async function preparePhase({
       }
       return reports.map((draft, index): Report => {
         const { judged, notJudged } = heldApart(draft.failures, held);
-        const failureClasses = Object.fromEntries(
-          judged.flatMap(({ text, class: of }) => (of === undefined ? [] : [[text, of] as const]))
-        );
         const report: Report = {
           ...draft,
-          failures: judged.map(({ text }) => text),
+          ...reportedFailures(judged),
           ...(notJudged.length > 0 && { notJudged: notJudged.map(({ text }) => text) }),
-          ...(Object.keys(failureClasses).length > 0 && { failureClasses }),
         };
         // A report with failures not judged has no verdict, as one with failures has none.
         if (draft.failures.length === 0) {

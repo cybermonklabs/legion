@@ -13,6 +13,7 @@ import {
   type Failure,
   failureStatus,
   type Report,
+  reportedFailures,
   windowReport,
 } from "./live-conversation-check";
 import { servedModelProvider } from "./live-conversation-native-terminal";
@@ -31,6 +32,7 @@ import {
 import { assistant, bashCall, bashResult, tools } from "./live-conversation-scenarios";
 import {
   type InputBounds,
+  judged,
   type PiTerminalInputs,
   reached,
   terminalEvidence,
@@ -171,14 +173,10 @@ export function askPageReport(
   problems: readonly Failure[],
   read: Record<string, unknown>
 ): Report {
-  const failureClasses = Object.fromEntries(
-    problems.flatMap(({ text, class: of }) => (of === undefined ? [] : [[text, of] as const]))
-  );
   return {
     baseline: "shown",
     evidence: read,
-    failures: problems.map(({ text }) => text),
-    ...(Object.keys(failureClasses).length > 0 && { failureClasses }),
+    ...reportedFailures(problems),
     kind: `page reading, ${stage}`,
     operation: "read the head's page for the open ask's question notice and each call's state",
     phase,
@@ -419,13 +417,7 @@ export async function piAskScenario(
       await reading("form answered, as checked", false),
       windowReport(phase, `Oh My Pi terminal ${id}`, await session.read())
     );
-    for (const report of reports) {
-      const failed = failures.get(report.operation);
-      if (failed === undefined) continue;
-      report.failures.push(`native operation: ${failed}`);
-      delete report.verdict;
-    }
-    return reports;
+    return judged(reports, failures);
   } finally {
     try {
       await kept.screen("at stop");
