@@ -660,7 +660,7 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 			}
 			document := createDocument(t, database, markdown)
-			seeder := New(testServiceDeps(database))
+			seeder := New(testServiceDeps(t, database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
 			if err := seeder.Shutdown(ctx); err != nil {
