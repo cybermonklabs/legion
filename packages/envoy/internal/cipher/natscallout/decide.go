@@ -520,7 +520,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	var entry *config.NATSService
 	for index := range services {
-		if services[index].Account == caller.Account && services[index].User() == req.User {
+		if services[index].Account.Kind == caller.Account.Kind && services[index].User() == req.User {
 			entry = &services[index]
 			break
 		}
