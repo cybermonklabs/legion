@@ -704,8 +704,9 @@ function PaletteDialog({
   const answerAllowed = queryEnabled && !keyOrTitle;
   const login = whoAmI.data?.login;
   const project = filters.project ?? "";
-  const cardInput = useRef({ context: scope.context, words: searchText });
-  cardInput.current = { context: scope.context, words: searchText };
+  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
+  cardInput.current.context = scope.context;
+  cardInput.current.words = searchText;
   const stopAnswer = useRef<() => boolean>(undefined);
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
