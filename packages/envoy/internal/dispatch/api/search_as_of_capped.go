@@ -41,17 +41,24 @@ type searchAsOfCapped struct {
 }
 
 // searchAsOfCappedDepth is how many matches an arm of the capped read keeps; searchAsOfWindowFirst
-// and searchAsOfWindowGrowth size its windows (readAsOfWindows); and searchAsOfPageReserve is what
-// the windows leave of the bound for the page statement. The depth is 20, not the present's
-// contracts.SearchKindDepth of 100: on a keyword table of production's size, cold, the page
-// statement's reads of each match's owner, visibility and text grow with the depth, and at 100 a
-// middling word by keywords alone in every project took 5.3 s, where at 20 each of the twelve
-// searches measured took at most 2.1 s.
+// and searchAsOfWindowGrowth size its windows (readAsOfWindows); searchAsOfPageReserve is what
+// the windows leave of the bound for the page statement; and searchAsOfStepReserve is what a
+// window step is taken to cost before one has been timed, and at least after. The depth is 20, not
+// the present's contracts.SearchKindDepth of 100: on a keyword table of production's size, cold,
+// the page statement's reads of each match's owner, visibility and text grow with the depth, and at
+// 100 a middling word by keywords alone in every project took 5.3 s, where at 20 each of the twelve
+// searches measured took at most 2.1 s. A step (readAsOfWindow) is up to nine round trips, its
+// savepoint, its bound, the description and run of its low read, the two window settings, the
+// description and run of its match read and the rollback to its savepoint, and each new cut makes
+// its two reads texts the connection has not described: at production's 57 ms round trip to
+// Postgres, and the 235 ms a cold Postgres took to describe a search statement on the recipe's
+// fixture, about 1 s.
 const (
 	searchAsOfCappedDepth  = 20
 	searchAsOfWindowFirst  = 1000
 	searchAsOfWindowGrowth = 4
 	searchAsOfPageReserve  = time.Second
+	searchAsOfStepReserve  = time.Second
 )
 
 // searchAsOfWindowSettings are set before each window's read of its matches. With plain index
@@ -135,9 +142,15 @@ func (w searchAsOfWindowed) arguments(kinds searchKinds) []any {
 // windows that widen, the arms in turn, one step of each short arm at a time (readAsOfWindow), each
 // step's statements under what is left of the bound but the page statement's reserve
 // (searchAsOfPageReserve), until each arm holds searchAsOfCappedDepth matches or its window holds
-// every one of its versions. Where the bound ends a step, or leaves less than a millisecond for
-// one, the read answers the matches found so far, which the page statement counts as a lower
-// bound like any other.
+// every one of its versions. A step starts only where what is left of the bound holds the step and
+// then that reserve, the step taken to cost the longest step timed so far, and at least
+// searchAsOfStepReserve: its round trips and descriptions fall outside the bound its statements run
+// under, so a step begun with little more than the reserve left would end near the end of the
+// bound, and the page statement's own round trips and description after it would run past the
+// transaction's transaction_timeout and its context. The longest step rather than the last, since
+// an arm whose window holds no version skips its match read, and its step costs half the next
+// arm's. Where the bound ends a step, or leaves too little for one, the read answers the matches
+// found so far, which the page statement counts as a lower bound like any other.
 func readAsOfWindows(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchAsOfWindowed, error) {
 	type arm struct {
 		kind string
@@ -166,6 +179,7 @@ func readAsOfWindows(ctx context.Context, tx pgx.Tx, parameters searchParameters
 		}
 		return windowed
 	}
+	step := searchAsOfStepReserve
 	for short := true; short; {
 		short = false
 		for _, a := range arms {
@@ -173,10 +187,12 @@ func readAsOfWindows(ctx context.Context, tx pgx.Tx, parameters searchParameters
 				continue
 			}
 			left := time.Until(deadline) - searchAsOfPageReserve
-			if left < time.Millisecond {
+			if left-step < time.Millisecond {
 				return read(), nil
 			}
+			began := time.Now()
 			ids, seqs, whole, err := readAsOfWindow(ctx, tx, parameters, a.kind, a.n, left)
+			step = max(step, time.Since(began))
 			if searchStatementEnded(err) && ctx.Err() == nil {
 				return read(), nil
 			}
