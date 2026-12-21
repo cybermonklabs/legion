@@ -157,3 +157,46 @@ func TestCompactCountsTheUnansweredInputInBothSizes(t *testing.T) {
 	}
 	r.await(sid, "second turn to end", turnEnded(2))
 }
+
+func TestCompactUsesTheFirstRouteThresholdAfterFallback(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1, fake/m2]\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.model == "m1" {
+			return failed("first route unavailable"), nil
+		}
+		if req.lastUser() == "second" && !strings.Contains(req.userText(), "compacted") {
+			if len(req.results()) == 0 {
+				return calls(toolCall{"notes", "notes", `{"text":"keep this"}`}), nil
+			}
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		}
+		return say("answered"), nil
+	}
+	r.start("driver", func(c *Config) {
+		c.CompactAt = CompactAtWindow
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{
+			"m1": {ContextWindow: 1000}, "m2": {ContextWindow: 4000},
+		}
+		c.Deployment.Providers["fake"] = p
+	}, WithCompactionMethods(compactionResult{"shake", compact.Result{
+		WindowItems: []event.Item{event.Text(event.RoleUser, "compacted")}, TokensAfter: 900,
+	}}))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "first", "first")
+	r.await(sid, "first turn to end", turnEnded(1))
+	input := r.send(sid, "second", "second")
+	ev := r.await(sid, "compaction after the fallback's tool call", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && ev.Seq > input
+	})
+	cp := decode[event.Checkpoint](t, ev)
+	if cp.Turn == nil || cp.Turn.Turn != 2 || cp.Turn.ModelID != "m2" {
+		t.Fatalf("checkpoint turn = %+v; want open turn 2 answered by fallback m2", cp.Turn)
+	}
+	if len(cp.Attempts) != 1 || cp.Attempts[0].Outcome != "chosen" || cp.Attempts[0].Detail != "above headroom" {
+		t.Fatalf("attempts = %+v; 900 tokens must be above headroom for the first route's 850-token threshold", cp.Attempts)
+	}
+	r.await(sid, "second turn to end", turnEnded(2))
+}

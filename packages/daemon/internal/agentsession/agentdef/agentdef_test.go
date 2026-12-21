@@ -238,12 +238,15 @@ func TestParseFrontMatter(t *testing.T) {
 	if want := []event.Method{event.MethodSoft, event.MethodShake}; !slices.Equal(ordered.Compaction, want) {
 		t.Errorf("compaction order %q; want %q", ordered.Compaction, want)
 	}
-	none, err := Parse([]byte("---\nname: none\nmodel: p/m\ntools: []\n---\n"))
+	none, err := Parse([]byte("---\nname: none\nmodel: p/m\ntools: []\ncompaction: []\n---\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if none.Tools == nil || len(none.Tools) != 0 {
 		t.Errorf("a definition with an empty tools list has tools %#v; want an empty, non-nil list", none.Tools)
+	}
+	if none.Compaction != nil {
+		t.Errorf("a definition with an empty compaction list has order %q; want nil so the deployment can choose", none.Compaction)
 	}
 
 	for _, bad := range []string{

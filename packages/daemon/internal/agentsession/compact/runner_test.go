@@ -94,7 +94,7 @@ func TestOrder(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Order(def, nil, "unknown"); err == nil || !strings.Contains(err.Error(), "unknown") {
-		t.Fatalf("unknown method: got %v; want an error naming it", err)
+	if _, err := Order(def, nil, "bogus"); err == nil || !strings.Contains(err.Error(), `"bogus"`) {
+		t.Fatalf("got %v; want an error naming the rejected method %q", err, "bogus")
 	}
 }

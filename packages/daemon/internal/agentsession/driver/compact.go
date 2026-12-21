@@ -67,7 +67,7 @@ func (s *session) compact(e core.Compact) error {
 	if caller == nil {
 		caller = agentloop.Call
 	}
-	threshold := s.d.cfg.CompactAt
+	threshold := s.compactAt()
 	if threshold <= 0 {
 		// Disabling automatic compaction still leaves the model's limit for a requested compaction.
 		threshold = int(float64(route.Entry.ContextWindow) * windowShare)
