@@ -7650,8 +7650,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // answers message an earlier request sent, which the session records and each request
     // rebuilds at its old place with its old bytes, and a new one after the last message when the
     // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
-    // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` leaves
-    // the answers off those and records nothing for them. Oh My Pi hands this handler no abort
+    // its handoff prompt and a remote compaction's conversions too. A side turn and the handoff
+    // repeat the answers messages the main loop's last request sent, so they read its cache, and
+    // read and record nothing; a compaction's conversion carries none. Oh My Pi hands this handler no abort
     // signal: it races the handler against the run's own and drops what an aborted handler
     // returns, and the handler goes on to its read, which it shares and which goes on to fill the
     // cache, and to its decision and its record, which come after those of every earlier request
