@@ -142,6 +142,27 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 }
 
+// The control of TestARestartedReviewerWhileATaskVerifiesReturnsNoInput: a person's todo on a root
+// whose one task the owner stopped at testing (stoppedAtTesting), where nothing verifies. The
+// restart leaves the own state the move writes, none, as it does today, and the issue stands at
+// step 1's phase; a restart that kept or wrote a verifying where none was would fail here.
+func TestARestartWhereNothingVerifiesWritesNoOwnState(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stoppedAtTesting(t, pool, engine)
+	if before := issueOf(t, pool, engine, root.Key); before.OwnState == record.IssueVerifying || before.Phase != phase.Held {
+		t.Fatalf("before the todo %s stands in %s with own state %q, want held with no verifying", root.Key, before.Phase, before.OwnState)
+	}
+	mustTake(t, "a person's todo on the stopped root", applyFactsRaw(t, pool, engine)("todo", personsTodo(root.Key)))
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(1) {
+		t.Fatalf("after the todo the task is %s at %+v, want running again at step 1", task.State, task.Place)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.OwnState != record.IssueStateNone || issue.Phase != phase.Implementing {
+		t.Fatalf("after the todo %s stands in %s with own state %q, want implementing with no own state", root.Key, issue.Phase, issue.OwnState)
+	}
+}
+
 // walkedReviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
 // open, and r, a reviewer of a with its own pull request #45 open at head-r, passed with its join
 // holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
