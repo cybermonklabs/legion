@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // INFRA-450's a14: what the Inbox's reads cost once a person has dismissed a very great many
@@ -223,6 +224,7 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 			work[key] = explainDismissedScale(t, shape, measured.operation, sent[key], shape == loaded)
 		}
 	}
+	checkDismissedScaleUnreadPlan(t, loaded, sent["unread count @ loaded"], true)
 
 	// The readings, each the p50 and p95 of 20 runs, for the reader: what the operations took on
 	// this box while it ran, which is a reading of the box as much as of the reads, so nothing is
@@ -311,30 +313,48 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	}
 	dismissedScaleNegativeControl(t, loaded, work[control.operation+" @ loaded"].custom,
 		work[control.baselineOperation+" @ "+control.baselineShape].custom, control)
+	if _, err := loaded.database.Pool.Exec(t.Context(), `drop index user_threads_unread_covering`); err != nil {
+		t.Fatalf("remove the covering index for the unread count control: %v", err)
+	}
+	checkDismissedScaleUnreadPlan(t, loaded, sent["unread count @ loaded"], false)
+}
 
-	unread, ok := dismissedScaleBoundOf("unread count")
-	if !ok {
-		t.Fatal("the unread count has no scale bound")
-	}
-	for _, shape := range []*dismissedScaleShape{loaded, none} {
-		if _, err := shape.database.Pool.Exec(t.Context(), `drop index user_threads_unread_covering`); err != nil {
-			t.Fatalf("remove only the covering index for the control in %s: %v", shape.name, err)
+func checkDismissedScaleUnreadPlan(t *testing.T, shape *dismissedScaleShape, sent []dismissedScaleSent, wantCovered bool) {
+	t.Helper()
+	for _, statement := range sent {
+		if statement.sql != myRepliesCountQuery {
+			continue
 		}
-	}
-	withoutIndex := explainDismissedScale(t, loaded, unread.operation, sent[unread.operation+" @ loaded"], false)
-	withoutIndexBaseline := explainDismissedScale(t, none, unread.operation, sent[unread.operation+" @ no dismissed"], false)
-	over := false
-	for _, plan := range unread.plans(withoutIndex, withoutIndexBaseline) {
-		if plan.baseline.buffers <= 0 || plan.pile.buffers <= 0 {
-			t.Fatalf("unread count control under %s did not measure both fixtures", plan.name)
+		connection, err := shape.database.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
 		}
-		ratio := plan.pile.buffers / plan.baseline.buffers
-		t.Logf("without the unread covering index under %s: %.2fx buffer accesses (limit %.2fx)", plan.name, ratio, unread.buffers)
-		over = over || dismissedScaleOver(ratio, unread.buffers)
+		defer connection.Release()
+		for _, plan := range []struct {
+			name    string
+			generic bool
+		}{{"custom", false}, {"generic", true}} {
+			name := "unread Reply count, " + plan.name
+			work, planJSON := countDismissedScale(t, connection.Conn(), name, statement.sql, statement.args, plan.generic)
+			if work.answered != float64(statement.rows) || work.buffers <= 0 {
+				t.Fatalf("%s: did not measure the route's count: %s, want %d answered rows", name, work, statement.rows)
+			}
+			found, covered := false, true
+			for _, node := range explaintest.Nodes(t, planJSON) {
+				if node.Relation == "user_threads" {
+					found = true
+					covered = covered && node.Type == "Index Only Scan" && node.Index == "user_threads_unread_covering"
+				}
+			}
+			if !found || covered != wantCovered {
+				t.Errorf("%s: reads user_threads=%t, uses only the covering index=%t, want a read with coverage=%t:\n%s",
+					name, found, covered, wantCovered, planJSON)
+			}
+			t.Logf("%s: covering index only=%t, %.0f execution buffers", name, covered, work.buffers)
+		}
+		return
 	}
-	if !over {
-		t.Fatal("removing the unread covering index did not break the unread count's buffer limit")
-	}
+	t.Fatal("the traced unread request did not send the Reply count")
 }
 
 // dismissedScaleBoundOf is the bound of one operation, by its name.
@@ -398,8 +418,8 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // bound's rows multiple also holds the statements the request sent and the rows its statements
 // that are not reads changed or locked (TestDismissedScaleHoldsTheInboxsReads).
 //
-// The unread-count control drops only the covering index; the reader still checks project
-// access, so a scan that has to fetch the project column from the table exceeds the bound.
+// The unread-count control drops only the covering index and checks that the Reply count loses
+// its index-only plan. The whole route's buffer bound is measured separately, with the index.
 // The Dismissed-page control instead counts Agent threads root by root; that makes each
 // page read the whole dismissal history.
 func dismissedScaleBounds() []dismissedScaleHeld {
