@@ -1315,7 +1315,9 @@ test("on a phone an approval of one document draws its chip in the item, which o
     await page.goto(INBOX);
     await selectRow(page, askId);
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    const chip = approvalItem(page).locator('button[aria-haspopup="dialog"]');
+    const chip = approvalItem(page)
+      .getByRole("list", { name: "Approvals", exact: true })
+      .getByRole("button", { name: "Awaiting approval", exact: true });
     await expect(chip, "at 390 px the item has no approval chip under the question").toBeVisible();
     await expect(chip, "at 390 px the item's chip does not read Awaiting approval").toHaveText(
       "Awaiting approval"
@@ -1323,6 +1325,10 @@ test("on a phone an approval of one document draws its chip in the item, which o
     await expect(
       strip.locator('button[aria-haspopup="dialog"]'),
       "at 390 px the strip holds an approval chip"
+    ).toHaveCount(0);
+    await expect(
+      strip.getByRole("button", { name: "Awaiting approval", exact: true }),
+      "at 390 px the strip draws the document's approval control"
     ).toHaveCount(0);
     await expect(
       strip.locator("[data-request-awaits]"),
