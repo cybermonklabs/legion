@@ -1174,15 +1174,20 @@ interface SnoozeName {
   readonly reads: number;
 }
 
-/** Only picks made in this tab can take a row on the reader's behalf; a resumed write has no
- *  press on this page to hand on. */
+/** The issue of a Priority pick made on this page, or undefined for any other write: only such a
+ *  pick can take a row on the reader's behalf, and a resumed write has no press on this page to
+ *  hand on. */
+function priorityPickHere(write: Write): string | undefined {
+  const pick = ofKind(write, issueFieldWrite);
+  return pick?.detail.field === "priority" && !pick.resumed ? pick.detail.issueKey : undefined;
+}
+
+/** The issues of the Priority picks made on this page that are still out (`priorityPickHere`). */
 function priorityPicksOut(writes: readonly Write[]): string[] {
   const issues = new Set<string>();
   for (const write of writes) {
-    const pick = ofKind(write, issueFieldWrite);
-    if (pick?.detail.field === "priority" && !pick.resumed && isLive(pick)) {
-      issues.add(pick.detail.issueKey);
-    }
+    const issue = isLive(write) ? priorityPickHere(write) : undefined;
+    if (issue !== undefined) issues.add(issue);
   }
   return [...issues].sort();
 }
@@ -2405,9 +2410,9 @@ function InboxBody({
     () =>
       writes.onOutcome((outcome) => {
         if (outcome.kind !== "landed") return;
-        const pick = ofKind(outcome.write, issueFieldWrite);
-        if (pick?.detail.field !== "priority" || pick.resumed) return;
-        prioritizedHere.current.add(pick.detail.issueKey);
+        const issueKey = priorityPickHere(outcome.write);
+        if (issueKey === undefined) return;
+        prioritizedHere.current.add(issueKey);
         setReleased((count) => count + 1);
       }),
     [writes]

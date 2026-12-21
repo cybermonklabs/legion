@@ -22,6 +22,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import {
@@ -33,7 +34,7 @@ import {
 } from "../../__tests__/list-picks";
 import { permutations } from "../../__tests__/permutations";
 import { statesOf } from "../../__tests__/registry-states";
-import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -57,6 +58,7 @@ import {
   api,
   askHandOnRequest,
   askSnoozeRequest,
+  issuePatchRequest,
   NetworkError,
   RequestTimeoutError,
 } from "../../api/client";
@@ -108,6 +110,8 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { resetWriteStorage } from "../writes/write-storage";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -4717,6 +4721,142 @@ test("Priority hands the focus on at its press", async () => {
     getInbox.mockRestore();
   }
 });
+
+/** Picks P2 from the keyboard in the reading column's Priority of CORE-1, `priority`, which holds
+ *  the focus: the pointer stays where it rests. */
+async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<void> {
+  act(() => priority.focus());
+  await user.keyboard("{Enter}");
+  await user.keyboard("P2");
+  await user.keyboard("{Enter}");
+}
+
+/** A pick of P2 from the reading column's Priority of CORE-1 under `?priority=P1`, made in a page
+ *  of its own until its save went out (`sent`), then the page after a reload: a client signed in as
+ *  alice, over what the tab kept of the pick, which takes it up once its store resumes. */
+async function pickedBeforeReload(user: UserEvent, sent: () => void): Promise<QueryClient> {
+  const { unmount } = renderInbox("/?priority=P1", { client: signedInClient() });
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await pickP2FromKeys(
+      user,
+      within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+    );
+    await waitFor(sent);
+  } finally {
+    unmount();
+  }
+  const kept = keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const);
+  resetWriteStorage();
+  for (const [name, write] of kept) {
+    if (write !== null) window.sessionStorage.setItem(name, write);
+  }
+  return signedInClient();
+}
+
+// Only a Priority pick pressed on this page takes its row, while it is out and once it landed
+// (`priorityPickHere`). One Dispatch refused, one the reader discarded while it waited its turn
+// behind a save of the issue's status, and one a reload took up again, which lands with no press
+// of it on this page, take nothing. The pointer resting on the open row, the one row of the
+// priority filter, keeps it in the list past the pick's end, though another page moved the issue
+// to P3 while the pick was out, which keeps it out of the filter. Once the pointer leaves, the row
+// goes from the list and the column, which leaves no row to go to: the focus the column's Priority
+// held stays on the body, where a loss the reader's own act caused goes to the list's own stop.
+test.each(["refused", "discarded", "resumed"] as const)(
+  "a Priority pick %s takes nothing, so the open last row another page's priority keeps out of the filter leaves the focus on the body",
+  async (end) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const first = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+    const second = inboxIssue("ask-b", "CORE-2", "Which format?", { priority: 2 });
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+    const getAsk = mockAskReads([first, second]);
+    const getIssue = mockIssueReads();
+    const save = Promise.withResolvers<Issue>();
+    const patch = answerIssuePatches().mockReturnValue(save.promise);
+    const stopFixup = emulateChromiumFocusFixup();
+    if (end === "resumed") patch.mockImplementationOnce(() => new Promise<never>(() => {}));
+    const client =
+      end === "resumed"
+        ? await pickedBeforeReload(user, () => expect(patch).toHaveBeenCalledTimes(1))
+        : signedInClient();
+    const { unmount } = renderInbox("/?priority=P1", { client });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
+      fireEvent.pointerOver(shortRow("ask-a"));
+      const priority = within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+      const sent = patch.mock.calls.length;
+      if (end === "resumed") {
+        act(() => priority.focus());
+        act(() => writesOf(client).resume("alice"));
+      } else {
+        if (end === "discarded") {
+          act(() => {
+            void writesOf(client)
+              .run({
+                detail: null,
+                kind: plainWrite,
+                label: "CORE-1 set to done",
+                presentation: "indicator",
+                request: issuePatchRequest("CORE-1", { status: "done" }),
+                target: "issue:CORE-1",
+              })
+              .catch(() => undefined);
+          });
+        }
+        await pickP2FromKeys(user, priority);
+      }
+      await waitFor(() => expect(patch).toHaveBeenCalledTimes(sent + 1));
+      getInbox.mockResolvedValue([{ ...first, priority: 3 }, second]);
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["inbox"] });
+      });
+
+      if (end === "refused") {
+        await act(async () => {
+          save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+          await save.promise.catch(() => undefined);
+        });
+      } else if (end === "discarded") {
+        const waiting = writesOf(client)
+          .rows()
+          .find((write) => write.status === "queued");
+        if (waiting === undefined) throw new Error("no pick waits its turn");
+        act(() => {
+          writesOf(client).discard(waiting.id);
+        });
+      } else {
+        await act(async () => {
+          save.resolve({ ...narrowIssueOf(first, "alice"), priority: 2 });
+          await save.promise;
+        });
+      }
+      await afterFrameAndTasks();
+      expect(rowIds(), "the pointer keeps the row past the pick's end").toEqual(["ask-a"]);
+      expect(priority).toHaveFocus();
+
+      // user-event's unhover can set no relatedTarget, which is what the row's release reads.
+      const held = shortRow("ask-a");
+      fireEvent.pointerOut(held, { relatedTarget: document.body });
+      fireEvent.pointerLeave(held);
+      await afterFrameAndTasks();
+      expect({
+        column: screen.queryByTestId("inbox-pane"),
+        onBody: document.activeElement === document.body,
+        rows: rowIds(),
+      }).toEqual({ column: null, onBody: true, rows: [] });
+    } finally {
+      unmount();
+      stopFixup();
+      narrow();
+      patch.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 // Under typed search only the reader's own typing drops a row at once. A server edit of the text
 // the search reads - here the question of the row whose answer box the reader is typing in -

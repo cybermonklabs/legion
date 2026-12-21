@@ -51,7 +51,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { answerTo, runClockUntil } from "./keyed-writes";
+import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
@@ -982,6 +982,51 @@ test("below 1280 px the reader's own Priority pick that takes the open row out o
 
   await expectViewMovedOn(page, next.ask.id, { priority: "P1" });
   await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
+});
+
+// The pointer resting on the open row keeps it in the list past the reader's own Priority pick
+// from the keyboard, which takes it out of the priority filter, so the row goes only once the
+// pointer leaves, after the pick landed. It was the filter's last row, so the record of the landed
+// pick is what makes its going the reader's own: the focus goes to the list's own stop.
+// SLOW(>=2s): seed an ask on a P1 issue, open it under the P1 filter, hold and land the real pick,
+// then move the pointer off.
+test("at 1280 px the reader's own Priority pick that takes the open last row out of the priority filter while the pointer rests on it hands the focus to the Inbox list once the pointer leaves after the pick landed", async ({
+  page,
+}) => {
+  await seedProject();
+  const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");
+  await patchIssue(issue.key, { priority: 1 });
+  await page.goto("/?priority=P1");
+  // The click that opens the row leaves the pointer on it.
+  await selectRow(page, ask.id);
+  const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
+  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+  const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
+  try {
+    await picker.focus();
+    await page.keyboard.press("ArrowDown");
+    const search = listOf(picker).getByRole("combobox");
+    await expect(search).toBeFocused();
+    await search.pressSequentially("P2");
+    await page.keyboard.press("Enter");
+    await expect.poll(held.count, { message: "Enter sends one pick" }).toBe(1);
+    await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");
+  } finally {
+    await held.release();
+  }
+  await expect(pendingWrites(page), "the pick landed").toHaveCount(0);
+  await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
+  await expect(
+    inboxRow(page, ask.id),
+    "the pointer keeps the row the pick took out of the filter"
+  ).toHaveCount(1);
+  await expect(picker).toBeFocused();
+
+  await page.mouse.move(0, 0);
+  await expect(inboxRow(page, ask.id)).toHaveCount(0);
+  await expect(paneScroller(page)).toHaveCount(0);
+  const name = "Inbox list";
+  await expectHandoff(page.getByRole("region", { exact: true, name }), name);
 });
 
 // A Send of a thread's reply that the reader stopped offers Discard draft beside its Retry. Their

@@ -27,6 +27,7 @@ import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
+import { askIssueKey } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 
 /**
@@ -139,7 +140,7 @@ export function rowProject(row: InboxListRow): string | null {
 /** The issue the row belongs to, or undefined for a row of none: an ask's own, a thread's (an
  *  Agent row has none), and for an answered ask that of the issue its answers name. */
 export function rowIssueKey(row: InboxListRow): string | undefined {
-  if (row.kind === "ask") return row.ask.issue?.key ?? row.ask.issue_key ?? undefined;
+  if (row.kind === "ask") return askIssueKey(row.ask) ?? undefined;
   if (row.kind === "answered") return row.answered.entries[0].owner.issue?.key;
   const thread = inboxThreadRow(row.thread);
   return thread.kind === "agent" ? undefined : thread.issue?.key;
@@ -148,8 +149,8 @@ export function rowIssueKey(row: InboxListRow): string | undefined {
 /** Which project an ask belongs to, or null for one that belongs to none: the project of its
  *  issue (`issueProject`, `lib/issue-key.ts`) or of the document it was asked on. */
 export function askProject(ask: InboxRow): string | null {
-  const issue = ask.issue?.key ?? ask.issue_key;
-  if (issue !== null && issue !== undefined) return issueProject(issue);
+  const issue = askIssueKey(ask);
+  if (issue !== null) return issueProject(issue);
   return ask.document?.project ?? null;
 }
 

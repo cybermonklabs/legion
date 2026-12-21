@@ -577,13 +577,13 @@ export function IssueBoard({
     if (lanes) {
       const target = laneDropTarget(visible, key, String(over.id));
       if (target !== undefined) {
-        moveWithFocus(key, target, target.lane, false);
+        moveWithFocus(key, target, target.lane, "drag");
       }
       return;
     }
     const target = dropTarget(visible, key, String(over.id));
     if (target !== undefined) {
-      moveWithFocus(key, target, undefined, false);
+      moveWithFocus(key, target, undefined, "drag");
     }
   };
   /** Icebox and Done are rails - no cards to focus, still a move target - while the edges are
@@ -785,13 +785,13 @@ export function IssueBoard({
     if (target === undefined) {
       return;
     }
-    moveWithFocus(key, target, laneId === null ? undefined : laneFromKey(laneId), true);
+    moveWithFocus(key, target, laneId === null ? undefined : laneFromKey(laneId), "keys");
   };
   function moveWithFocus(
     key: string,
     target: { status: IssueStatus; insertionIndex: number },
     lane: PriorityLane | undefined,
-    announce: boolean
+    madeBy: "drag" | "keys"
   ): void {
     const pressed = boardNode(`[data-board-card="${key}"]`);
     /** This press. Its claim carries it, so this move reads and ends its own claim alone: the
@@ -838,7 +838,8 @@ export function IssueBoard({
      *  user sees, or nothing while it is not in that cell - and, while the focus stands where
      *  this move put it, claims the focus for the card (`moveFocus`). */
     const placed = () => {
-      if (announce) {
+      // dnd-kit announces a drag itself; a move made from the keys is said here.
+      if (madeBy === "keys") {
         const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
           (issue) =>
             issue.status === target.status &&
