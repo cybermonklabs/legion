@@ -1900,6 +1900,21 @@ where
     let st := closeAnswered (reconcileTechnicalReads st s default) s.issue task answered
     (st.s, st.effects)
 
+/-- A tail with no technical action, reconciliation change or prior episode has the old result. -/
+theorem report_finish_without_suffix (s : State) (t : Core.Time) (st : Stepping) (deferred : Bool) (row : Row)
+    (role task : String)
+    (noRead : reportTechnical { settleAttestations st with «at» := t } deferred row s.pullRequest role task =
+      settleAttestations st)
+    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
+    report.finishStep s t st deferred row s.pullRequest role task 0 =
+      ((settleAttestations st).s, (settleAttestations st).effects) := by
+  simp [report.finishStep, closeAnswered, noRead, noReconcile]
+
+theorem report_early_without_suffix (s : State) (st : Stepping)
+    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
+    report.settleStep s st = ((settleAttestations st).s, (settleAttestations st).effects) := by
+  simp [report.settleStep, noReconcile]
+
 /-- One pass of the held starts from the stepping `st` (Go's start loop of `agentAvailable`, `agent_wait.go:245-285` on
 S3's line `infra-3570/s3-review-round`): each held start of the generation that may start (`agentWaitReady`), in queue
 order, starts. -/

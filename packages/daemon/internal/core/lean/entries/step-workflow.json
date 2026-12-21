@@ -233,6 +233,11 @@
       "test": "TestLean_TechnicalDispatch"
     },
     {
+      "name": "Workflow.report_finish_without_suffix",
+      "module": "Cores.Workflow.Step",
+      "test": "TestLean_ReportTailReductions"
+    },
+    {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_step_good"

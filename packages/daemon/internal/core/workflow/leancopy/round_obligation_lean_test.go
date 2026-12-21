@@ -366,11 +366,21 @@ var technicalRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses
 var technicalDispatch = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.TechnicalDispatch",
 	"Workflow.Witnesses.TechnicalDispatch.checks_do_not_run_the_implementing_gate",
 	"Workflow.Witnesses.TechnicalDispatch.technical_observation_keeps_approval",
-	"Workflow.Witnesses.TechnicalDispatch.ordinary_implementation_report_runs_gate")
+	"Workflow.Witnesses.TechnicalDispatch.ordinary_implementation_report_runs_gate",
+	"Workflow.Witnesses.TechnicalDispatch.deferred_report_needs_suffix")
 
 func TestLean_TechnicalDispatch(t *testing.T) {
 	for _, name := range technicalDispatch.Names {
 		t.Run(name, func(t *testing.T) { technicalDispatch.Check(t, name) })
+	}
+}
+
+var exactReportReductions = leanlink.NewTheorems("../../lean", "Cores.Workflow.Step",
+	"Workflow.report_finish_without_suffix", "Workflow.report_early_without_suffix")
+
+func TestLean_ReportTailReductions(t *testing.T) {
+	for _, name := range exactReportReductions.Names {
+		t.Run(name, func(t *testing.T) { exactReportReductions.Check(t, name) })
 	}
 }
 

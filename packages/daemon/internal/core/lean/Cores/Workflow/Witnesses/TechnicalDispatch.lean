@@ -58,4 +58,41 @@ theorem ordinary_implementation_report_runs_gate :
     (applied.2.any fun f => f.kind == EffectReadMergeState) = false := by
   decide +kernel
 
+private def conflictedReview : State :=
+  let line : List LineStep := [
+    { phase := Implementing, role := Implementer, implements := true, claim := "worker" },
+    { phase := Reviewing, role := Reviewer, claim := "reviewer" },
+    { phase := Merging, role := Merger, claim := "merger" }]
+  let task : Task := { id := "a", «at» := 2, state := TaskRunning, line, round := 7 }
+  let run : Run := { task := "a", place := 2, role := Reviewer, claim := "reviewer", entry := 1, given := true }
+  { implementation with
+    tasks := [task], runs := [run], lastEffect := 7,
+    pullRequest := { implementation.pullRequest with conflictingHead := "h1" } }
+
+private def conflictReport : Report :=
+  { key := "review-1", task := "a", role := Reviewer, claim := "reviewer", generation := 3,
+    serving := 3, entry := 1, commit := "h1", body := "{}", record := "review", version := 1 }
+
+private def conflictRow : Row :=
+  let row : Row :=
+    { task := "a", place := 2, role := Reviewer, claim := "reviewer", commit := "h1",
+      record := "review", version := 1, report := "{}", completed := 200 }
+  { row with decision.deferred := deferredStuck conflictedReview.pullRequest row }
+
+private def conflictPrefix : Stepping :=
+  let start : Stepping := { s := conflictedReview, «at» := 200, effects := [] }
+  let taken := spend start conflictReport
+  let taken := { taken with s.rows := [conflictRow], s.movedAt := 200 }
+  endRound (settleRound (clearRound taken 0).2 0 conflictRow byCompletion 200 default default default) 0
+
+/-- Plain settlement omits a technical Open and Read and the prior round's final Answered Close. -/
+theorem deferred_report_needs_suffix :
+    let old := settleAttestations conflictPrefix
+    let out := step conflictedReview (NewReport 200 conflictReport)
+    out ≠ (old.s, old.effects) ∧
+    out = report.finishStep conflictedReview 200 conflictPrefix true conflictRow
+      conflictedReview.pullRequest Reviewer "a" 7 ∧
+    out.2.map (·.kind) = [EffectOpen, EffectReadMergeState, EffectClose] := by
+  decide +kernel
+
 end Workflow.Witnesses.TechnicalDispatch

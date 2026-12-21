@@ -820,21 +820,6 @@ def ReportTail (s : State) (t : Core.Time) (r : Report) (st : Stepping) (out : S
     ∃ (deferred : Bool) (row : Row) (task : String) (answered : Int64),
       out = report.finishStep s t st deferred row s.pullRequest r.role task answered
 
-/-- A tail with no technical action, reconciliation change or prior episode has the old result. -/
-theorem report_finish_without_suffix (s : State) (t : Core.Time) (st : Stepping) (deferred : Bool) (row : Row)
-    (role task : String)
-    (noRead : reportTechnical { settleAttestations st with «at» := t } deferred row s.pullRequest role task =
-      settleAttestations st)
-    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
-    report.finishStep s t st deferred row s.pullRequest role task 0 =
-      ((settleAttestations st).s, (settleAttestations st).effects) := by
-  simp [report.finishStep, closeAnswered, noRead, noReconcile]
-
-theorem report_early_without_suffix (s : State) (st : Stepping)
-    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
-    report.settleStep s st = ((settleAttestations st).s, (settleAttestations st).effects) := by
-  simp [report.settleStep, noReconcile]
-
 /-- A taken report reaches the same normal stepping before taking one of its exact tails. -/
 def Finishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   ∃ st, Reach s t r st ∧ ReportTail s t r st out
