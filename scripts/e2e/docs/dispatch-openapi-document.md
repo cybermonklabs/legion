@@ -13,9 +13,8 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 `TestOpenAPIDocumentLive` starts real Dispatch processes on separate databases in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
 Its `document` subtest checks service-description links on HTTP answers, compares the served OpenAPI document with the server's route index, and checks both content codings and conditional requests.
 Its `introspection` subtest identifies each credential on a control route, reads the public document with each credential, and holds the limited-token refusal statuses, codes and results or approve lists to the base, whether or not the base already lists its caller-introspection routes.
-Its `index-docs` subtest reads the head's `/api/v2` guide name and compares the live `/api/v1` index with the head's route declarations.
-When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, it also compares the two `/api/v1` bodies byte for byte and checks the base's old `/api/v2` guide name and absence of service-description links.
-When the base already serves the document route, the test logs that fact and does not check those old answers.
+Its `index-docs` subtest checks the head's `/api/v2` guide name and compares the two live `/api/v1` indexes byte for byte, apart from the updated expiry description on the accept route.
+When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the subtest also checks the base's old `/api/v2` guide name and absence of service-description links.
 
 The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
 By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.

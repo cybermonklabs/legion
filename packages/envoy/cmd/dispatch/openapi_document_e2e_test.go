@@ -744,8 +744,7 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 	}
 }
 
-// proveOpenAPIIndexDocs checks both indexes and their service-description links. A base without
-// GET /api/v2/openapi also checks the legacy guide name and the unchanged v1 discovery bytes.
+// proveOpenAPIIndexDocs checks both indexes and their service-description links.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}
@@ -777,12 +776,31 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 		answer.require(t, http.StatusOK, "")
 		openAPILiveNoLink(t, answer)
 	}
-	var rendered bytes.Buffer
-	if err := api.WriteRouteIndex(&rendered, 1); err != nil {
-		t.Fatalf("render the head's v1 route index: %v", err)
+	// Allow only the receipt documentation change in this route. Compare every other byte
+	// with the served base, including the method, path, scopes, and rest of this description.
+	const oldExpiry = ", within the last minute (409 ACCEPT_STALE). Answers the attempt"
+	const newExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
+		"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
+		"Dispatch must verify that handoff occurred within the past minute. " +
+		"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
+		"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
+	expected := before.body
+	indexV1 := openAPILiveJSON[struct {
+		Routes []json.RawMessage `json:"routes"`
+	}](t, before)
+	for _, row := range indexV1.Routes {
+		var address struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+		}
+		if err := json.Unmarshal(row, &address); err != nil {
+			t.Fatalf("decode base GET /api/v1 route: %v", err)
+		}
+		if address.Method == http.MethodPost && address.Path == "/api/v1/messages/{id}/deliveries/{attempt}/accept" {
+			updated := bytes.Replace(row, []byte(oldExpiry), []byte(newExpiry), 1)
+			expected = bytes.Replace(expected, row, updated, 1)
+			break
+		}
 	}
-	openAPILiveBodies(t, "live and declared GET /api/v1 at the head", v1.body, rendered.Bytes())
-	if baseDocument.status != http.StatusOK {
-		openAPILiveBodies(t, "head and legacy GET /api/v1", v1.body, before.body)
-	}
+	openAPILiveBodies(t, "head and base GET /api/v1, with the accept expiry description updated", v1.body, expected)
 }

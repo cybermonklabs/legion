@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -439,9 +438,9 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 		if receipt.receivedAt.IsZero() {
-			key := r.Header.Get(contracts.IdempotencyKeyHeader)
+			claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
 			reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
-			if !ok || key == "" || receipt.token == "" {
+			if !ok || !keyed || receipt.token == "" {
 				stale()
 				return
 			}
@@ -451,7 +450,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				return
 			}
 			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, key, receipt.token)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.key, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()
