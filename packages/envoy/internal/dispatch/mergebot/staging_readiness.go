@@ -106,7 +106,8 @@ func readinessFact(r Readiness) string {
 
 // readIssue reads readiness for a pull request at head against the judged head of its base.
 // In stage, drain and land mode the bot reads the design gate of a Legion pull request,
-// whether or not the ruleset requires the Dispatch check.
+// whether or not the ruleset requires the Dispatch check. It logs stale heads and unreadable
+// CI repositories because the group's record keeps only the reason codes.
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
@@ -124,7 +125,18 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
+	results, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
+	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
+		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
+		if results.StaleHead != nil {
+			attrs = append(attrs, "stored_head", results.StaleHead.Stored, "asked_head", results.StaleHead.Asked)
+		}
+		for _, check := range results.UnreadableCIRepo {
+			attrs = append(attrs, "unreadable_ci_repo", check.Check+"="+check.Value)
+		}
+		b.log().Warn("dispatch: merge bot: the issue's results fail checks no result can pass", attrs...)
+	}
+	return results, err
 }
 
 // designGateReady reports whether the design gate allows this pull request. A failed

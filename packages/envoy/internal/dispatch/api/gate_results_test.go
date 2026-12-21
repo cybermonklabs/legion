@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -188,6 +189,9 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		// errorNames, where it is set, is the pull request the gate's error names instead of an
 		// answer: one the issue holds no head of, which the bot leaves out as facts not read.
 		errorNames string
+		// stale is the stored and asked heads the gate's answer names, where the bot asks at a
+		// head that is not the pull request's stored open head.
+		stale *mergebot.StaleHead
 	}{
 		{name: "a pass at the current head", verification: gateCheck, head: headCommit, want: ready,
 			arrange: func(t *testing.T, r gateRig) { r.pass(t, "k1", headCommit) }},
@@ -251,10 +255,17 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			want:     resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push past the snapshot", verification: ciEachHeadVerification, head: headCommit,
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
-			want:     resultsNotPassed, failing: []string{"c1"},
+			want:     resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
 			arrange: func(t *testing.T, r gateRig) {
 				// #70 moved to newHeadCommit after the window's snapshot at headCommit, so headCommit
 				// heads no pull request of the issue, and the gate reads no run there (not_derived_at).
+				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
+			}},
+		{name: "a check that names no branch, with no result at a head that is not the pull request's stored open head", verification: gateCheck, head: headCommit,
+			want: resultsNotPassed, failing: []string{"k1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
+			arrange: func(t *testing.T, r gateRig) {
+				// #70 moved to newHeadCommit after the window's snapshot at headCommit: a stale head is no
+				// missing result, so the gate fails k1 there and the interim waives none of it.
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
 		// Under the one applicability rule the gate reads the stored head of the pull request it is
@@ -290,10 +301,15 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				}
 				return
 			}
+			acceptancePlan(t, r, []string{"implementer"}, 1)
+			recordGateDaemonRun(t, r, number, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, row.head, at(15))
 			results, readiness := r.readinessAt(t, row.head, number)
 			if readiness != row.want || !results.Read || !slices.Equal(results.Failing, row.failing) {
 				t.Fatalf("at #%d's head %s the gate answers %+v and the bot reads %+v; want the results read, failing %v, and %+v",
 					number, row.head, results, readiness, row.failing, row.want)
+			}
+			if (results.StaleHead == nil) != (row.stale == nil) || results.StaleHead != nil && *results.StaleHead != *row.stale {
+				t.Errorf("at #%d's head %s the gate names the stale head %+v; want %+v", number, row.head, results.StaleHead, row.stale)
 			}
 			read := readResultsAt(t, r.handler, r.issue, row.head)
 			for _, check := range row.failing {
@@ -334,6 +350,25 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
 		}
 	})
+	// A Verification document takes no check whose `ci_repo` breaks the rule (docs' ciRepoRule), so
+	// this case gives gateResultsOf the answer of such a check, of a document written before that
+	// rule, with no result at the pull request's stored open head, and Ready its results. The
+	// interim marks none of it: the one applicability rule holds such a check failed at every pull
+	// request until its `ci_repo` is fixed, and the answer names the check and the value.
+	t.Run("a check that names no branch, with an unreadable ci_repo and no result at the stored head", func(t *testing.T) {
+		t.Parallel()
+		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
+		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
+		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || !results.Read ||
+			!slices.Equal(results.Failing, []string{"k1"}) || len(results.NoBranchNoResult) != 0 || !slices.Equal(results.UnreadableCIRepo, unreadable) {
+			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing and not waived, its ci_repo named %v, and %+v",
+				results, readiness, unreadable, want)
+		}
+	})
 	t.Run("a missing issue", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, gateCheck)
@@ -345,6 +380,31 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
 }
 
+// TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
+// for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
+// it as it answers a 40-digit head: a passing check and acceptance at that head make the pull
+// request ready. A head of 63 digits, or an upper-case one, is still refused before any read. It fails
+// where the gate's head check takes 40 digits alone, which refuses the SHA-256 head with
+// INVALID_QUERY, so the bot could never land a pull request of such a repository.
+func TestTheGateAnswerAtASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("c7", 32)
+	r := newGateRig(t, gateCheck)
+	writeHead(t, r.served.deps.Store, "acme/widgets", 70, head, "open", r.issue)
+	r.pass(t, "k1", head)
+	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+	passOwnerAcceptance(t, r, head)
+	results, readiness := r.readinessAt(t, head, 70)
+	if !readiness.Ready || !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("at the 64-digit head %s the gate answers %+v and the bot reads %+v; want the pull request ready", head, results, readiness)
+	}
+	for _, refused := range []string{head[:63], strings.ToUpper(head)} {
+		if got, err := r.gate.ResultsAt(t.Context(), r.issue, refused, r.repo, r.base, 70, mergebot.SnapshotChecks{}); err == nil {
+			t.Errorf("the gate's answer at %q is %+v; want a refusal", refused, got)
+		}
+	}
+}
+
 // Branch placement is independent of whether another pull request is open.
 func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	t.Parallel()
@@ -353,6 +413,9 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
 	r.head(t, 70, partBranch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
+	recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 	r.pass(t, "p1", headCommit)
 	r.pass(t, "w1", newHeadCommit)
 
@@ -484,17 +547,11 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 
 func TestTheGateFailsAPullRequestDispatchHoldsNoHeadOf(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		verification string
-		wantError    bool
-	}{{gateCheck, true}, {"# Verification\n", false}} {
-		r := newGateRig(t, row.verification)
+	for _, verification := range []string{gateCheck, "# Verification\n"} {
+		r := newGateRig(t, verification)
 		_, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 99, mergebot.SnapshotChecks{})
-		if row.wantError && (err == nil || !strings.Contains(err.Error(), "acme/widgets#99")) {
+		if err == nil || !strings.Contains(err.Error(), "acme/widgets#99") {
 			t.Errorf("missing #99: error %v, want an error naming acme/widgets#99", err)
-		}
-		if !row.wantError && err != nil {
-			t.Errorf("no before_merge checks: error %v, want no error", err)
 		}
 	}
 }
