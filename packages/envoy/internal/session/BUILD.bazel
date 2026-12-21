@@ -68,6 +68,7 @@ go_test(
         "known_stale_bound_test.go",
         "known_test.go",
         "known_touch_test.go",
+        "known_window_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
         "list_by_ids_twenty_thousand_test.go",

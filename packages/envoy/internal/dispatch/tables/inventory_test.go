@@ -55,7 +55,7 @@ var sharedFiles = []string{
 	"internal/cistore/verify_held.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/callers_loss_recovery_test.go",
-	"internal/cistore/ci_ok_end_test.go",
+	"internal/cistore/ci_ok_end_test.go", "internal/cistore/ci_window_test.go",
 	"internal/cistore/cistore_test.go", "internal/cistore/claim_takeover_test.go",
 	"internal/cistore/e2e_test.go",
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
