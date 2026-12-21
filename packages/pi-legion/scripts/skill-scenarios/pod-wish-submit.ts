@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
-  chmod,
   cp,
   lstat,
   mkdir,
@@ -15,13 +14,16 @@ import {
 import path from "node:path";
 import { z } from "zod";
 import {
-  POD_WISH_CONTROL,
   POD_WISH_ID,
-  POD_WISH_SUB_OWNER_CONTROL,
   REPLAY_NAMESPACE,
+  ReplayDeadline,
+  ReplayLabel,
+  ReplayLaunch,
+  ReplayModel,
+  ReplayRelay,
 } from "./pod-wish-contracts";
 import { outRefusal } from "./production-dispatch";
-import { absolutePath, commitId, nonEmpty } from "./record-values";
+import { absolutePath, commitId } from "./record-values";
 import { runFields } from "./run-names";
 import { RunRow } from "./scored-runs-contracts";
 
@@ -33,7 +35,7 @@ const RESOURCES = {
   cpu: QUANTITY,
   memory: QUANTITY,
   disk: QUANTITY,
-  seconds: z.number().int().min(1).max(14400),
+  seconds: ReplayDeadline,
 };
 const DIGEST = z.string().regex(/^[0-9a-f]{64}$/);
 const JobInput = z.strictObject({
@@ -48,15 +50,14 @@ const JobInput = z.strictObject({
 const Config = z.strictObject({
   image: IMAGE,
   product: commitId,
-  base: z.url(),
-  model: nonEmpty,
+  base: ReplayRelay,
+  model: ReplayModel,
   deniedPeers: absolutePath,
   tokenFile: absolutePath,
   collector: absolutePath,
   runs: absolutePath,
   ...RESOURCES,
 });
-const labels = z.enum(["head", POD_WISH_CONTROL, POD_WISH_SUB_OWNER_CONTROL]);
 
 export function replayJob(input: z.infer<typeof JobInput>) {
   const { image, name, commit, digest, bytes, cpu, memory, disk, seconds } = JobInput.parse(input);
@@ -150,11 +151,13 @@ async function attemptNames(runs: string, id: string, label: string) {
   });
 }
 
-async function restorePrior(source: string, destination: string, id: string) {
+async function restorePrior(source: string, destination: string, id: string, label: string) {
+  await mkdir(source, { recursive: true, mode: 0o700 });
   await mkdir(path.join(destination, "runs"), { mode: 0o700, recursive: true });
   await mkdir(path.join(destination, "built-from"), { mode: 0o700 });
   let scored = 0;
-  for (const run of await attemptNames(source, id, "head")) {
+  const names = await attemptNames(source, id, label);
+  for (const run of names) {
     const from = path.join(source, run);
     if (!(await lstat(from)).isDirectory())
       throw new Error("prior run storage must be a directory");
@@ -171,11 +174,10 @@ async function restorePrior(source: string, destination: string, id: string) {
       path.join(destination, "built-from", run)
     );
   }
-  if (scored !== 5)
-    throw new Error("confirmation needs exactly the original five scored head runs");
+  return { scored, prior: names.length > 0 };
 }
 
-async function mergeEvidence(
+export async function mergeEvidence(
   stage: string,
   runs: string,
   id: string,
@@ -187,50 +189,81 @@ async function mergeEvidence(
   const names = await attemptNames(source, id, label);
   if (names.length !== (await readdir(source)).length)
     throw new Error("evidence includes another case or arm");
+  const builtFrom = path.join(path.dirname(runs), "built-from");
+  await mkdir(runs, { mode: 0o700, recursive: true });
+  await mkdir(builtFrom, { mode: 0o700, recursive: true });
+  if (!(await attemptNames(runs, id, label)).every((run) => names.includes(run)))
+    throw new Error("the Job omitted a previous replay result");
+  const additions: string[] = [];
   let scored = 0;
   for (const run of names) {
     const row = RunRow.parse(
       JSON.parse(await readFile(path.join(source, run, "row.json"), "utf8"))
     );
-    if (row.run !== run) throw new Error("the evidence row names another run");
+    if (
+      row.run !== run ||
+      row.case !== id ||
+      row.label !== label ||
+      row.scenario !== "pod-wish-cases"
+    )
+      throw new Error("the evidence row names another run");
     if (row.outcome === "scored") scored++;
-    await lstat(path.join(maps, "built-from", run));
-  }
-  if (scored !== count)
-    throw new Error(`the replay returned ${scored} scored runs, expected ${count}`);
-  const builtFrom = path.join(path.dirname(runs), "built-from");
-  await mkdir(runs, { mode: 0o700, recursive: true });
-  await mkdir(builtFrom, { mode: 0o700, recursive: true });
-  for (const run of names) {
+    const suppliedBuild = await readFile(path.join(maps, "built-from", run));
     const target = path.join(runs, run);
     const existing = await lstat(target).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
-    if (existing !== undefined) {
-      if (!existing.isDirectory()) throw new Error("existing replay run is not a directory");
-      for (const file of ["row.json", "system-prompt.md"]) {
-        const old = await readFile(path.join(target, file));
-        const supplied = await readFile(path.join(source, run, file));
-        if (!old.equals(supplied)) throw new Error("the Job changed a previous replay result");
-      }
-      if (
-        !(await readFile(path.join(builtFrom, run))).equals(
-          await readFile(path.join(maps, "built-from", run))
-        )
-      )
-        throw new Error("the Job changed a previous replay's build identity");
+    if (existing === undefined) {
+      additions.push(run);
       continue;
     }
-    await rename(path.join(source, run), target);
+    if (!existing.isDirectory()) throw new Error("existing replay run is not a directory");
+    for (const file of row.outcome === "scored" ? ["row.json", "system-prompt.md"] : ["row.json"]) {
+      const old = await readFile(path.join(target, file));
+      const supplied = await readFile(path.join(source, run, file));
+      if (!old.equals(supplied)) throw new Error("the Job changed a previous replay result");
+    }
+    if (!(await readFile(path.join(builtFrom, run))).equals(suppliedBuild))
+      throw new Error("the Job changed a previous replay's build identity");
+  }
+  if (scored > count)
+    throw new Error(`the replay returned ${scored} scored runs, expected at most ${count}`);
+  for (const run of additions) {
+    await rename(path.join(source, run), path.join(runs, run));
     await rename(path.join(maps, "built-from", run), path.join(builtFrom, run));
   }
+  return scored;
 }
 
 async function command(argv: string[]) {
   const result = await Bun.spawn(argv, { stdin: "ignore", stdout: "inherit", stderr: "inherit" })
     .exited;
   if (result !== 0) throw new Error(`${path.basename(argv[0] ?? "command")} failed (${result})`);
+}
+
+async function collect(argv: string[], receiptFile: string) {
+  const run = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+  const [code, text] = await Promise.all([run.exited, new Response(run.stdout).text()]);
+  if (code === 64 && text.trim() === "") {
+    const refused = {
+      code,
+      evidence: "unavailable",
+      jobOutcome: "NotCreated",
+      cleanup: "not-needed",
+    };
+    await writeFile(receiptFile, JSON.stringify(refused), { mode: 0o600, flag: "wx" });
+    return refused;
+  }
+  await writeFile(receiptFile, text, { mode: 0o600, flag: "wx" });
+  const receipt = z
+    .object({
+      evidence: z.string(),
+      jobOutcome: z.string(),
+      cleanup: z.string(),
+    })
+    .parse(JSON.parse(text));
+  return { ...receipt, code };
 }
 
 async function submit(configFile: string) {
@@ -241,34 +274,45 @@ async function submit(configFile: string) {
   if (refused !== undefined) throw new Error(refused);
   const input = absolutePath.parse(process.env.SKILL_SCENARIOS_POD_WISH_BUNDLE);
   const id = z.string().regex(POD_WISH_ID).parse(process.env.SKILL_SCENARIOS_POD_WISH_CASE);
-  const label = labels.parse(process.env.SKILL_SCENARIOS_POD_WISH_LABEL);
-  const count = z
-    .enum(["5", "20"])
-    .transform(Number)
-    .parse(process.env.SKILL_SCENARIOS_POD_WISH_COUNT);
-  if (count === 20 && label !== "head") throw new Error("only head cases have a confirmation run");
+  const launch = ReplayLaunch.parse({
+    id,
+    label: ReplayLabel.parse(process.env.SKILL_SCENARIOS_POD_WISH_LABEL),
+    count: Number(process.env.SKILL_SCENARIOS_POD_WISH_COUNT),
+    base: config.base,
+    model: config.model,
+    product: config.product,
+    seconds: config.seconds,
+  });
+  const { label, count } = launch;
   const name = `pod-wish-${randomBytes(8).toString("hex")}`;
   const base = path.dirname(config.runs);
   await mkdir(base, { recursive: true, mode: 0o700 });
-  const work = await mkdtemp(path.join(base, `${name}.`));
-  await chmod(work, 0o700);
+  const receipts = path.join(base, "replay-jobs");
+  await mkdir(receipts, { mode: 0o700, recursive: true });
+  const incomplete = path.join(receipts, `${id}-${label}.unresolved`);
+  await writeFile(incomplete, `${name}\n`, { mode: 0o600, flag: "wx" }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "EEXIST")
+        throw new Error(
+          `prior submission for ${id}/${label} needs evidence recovery: ${incomplete}`
+        );
+      throw error;
+    }
+  );
+  let scratch: string | undefined;
+  let startedCollector = false;
   try {
+    scratch = await mkdtemp(path.join(base, `${name}.`));
+    const work = scratch;
     const inputs = path.join(work, "case");
     await mkdir(inputs, { mode: 0o700 });
-    await writeFile(
-      path.join(inputs, "launch.json"),
-      JSON.stringify({
-        id,
-        label,
-        count,
-        base: config.base,
-        model: config.model,
-        product: config.product,
-      }),
-      { mode: 0o600 }
-    );
+    const prior = await restorePrior(config.runs, path.join(inputs, "prior", "maps"), id, label);
+    if (count === 20 && prior.scored < 5)
+      throw new Error("confirmation needs at least the original five scored head runs");
+    if (prior.scored >= count) return;
+    if (!prior.prior) await rm(path.join(inputs, "prior"), { recursive: true });
+    await writeFile(path.join(inputs, "launch.json"), JSON.stringify(launch), { mode: 0o600 });
     await cp(config.deniedPeers, path.join(inputs, "denied-peers.json"));
-    if (count === 20) await restorePrior(config.runs, path.join(inputs, "prior", "maps"), id);
     const bundle = path.join(work, "input.tar.gz");
     await command(["bash", path.join(import.meta.dir, "pod-wish-pack.sh"), input, inputs, bundle]);
     const hash = createHash("sha256");
@@ -288,32 +332,83 @@ async function submit(configFile: string) {
     const jobFile = path.join(work, "job.json");
     await writeFile(jobFile, JSON.stringify(job), { mode: 0o600 });
     const evidence = path.join(work, "evidence");
-    await command([
-      "python3",
-      "-B",
-      config.collector,
-      "--bundle",
-      bundle,
-      "--model-token-file",
-      config.tokenFile,
-      "--job",
-      jobFile,
-      "--evidence-dir",
-      evidence,
-    ]);
-    await command([
-      "tar",
-      "--no-same-owner",
-      "--no-same-permissions",
-      "-xzf",
-      path.join(evidence, "evidence.tar.gz"),
-      "-C",
-      evidence,
-    ]);
-    await mergeEvidence(evidence, config.runs, id, label, count);
-    await cp(path.join(evidence, "isolation.json"), path.join(base, `${name}-isolation.json`));
+    startedCollector = true;
+    const receiptFile = path.join(receipts, `${name}.json`);
+    const receipt = await collect(
+      [
+        "python3",
+        "-B",
+        config.collector,
+        "--bundle",
+        bundle,
+        "--model-token-file",
+        config.tokenFile,
+        "--job",
+        jobFile,
+        "--evidence-dir",
+        evidence,
+      ],
+      receiptFile
+    );
+    if (receipt.evidence !== "verified") {
+      if (receipt.jobOutcome === "NotCreated") await rm(incomplete);
+      throw new Error(`the Job did not return verified evidence; inspect ${receiptFile}`);
+    }
+    let scored: number;
+    let unfinished: string[];
+    try {
+      await command([
+        "tar",
+        "--no-same-owner",
+        "--no-same-permissions",
+        "-xzf",
+        path.join(evidence, "evidence.tar.gz"),
+        "-C",
+        evidence,
+      ]);
+      const interrupted = z
+        .strictObject({ unfinished: z.array(z.string()) })
+        .parse(JSON.parse(await readFile(path.join(evidence, "unfinished.json"), "utf8")));
+      unfinished = interrupted.unfinished;
+      if (
+        unfinished.some((run) => {
+          const fields = runFields(run);
+          return (
+            fields?.scenario !== "pod-wish-cases" || fields.case !== id || fields.label !== label
+          );
+        })
+      )
+        throw new Error("the Job reported an interrupted run from another cell");
+      await mkdir(path.join(evidence, "maps", "runs"), { recursive: true, mode: 0o700 });
+      scored = await mergeEvidence(evidence, config.runs, id, label, count);
+      await cp(
+        path.join(evidence, "isolation.json"),
+        path.join(receipts, `${name}-isolation.json`)
+      );
+      await cp(path.join(evidence, "batch.json"), path.join(receipts, `${name}-batch.json`));
+      await cp(
+        path.join(evidence, "unfinished.json"),
+        path.join(receipts, `${name}-unfinished.json`)
+      );
+    } catch (error) {
+      await cp(
+        path.join(evidence, "evidence.tar.gz"),
+        path.join(receipts, `${name}-evidence.tar.gz`)
+      );
+      throw error;
+    }
+    if (receipt.cleanup === "incomplete" || unfinished.length > 0)
+      throw new Error(
+        `saved ${scored} trials; resolve cleanup or interrupted runs using ${receiptFile}`
+      );
+    await rm(incomplete);
+    if (receipt.code !== 0 || scored < count)
+      throw new Error(
+        `saved ${scored} of ${count} scored trials; resume from the same runs directory`
+      );
   } finally {
-    await rm(work, { recursive: true, force: true });
+    if (scratch !== undefined) await rm(scratch, { recursive: true, force: true });
+    if (!startedCollector) await rm(incomplete, { force: true });
   }
 }
 

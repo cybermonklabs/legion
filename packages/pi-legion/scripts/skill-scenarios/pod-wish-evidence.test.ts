@@ -242,6 +242,20 @@ test("a scored run and a run without a row cannot produce a partial bundle", () 
   refuse(f.run());
 });
 
+test("a stopped batch retains completed evidence and identifies an unfinished run", () => {
+  const f = fixture();
+  plantRun(f, prior, "0123456789abcdef");
+  const incomplete = plantRun(f, current, "aaaaaaaaaaaaaaaa");
+  rmSync(join(f.store, incomplete, "row.json"));
+  f.put("batch.json", '{"exit":124}\n');
+  const { members } = archive(f.run(), f.root);
+  expect(members[`maps/runs/${prior}/row.json`]).toBeDefined();
+  expect(members[`maps/runs/${current}/row.json`]).toBeUndefined();
+  expect(JSON.parse(members["unfinished.json"]?.toString() ?? "")).toEqual({
+    unfinished: [current],
+  });
+});
+
 test("an empty run map cannot produce evidence", () => {
   refuse(fixture().run());
 });

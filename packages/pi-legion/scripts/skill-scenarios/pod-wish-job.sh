@@ -15,6 +15,7 @@ model_token=/run/pod-wish-model/token
 [ "$#" = 0 ] || { echo 'pod-wish-job reads its configuration from the prepared input' >&2; exit 2; }
 work=$(mktemp -d)
 pg_started='' nats_pid=''
+# shellcheck disable=SC2329 # EXIT trap.
 cleanup() {
   [ -z "$nats_pid" ] || { kill "$nats_pid" 2>/dev/null || :; wait "$nats_pid" 2>/dev/null || :; }
   [ -z "$pg_started" ] || pg_ctl -D "$work/postgres" stop -m fast >/dev/null 2>&1 || :
@@ -33,14 +34,7 @@ mkdir "$SKILL_SCENARIOS_WORK"
   set -euo pipefail
   : "${SKILL_SCENARIOS_OMP:?the pinned image must provide Oh My Pi}"
   : "${SKILL_SCENARIOS_TEXTS_BIN:?the pinned image must provide the label composers}"
-  jq -e '
-    keys == ["base","count","id","label","model","product"] and
-    (.id | type == "string" and test("^pw[0-9a-f]{16}$")) and
-    (.product | type == "string" and test("^[0-9a-f]{40}$")) and
-    (.count == 5 or .count == 20) and
-    (.label == "head" or (.count == 5 and (.label == "ctl-pod-line" or .label == "ctl-sub-owner-pod-line"))) and
-    (.model | type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9._/-]*$"))
-  ' "$config" >/dev/null
+  bun "$here/pod-wish-cases-run.ts" check-launch "$config"
   test "$(git -C "$root" rev-parse --verify HEAD)" = "$(jq -er .product "$config")"
   bun "$here/pod-wish-cases-run.ts" check "$bundle" "$(jq -r .id "$config")"
 ) >"$work/setup.log" 2>&1
@@ -48,6 +42,8 @@ label=$(jq -r .label "$config")
 count=$(jq -r .count "$config")
 model=$(jq -r .model "$config")
 base=$(jq -r .base "$config")
+export SKILL_SCENARIOS_PREBUILT_KEY
+SKILL_SCENARIOS_PREBUILT_KEY=$(jq -er .product "$config")
 phase=credentials-and-isolation
 bun -e 'const { scanForCredentials } = await import(process.argv[1]); const result = await scanForCredentials(process.argv[2], process.env.SKILL_REBUILD_LEGION || "legion"); if (result.result !== "clean") process.exit(3)' "$here/credential-scans.ts" "$bundle" >"$work/scan.log" 2>&1
 bun "$here/pod-wish-isolation.ts" "$case_dir/denied-peers.json" "$base" "$model" >"$SKILL_SCENARIOS_WORK/isolation.json" 2>"$work/isolation.log"
@@ -73,12 +69,36 @@ if [ "$label" = ctl-pod-line ]; then
   co=${SKILL_SCENARIOS_POD_WISH_CONTROL_CHECKOUT:?the image must provide the removed-line label tree}
 fi
 bash "$here/rig.sh" profile "$label" "$co" >"$work/profile.log" 2>&1
-if [ "$count" = 20 ]; then
+if [ -d "$case_dir/prior" ]; then
   mkdir -p "$SKILL_SCENARIOS_WORK/maps"
   cp -a -- "$case_dir/prior/maps/runs" "$case_dir/prior/maps/built-from" "$SKILL_SCENARIOS_WORK/maps/"
 fi
 export SKILL_SCENARIOS_POD_WISH_CASE SKILL_SCENARIOS_POD_WISH_BUNDLE=$bundle
 SKILL_SCENARIOS_POD_WISH_CASE=$(jq -r .id "$config")
-bash "$here/rig.sh" batch-scored pod-wish-cases "$count" "$label" >"$work/run.log" 2>&1
-phase=protected-evidence
-python3 "$here/pod-wish-evidence.py" "$SKILL_SCENARIOS_WORK" "$model_token"
+# Leave time for the child to stop and the credential scan to return its completed trials.
+deadline=$(jq -er .seconds "$config")
+remaining=$((deadline - SECONDS - 120))
+(( remaining > 0 )) || { echo 'pod-wish-job: no replay time remains after startup' >&2; exit 1; }
+timeout --kill-after=15s "${remaining}s" bash "$here/rig.sh" batch-scored pod-wish-cases "$count" "$label" >"$work/run.log" 2>&1 &
+batch_pid=$!
+finish_batch() {
+  phase=protected-evidence
+  printf '{"exit":%s}\n' "$1" >"$SKILL_SCENARIOS_WORK/batch.json"
+  python3 "$here/pod-wish-evidence.py" "$SKILL_SCENARIOS_WORK" "$model_token"
+}
+# shellcheck disable=SC2329 # TERM and INT traps.
+stop_batch() {
+  trap '' TERM INT
+  kill -TERM "$batch_pid" 2>/dev/null || :
+  wait "$batch_pid" 2>/dev/null || :
+  finish_batch "$1"
+  exit "$1"
+}
+trap 'stop_batch 143' TERM
+trap 'stop_batch 130' INT
+batch_exit=0
+wait "$batch_pid" || batch_exit=$?
+trap 'exit 143' TERM
+trap 'exit 130' INT
+finish_batch "$batch_exit"
+exit "$batch_exit"

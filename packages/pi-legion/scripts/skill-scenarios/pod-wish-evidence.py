@@ -3,6 +3,7 @@ import base64
 from contextlib import contextmanager
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -22,12 +23,19 @@ EXTRA_FILES = (
 )
 CASE_FILES = ("rebuilt-from.json", "dispatch-reads.jsonl", "dispatch-writes.jsonl")
 RIG_LINK = re.compile(r"\.\./\.\./runs/([0-9a-f]{16})")
+RUN_NAME = re.compile(r"pod-wish-cases-pw[0-9a-f]{16}-(?:head|ctl-pod-line|ctl-sub-owner-pod-line)-[1-9][0-9]*")
 
 
 @contextmanager
 def directory(path, parent=None):
+    expected = os.stat(path, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISDIR(expected.st_mode):
+        raise ValueError("the replay evidence directory is not a real directory")
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
+        actual = os.fstat(fd)
+        if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+            raise ValueError("the replay evidence directory changed while opening")
         yield fd
     finally:
         os.close(fd)
@@ -119,16 +127,31 @@ def add_run(tape, run, prefix, legion, key):
 
 def add_evidence(tape, root, legion, key):
     with directory(root) as work, directory("maps", work) as maps:
-        with directory("runs", maps) as mapped:
+        batch = "batch.json" in os.listdir(work)
+        unfinished = []
+        with directory("runs", maps) as mapped, directory("built-from", maps) as built:
             names = sorted(name for name in os.listdir(mapped) if name.startswith("pod-wish-cases-"))
-            if not names:
+            if any(not RUN_NAME.fullmatch(name) for name in names):
+                raise ValueError("the replay evidence contains an invalid run name")
+            if not names and not batch:
                 raise ValueError("the replay produced no score rows")
-            with directory("built-from", maps) as built:
-                for name in names:
+            for name in names:
+                with mapped_run(work, mapped, name) as run:
+                    if batch and "row.json" not in os.listdir(run):
+                        unfinished.append(name)
+                        continue
                     add_scanned(tape, built, name, f"maps/built-from/{name}", legion, key)
-                    with mapped_run(work, mapped, name) as run:
-                        add_run(tape, run, f"maps/runs/{name}", legion, key)
+                    add_run(tape, run, f"maps/runs/{name}", legion, key)
         add_scanned(tape, work, "isolation.json", "isolation.json", legion, key)
+        if batch:
+            add_scanned(tape, work, "batch.json", "batch.json", legion, key)
+            contents = json.dumps({"unfinished": unfinished}).encode()
+            if key in contents:
+                raise ValueError("the replay evidence contains the model credential")
+            info = tarfile.TarInfo("unfinished.json")
+            info.size = len(contents)
+            info.mode = 0o600
+            tape.addfile(info, io.BytesIO(contents))
 
 
 def emit(root, token_file):

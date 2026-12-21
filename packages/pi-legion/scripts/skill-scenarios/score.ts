@@ -52,10 +52,11 @@
 //     an item's judge judgment-<item>.json in its own; `runs --run` reads them from there.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
-//     from each run's row.json (and world.json, for owner-walk and separate-pod); stderr names each
-//     run that is in no cell. The counts are an object of `<label>\t<case>` to the count that batch
-//     ran that cell to; an owner-walk control form's cell keeps its own, and a separate-pod kind's
-//     cell with no count takes the check's five runs. owner-cases' cells are each arm's, over
+//     from each run's row.json (and world.json, for owner-walk, separate-pod and pod-wish-cases).
+//     The counts are an object of `<label>\t<case>` to the count its batch ran to. A pod-wish case
+//     uses the report's five-trial decision or its twenty-trial confirmation, not a batch override.
+//     An owner-walk control form's cell keeps its own count, and a separate-pod kind's cell with
+//     no count takes the check's five runs. owner-cases' cells are each arm's, over
 //     the run cases the counts name at their counts, or with no counts every run case at the runs
 //     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
 //     head does not run; a count above those runs is refused. Then, for each set that did not run,

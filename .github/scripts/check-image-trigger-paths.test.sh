@@ -159,6 +159,24 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/image.yaml on.push.paths')"
 
+echo "case: a replay context packed from an explicitly selected main release"
+root=$(fixture pod-wish)
+replay_recipe=packages/pi-legion/scripts/skill-scenarios/pod-wish.Dockerfile
+mkdir -p "$root/$(dirname "$replay_recipe")" "$root/packages/daemon/docker" "$root/scripts"
+printf 'FROM scratch\n' > "$root/packages/daemon/docker/worker.Dockerfile"
+touch "$root/$(dirname "$replay_recipe")/pod-wish-image.sh"
+printf 'FROM scratch\nRUN --mount=type=bind,source=source.git,target=/input true\n' > "$root/$replay_recipe"
+touch "$root/scripts/daemon-contract-order.sh"
+cp "$script_dir/../workflows/worker-image.yaml" "$root/.github/workflows/worker-image.yaml"
+run_check "$root"
+check "admits the generated context under its main-only dispatch" "$(is "$status" 0)"
+if [ "$status" != 0 ]; then printf '%s\n' "$out"; fi
+sed -i "s/github.event_name == 'workflow_dispatch'/github.event_name == 'push'/" \
+  "$root/.github/workflows/worker-image.yaml"
+run_check "$root"
+check "refuses the generated context without its dispatch gate" "$(is "$status" 1)"
+check "names the manual dispatch gate" "$(contains "$out" 'must keep its main-only workflow_dispatch gate')"
+
 echo "case: a file the .dockerignore drops needs no filter, and one it keeps does"
 root=$(fixture dockerignore-applied)
 sed -i 's|      - "packages/app/\*\*"|      - "packages/app/package.json"\n      - "packages/app/src/**"|' \

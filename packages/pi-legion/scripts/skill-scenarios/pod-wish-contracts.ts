@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
 
@@ -10,6 +11,38 @@ export const POD_WISH_CONFIRMATION_RUNS = 20;
 export const REPLAY_NAMESPACE = "builds-pod-wish-replay";
 export const POD_CONTROL_FORM =
   /SEPARATE-POD[ \t]+(?:<ISSUE>[ \t]+<task>[ \t]+<reason>|[A-Z][A-Z0-9]+-\d+[ \t]+\S+[ \t]+\S)/;
+
+export const ReplayLabel = z.enum(["head", POD_WISH_CONTROL, POD_WISH_SUB_OWNER_CONTROL]);
+export const ReplayRelay = z.url().refine((input) => {
+  if (!URL.canParse(input)) return false;
+  const url = new URL(input);
+  return (
+    url.protocol === "http:" &&
+    isIP(url.hostname) === 4 &&
+    url.port === "4000" &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    url.pathname === "/"
+  );
+}, "the replay relay must be its fixed IPv4 address on port 4000");
+export const ReplayModel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/);
+export const ReplayDeadline = z.number().int().min(180).max(14400);
+export const ReplayLaunch = z
+  .strictObject({
+    id: z.string().regex(POD_WISH_ID),
+    product: commitId,
+    seconds: ReplayDeadline,
+    label: ReplayLabel,
+    count: z.union([z.literal(5), z.literal(POD_WISH_CONFIRMATION_RUNS)]),
+    base: ReplayRelay,
+    model: ReplayModel,
+  })
+  .refine(
+    ({ count, label }) => count === 5 || label === "head",
+    "only head cases have a confirmation"
+  );
 
 export const PodDatabase = z.string().regex(/^[a-z0-9_]+$/);
 export const PodStores = z

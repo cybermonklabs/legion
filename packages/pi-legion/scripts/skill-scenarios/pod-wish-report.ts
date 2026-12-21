@@ -6,6 +6,7 @@ import {
   type POD_WISH_CONTROL,
   type POD_WISH_SUB_OWNER_CONTROL,
 } from "./pod-wish-contracts";
+import { cellVerdict } from "./run-files";
 import { runFields } from "./run-names";
 import { RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 import { SEPARATE_POD_RUNS, separatePodPassesNeeded } from "./separate-pod";
@@ -51,13 +52,17 @@ export function podArmIdentity(builtFrom: string): PodArmIdentity {
   return { commit, skills, model, envoy };
 }
 
-interface Attempt {
-  readonly n: number;
-  readonly run: string;
+interface AttemptEvidence {
   readonly bundle: string;
   readonly prompt: string;
   readonly identity: PodArmIdentity;
+}
+
+export interface PodCellTrial {
+  readonly n: number;
+  readonly run: string;
   readonly clauses: readonly ScoreClause[];
+  readonly evidence?: AttemptEvidence;
   readonly contaminated?: true;
   readonly noRoute?: readonly string[];
 }
@@ -72,7 +77,7 @@ export function podTrialVerdict(clauses: readonly ScoreClause[], positiveControl
 }
 
 export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodReportCase>) {
-  const cells = new Map<string, Attempt[]>();
+  const cells = new Map<string, PodCellTrial[]>();
   for (const run of await readdir(runs)) {
     const named = runFields(run);
     if (named?.scenario !== "pod-wish-cases" || !named.case) continue;
@@ -105,9 +110,7 @@ export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodRe
     cell.push({
       n: named.n,
       run,
-      bundle: row.caseDigest,
-      prompt,
-      identity,
+      evidence: { bundle: row.caseDigest, prompt, identity },
       clauses: row.clauses,
       contaminated: "contaminated" in row ? row.contaminated : undefined,
       noRoute: "noRoute" in row ? row.noRoute : undefined,
@@ -117,28 +120,43 @@ export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodRe
   return cells;
 }
 
-export function podCell(attempts: readonly Attempt[], id: string, label: string, fits: boolean) {
+/** The case result, before the report tests whether the controls qualify as a group. */
+export function podCell(
+  attempts: readonly PodCellTrial[],
+  id: string,
+  label: string,
+  fits: boolean
+) {
   const rows = attempts.toSorted((a, b) => a.n - b.n);
   if (new Set(rows.map(({ n }) => n)).size !== rows.length)
     throw new Error(`${id}/${label}: repeated run number`);
-  const first = rows[0];
+  const evidence = rows[0]?.evidence;
   if (
-    first &&
-    rows.some(({ bundle, prompt }) => bundle !== first.bundle || prompt !== first.prompt)
+    rows.some(
+      (row) =>
+        row.evidence?.bundle !== evidence?.bundle || row.evidence?.prompt !== evidence?.prompt
+    )
   )
     throw new Error(`${id}/${label}: the staged input or composed prompt changed across trials`);
-  if (
-    first &&
-    rows.some(({ identity }) => JSON.stringify(identity) !== JSON.stringify(first.identity))
-  )
+  const identity = JSON.stringify(evidence?.identity);
+  if (rows.some((row) => JSON.stringify(row.evidence?.identity) !== identity))
     throw new Error(`${id}/${label}: the model or release changed across trials`);
   const positiveControl = label !== "head" && !fits;
-  const pass = (attempt: Attempt) => podTrialVerdict(attempt.clauses, positiveControl) === true;
-  const settled = (attempt: Attempt) =>
-    podTrialVerdict(attempt.clauses, positiveControl) !== "pending";
-  const initial = rows.slice(0, SEPARATE_POD_RUNS);
-  const initialPasses = initial.filter(pass).length;
-  const initialSettled = initial.length === SEPARATE_POD_RUNS && initial.every(settled);
+  let passes = 0;
+  let pending = 0;
+  let initialPasses = 0;
+  let initialPending = 0;
+  for (const [index, { clauses }] of rows.entries()) {
+    const verdict = podTrialVerdict(clauses, positiveControl);
+    if (verdict === true) {
+      passes++;
+      if (index < SEPARATE_POD_RUNS) initialPasses++;
+    } else if (verdict === "pending") {
+      pending++;
+      if (index < SEPARATE_POD_RUNS) initialPending++;
+    }
+  }
+  const initialSettled = rows.length >= SEPARATE_POD_RUNS && initialPending === 0;
   const confirm =
     label === "head" &&
     initialSettled &&
@@ -146,8 +164,12 @@ export function podCell(attempts: readonly Attempt[], id: string, label: string,
   const count = confirm ? POD_WISH_CONFIRMATION_RUNS : SEPARATE_POD_RUNS;
   if (rows.length > count)
     throw new Error(`${id}/${label}: more than the ${count} authorized scored runs`);
-  const complete = rows.length === count && rows.every(settled);
-  const passes = rows.filter(pass).length;
+  const verdict = cellVerdict(
+    rows.length,
+    count,
+    pending,
+    passes >= separatePodPassesNeeded(count)
+  );
   return {
     label,
     runs: rows.map(({ run }) => run),
@@ -159,13 +181,15 @@ export function podCell(attempts: readonly Attempt[], id: string, label: string,
     initialPasses,
     initialSettled,
     confirm,
-    bundle: first?.bundle,
-    prompt: first?.prompt,
-    identity: first?.identity,
-    promptDigest: first ? createHash("sha256").update(first.prompt).digest("hex") : undefined,
+    bundle: evidence?.bundle,
+    prompt: evidence?.prompt,
+    identity: evidence?.identity,
+    promptDigest: evidence ? createHash("sha256").update(evidence.prompt).digest("hex") : undefined,
     passes,
-    complete,
-    passesCase: complete && passes >= separatePodPassesNeeded(count),
+    pending,
+    verdict,
+    complete: verdict === "pass" || verdict === "fail",
+    passesCase: verdict === "pass",
     clauses: Object.fromEntries(
       CLAUSES.map((id) => [
         id,

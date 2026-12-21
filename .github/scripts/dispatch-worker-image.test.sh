@@ -588,17 +588,17 @@ check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-im
 check "reads the dispatched run's jobs until its build job succeeded" "$(is "$(count jobs-calls)" 2)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
-# worker_image_title <publish> <request_id>: the title worker-image.yaml's own run-name gives a
-# dispatch with those inputs, read with workflow_expressions.py, so the cases below fail when the
-# title and the script's filter stop agreeing.
+# Read the run title the workflow itself gives these inputs, so the cases below
+# fail when the title and the consumer's filter stop agreeing.
 worker_image_title() {
-  python3 - "$script_dir" "$1" "$2" <<'PY'
+  python3 - "$script_dir" "$1" "$2" "${3:-}" <<'PY'
 import pathlib, sys, yaml
-scripts, publish, request_id = pathlib.Path(sys.argv[1]), sys.argv[2] == "true", sys.argv[3]
+scripts, publish, request_id, pod_wish_commit = pathlib.Path(sys.argv[1]), sys.argv[2] == "true", sys.argv[3], sys.argv[4]
 sys.path.insert(0, str(scripts))
 from workflow_expressions import Evaluator, interpolate, text_of
 workflow = yaml.safe_load((scripts.parent / "workflows/worker-image.yaml").read_text())
-context = {"github": {"workflow": workflow["name"]}, "inputs": {"publish": publish, "request_id": request_id}}
+context = {"github": {"workflow": workflow["name"]},
+           "inputs": {"publish": publish, "request_id": request_id, "pod_wish_commit": pod_wish_commit}}
 print(text_of(interpolate(workflow["run-name"], Evaluator(context))))
 PY
 }
@@ -619,6 +619,15 @@ check "reuses neither probe" "$(is "$(contains "$out" '^reusing worker-image.yam
 check "waits on neither probe" "$(is "$(calls_of 48520315144 jobs)|$(calls_of 48520251307 jobs)" '0|0')"
 check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+echo "case: a successful replay image run of SHA cannot stand in for a worker image"
+jq -c --arg title "$(worker_image_title true '' "$head_sha")" '.workflow_runs[0].display_title = $title' \
+  "$fixtures/runs-list-success.json" > "$work/runs-list-pod-wish.json"
+RUNS_LIST="$work/runs-list-pod-wish.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  drive legion/INFRA-7989 "$head_sha" accepted run-queued.json
+check "exits 0, on the success of the dispatched run's build job" "$(is "$status" 0)"
+check "dispatches once instead of reusing the replay image" "$(is "$(count dispatch-calls)" 1)"
 
 echo "case: a listed release build of SHA, titled with its request_id, is taken"
 jq -c --arg title "$(worker_image_title true "$probe_request")" '.workflow_runs[0].display_title = $title' \

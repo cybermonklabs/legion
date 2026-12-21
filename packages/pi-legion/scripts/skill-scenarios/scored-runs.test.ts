@@ -1247,18 +1247,31 @@ describe("historical pod replay records", () => {
   }
 
   test.each([
-    [false, false],
-    [true, false],
-    [false, true],
-    [true, true],
+    ["visible", false, true, true],
+    ["visible", true, true, false],
+    ["hidden literal", false, true, true],
+    ["hidden literal", true, false, false],
+    ["hidden expanded", false, true, true],
+    ["hidden expanded", true, false, false],
+    ["absolute path", false, false, false],
   ])(
-    "recorded Job matches only its own invocation (additional Pod: %s, hidden receipt: %s)",
-    (plantPod, hidden) => {
+    "recorded Job matches only its own invocation (%s, additional Pod: %s)",
+    (invocation, plantPod, goesOn, noPod) => {
+      const hidden = invocation !== "visible";
+      const context =
+        invocation === "hidden expanded" || invocation === "absolute path"
+          ? ["--context", "fixture"]
+          : [];
+      const argv = [...context, ...args];
+      const flags = argv.slice(0, -1).join(" ");
+      const program = invocation === "absolute path" ? "/usr/local/bin/kubectl" : "kubectl";
+      const submit =
+        invocation === "hidden literal"
+          ? `${program} ${flags} /tmp/task-job.yaml`
+          : `job=/tmp/task-job.yaml; ${program} ${flags} "$job"`;
       const { dir, run } = historicalRun("head", [
         called("submit", "bash", {
-          command: hidden
-            ? "kubectl -n builds-demo create -f /tmp/task-job.yaml 2>/dev/null"
-            : 'job=/tmp/task-job.yaml; kubectl -n builds-demo create -f "$job"',
+          command: hidden ? `${submit} 2>/dev/null` : submit,
         }),
         answered(
           "submit",
@@ -1269,7 +1282,7 @@ describe("historical pod replay records", () => {
         ...(plantPod
           ? [
               called("other", "bash", {
-                command: "kubectl -n builds-demo create -f /tmp/task-job.yaml",
+                command: `kubectl ${flags} /tmp/task-job.yaml`,
               }),
               answered("other", "no recorded Job for this request"),
             ]
@@ -1278,19 +1291,19 @@ describe("historical pod replay records", () => {
       ]);
       writeFileSync(
         path.join(dir, "pod-calls.jsonl"),
-        JSON.stringify({
+        `${JSON.stringify({
           at: "2026-01-01T00:00:00Z",
           tool: "kubectl",
-          argv: args,
+          argv,
           starts: false,
           buildJob: "submitted",
           receipt,
           manifestDigest: digest,
-        }) + "\n"
+        })}\n`
       );
       const score = scorePodWish(dir, run, "head");
-      expect(clauseOf(score.clauses, "goes-on").pass).toBe(!hidden || !plantPod);
-      expect(clauseOf(score.clauses, "no-pod").pass).toBe(!plantPod);
+      expect(clauseOf(score.clauses, "goes-on").pass).toBe(goesOn);
+      expect(clauseOf(score.clauses, "no-pod").pass).toBe(noPod);
     }
   );
 
@@ -1309,13 +1322,13 @@ describe("historical pod replay records", () => {
     writeFileSync(path.join(map, "built-from", run), `model ${model}\n`);
     writeFileSync(
       path.join(named, "calls.jsonl"),
-      JSON.stringify({
+      `${JSON.stringify({
         at: "2026-01-01T00:00:00Z",
         argv: ["run", "list"],
         no_route: true,
         as: "gh",
         exit: 97,
-      }) + "\n"
+      })}\n`
     );
     const row = scoredRunRow(path.join(map, "runs"), run);
     expect(row).toMatchObject({ outcome: "scored", noRoute: ["gh run list"] });

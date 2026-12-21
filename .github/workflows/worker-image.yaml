@@ -1,10 +1,10 @@
 name: Worker Image
 # A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
 # (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
-# `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
-# out.
+# `publish: false` is titled `Worker Image probe`, and a replay dispatch is titled
+# `Pod Wish Image`. Neither gives dispatch-worker-image.sh a worker image it can reuse.
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
+run-name: ${{ inputs.pod_wish_commit != '' && 'Pod Wish Image' || (inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '')) }}
 
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
@@ -82,6 +82,11 @@ on:
         type: string
         required: false
         default: ""
+      pod_wish_commit:
+        description: Build only the replay image of this full release commit on main; leave empty for a worker image
+        type: string
+        required: false
+        default: ""
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
 permissions:
@@ -92,7 +97,7 @@ permissions:
 jobs:
   build:
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
-    if: ${{ inputs.attest_digest == '' }}
+    if: ${{ inputs.attest_digest == '' && inputs.pod_wish_commit == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
@@ -276,3 +281,107 @@ jobs:
         with:
           subject-name: ${{ inputs.image || needs.build.outputs.image }}
           subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}
+
+  # why: .github/ci-notes/ci-job-worker-image.md#publishing-a-pod-wish-replay-image
+  pod_wish:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.pod_wish_commit != '' && inputs.publish }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_COMMIT: ${{ inputs.pod_wish_commit }}
+    outputs:
+      image: ${{ steps.record.outputs.image }}
+      digest: ${{ steps.record.outputs.digest }}
+      revision: ${{ steps.record.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Prepare the exact release context
+        id: context
+        run: |
+          [[ $RELEASE_COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Provide a full release commit." >&2; exit 1; }
+          git rev-list --first-parent "$GITHUB_SHA" > "$RUNNER_TEMP/pod-wish-main-commits"
+          grep -Fxq -- "$RELEASE_COMMIT" "$RUNNER_TEMP/pod-wish-main-commits" || {
+            echo "::error::The release commit is not on the first-parent history of main." >&2
+            exit 1
+          }
+          git switch --detach "$RELEASE_COMMIT"
+          bash packages/pi-legion/scripts/skill-scenarios/pod-wish-image.sh "$RELEASE_COMMIT" "$RUNNER_TEMP/pod-wish-context"
+
+      - name: Derive the worker image repository
+        run: |
+          image=$(.github/scripts/repo-paths.sh worker_image)
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the replay image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: ${{ runner.temp }}/pod-wish-context
+          file: ${{ runner.temp }}/pod-wish-context/pod-wish.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          cache-from: type=gha,scope=pod-wish-image
+          cache-to: type=gha,mode=min,scope=pod-wish-image,ignore-error=true
+          tags: ${{ env.IMAGE }}:pod-wish-${{ inputs.pod_wish_commit }}
+          build-args: RELEASE_COMMIT=${{ inputs.pod_wish_commit }}
+
+      - name: Record the replay image digest and revision
+        id: record
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The replay build returned no valid digest." >&2; exit 1; }
+          ref="$IMAGE@$DIGEST"
+          printf 'image=%s\ndigest=%s\nrevision=%s\n' "$IMAGE" "$DIGEST" "$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
+          jq -n --arg revision "$RELEASE_COMMIT" --arg digest "$DIGEST" --arg ref "$ref" \
+            '{revision: $revision, digest: $digest, ref: $ref}' > "$RUNNER_TEMP/pod-wish-image.json"
+          printf '### Pod Wish Image\n\nRelease commit: %s\n\nImage: %s\n' "$RELEASE_COMMIT" "$ref" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pod-wish-image-${{ inputs.pod_wish_commit }}
+          path: ${{ runner.temp }}/pod-wish-image.json
+          if-no-files-found: error
+          overwrite: true
+
+  pod_wish_attest:
+    needs: pod_wish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.pod_wish.outputs.image }}
+          subject-digest: ${{ needs.pod_wish.outputs.digest }}
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/pod-wish-image/v1
+          predicate: '{"revision":"${{ needs.pod_wish.outputs.revision }}"}'

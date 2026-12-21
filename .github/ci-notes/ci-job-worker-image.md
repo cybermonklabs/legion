@@ -473,3 +473,32 @@ That job's end without success, or jobs that list no `build` job, send the scrip
 While the run's jobs list no `build` job, none waits in the group yet, and the script reads the run alone, to tell whether it ended.
 So each round reads the run's jobs and at most one more, the run, the list or the holder's jobs, except a round that reads the `build` job completed cancelled: that round reads the list again up to `MOVE_READS` times, `WAIT_SECONDS` apart, then the run it moves to once, if it moves to one.
 
+## Publishing a Pod Wish replay image
+
+From the collector's approved release commit, dispatch `worker-image.yaml` on `main` with `pod_wish_commit` set to that full commit ID. The job checks the first-parent history of the dispatch's `main` commit, then uses the requested commit's context script and its generated Dockerfile. The release push filters do not apply to this dispatch. It builds no ordinary worker image.
+
+Read the `pod-wish-image-<commit>` artifact from that exact successful run, not the registry tag. OpenID Connect identifies the workflow and its dispatch revision; the signed predicate identifies the release revision used to build the image. The recipe also puts that revision in the `org.opencontainers.image.revision` label. Use the existing registry read access to verify the signature and pass the verified digest reference as the replay `image`.
+
+```bash
+repo=cybermonklabs/legion
+# Set release_commit to the full approved release commit before running this block.
+run_id=$(gh api -X POST "repos/$repo/actions/workflows/worker-image.yaml/dispatches" \
+  -f ref=main -f "inputs[pod_wish_commit]=$release_commit" \
+  -F return_run_details=true --jq .workflow_run_id) &&
+gh run watch "$run_id" --repo "$repo" --exit-status &&
+record_dir=$(mktemp -d) &&
+gh run download "$run_id" --repo "$repo" --name "pod-wish-image-$release_commit" \
+  --dir "$record_dir" &&
+image=$(jq -er --arg revision "$release_commit" \
+  'select(.revision == $revision) | .ref | select(test("@sha256:[0-9a-f]{64}$"))' \
+  "$record_dir/pod-wish-image.json") &&
+attestations=$(gh attestation verify "oci://$image" --repo "$repo" --source-ref refs/heads/main \
+  --cert-identity "https://github.com/$repo/.github/workflows/worker-image.yaml@refs/heads/main" \
+  --deny-self-hosted-runners --predicate-type "https://github.com/$repo/attestations/pod-wish-image/v1" \
+  --format json) &&
+jq -er --arg revision "$release_commit" --arg image "$image" \
+  'select(any(.[]; .verificationResult.statement.predicate.revision == $revision)) | $image' \
+  <<<"$attestations"
+```
+
+The command prints the digest reference only if the signed release revision matches. A dispatch can select a release older than the current head of `main`, provided it contains the replay recipe. The signer revision need not equal `release_commit`.

@@ -1,7 +1,7 @@
 import { lstat, readFile } from "node:fs/promises";
 import { isIP, Socket } from "node:net";
 import { z } from "zod";
-import { REPLAY_NAMESPACE } from "./pod-wish-contracts";
+import { REPLAY_NAMESPACE, ReplayModel, ReplayRelay } from "./pod-wish-contracts";
 
 export const REPLAY_MODEL_TOKEN = "/run/pod-wish-model/token";
 const BOUND_MS = 4_000;
@@ -92,18 +92,8 @@ async function main([peersFile, relay, model, ...extra]: string[]) {
         if (error.code !== "ENOENT") throw error;
       }
     );
-  const base = new URL(relay);
-  if (
-    base.protocol !== "http:" ||
-    isIP(base.hostname) !== 4 ||
-    base.port !== "4000" ||
-    base.username ||
-    base.password ||
-    base.search ||
-    base.hash ||
-    base.pathname !== "/"
-  )
-    throw new Error("the model relay must name its fixed cluster address and port");
+  const base = new URL(ReplayRelay.parse(relay));
+  ReplayModel.parse(model);
   const token = (await readFile(REPLAY_MODEL_TOKEN, "utf8")).trim();
   if (!token || /[\r\n]/.test(token)) throw new Error("the Job has no model-only token");
   const peers: unknown = JSON.parse(await readFile(peersFile, "utf8"));

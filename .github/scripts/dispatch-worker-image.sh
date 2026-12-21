@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Builds the worker image of an e2e.yaml run's head before a kind proof reads it, or waits on a
 # build of that head already started: reads worker-image.yaml's dispatched runs of SHA, validates
-# every page against total_count, leaves out each probe (a run titled `Worker Image probe`, a
-# dispatch with publish false, which pushes no image and holds no group of SHA), and waits on a
-# success, else the oldest queued or in progress; when
+# every page against total_count, leaves out probes and replay image runs (neither pushes the
+# worker image), and waits on a success, else the oldest queued or in progress; when
 # there is none, dispatches .github/workflows/worker-image.yaml on REF. Its build job builds,
 # probes and pushes REF's head, or keeps the image its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex>
 # tag already names. It prints which run it took, the reused or the dispatched one, with its id
@@ -150,7 +149,7 @@ read_run() {
 }
 
 # find_run [<note>]: reads worker-image.yaml's dispatched runs of SHA, validates every page against
-# total_count, and prints each run listed but a probe, newest first as GitHub lists them, with its
+# total_count, and prints each worker build run listed, newest first as GitHub lists them, with its
 # status and conclusion, <note> naming the read. Of the runs this script has not waited on yet, sets
 # success_run to one completed with success and live_run to the oldest queued or in progress, each as
 # "<id> <html_url>" or nothing when there is none. An invalid list exits 1 without retrying;
@@ -163,7 +162,7 @@ find_run() {
   if ! runs=$(jq -sr -L "$script_dir" '
     include "workflow-run-pages";
     complete_workflow_runs
-    | select((.display_title // "") | test("^Worker Image probe( · |$)") | not)
+    | select((.display_title // "") | test("^(Worker Image probe( · |$)|Pod Wish Image$)") | not)
     | "\(.id) \(.status) \(.conclusion) \(.html_url)"' <<<"$pages"); then
     echo "::error::Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches no further build."
     exit 1

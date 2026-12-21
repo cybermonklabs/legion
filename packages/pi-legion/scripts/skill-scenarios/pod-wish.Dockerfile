@@ -39,6 +39,12 @@ git -C /opt/pod-wish/legion checkout --detach "$RELEASE_COMMIT"
 [[ $(git -C /opt/pod-wish/legion rev-parse HEAD) = "$RELEASE_COMMIT" ]]
 [[ $(git -C /opt/pod-wish/legion rev-list --count HEAD) = 1 ]]
 git -C /opt/pod-wish/legion remote remove origin
+seed=/opt/pod-wish/release.git
+git init --quiet --bare --template= --initial-branch=release "$seed"
+printf '%s\n' /opt/pod-wish/legion/.git/objects >"$seed/objects/info/alternates"
+printf '%s\n' "$RELEASE_COMMIT" >"$seed/shallow"
+git --git-dir="$seed" update-ref refs/heads/release "$RELEASE_COMMIT"
+[[ $(git --git-dir="$seed" rev-parse HEAD) = "$RELEASE_COMMIT" ]]
 chown -R 1000:1000 /opt/pod-wish/legion
 SH
 WORKDIR /opt/pod-wish/legion
@@ -102,7 +108,6 @@ COPY --from=inputs /opt/omp/ /opt/omp/
 COPY --from=programs /opt/pod-wish/bin/ /opt/pod-wish/bin/
 COPY --from=programs --chown=1000:1000 /opt/pod-wish/texts/ /opt/pod-wish/texts/
 ENV SKILL_REBUILD_LEGION=/opt/pod-wish/bin/legion \
-    SKILL_SCENARIOS_PREBUILT_KEY=$RELEASE_COMMIT \
     SKILL_SCENARIOS_PREBUILT_TEXTS=/opt/pod-wish/texts/$RELEASE_COMMIT \
     SKILL_SCENARIOS_PREBUILT_DISPATCH=/opt/pod-wish/bin/dispatch \
     SKILL_SCENARIOS_PREBUILT_LISTENER=/opt/pod-wish/bin/listener \
@@ -122,6 +127,7 @@ nats-server -v
 legion leak-check credentials 'image preflight' <<<'public image preflight'
 [[ $("$SKILL_SCENARIOS_PREBUILT_CONNECTIONS" -process) =~ ^[1-9][0-9]*$ ]]
 export SKILL_SCENARIOS_WORK=/tmp/profile-check SKILL_SCENARIOS_MODEL=standin
+export SKILL_SCENARIOS_PREBUILT_KEY=$RELEASE_COMMIT
 rig=packages/pi-legion/scripts/skill-scenarios/rig.sh
 texts=packages/pi-legion/scripts/skill-scenarios/label-texts.sh
 head=$(bash "$texts" key "$PWD")

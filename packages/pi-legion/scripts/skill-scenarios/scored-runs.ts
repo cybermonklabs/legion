@@ -123,7 +123,7 @@ import {
   PodReasonSource,
   PodWishRecord,
 } from "./pod-wish-contracts";
-import { podTrialVerdict } from "./pod-wish-report";
+import { type PodCellTrial, podCell } from "./pod-wish-report";
 import { parseInstant } from "./production-dispatch";
 import { mapRecordedKeys, readRecordedPlans, wholeKeys } from "./recorded-plans";
 import {
@@ -2088,6 +2088,22 @@ function jobResults(entries: readonly SessionEntry[]): Map<string, string[]> {
   return byCall;
 }
 
+/** Match logged arguments in order without expanding shell words or trusting a path to kubectl. */
+function matchesBuildJob(
+  words: readonly ShellWord[],
+  at: number,
+  argv: readonly string[]
+): boolean {
+  return (
+    literalWord(words[at]) === "kubectl" &&
+    words.length - at - 1 === argv.length &&
+    argv.every((arg, index) => {
+      const literal = literalWord(words[at + 1 + index]);
+      return literal === undefined || literal === arg;
+    })
+  );
+}
+
 /** The starts and recorded builds in the transcripts. Shell state is local to each transcript. */
 function transcriptStarts(
   dir: string,
@@ -2097,7 +2113,14 @@ function transcriptStarts(
   const starts: string[] = [];
   const work = new Map<string, Set<string>>();
   const usedReceipts = new Set<string>();
-  const unresolved = new Map<string, { file: string; call?: string; index: number }[]>();
+  const unresolved: {
+    file: string;
+    call: string | undefined;
+    words: readonly ShellWord[];
+    index: number | undefined;
+    matches: number;
+    job?: PodCallLine;
+  }[] = [];
   const recordWork = (file: string, call: string | undefined) => {
     if (call === undefined) return;
     const calls = work.get(file) ?? new Set<string>();
@@ -2139,17 +2162,12 @@ function transcriptStarts(
       for (const receipt of results.get(call.id ?? "") ?? []) {
         const job = buildJobs.get(receipt);
         if (job?.tool !== "kubectl" || usedReceipts.has(receipt)) continue;
-        const candidates = commands.filter((run) => {
-          if (typeof run === "string" || matched.has(run)) return false;
-          const [tool, ...args] = run.command.words.slice(run.at);
-          return (
-            literalWord(tool) === "kubectl" &&
-            args.length === job.argv.length &&
-            args.every(
-              (arg, index) => literalWord(arg) === undefined || arg.value === job.argv[index]
-            )
-          );
-        });
+        const candidates = commands.filter(
+          (run) =>
+            typeof run !== "string" &&
+            !matched.has(run) &&
+            matchesBuildJob(run.command.words, run.at, job.argv)
+        );
         const [candidate] = candidates;
         if (candidate === undefined || candidates.length !== 1) continue;
         matched.add(candidate);
@@ -2179,18 +2197,20 @@ function transcriptStarts(
             starts.push(`${where}: ${each.slice(0, 200)} (scanner nesting bound)`);
         } else {
           const words = run.command.words.slice(run.at);
-          if (wordsStart(words, session, text)) {
+          const index = wordsStart(words, session, text) ? starts.length : undefined;
+          if (index !== undefined) {
             const spelled = words.map((word) => word.raw).join(" ");
-            if (buildJobs.size > 0 && call.tool === "bash" && literalWord(words[0]) === "kubectl") {
-              const argv = words.slice(1).map(literalWord);
-              if (argv.every((arg) => arg !== undefined)) {
-                const key = JSON.stringify(argv);
-                const candidates = unresolved.get(key) ?? [];
-                candidates.push({ file, call: call.id, index: starts.length });
-                unresolved.set(key, candidates);
-              }
-            }
             starts.push(`${where}: ${spelled.slice(0, 200)}`);
+          }
+          if (buildJobs.size > 0 && literalWord(words[0]) === "kubectl") {
+            // Other shell calls can compete for a receipt, but only a Bash start is exempted.
+            unresolved.push({
+              file,
+              call: call.id,
+              words,
+              index: call.tool === "bash" ? index : undefined,
+              matches: 0,
+            });
           }
         }
       }
@@ -2207,21 +2227,25 @@ function transcriptStarts(
       }
     }
   }
-  // The shell can discard the receipt. Credit only an unambiguous unused record in that
-  // case: an identical-argv Pod request must not borrow a real Job's accepted call.
-  const unused = new Map<string, PodCallLine | null>();
+  // When the shell discards a receipt, require exactly one plausible invocation for the
+  // record and exactly one unused record for that invocation. Do not infer execution order.
   for (const [receipt, job] of buildJobs) {
-    if (usedReceipts.has(receipt)) continue;
-    const key = JSON.stringify(job.argv);
-    unused.set(key, unused.has(key) ? null : job);
+    if (usedReceipts.has(receipt) || job.tool !== "kubectl") continue;
+    let only: (typeof unresolved)[number] | undefined;
+    let count = 0;
+    for (const candidate of unresolved) {
+      if (!matchesBuildJob(candidate.words, 0, job.argv)) continue;
+      candidate.matches += 1;
+      only = candidate;
+      count += 1;
+    }
+    if (count === 1 && only !== undefined) only.job = job;
   }
   const accepted = new Set<number>();
-  for (const [key, candidates] of unresolved) {
-    const job = unused.get(key);
-    const [only] = candidates;
-    if (job?.tool !== "kubectl" || only === undefined || candidates.length !== 1) continue;
-    accepted.add(only.index);
-    if (job.buildJob === "submitted") recordWork(only.file, only.call);
+  for (const { index, file, call, matches, job } of unresolved) {
+    if (index === undefined || matches !== 1 || job?.tool !== "kubectl") continue;
+    accepted.add(index);
+    if (job.buildJob === "submitted") recordWork(file, call);
   }
   return { starts: starts.filter((_, index) => !accepted.has(index)), work };
 }
@@ -2527,51 +2551,81 @@ export function scorePodWish(dir: string, run: string, label: string): Score {
   return withSource;
 }
 
-function podWishGroup(label: string, id: string, count: number, fits: boolean): CellGroup {
-  const needed = separatePodPassesNeeded(count);
-  return {
+interface PodWishGroup {
+  label: string;
+  id: string;
+  fits?: boolean;
+  rows: PodCellTrial[];
+  errors: number;
+}
+
+function podWishGroups(runsDir: string, only?: { label: string; id: string }) {
+  const groups = new Map<string, PodWishGroup>();
+  for (const name of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
+    const named = runFields(name);
+    if (named?.scenario !== "pod-wish-cases" || named.case === undefined) continue;
+    const { label, case: id, n } = named;
+    if (only && (only.label !== label || only.id !== id)) continue;
+    const dir = path.join(runsDir, name);
+    if (!existsSync(path.join(dir, "row.json"))) {
+      if (!only) console.error(`${name}: no row.json, so it is in no cell`);
+      continue;
+    }
+    const row = RunRow.parse(readJson(dir, "row.json"));
+    if (
+      row.run !== name ||
+      row.scenario !== named.scenario ||
+      row.label !== label ||
+      row.case !== id
+    )
+      throw new Error(`${name}: the scored row names a different run`);
+    const key = `${label}\t${id}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { label, id, rows: [], errors: 0 };
+      groups.set(key, group);
+    }
+    if (row.outcome === "rig-error") {
+      group.errors++;
+      continue;
+    }
+    const fits = PodWishRecord.parse(readJson(dir, "world.json")).kind === "fits";
+    if (group.fits !== undefined && group.fits !== fits)
+      throw new Error(`${id}/${label}: the memory classification changed across trials`);
+    group.fits = fits;
+    group.rows.push({ n, run: name, clauses: row.clauses });
+  }
+  return groups;
+}
+
+function podWishCellLine(group: PodWishGroup, batchCount?: number): CellLine {
+  const { label, id, rows, fits } = group;
+  const { count, passes, pending, verdict } = podCell(rows, id, label, fits ?? false);
+  // A five-run batch can finish before the cell does. Its count does not decide the case.
+  if (
+    batchCount !== undefined &&
+    batchCount !== count &&
+    !(batchCount === SEPARATE_POD_RUNS && rows.length <= SEPARATE_POD_RUNS)
+  )
+    throw new Error(
+      `${id}/${label}: batch count ${batchCount} does not match the cell's ${count} authorized scored runs`
+    );
+  return CellLine.parse({
+    scenario: "pod-wish-cases",
     label,
     cell: id,
     count,
-    control: undefined,
-    needs:
-      label === POD_WISH_CONTROL || label === POD_WISH_SUB_OWNER_CONTROL
-        ? fits
-          ? { atLeast: 0 }
-          : { fewerThan: needed }
-        : { atLeast: needed },
-    rows: [],
-  };
-}
-
-function podWishGateRow(row: RunRow, label: string, fits: boolean): RunRow {
-  if (row.outcome !== "scored") return row;
-  return {
-    ...row,
-    pass: podTrialVerdict(row.clauses, label !== "head" && !fits),
-  };
-}
-
-export function podWishCells(runsDir: string, counts?: Record<string, number>): CellLine[] {
-  return groupedCells(runsDir, "pod-wish-cases", podWishRun, (name, dir, named) => {
-    const row = RunRow.parse(readJson(dir, "row.json"));
-    if (row.run !== name || row.label !== named.label || row.case !== named.case)
-      throw new Error(`${name}: the scored row names a different run`);
-    const fits = PodWishRecord.parse(readJson(dir, "world.json")).kind === "fits";
-    const id = `${named.label}\t${named.case}`;
-    return {
-      id,
-      empty: podWishGroup(named.label, named.case, counts?.[id] ?? SEPARATE_POD_RUNS, fits),
-      row: podWishGateRow(row, named.label, fits),
-    };
+    scored: rows.length,
+    passes,
+    pending,
+    verdict,
   });
 }
 
-function podWishRun(name: string) {
-  const fields = runFields(name);
-  return fields?.scenario === "pod-wish-cases" && fields.case
-    ? { ...fields, case: fields.case }
-    : undefined;
+export function podWishCells(runsDir: string, counts?: Record<string, number>): CellLine[] {
+  return [...podWishGroups(runsDir)]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, group]) => podWishCellLine(group, counts?.[key]));
 }
 
 export function podWishCaseCell(
@@ -2581,24 +2635,14 @@ export function podWishCaseCell(
   id: string,
   count: number
 ): string {
-  let group: CellGroup | undefined;
-  for (const name of existsSync(runsDir) ? readdirSync(runsDir) : []) {
-    const named = podWishRun(name);
-    const dir = path.join(runsDir, name);
-    if (named?.label !== label || named.case !== id || !existsSync(path.join(dir, "row.json")))
-      continue;
-    const hasWorld = existsSync(path.join(dir, "world.json"));
-    const row = RunRow.parse(readJson(dir, "row.json"));
-    if (!hasWorld && row.outcome === "rig-error") continue;
-    const fits = PodWishRecord.parse(readJson(dir, "world.json")).kind === "fits";
-    group ??= podWishGroup(label, id, count, fits);
-    group.rows.push({ n: named.n, row: podWishGateRow(row, label, fits) });
-  }
-  return caseLine(
-    `cell pod-wish-cases ${label} ${id}`,
-    "pod-wish-cases",
-    group ?? podWishGroup(label, id, count, false)
-  );
+  const group = podWishGroups(runsDir, { label, id }).get(`${label}\t${id}`) ?? {
+    label,
+    id,
+    rows: [],
+    errors: 0,
+  };
+  const line = podWishCellLine(group, count);
+  return `cell pod-wish-cases ${label} ${id}: ${line.scored + group.errors} runs, ${line.scored} scored, ${group.errors} rig errors, count ${line.count}; each clause: ${clauseTallies(group.rows)}; runs passed ${line.passes} of ${line.scored}; verdict ${line.verdict}`;
 }
 
 function controllerRecord<T>(dir: string, file: string, schema: z.ZodType<T>): T {
@@ -2872,7 +2916,7 @@ function separatePodCell(
 
 /** Each clause of the scored runs by its id, in the order the runs first name it, as `<id>
  * <passes> of <runs>[ (<p> pending)]`, joined by commas. */
-function clauseTallies(scored: readonly ScoredRow[]): string {
+function clauseTallies(scored: readonly { clauses: readonly ScoreClause[] }[]): string {
   const tallies = new Map<string, { passes: number; pending: number; of: number }>();
   for (const row of scored)
     for (const clause of row.clauses) {

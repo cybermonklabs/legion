@@ -140,6 +140,7 @@ def images_targets():
             "check-image-trigger-paths.sh",
             "test-lib.sh",
             "workflow_paths.py",
+            "//:.github/workflows/worker-image.yaml",
             "//bazel:bazel_patterns.py",
             "//bazel:tree-aggregates.sh",
             "//bazel/go:defs.bzl",
@@ -294,6 +295,18 @@ def images_targets():
         src = "worker-image-contract-order.test.sh",
         data = ["//:.github/workflows/worker-image.yaml"],
         tools = _PYYAML,
+    )
+
+    # Job test-arm64: the replay dispatch, release context and digest handoff without registry access.
+    tool_harness_test(
+        name = "pod_wish_image_workflow_test",
+        src = "pod-wish-image-workflow.test.sh",
+        data = [
+            "workflow_expressions.py",
+            "//:.github/workflows/worker-image.yaml",
+            "//packages/pi-legion:tree",
+        ],
+        tools = ["jq", "pyyaml"],
     )
 
     # Job test-arm64: the worker image's kept step, which keeps or replaces the image its commit's

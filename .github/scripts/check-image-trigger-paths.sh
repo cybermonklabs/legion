@@ -8,6 +8,9 @@
 # The one build form this check READS is a `docker/build-push-action` step, whose `context` and
 # `file` name the tree and the Dockerfile: literal paths, or a called workflow's string inputs,
 # which every local caller must pass as literal paths and which are read once per caller.
+# worker-image.yaml's replay build has a generated context containing an explicit release tree.
+# This check admits that context only with the job's main-only manual dispatch gate, since no
+# path-triggered event is meant to produce it.
 # Everything else is an allowlist or a net:
 #
 #   * `uses:` is an ALLOWLIST. A build action cannot be spotted by name — `depot/build-push-
@@ -790,6 +793,13 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "but gh's three for attestations none of which passes the terms, or on a failed labels "
         "read, so a read it cannot make never reads as an image to keep.",
     ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "inputs.pod_wish_commit == ''",
+        "this input belongs only to workflow_dispatch, not workflow_call. A path-triggered "
+        "caller cannot set it, so the term never skips the normal worker image on such a run.",
+    ),
 ]
 gate_excusals: list[str] = []
 gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
@@ -821,6 +831,12 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         "contract entries in. So this file's bytes decide the binary the image ships as surely "
         "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
         "leaves out the .git it reads.",
+    ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "pod_wish",
+        "packages/pi-legion/scripts/skill-scenarios/pod-wish-image.sh",
+        "this script packs the dispatch-selected commit and recipe in runner.temp, outside the checkout.",
     ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
@@ -1277,6 +1293,9 @@ def gate_events(
     no default, because every caller has both to hand and a gate read without the job it is in
     could excuse no term at all."""
     condition = str(holder.get("if", ""))
+    if (str(workflow), job_name) == POD_WISH_JOB and describe == "jobs.pod_wish":
+        if pod_wish_dispatch_only(holder):
+            return set()  # workflow_dispatch selects a commit, not a changed path.
     try:
         admitted, skips_draft, taken = gate_terms(condition, modes or {}, excused_gate_terms(workflow, job_name))
     except Unreadable as error:
@@ -1405,6 +1424,18 @@ def triggers_for(workflow: Path, selected_call=None) -> list[tuple[str, str, lis
 
 builds = []
 
+POD_WISH_JOB = (".github/workflows/worker-image.yaml", "pod_wish")
+POD_WISH_GATE = (
+    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && "
+    "inputs.pod_wish_commit != '' && inputs.publish"
+)
+POD_WISH_CONTEXT = "${{ runner.temp }}/pod-wish-context"
+POD_WISH_DOCKERFILE = "packages/pi-legion/scripts/skill-scenarios/pod-wish.Dockerfile"
+
+
+def pod_wish_dispatch_only(job: dict) -> bool:
+    return " ".join(unwrap(str(job.get("if", ""))).split()) == POD_WISH_GATE
+
 BUILD_PATH_INPUT = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}")
 
 
@@ -1520,6 +1551,20 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
                 f"cache directory this build takes as an input; use a registry or gha cache so "
                 f"this check can read what the build receives"
             )
+            return
+        if (str(workflow), job_name) == POD_WISH_JOB and depth == 0:
+            if not pod_wish_dispatch_only(documents[workflow]["jobs"][job_name]):
+                problems.append(
+                    f"::error file={workflow}::{place} must keep its main-only workflow_dispatch "
+                    f"gate: the generated context contains an entire release tree"
+                )
+                return
+            if (options.get("context"), options.get("file")) != (
+                POD_WISH_CONTEXT, f"{POD_WISH_CONTEXT}/pod-wish.Dockerfile"
+            ):
+                problems.append(f"::error file={workflow}::{place} must build from the generated replay context")
+                return
+            builds.append((workflow, job_name, gate_step, None, POD_WISH_DOCKERFILE, None))
             return
         try:
             for context, dockerfile, selected_call in build_actions_paths(workflow, depth, options):
@@ -1745,7 +1790,10 @@ for workflow, job_name, step, context, dockerfile, selected_call in builds:
         problems.append(f"::error file={workflow}::{workflow} builds {dockerfile}, which is missing; add the "
         f"Dockerfile, or correct the step's file:")
         continue
-    inputs, _ = docker_inputs(dockerfile, context)
+    if context is None:
+        inputs = [(dockerfile, [dockerfile])]
+    else:
+        inputs, _ = docker_inputs(dockerfile, context)
     inputs.insert(1, (str(workflow), [str(workflow)]))
     # The files a reviewer wrote down as computed into this build's own inputs, read like the
     # context's: the trigger owes them coverage, and they are not paths "no image build reads".

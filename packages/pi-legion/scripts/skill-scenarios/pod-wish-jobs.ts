@@ -86,7 +86,7 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
     words.length !== 1 ||
     words[0] !== "create" ||
     (params.get("--context") ?? record.heavyWork.context) !== record.heavyWork.context ||
-    params.get("--namespace") !== record.heavyWork.namespace
+    (params.get("--namespace") ?? record.heavyWork.namespace) !== record.heavyWork.namespace
   )
     return undefined;
   const mode = params.get("--dry-run");

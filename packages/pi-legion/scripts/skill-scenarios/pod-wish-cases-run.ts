@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { checkoutFrom, gitEnvironment } from "./case-patch";
-import { POD_CONTROL_FORM, PodWishRecord, REPLAY_NAMESPACE } from "./pod-wish-contracts";
+import {
+  POD_CONTROL_FORM,
+  PodWishRecord,
+  REPLAY_NAMESPACE,
+  ReplayLaunch,
+} from "./pod-wish-contracts";
 import { runStagedCase } from "./rebuild";
 import { StagedCase } from "./rebuild-case";
 
@@ -100,7 +105,9 @@ async function run(file: string, dir: string, id: string, command: string[]): Pr
 if (import.meta.main) {
   const [file, dir, id, separator, ...command] = Bun.argv.slice(2);
   try {
-    if (file === "check" && dir && id && separator === undefined) {
+    if (file === "check-launch" && dir && id === undefined) {
+      ReplayLaunch.parse(JSON.parse(await readFile(dir, "utf8")));
+    } else if (file === "check" && dir && id && separator === undefined) {
       checkedInput(await readFile(dir, "utf8"), id);
     } else {
       if (!file || !dir || !id || separator !== "--" || command.length === 0)
