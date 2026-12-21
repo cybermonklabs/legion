@@ -155,7 +155,7 @@ case $mode in
   seeded)
     for index in "${!binaries[@]}"; do
       run "$index" "$index" -test.v=test2json \
-        -test.run '^(FuzzStepAgreesWithLean|TestStepAgreesWithLean)/(seed-6534|merged_gate_asks_no_read|merged_gate_shut_asks_no_read)$' &
+        -test.run '^TestReplayGateSeed$' &
     done
     ;;
   # Four workers on any box, the CPUs of the hosted runner the scheduled run takes: each worker is

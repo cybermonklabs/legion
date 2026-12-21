@@ -101,6 +101,7 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 					before.ID, before.Needs, before.Line, before.PullState, before.State, before.At, before.Wait,
 					before.PassedHead, goTask.State, goTask.At, goTask.Wait, leanTask.State, leanTask.At, leanTask.Wait)
 			}
+			fmt.Printf("scope-probe merger-owed before=%t go=%t lean=%t\n", s.MergerOwed, next.MergerOwed, leanState.MergerOwed)
 			fmt.Printf("scope-probe go-effects=%+v lean-effects=%+v\n", effects, leanEffects)
 			return &d, nil
 		}
@@ -110,6 +111,20 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 		s = next
 	}
 	return nil, nil
+}
+
+func TestReplayGateSeed(t *testing.T) {
+	requireLean(t)
+	const seed = 1797892858
+	for _, run := range seedRuns(seed) {
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil)
+		if err != nil {
+			t.Fatalf("seed %d (%s): %v", seed, run.family, err)
+		}
+		if d != nil {
+			t.Errorf("seed %d (%s): %v", seed, run.family, d)
+		}
+	}
 }
 
 func differ(goBytes, leanBytes []byte) (disagreement, error) {
