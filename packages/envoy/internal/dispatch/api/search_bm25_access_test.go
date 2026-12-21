@@ -14,50 +14,72 @@ import (
 
 // TestBM25ReadRejectsPrivateCandidates checks the read itself, before its page joins candidates.
 // Removing the owner filter must expose each private kind in the body and newest lists and both
-// named kinds in each title-scan shape; otherwise a clean result would not exercise that arm.
+// named kinds in each title-scan shape; otherwise a clean result would not exercise that arm. The
+// completion case is a keystroke search of the word's start, whose body list only the completion
+// scans fill (searchBM25CompletionScan). Negative control: a completion scan without its filters
+// exposes a private item of every kind there; seen failing so.
 func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
 	document := createProjectDocument(t, f.handler, "VAULT", projectAccessWord+" handbook", "The "+projectAccessWord+" handbook.")
 	ctx := context.Background()
+	drainSearchItems(t, ctx, f.database)
+	RefreshEverySearchTermStats(ctx, f.database.Pool)
 	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("bob"))
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
 	for _, tc := range []struct {
-		name, text, list string
-		kinds            []string
-		rankedTitle      bool
+		name, text, list       string
+		kinds                  []string
+		rankedTitle, keystroke bool
 	}{
-		{"body", projectAccessWord, searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
-		{"few titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, false},
-		{"ranked titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, true},
-		{"newest", "the -ferryboat", searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"body", projectAccessWord, searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false, false},
+		{"few titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, false, false},
+		{"ranked titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, true, false},
+		{"newest", "the -ferryboat", searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false, false},
+		{"completion", projectAccessWord[:6], searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false, true},
 	} {
 		for path := range searchBM25Paths {
 			t.Run(fmt.Sprintf("%s on path %d", tc.name, path), func(t *testing.T) {
-				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, path)
+				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, tc.keystroke, path)
 			})
 		}
 	}
 }
 
 // requireBM25ReadRejectsPrivate is one row of TestBM25ReadRejectsPrivateCandidates: the read of
-// text on path, its ranked title scans alone where rankedTitle, exposes each of kinds' private
-// items in list without its owner filter and none with it.
+// text on path, in the keystroke tier where keystroke, its ranked title scans alone where
+// rankedTitle, exposes each of kinds' private items in list without its owner filter and none with
+// it. The names statement counts only the names of the projects its reader sees
+// (TestTheNamesStatementCountsTheSearchsOwnProjects), so a title list reads the names it answers for
+// the server's viewer, VAULT's among them, and the read's owner filter is what holds them out.
 func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, document string, viewer model.Viewer,
-	text, list string, kinds []string, rankedTitle bool, path searchBM25Path,
+	text, list string, kinds []string, rankedTitle, keystroke bool, path searchBM25Path,
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-	statement := parameters.kinds.statements().bm25Read[path]
-	if rankedTitle {
-		statement = rankedTitleScansAlone(t, statement, parameters)
+	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer,
+		keywordsOnly: keystroke}
+	var names *searchNames
+	switch {
+	case rankedTitle:
+		ranked := rankedTitleScansAlone(t, ctx, f.database, parameters)
+		names = &ranked
+	case list == searchListTitle:
+		engine, err := readSearchEngine(ctx, f.database.Pool, text)
+		if err != nil {
+			t.Fatalf("read %q: %v", text, err)
+		}
+		every := parameters
+		every.viewer = everyProjectViewer
+		found := namesForTest(t, ctx, f.database.Pool, every, engine)
+		names = &found
 	}
+	statement := parameters.kinds.statements().bm25Read[path]
 	without := bm25ReadWithoutOwnerFilter(t, statement)
-	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
-	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
+	control := bm25ReadAnswerWith(t, ctx, f.database, without, path, parameters, names)
+	got := bm25ReadAnswerWith(t, ctx, f.database, statement, path, parameters, names)
 	for _, kind := range kinds {
 		private := map[string]bool{}
 		for _, item := range f.items["VAULT"] {

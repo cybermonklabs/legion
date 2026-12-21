@@ -19,19 +19,22 @@ import (
 // search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
 // bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
 // only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
-// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
+// person's write (DrainSearchItemsQueue), and the walk over every item, made once as the fill
+// (FillSearchItems) and again as the refresh after a change to what a row holds
+// (RefreshSearchItemsWhen). Both write from the same per-kind read (searchItemSources), compute
+// the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
-// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
-// space at either end. Every stored name goes through it (SearchNameOfIssue,
+// with each `-`, `_`, `.` and `/` read as a space, each run of white space read as one space, and
+// no space at either end. Every stored name goes through it (SearchNameOfIssue,
 // SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
-// `infra-controller` are the one name `infra controller`.
+// `infra-controller` are the one name `infra controller`, and `Dispatch/Legion/Envoy` holds the
+// word `legion`. Migration 20261221014431's search_items_name_of_the_release_before reads `/` as a
+// space in SQL too, for a name the release before wrote, so the two must read it alike.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
-		case '-', '_', '.':
+		case '-', '_', '.', '/':
 			return true
 		}
 		return unicode.IsSpace(r)
@@ -44,34 +47,24 @@ func SearchNameOfIssue(key, title string) string {
 	return SearchNameWords(key + " " + title)
 }
 
-// SearchNameOfDocument is a document's name field: the words of its name with the name's
-// extension left out, then the words of its slug with that same extension left out of its end,
-// and the slug's words left out where they are the name's. A slug model.ArtifactSlug made from
-// the name spells the extension as its last word (`infra-controller.md` is
-// `infra-controller-md`), so a document named for a file and a document named in words give one
-// name: SearchNameOfDocument("infra-controller.md", "infra-controller-md") and
-// SearchNameOfDocument("Infra_Controller", "infra-controller") are both `infra controller`.
-func SearchNameOfDocument(name, slug string) string {
-	stem, extension := documentNameExtension(name)
-	nameWords := SearchNameWords(stem)
-	slugWords := SearchNameWords(slug)
-	if extension != "" {
-		slugWords = strings.TrimSuffix(slugWords, " "+extension)
-	}
-	switch {
-	case slugWords == "" || slugWords == nameWords:
-		return nameWords
-	case nameWords == "":
-		return slugWords
-	}
-	return nameWords + " " + slugWords
+// SearchNameOfDocument is a document's name field: the words of its name with the name's extension
+// left out, so a document named for a file and a document named in words give one name:
+// SearchNameOfDocument("infra-controller.md") and SearchNameOfDocument("Infra_Controller") are both
+// `infra controller`. Its slug is no part of it: a rename leaves the slug as it was, and a name
+// match is to read the name the document has now, not the words of a name it had.
+// search_items_name_of_the_release_before, whose body migration 20261221081850 replaces, stores a
+// name an older build wrote with its slug's words as this function's.
+func SearchNameOfDocument(name string) string {
+	stem, _ := documentNameExtension(name)
+	return SearchNameWords(stem)
 }
 
 // documentNameExtension splits a document's name at its extension, answering the name before it
 // and the extension in lower case, or the whole name and "" where it has none. An extension is
 // what follows the name's last `.`: 1 to 10 ASCII letters or digits, at least one of them a
 // letter, after a stem that holds a word. So `report.tar.gz` is `report.tar` and `gz`, while
-// `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem).
+// `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem). Migration
+// 20261221081850's search_items_name_of_the_release_before reads an extension by the same rule.
 func documentNameExtension(name string) (stem, extension string) {
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 0 {
@@ -135,12 +128,14 @@ type searchItemSource struct {
 // the functions that make the kind's search column today, and each vector the vector today's arm
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
 // the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
+// of its latest version's markdown. A document's name and slug are in its text, its name alone is
+// its name field (SearchNameOfDocument), and the source puts them in no vector: search_vector of
+// the two beside the markdown would cut the markdown to its first half where the whole would pass
+// Postgres's 1 MB limit. A strict function is never handed a null: a null spec is the empty spec,
+// a null markdown the empty markdown, and a null vector the empty vector. The insert then adds to
+// both the words of the text's slash-joined tokens and dotted runs, and to a document's vector its
+// name's and its slug's lexemes after the markdown's, which it leaves whole (search_items'
+// trigger, upsertSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -156,9 +151,16 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 	},
 	{
 		kind: "document",
+		// The text's first line is the name and then the slug: the line
+		// search_items_name_of_the_release_before reads both from, and the line
+		// search_items_add_words adds to a document's vector (migration
+		// 20261221020310). That trigger adds them only while the row's vector is still the one
+		// this source reads, which it tests as `new.search = document_search.search`, so the
+		// vector selected here stays exactly document_search's: a coalesce of anything else, or a
+		// vector built here, would leave every document without its name in the vector.
 		selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
-		       a.name, a.slug,
+		       a.name, '',
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
 		       coalesce(d.search, ''::tsvector)::text
 		  from artifacts a
@@ -167,7 +169,7 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
-		nameParts: SearchNameOfDocument,
+		nameParts: func(name, _ string) string { return SearchNameOfDocument(name) },
 	},
 	{
 		kind: "comment",
@@ -295,6 +297,10 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row costs an entry in the bm25 indexes on the table.
+//
+// Each source's text, vector and name go as read: the table's trigger adds the words and this
+// build's name to each row it inserts, before the `where` compares it (search_items_add_words,
+// migration 20261221014431), so that every writer's row holds them, the release before's too.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
@@ -343,9 +349,9 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 }
 
 // lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
-// access/store.go key theirs.
+// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's and the
+// refresh's batches (walkSearchItemsBatch) alike, blocking, as a two-int key the way
+// api/issue_parent.go and access/store.go key theirs.
 //
 // Why. Both writers write a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
@@ -557,27 +563,88 @@ func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) 
 	return size
 }
 
-// searchItemsFillProgressEvery is how often a running fill says where it has got to: often
+// searchItemsFillProgressEvery is how often a running walk says where it has got to: often
 // enough that a reader of a rolling deploy's log sees the rows climbing, and far short of a line
 // for every batch.
 const searchItemsFillProgressEvery = 30 * time.Second
 
-// The lines a fill writes, distinct sentences so that a reader of a stopped deployment's log
-// tells a fill still running from one that finished.
-const (
-	searchItemsFillBeganLine    = "dispatch: the search items fill began"
-	searchItemsFillWritingLine  = "dispatch: the search items fill is writing"
-	searchItemsFillFinishedLine = "dispatch: the search items fill finished"
-	searchItemsFillNothingLine  = "dispatch: the search items fill has nothing to do: every searchable item has its row"
+// ErrSearchItemsRefreshGone is ErrSearchItemsFillGone for the refresh's record, the row
+// 20261221014431 creates in search_items_refresh.
+var ErrSearchItemsRefreshGone = errors.New("the search items refresh has no progress row to read")
+
+// searchItemsWalk is one of the two walks over every item through searchItemSources and the
+// upsert: the fill, whose record a search of the present waits on (api's searchItemsReady), and
+// the refresh, which writes every row again after a change to what a row holds and gates no
+// search, so a row it has not reached yet answers in the form it was written in. Each keeps its
+// cursor in a one-row table of the same shape, and the queries are that table's.
+type searchItemsWalk struct {
+	// gone is the walk's sentinel for its record not being there to read (progressRowGone).
+	gone error
+	// what names the walk in its errors.
+	what string
+	// The lines the walk writes, distinct sentences so that a reader of a stopped deployment's
+	// log tells a walk still running from one that finished. nothingLine is "" for a walk whose
+	// finished record writes no line.
+	beganLine, writingLine, finishedLine, nothingLine string
+	// recordQuery reads the cursor and whether the walk is done, doneQuery whether it is done,
+	// cursorQuery the cursor the next batch starts from, locked to the batch's commit, so the
+	// batch and the cursor it moves commit together or not at all, and moveQuery moves the
+	// cursor and records the walk finished where $3 says so.
+	recordQuery, doneQuery, cursorQuery, moveQuery string
+	// paced is a walk that asks its pause before each batch and rests after each as long as the
+	// batch took, on the store's clock (clk), since each row it rewrites costs an entry in every
+	// index on the table: the refresh. The fill, whose record every search of the present waits
+	// on, runs at once.
+	paced bool
+}
+
+// Each walk's queries are written out whole, not built from its table's name, so the source
+// guards that read every statement's table (api's item-writer census among them) read these too.
+var (
+	searchItemsFill = searchItemsWalk{
+		gone: ErrSearchItemsFillGone, what: "search items fill",
+		beganLine:    "dispatch: the search items fill began",
+		writingLine:  "dispatch: the search items fill is writing",
+		finishedLine: "dispatch: the search items fill finished",
+		nothingLine:  "dispatch: the search items fill has nothing to do: every searchable item has its row",
+		recordQuery:  `select kind, id, done from search_items_fill`,
+		doneQuery:    `select done from search_items_fill`,
+		cursorQuery:  `select kind, id, done from search_items_fill for update`,
+		moveQuery: `
+	update search_items_fill
+	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
+	}
+	searchItemsRefresh = searchItemsWalk{
+		gone: ErrSearchItemsRefreshGone, what: "search items refresh", paced: true,
+		beganLine:    "dispatch: the search items refresh began",
+		writingLine:  "dispatch: the search items refresh is writing",
+		finishedLine: "dispatch: the search items refresh finished",
+		recordQuery:  `select kind, id, done from search_items_refresh`,
+		doneQuery:    `select done from search_items_refresh`,
+		cursorQuery:  `select kind, id, done from search_items_refresh for update`,
+		moveQuery: `
+	update search_items_refresh
+	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
+	}
 )
 
 // SearchItemsFillDone answers whether the fill has recorded itself finished: the one column of
 // the cursor row a reader outside the pass needs, the loop that keeps trying for the fill's lease
 // among them. It reads one row by its only key and takes no lock.
 func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
+	return s.searchItemsWalkDone(ctx, searchItemsFill)
+}
+
+// SearchItemsRefreshDone answers whether the refresh has recorded itself finished, as
+// SearchItemsFillDone answers it of the fill.
+func (s *Store) SearchItemsRefreshDone(ctx context.Context) (bool, error) {
+	return s.searchItemsWalkDone(ctx, searchItemsRefresh)
+}
+
+func (s *Store) searchItemsWalkDone(ctx context.Context, walk searchItemsWalk) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether the search items fill is finished: %w", progressRowGone(ErrSearchItemsFillGone, err))
+	if err := s.Pool.QueryRow(ctx, walk.doneQuery).Scan(&done); err != nil {
+		return false, fmt.Errorf("read whether the %s is finished: %w", walk.what, progressRowGone(walk.gone, err))
 	}
 	return done, nil
 }
@@ -589,7 +656,7 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 //
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction
-// (fillSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
+// (walkSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
 // size the last one's time left (nextSearchItemsFillBatch), from one item at the pass's start and
 // at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
 // cursor at its last committed batch, and the next pass resumes from it, at one item again.
@@ -599,52 +666,76 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // so far and the size of the next batch, and one that it finished with the rows, the batches and
 // how long it took; a pass with nothing to do says so in the one line it costs.
 func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
+	return s.walkSearchItems(ctx, searchItemsFill, nil)
+}
+
+// RefreshSearchItemsWhen writes every item's row again, as FillSearchItems writes it, where the
+// refresh's record (20261221014431) says a change to what a row holds left rows written in an
+// older form, and answers how many rows it changed. The upsert leaves a row that already holds
+// the current form as it is, so only the rows the change touched are rewritten, each one an entry
+// in the bm25 and GIN indexes. So it paces itself: it calls pause before each batch, which waits
+// while the serving process is busy, and rests after each batch as long as the batch took. A nil
+// pause waits for nothing, and the refresh still rests. A refresh already finished costs one read
+// of its record and writes no line.
+func (s *Store) RefreshSearchItemsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
+	if pause == nil {
+		pause = func(context.Context) error { return nil }
+	}
+	return s.walkSearchItems(ctx, searchItemsRefresh, pause)
+}
+
+// walkSearchItems is FillSearchItems' loop over walk's record; a paced walk calls pause before
+// each batch and rests after it as long as it took.
+func (s *Store) walkSearchItems(ctx context.Context, walk searchItemsWalk, pause func(context.Context) error) (int64, error) {
 	var fromKind, fromID string
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select kind, id, done from search_items_fill").
-		Scan(&fromKind, &fromID, &done); err != nil {
-		return 0, fmt.Errorf("read the search items fill's progress: %w", progressRowGone(ErrSearchItemsFillGone, err))
+	if err := s.Pool.QueryRow(ctx, walk.recordQuery).Scan(&fromKind, &fromID, &done); err != nil {
+		return 0, fmt.Errorf("read the %s's progress: %w", walk.what, progressRowGone(walk.gone, err))
 	}
 	if done {
-		slog.Info(searchItemsFillNothingLine)
+		if walk.nothingLine != "" {
+			slog.Info(walk.nothingLine)
+		}
 		return 0, nil
 	}
 	// One item, not most: the pass cannot tell what its first batch's items cost until it has
 	// read some, and a worker batch waits behind the whole of it (nextSearchItemsFillBatch).
 	size := 1
 	started := time.Now()
-	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
+	slog.Info(walk.beganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
 	var written, batches int64
 	said := started
 	for {
-		batch, err := s.fillSearchItemsBatch(ctx, size)
+		if walk.paced {
+			if err := pause(ctx); err != nil {
+				return written, err
+			}
+		}
+		batchStarted := s.clk().Now()
+		batch, err := s.walkSearchItemsBatch(ctx, walk, size)
 		if err != nil {
 			return written, err
 		}
 		written += batch.written
 		batches++
 		if batch.finished {
-			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
+			slog.Info(walk.finishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
 		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
-			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
+			slog.Info(walk.writingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
+		}
+		if walk.paced {
+			if err := s.clk().Sleep(ctx, s.clk().Now().Sub(batchStarted)); err != nil {
+				return written, err
+			}
 		}
 	}
 }
 
-// fillSearchItemsCursorQuery reads the cursor the next batch starts from, locked to the batch's
-// commit, so the batch and the cursor it moves commit together or not at all.
-const fillSearchItemsCursorQuery = `select kind, id, done from search_items_fill for update`
-
-// moveSearchItemsFillQuery moves the cursor, and records the pass finished where $3 says so.
-const moveSearchItemsFillQuery = `
-	update search_items_fill
-	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`
-
-// searchItemsFillBatchResult is what one batch of the fill answers (fillSearchItemsBatch).
+// searchItemsFillBatchResult is what one batch of a walk answers (walkSearchItemsBatch).
 type searchItemsFillBatchResult struct {
 	// written is the rows the batch inserted or changed.
 	written int64
@@ -656,7 +747,7 @@ type searchItemsFillBatchResult struct {
 	held time.Duration
 }
 
-// fillSearchItemsBatch runs one batch of the fill in a transaction of its own and commits it,
+// walkSearchItemsBatch runs one batch of walk in a transaction of its own and commits it,
 // answering the rows it inserted or changed, whether the pass is finished, whether it moved the
 // cursor to the next kind, and how long it held the shared lock on the store's clock (clk), from
 // the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
@@ -668,11 +759,11 @@ type searchItemsFillBatchResult struct {
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
 // end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
 // records the pass done and when.
-func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
+func (s *Store) walkSearchItemsBatch(ctx context.Context, walk searchItemsWalk, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
+		return searchItemsFillBatchResult{}, fmt.Errorf("begin a %s batch: %w", walk.what, err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
@@ -681,8 +772,8 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	locked := s.clk().Now()
 	var kind, id string
 	var done bool
-	if err := tx.QueryRow(ctx, fillSearchItemsCursorQuery).Scan(&kind, &id, &done); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
+	if err := tx.QueryRow(ctx, walk.cursorQuery).Scan(&kind, &id, &done); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("take the %s's cursor: %w", walk.what, progressRowGone(walk.gone, err))
 	}
 	if done {
 		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
@@ -716,11 +807,11 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 			finished = true
 		}
 	}
-	if _, err := tx.Exec(ctx, moveSearchItemsFillQuery, nextKind, nextID, finished); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("move the search items fill's cursor: %w", err)
+	if _, err := tx.Exec(ctx, walk.moveQuery, nextKind, nextID, finished); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("move the %s's cursor: %w", walk.what, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
+		return searchItemsFillBatchResult{}, fmt.Errorf("commit a %s batch: %w", walk.what, err)
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }

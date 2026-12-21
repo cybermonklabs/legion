@@ -440,7 +440,8 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 // What the keyword legs read of the corpus is an issue's key, its title and its spec, a comment's
 // or a message's body, and an ask's question, its options and its answer, in the present tables
 // and in search_text_versions alike, and, in search_items, which a search of the present reads, a
-// document of kind doc's name and slug, in its text and in its name (store.SearchNameOfDocument).
+// document of kind doc's name and slug in its text, and its name in its name
+// (store.SearchNameOfDocument).
 // Every title, body, question, option and answer is words of the vocabulary joined by spaces, a
 // question ending in a question mark, and every spec is empty, as no event holds a document's
 // text. An issue's key is its project's key, a hyphen and its number. A project's key is the first
@@ -452,7 +453,7 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 // uuids and hashes, and the text of its windows, no keyword leg reads.
 func asOfSyntheticCheckQueries(ctx context.Context, database *store.Store, queries []string) error {
 	_, words := asOfSyntheticItems()
-	documents := []string{asOfSyntheticSpecName, asOfSyntheticSpecSlug, store.SearchNameOfDocument(asOfSyntheticSpecName, asOfSyntheticSpecSlug)}
+	documents := []string{asOfSyntheticSpecName, asOfSyntheticSpecSlug, store.SearchNameOfDocument(asOfSyntheticSpecName)}
 	for _, word := range words {
 		documents = append(documents, word+asOfSyntheticDocExtension)
 	}

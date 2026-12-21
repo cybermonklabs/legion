@@ -771,6 +771,7 @@ go_library(
         "search_coverage.go",
         "search_indexes.go",
         "search_items.go",
+        "search_names.go",
         "search_opened_hits.go",
         "search_origins.go",
         "search_pipeline.go",

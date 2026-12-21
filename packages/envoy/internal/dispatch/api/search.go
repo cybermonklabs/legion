@@ -984,10 +984,10 @@ type searchStatements struct {
 	bm25ReadSeveral      [searchBM25Paths]string
 	bm25ReadUntil        [searchBM25Paths]string
 	bm25ReadSeveralUntil [searchBM25Paths]string
-	// bm25ReadNames says whether the reads of each path bind the optional name-query argument
-	// (searchBM25ReadSQL's names), one flag a path: the wide read scans a kind whose own index is
-	// missing and the narrow read does not, so one search's two paths can differ.
-	bm25ReadNames [searchBM25Paths]bool
+	// bm25ReadUses says which optional arguments the reads of each path bind (searchBM25ReadSQL's
+	// uses), one set a path: the wide read scans a kind whose own index is missing and the narrow
+	// read does not, so one search's two paths can differ.
+	bm25ReadUses [searchBM25Paths]searchBM25ReadUses
 	// bm25Count and its several and Until forms are the capped count each statement of the present
 	// binds the answer of (searchBM25CountSQL), run after the read in its transaction
 	// (countBM25), and "" where the count's GIN index is missing and the statement counts inside
@@ -1063,7 +1063,7 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25Read[path], pair.bm25ReadUses[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
 		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
 		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
 		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
@@ -2812,6 +2812,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
+	none := false
 	if len(keys) == 0 {
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
@@ -2829,10 +2830,15 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
-		if nodes == 0 {
-			parameters.noteShape(ctx, searchShapeNone)
-			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
-		}
+		none = nodes == 0
+	}
+	// A query of no lexeme, stop words or none, answers nothing, except in the keystroke tier, where
+	// its last word is the start of a word (`over` for overview.md): there its read runs, whose names
+	// statement and completion scans read that start (readSearchBM25), and it answers what they find,
+	// nothing where they find nothing.
+	if none && !(parameters.versions == nil && searchKeystroke(parameters, *parameters.engine)) {
+		parameters.noteShape(ctx, searchShapeNone)
+		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 	}
 	run := s.runKeywordOnlyDegraded
 	// busy is whether every meaning slot stayed held through an interactive search's wait for one,
@@ -3255,11 +3261,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	if parameters.versions == nil {
-		step := searchTraceOf(ctx).startBM25()
-		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+		read, err := readSearchBM25(ctx, tx, parameters, bound)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, err
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3373,11 +3377,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	parameters.noteShape(ctx, shape)
 	var read searchBM25Read
 	if parameters.versions == nil {
-		step := searchTraceOf(ctx).startBM25()
-		read, err = readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+		read, err = readSearchBM25(ctx, tx, parameters, bound)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, err
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)

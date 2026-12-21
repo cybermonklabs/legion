@@ -39,8 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"kind is missing; absent where the read failed before it " +
 			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
-			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
-			"is how long it then waited for the embedding), " +
+			"search of the present embeds beside its names and bm25_read steps, so the embedding overlaps both, and its " +
+			"embed_wait step is how long it then waited for the embedding), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +

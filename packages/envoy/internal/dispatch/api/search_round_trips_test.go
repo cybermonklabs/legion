@@ -16,11 +16,11 @@ import (
 // searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
 // has read search_items ready (prepareSearchOfThePresent reads that once a process): the
 // viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
-// begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the bm25
-// read, the reset of the plan settings with the bound the read left (readBM25), the capped count's
-// batch and the bound the count left (countBM25), the page statement, the rollback, the marks of
-// the page's posts, their authors and the search's record.
-const searchPlainRoundTrips = 13
+// begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the names
+// statement (readSearchBM25), the bm25 read, the reset of the plan settings with the bound the read
+// left (readBM25), the capped count's batch and the bound the count left (countBM25), the page
+// statement, the rollback, the marks of the page's posts, their authors and the search's record.
+const searchPlainRoundTrips = 14
 
 // A plain search of the present, by keywords on a server with no embedder as the load test's
 // Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips,
@@ -30,7 +30,7 @@ const searchPlainRoundTrips = 13
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
 // statement the reading replaced), each search made one round trip more and this test failed.
-func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
+func TestAPlainSearchOfThePresentCostsFourteenRoundTrips(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v1/search?q=outbox+latency"
 	for _, c := range []struct {

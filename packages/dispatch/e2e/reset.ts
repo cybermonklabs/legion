@@ -469,6 +469,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
+  search_items_refresh: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,

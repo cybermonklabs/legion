@@ -17,13 +17,14 @@ import (
 
 // The indexes a search of the present reads on search_items (api/search_bm25.go) are built here,
 // after the boot's migrations, and not by a migration. Built by the migration runner, they held
-// the boot: at production's volume (3.84 GB of text in 696,000 rows), through store.Migrate with
-// its 1 GB maintenance_work_mem and no parallel maintenance worker, the ten builds of the bm25 and
-// GIN indexes took 18 min 22 s on a fast host (the bm25 index over every kind 498.6 s, the
-// documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest
-// seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout. And
-// pg_textsearch 1.5.1 builds a bm25 index serially under one LWLock it holds for the whole scan of
-// the table (src/access/build.c), so Postgres holds every interrupt until the scan ends:
+// the boot: on a copy of production (3.84 GB of text in 696,000 rows; production held about 1.05
+// million rows on 2026-12-17), through store.Migrate with its 1 GB maintenance_work_mem and no
+// parallel maintenance worker, the ten builds of the bm25 and GIN indexes took 18 min 22 s on a
+// fast host (the bm25 index over every kind 498.6 s, the documents' 350.0 s, the comments'
+// 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes
+// pulumi-kubernetes waits for the app Deployment's rollout. And pg_textsearch 1.5.1 builds a bm25
+// index serially under one LWLock it holds for the whole scan of the table (src/access/build.c),
+// so Postgres holds every interrupt until the scan ends:
 // pg_cancel_backend and pg_terminate_backend stop it only once its scan is over, when the backend
 // aborts and leaves the index INVALID. A process that stops or is killed in mid-build sends
 // neither, and its backend finishes the build (buildOutlivingContext). A build is still lost, its
@@ -47,11 +48,11 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them, which is the
+// searchIndexes are the twelve indexes, in the order BuildSearchIndexes builds them, which is the
 // order a search of the present gets them back in while they build: each step makes the search it
 // answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
-// conditions alone answers at once; the three over the names, seconds, so the title list finds
+// conditions alone answers at once; the four over the names, seconds, so the title list finds
 // issues and documents by their titles from the first minute; the five over one kind's text, the
 // small kinds first and the documents' last (on the fast host the asks' and the messages' took
 // seconds, the issues' 36.5 s, the comments' 105.6 s, the documents' 350.0 s), each kind's body
@@ -94,11 +95,18 @@ type SearchIndex struct {
 // scored on it and on an index of the column answered the same scores. The wide read's ordered scan
 // of each kind orders by the text concatenated with the empty string, and so reads search_items_bm25
 // and takes each candidate's score from it, scoring the scan's first candidates again from their
-// text on it (api's searchBM25RescoreDepth); no scan orders by the name's, and the title list reads
-// search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name, which finds the
-// names that hold every word of a query where they are few (api's searchBM25EveryWordNames).
-// The configuration of every bm25 index is 'english', the one every search column is built with;
-// k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
+// text on it (api's searchBM25RescoreDepth); no scan orders by the name's. The configuration of
+// every bm25 index is 'english', the one every search column is built with; k1 and b are
+// pg_textsearch's defaults, 1.2 and 0.75.
+//
+// search_items_name_words, a GIN index of each non-empty name's words twice over
+// (SearchNameVector): as the simple configuration keeps them, the words a person types, and as the
+// english configuration stems them. The title list holds a name that holds every word of the
+// query, each as typed or as stemmed, and in the keystroke tier the query's last word as the start
+// of a name's word (api's searchNamesSQL), and no bm25 index answers the start of a word. The names
+// statement reads the names that match through this index, to one past the depth a title scan
+// keeps, and where they are no more the title list reads them by their ctids (api's
+// searchBM25FewTitlesScan), so the match reads the index and never a name that lacks a word.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -128,6 +136,9 @@ type SearchIndex struct {
 var searchIndexes = []SearchIndex{
 	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
     on search_items (kind, written_at desc, id);`},
+	{"search_items_name_words", `create index concurrently if not exists search_items_name_words
+    on search_items using gin (` + SearchNameVector("name") + `)
+    where name <> '';`},
 	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
     with (text_config = __dispatch_bm25_config__)
@@ -172,6 +183,24 @@ var searchIndexes = []SearchIndex{
 // test that drops them.
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
+}
+
+// SearchNameVector is the vector of the name in column that search_items_name_words indexes and a
+// search's name match reads: the name's words as the simple configuration keeps them, as typed,
+// weighted A, and as the english configuration stems them, weighted D, so a word of a query matches
+// a word of a name as typed or as stemmed, its start matches the start of either, and a query term
+// restricted to A (`'go':A`) matches a word as typed alone: `going` is go only as stemmed.
+func SearchNameVector(column string) string {
+	return "(setweight(to_tsvector('simple', " + column + "), 'A') || to_tsvector('english', " + column + "))"
+}
+
+// SearchNameOfQuery is a query's words as a name holds them (SearchNameWords), with a trailing
+// file extension left out as a document's name leaves it out (documentNameExtension), and whether
+// it left one out, which is whether the query writes a file name: `world-class-search.md` is the
+// words world, class and search of a file name, `picker-and-rou` the words picker, and and rou.
+func SearchNameOfQuery(query string) (words []string, fileName bool) {
+	stem, extension := documentNameExtension(strings.TrimSpace(query))
+	return strings.Fields(SearchNameWords(stem)), extension != ""
 }
 
 // CREATE INDEX reloptions accept literals, not expressions. The builder replaces this

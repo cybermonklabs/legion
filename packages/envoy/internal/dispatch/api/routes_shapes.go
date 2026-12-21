@@ -550,7 +550,8 @@ type searchResultsRouteQuery struct {
 	// UpdatedSince searches the items last written at or after one RFC3339 time.
 	UpdatedSince string `query:"updated_since"`
 	// KeywordsOnly runs the keyword leg alone and makes no embedding call, whatever embedder
-	// the deployment configured, which is what the bar sends behind a keystroke.
+	// the deployment configured, which is what the bar sends behind a keystroke; it reads the
+	// last word of a query that writes no operator and no file name as the start of a word.
 	KeywordsOnly bool `query:"keywords_only"`
 	// Limit is the page size, 1 to 50, default 20.
 	Limit int `query:"limit"`

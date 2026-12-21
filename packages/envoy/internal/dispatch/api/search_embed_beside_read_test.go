@@ -26,6 +26,16 @@ import (
 // bm25ReadSQLStart is how the statement of the BM25 read (searchBM25ReadSQL) begins.
 const bm25ReadSQLStart = "select list, kind, id, written_at"
 
+// namesSQLStart is how the names statement (searchNamesSQL) begins, which a search of the present
+// runs in its read's transaction just before the read (readSearchBM25).
+const namesSQLStart = "with words as ("
+
+// readsSearchItems is whether sql is a statement of the read that reads search_items: the names
+// statement, the first of them, or the BM25 read itself.
+func readsSearchItems(sql string) bool {
+	return strings.HasPrefix(sql, namesSQLStart) || strings.HasPrefix(sql, bm25ReadSQLStart)
+}
+
 // bm25CountSQLStart is how the statement of the capped count (searchBM25CountSQL) begins.
 const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
 
@@ -207,14 +217,15 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 }
 
 // bm25ReadWaits waits until the BM25 read a search started after mark among trace's statements
-// waits on a lock, and answers its backend.
+// waits on a lock, and answers its backend: the read's first statement on search_items, the names
+// statement where the search reads names (readSearchBM25), takes the lock's queue first.
 func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, mark int) uint32 {
 	t.Helper()
 	var pid uint32
 	testwait.Until(t, "the search's BM25 read to wait on search_items", func() (string, bool) {
 		events := trace.recorded()[mark:]
 		at := slices.IndexFunc(events, func(event statementTraceEvent) bool {
-			return !event.ended && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+			return !event.ended && readsSearchItems(event.sql)
 		})
 		if at < 0 {
 			return "it has not begun", false
@@ -289,7 +300,7 @@ func (h heldBM25Read) endRead(t *testing.T) {
 	}
 	testwait.Until(t, "the cancelled read to end", func() (string, bool) {
 		ended := slices.ContainsFunc(h.trace.recorded()[h.mark:], func(event statementTraceEvent) bool {
-			return event.ended && event.err != nil && event.pid == h.pid && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+			return event.ended && event.err != nil && event.pid == h.pid && readsSearchItems(event.sql)
 		})
 		return fmt.Sprintf("the read on backend %d has ended with an error: %t", h.pid, ended), ended
 	})

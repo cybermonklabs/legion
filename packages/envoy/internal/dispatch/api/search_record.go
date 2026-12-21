@@ -39,9 +39,9 @@ import (
 
 // The steps a search's record lists, each one that ran, in the order it began, with its time and
 // its outcome (searchStep). No two overlap but the query's embedding, which a search of the present
-// makes beside its BM25 read (runSearch); embed_wait is the part of it the search waited for once
-// its read, and the capped count after it, had answered. So every step but the embedding together
-// take at most the search's total time.
+// makes beside its names statement and its BM25 read (runSearch); embed_wait is the part of it the
+// search waited for once its read, and the capped count after it, had answered. So every step but
+// the embedding together take at most the search's total time.
 const (
 	// searchStepIndexes records a present search that read around missing search indexes.
 	searchStepIndexes = "search_indexes"
@@ -49,14 +49,18 @@ const (
 	searchStepKeys = "keys"
 	// searchStepNumnode is the check that the query holds a lexeme, for a query naming no key.
 	searchStepNumnode = "numnode"
+	// searchStepNameMatch is the names statement of a search of the present (readSearchNames): the
+	// query's name read through the index of the names' words, and in the keystroke tier its last
+	// word's completions.
+	searchStepNameMatch = "names"
 	// searchStepMeaningSlot is an interactive search's wait for a meaning slot, listed only where
 	// every slot was held when it came (meaningSlots.waitInteractive): ok where a slot came free
 	// within its wait (meaningSlotWaitBound), timed_out where none did and the search ran its
 	// keyword statement alone (runKeywordBusy), canceled where its own context ended first.
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
-	// A search of the present makes it beside its BM25 read (queryEmbedding), and the step stands
-	// where the embedding began, before the read's.
+	// A search of the present makes it beside its names statement and its BM25 read
+	// (queryEmbedding), and the step stands where the embedding began, before theirs.
 	searchStepEmbed = "embed"
 	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read and the
 	// capped count after it (countBM25) had answered, for the embedding it made beside them
@@ -380,22 +384,41 @@ func (t *searchTrace) startBM25() searchStepClock {
 	return t.start(searchStepBM25Read)
 }
 
-// finishBM25 records the candidate read, with path, the name of the path it took
-// (searchBM25Read.path), on its step. Where the read answered, it moves the statement's start
-// later by the read's recorded time, so the statement step is its whole time less the read's and
-// the two steps add up to the time the statement step spanned. Where the read failed, the page
-// statement never runs, and the statement step is dropped.
-func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
+// startNames starts the names statement (readSearchNames) inside the open statement step, just
+// before the candidate read it feeds, and finishInside takes its time out of the statement step as
+// finishBM25 takes the read's.
+func (t *searchTrace) startNames() searchStepClock {
+	if t == nil || t.statement.trace == nil {
+		return searchStepClock{}
+	}
+	return t.start(searchStepNameMatch)
+}
+
+// finishInside records a step that ran inside the open statement step, with the outcome of err on
+// ctx. Where it answered, it moves the statement's start later by its recorded time, so the
+// statement step is its whole time less the steps inside it, and the steps add up to the time the
+// statement step spanned. Where it failed, the page statement never runs, and the statement step
+// is dropped.
+func (c searchStepClock) finishInside(ctx context.Context, err error) {
 	if c.trace == nil {
 		return
 	}
 	us := c.end(searchOutcome(ctx, err))
-	c.trace.steps[len(c.trace.steps)-1].Path = path
 	if err != nil {
 		c.trace.statement = searchStepClock{}
 		return
 	}
 	c.trace.outsideStatement(us)
+}
+
+// finishBM25 records the candidate read as finishInside records a step inside the statement, with
+// path, the name of the path it took (searchBM25Read.path), on its step.
+func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
+	if c.trace == nil {
+		return
+	}
+	c.finishInside(ctx, err)
+	c.trace.steps[len(c.trace.steps)-1].Path = path
 }
 
 // outsideStatement moves the open statement step's start later by us, so a step that ran inside it

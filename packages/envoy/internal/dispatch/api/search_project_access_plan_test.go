@@ -172,7 +172,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames[path]), bm25Read: true,
+		names := namesForTest(t, context.Background(), f.database.Pool, p, engine)
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, names, statements.bm25ReadUses[path]), bm25Read: true,
 			scan: p.readScan(nil)}
 	}
 	// count is a capped count (countBM25), bound to the read's values, in a transaction that holds
@@ -495,7 +496,8 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 					"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
 			})
 			statement := planCorpusStatement{name: "bm25Read with an unindexed owner lookup", sql: mutated,
-				arguments: searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path]), bm25Read: true, scan: parameters.readScan(nil)}
+				arguments: searchBM25ReadArguments(parameters, engine, namesForTest(t, ctx, f.database.Pool, parameters, engine), statements.bm25ReadUses[path]),
+				bm25Read:  true, scan: parameters.readScan(nil)}
 			control := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, "custom")
 			explaintest.RequireControlFails(t, statement.name, "the control", "the indexed owner lookup check", nil, func(tb testing.TB) {
 				requireBM25OwnerIndexes(tb, statement.name, control)
@@ -527,7 +529,7 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				t.Fatalf("read the BM25 query: %v", err)
 			}
 			statements := parameters.statements()
-			arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
+			arguments := searchBM25ReadArguments(parameters, engine, namesForTest(t, ctx, f.database.Pool, parameters, engine), statements.bm25ReadUses[path])
 			planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
 				sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
 					return strings.Replace(filter, "i.key = s.id and ",

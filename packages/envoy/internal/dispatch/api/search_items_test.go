@@ -171,7 +171,7 @@ func expectedSearchItems(t *testing.T, database *store.Store, where string, args
 		case "issue":
 			state.name = store.SearchNameOfIssue(first, second)
 		case "document":
-			state.name = store.SearchNameOfDocument(first, second)
+			state.name = store.SearchNameOfDocument(first)
 		}
 		expected[key] = state
 	}
@@ -751,6 +751,68 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	}
 	if !done {
 		t.Error("the fill that took the lease did not record itself done, so every process would keep trying for the lease")
+	}
+}
+
+// The refresh runs under the fill's lease: while another process holds it, the refresh writes
+// nothing and waits to try again; once the lease is free it rewrites the row written in an older
+// form and records itself done; and a refresh whose record reads done returns without trying for
+// the lease, arming no wait.
+// Negative control: the first run holds the lease from the other process, so a refresh that took
+// no lease would finish at once and arm no retry wait, failing the wait for that retry.
+func TestSearchItemsRefreshSharesTheFillLeaseAndRewritesOlderRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	searchItemsCommit(t, database, "a slash-titled issue", []searchItemsStatement{insertSearchIssue("SRCH-2", 2, "Spec for Dispatch/Legion/Envoy")})
+	drainSearchItems(t, ctx, database)
+	searchItemsCommit(t, database, "the issue's row in its older form, and the refresh open", []searchItemsStatement{
+		searchItemsSQL(`update search_items set text = 'SRCH-2 Spec for Dispatch/Legion/Envoy' where kind = 'issue' and id = 'SRCH-2'`),
+		searchItemsSQL(`update search_items_refresh set kind = '', id = '', done = false, completed_at = null`),
+	})
+	older := func() bool {
+		t.Helper()
+		var text string
+		if err := database.Pool.QueryRow(ctx, `select text from search_items where kind = 'issue' and id = 'SRCH-2'`).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return !strings.HasSuffix(text, "\nDispatch Legion Envoy")
+	}
+	fake := clocktest.New(fillClockStart)
+	leases := sweepLeases(t, database)
+	holder, releaseHolder := holdSearchItemsFillLease(t, database, "search items refresh lease test")
+	fillCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runSearchItemsRefreshOn(fillCtx, fake, database, leases, nil)
+	}()
+	armed := fake.AwaitArmed(t, "refresh retry after the held lease", 1)
+	if !older() {
+		t.Fatal("the refresh rewrote the row while another process held the lease")
+	}
+	releaseHolder()
+	if !testwait.Receive(t, "other holder releases lease", holder) {
+		t.Fatal("negative control: the other process never held the lease")
+	}
+	fake.Set(armed[0])
+	testwait.Receive(t, "the refresh to finish once the lease is free", returned)
+	if older() {
+		t.Error("the refresh finished and left the row in its older form")
+	}
+	if done, err := database.SearchItemsRefreshDone(ctx); err != nil || !done {
+		t.Fatalf("SearchItemsRefreshDone = %v, %v; want true", done, err)
+	}
+	again := make(chan struct{})
+	go func() {
+		defer close(again)
+		runSearchItemsRefreshOn(fillCtx, fake, database, leases, nil)
+	}()
+	testwait.Receive(t, "the finished refresh to return without trying for the lease", again)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("the finished refresh armed %v, a wait for another try at the lease", armed)
 	}
 }
 

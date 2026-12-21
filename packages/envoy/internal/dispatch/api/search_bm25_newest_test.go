@@ -159,7 +159,7 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
 	}
 	params := searchBM25ReadParams(window)
 	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
-	arguments := searchBM25ReadArguments(parameters, engine, false)
+	arguments := searchBM25ReadArguments(parameters, engine, searchNames{score: engine.ranked}, searchBM25ReadUses{})
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at

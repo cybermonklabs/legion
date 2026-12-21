@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -15,7 +16,11 @@ func TestBM25IndexBuildUsesTheSharedConfiguration(t *testing.T) {
 		language sql immutable parallel safe as $$ select 'pg_catalog.simple'::regconfig $$`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.buildSearchIndexes(ctx, []SearchIndex{searchIndexes[1]}); err != nil {
+	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == "search_items_name_bm25_issue" })
+	if at < 0 {
+		t.Fatal("searchIndexes holds no search_items_name_bm25_issue")
+	}
+	if _, err := db.buildSearchIndexes(ctx, []SearchIndex{searchIndexes[at]}); err != nil {
 		t.Fatal(err)
 	}
 	var same, control bool
