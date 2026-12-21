@@ -1424,8 +1424,8 @@ func decodedFact(fact intake.Fact, err error) string {
 // DISPATCH_PROOF_ORIGINS is refused 401 BROKER_TOKEN_PROOF_INVALID, so an accepted write is the
 // token's and not a proof check left open; the status event on P's issue decodes as the daemon's
 // own write, and each event of Q's issue as no fact, since the intake reads no other project's
-// events; whoami names the project the role's token names; and with the setting off the same two
-// messages carry Bearer and are both accepted, and whoami says it runs under the shared token.
+// events; whoami names the project the role's token names; and with the setting off
+// whoami says it runs under the shared token.
 func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
