@@ -1,9 +1,10 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "test_tags")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "daemon",
@@ -34,6 +35,11 @@ go_library(
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
@@ -84,6 +90,7 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
@@ -138,13 +145,13 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
+    "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
-    "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
@@ -171,114 +178,6 @@ go_test(
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 1800,  # keep
     embed = [":daemon"],
-    embedsrcs = [
-        "testdata/claude-plugin-layout/control/A-resumed-older-before-pod.log.command.json",
-        "testdata/claude-plugin-layout/control/images/head/cri-identity.json",
-        "testdata/claude-plugin-layout/control/images/older/cri-identity.json",
-        "testdata/claude-plugin-layout/control/images/older/hooks.json",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/argv.nul",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/argv.nul.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/capture.json",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/debug.log",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/debug.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/metadata.json",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/metadata.json.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/pod.log",
-        "testdata/claude-plugin-layout/control/launches/A-new-older/pod.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/argv.nul",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/argv.nul.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/capture.json",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/debug.log",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/debug.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/metadata.json",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/metadata.json.command.json",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/pod.log",
-        "testdata/claude-plugin-layout/control/launches/A-resumed-older/pod.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/argv.nul",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/argv.nul.command.json",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/capture.json",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/debug.log",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/debug.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/metadata.json",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/metadata.json.command.json",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/pod.log",
-        "testdata/claude-plugin-layout/control/launches/C-new-head/pod.log.command.json",
-        "testdata/claude-plugin-layout/control/provenance.json",
-        "testdata/claude-plugin-layout/control/run.json",
-        "testdata/claude-plugin-layout/head/A-resumed-older-before-pod.log.command.json",
-        "testdata/claude-plugin-layout/head/images/head/cri-identity.json",
-        "testdata/claude-plugin-layout/head/images/older/cri-identity.json",
-        "testdata/claude-plugin-layout/head/images/older/hooks.json",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/argv.nul",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/argv.nul.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/capture.json",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/debug.log",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/debug.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/metadata.json",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/metadata.json.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/pod.log",
-        "testdata/claude-plugin-layout/head/launches/A-new-older/pod.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/argv.nul",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/argv.nul.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/capture.json",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/debug.log",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/debug.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/metadata.json",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/metadata.json.command.json",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/pod.log",
-        "testdata/claude-plugin-layout/head/launches/A-resumed-older/pod.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/argv.nul",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/argv.nul.command.json",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/capture.json",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/debug.log",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/debug.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/metadata.json",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/metadata.json.command.json",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/pod.log",
-        "testdata/claude-plugin-layout/head/launches/C-new-head/pod.log.command.json",
-        "testdata/claude-plugin-layout/head/provenance.json",
-        "testdata/claude-plugin-layout/head/run.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/argv.nul",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/argv.nul.command.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/capture.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/configured-step.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/debug.log",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/debug.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/metadata.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/metadata.json.command.json",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/pod.log",
-        "testdata/claude-plugin-layout/control/launches/B-deployment-older/pod.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/argv.nul",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/argv.nul.command.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/capture.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/configured-step.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/debug.log",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/debug.log.command.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/metadata.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/metadata.json.command.json",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/pod.log",
-        "testdata/claude-plugin-layout/control/launches/D-deployment-head/pod.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/argv.nul",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/argv.nul.command.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/capture.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/configured-step.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/debug.log",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/debug.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/metadata.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/metadata.json.command.json",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/pod.log",
-        "testdata/claude-plugin-layout/head/launches/B-deployment-older/pod.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/argv.nul",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/argv.nul.command.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/capture.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/configured-step.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/debug.log",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/debug.log.command.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/metadata.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/metadata.json.command.json",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
-        "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
-    ],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
     # 2.15.1; its Postgres is still the job's (job_services), so it stays external. The groups 1 to
@@ -299,7 +198,6 @@ go_test(
     # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
         "exclusive",
-        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -320,6 +218,10 @@ go_test(
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
@@ -340,7 +242,6 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
-        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/omplaunch",
@@ -398,11 +299,15 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/githubrate",
+        "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
@@ -433,7 +338,7 @@ go_test(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@io_k8s_api//authentication/v1:authentication",
+        "@io_k8s_api//admissionregistration/v1:admissionregistration",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/resource",
@@ -441,10 +346,13 @@ go_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_apimachinery//pkg/watch",
         "@io_k8s_client_go//dynamic",
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/cache",
+        "@io_k8s_client_go//tools/watch",
         "@org_golang_google_api//option",
         "@org_golang_x_net//websocket",
     ] + select({
@@ -505,8 +413,6 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
-    # daemon_test's tags without slow: this part is at or under 600 s uncached in
-    # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
         "exclusive",
         "x86_64",
@@ -515,8 +421,7 @@ go_test_part(
 
 # Groups 3 to 5, eight tests at a time as daemon_test runs them, from daemon_test's own tests
 # (test_groups.bzl, deal_test_groups.py, which deals the four eight-slot targets to equal shares of
-# the work), each running daemon_test's race binary (shared). daemon_test's tags without slow,
-# which only a test above 600 s uncached in .github/ci/test-times.json carries.
+# the work), each running daemon_test's race binary (shared).
 # keep
 go_test_part(
     name = "daemon_group3_test",
@@ -569,8 +474,8 @@ go_test_part(
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
-# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
-# leaves empty, so only this target's key differs between the two. It runs daemon_test's race
+# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which CI leaves empty and a developer may set by
+# hand, so only this target's key reads it. It runs daemon_test's race
 # binary (shared) with group 2's tags, as it did inside that group. Its seeds run one after another,
 # so it takes the one-server nats_jetstream service, and daemon_test's job Postgres.
 # keep
@@ -593,8 +498,14 @@ go_test_part(
 
 # The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
 # tests: they start nats-server containers of the two hub releases through the image helper, which
-# needs the host's Docker socket, so this part runs outside the sandbox with no service. It reads
-# no Postgres, and the two empty URLs keep the job's NATS from it.
+# needs the host's Docker socket, so this part runs outside the sandbox (no-sandbox, which a service
+# owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
+# server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
+# (testdb.RequireUnderBazel). It reads no server a job runs: not daemon_test's job Postgres
+# (job_services, which needs a service of the target's own: bazel/go/services.bzl's
+# job_services_error), nor the job's NATS; a server of its own also lets a run without the job's
+# LEGION_TEST_PG_DSN run both rows. env_inherit drops daemon_test's LEGION_TEST_OMP, which neither
+# row runs.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -607,15 +518,13 @@ go_test_part(
     deadline = 900,
     env = _DAEMON_TEST_ENV | {
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
     },  # keep
     env_inherit = [],
-    services = [],
+    job_services = [],
+    services = ["postgres"],
     shared = True,
     tags = [
         "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -658,7 +567,7 @@ go_test_part(
         "HOME",
         "LEGION_TEST_OMP",
     ],
-    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here. No
+    # daemon_test's tags without exclusive: no wall-clock bound of a race leg runs here. No
     # service: two of its tests pack the plugins in the checkout (testcheckout), which the sandbox
     # mounts read-only, so it runs outside the sandbox as before.
     services = [],
@@ -691,7 +600,7 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
 # it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
 # them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
-# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
+# the pinned Oh My Pi, whose only Linux build is linux-x64), and the inner's data
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
 # changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
 # timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
@@ -734,7 +643,7 @@ with_tools_test(
     job_services = ["postgres"],
     services = ["nats_jetstream"],
     # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
-    # service_test_tags names it as the one such owner): its chain builds cmd/legion with the host's
+    # service_test_tags names it as one such owner): its chain builds cmd/legion with the host's
     # go from the checkout and runs the declared Claude Code under the runner's HOME. A prebuilt
     # //packages/daemon/cmd/legion (LEGION_TEST_BUILD_LEGION) and no checkout read let it run in the
     # sandbox, and the exception goes.
@@ -800,14 +709,4 @@ go_srcs(
     deps = [
         "//packages/daemon/cmd/legion",
     ],
-)
-
-# Job test-arm64: the control patch of controller-exchange.sh that mutates this package, applied to
-# a copy of it and the copy compiled (bazel/controls.bzl).
-# keep
-go_control_test(
-    name = "control_controller_exchange_daemon_broker",
-    driver = "//scripts:e2e/controller-exchange.sh",
-    library = ":daemon",
-    patch = "//scripts:e2e/testdata/controller-exchange-daemon-broker.patch",
 )

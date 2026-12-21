@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -49,6 +50,9 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
+# modules it links, which //packages/envoy:merge_window_image's build reads in place of a module
+# proxy.
 # keep
 filegroup(
     name = "pinned_go_licenses",
@@ -60,6 +64,7 @@ filegroup(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "@go_module_proxy_go_licenses//:__pkg__",
     ],
 )
 
@@ -125,16 +130,20 @@ filegroup(
     srcs = [
         ":all_files",
         "//tools/bazelci/bep:all_files",
+        "//tools/bazelci/ciruns:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/ci-executed:all_files",
+        "//tools/bazelci/cmd/ci-size:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/cmd/tagged-tests:all_files",
         "//tools/bazelci/cmd/test-times:all_files",
+        "//tools/bazelci/cmd/workflow-limits:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/internal/actionlintexpr:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
@@ -149,6 +158,7 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/gosplit:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
@@ -161,10 +171,10 @@ filegroup(
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
         "//tools/quality/internal/diag:all_files",
         "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/jobstart:all_files",
         "//tools/quality/internal/plant:all_files",
         "//tools/quality/internal/process:all_files",
         "//tools/quality/internal/processtest:all_files",
@@ -182,17 +192,27 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
+# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
+# leaves the check cached.
+# keep
+tree_files(
+    name = "gofmt_files",
+    srcs = [":tree"],
+    name_suffixes = [".go"],
+)
+
 # Job test-arm64: the gofmt check of this module, which no other target formats:
 # gofmt -l tools, failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox,
-# over the module's files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go
-# version, which is that gofmt's.
+# over the module's Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work
+# holds go.work's Go version, which is that gofmt's.
 # keep
 harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [
-        ":tree",
+        ":gofmt_files",
         "//:go_work",
     ],
 )

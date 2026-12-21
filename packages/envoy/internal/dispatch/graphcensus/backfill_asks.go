@@ -70,7 +70,7 @@ var askBatchRead = `
 // each row locks it: an answer this release writes on such a row (asks.Settle) takes its row the
 // same way, so the batch reads the answer it marks, and an answer written after it finds the row
 // marked and states itself on the node. It names asks alone: a statement that also names an owner
-// table takes no row lock (api's TestNoForUpdateOnOwnerTables), so the read of what the batch
+// table takes no row lock (the code-rule analyzer ownerlocks), so the read of what the batch
 // states, which joins the asks' documents, runs plainly after it (askRowsRead).
 var askRowsLock = `
 	select k.id from asks k

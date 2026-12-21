@@ -16,6 +16,9 @@
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
+# `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL` for the two watchman rows, the
+# watchman row's `primary_digest` being `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_SHA256`, because the
+# image's tools stage installs watchman from those two,
 # `packages/daemon/docker/worker.Dockerfile#ARG BAZELISK_VERSION` for the two bazelisk rows,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
@@ -65,7 +68,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum, jj and watchman publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -116,16 +119,22 @@
 # the scripts and tests that run them outside .github/actions fetch them with.
 # PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
 # its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
+# watchman takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that
+# run watchman as a declared input (bazel/tools/defs.bzl's watchman tool): as for a jj row, it
+# holds the zip the primary serves to the row's `primary_digest` and the member to the row's
+# digest.
 #
-# WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
+# WHY THE BUN, jj AND watchman ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # Each of those rows has two sources that serve different archives of the same program: a GitHub
-# zip and an npm tarball for Bun, and a GitHub tarball and a copy of the binary alone for jj.
+# zip and an npm tarball for Bun, a GitHub tarball and a copy of the binary alone for jj, and a
+# GitHub zip and a copy of the binary alone for watchman.
 # The only literal both can be held to is the digest of the binary that ends up installed, so that
 # is what those rows pin, and the check runs on the primary path too.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all, so
 # that action holds the Bun the third party installed to the same digest as one the second source
-# served. The jj tarball the primary serves carries a digest of its own in `primary_digest`, as
-# uv's does, and .github/scripts/ci-tools.sh holds it to that before it takes the member out.
+# served. The jj tarball and the watchman zip the primaries serve each carry a digest of their own
+# in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
+# bazel/ci_tools.bzl hold each to it before they take the member out.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -191,8 +200,9 @@ tools:
     # ghcr-mirror rows only. The URL .github/scripts/mirror-ci-tools.sh fetches the bytes from to
     # fill the copy. It is the row's `primary` wherever the primary is the asset itself.
     mirror_from: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
-    # ghcr-mirror rows only. The tar member to take out of `mirror_from`'s archive before the
-    # digest is checked and the bytes are pushed, or "" to push the archive whole.
+    # ghcr-mirror rows only. The member to take out of `mirror_from`'s archive before the digest
+    # is checked and the bytes are pushed, or "" to push the archive whole. A `.whl` or a `.zip`
+    # is read with python3's zipfile and anything else with `tar -xzO`.
     mirror_member: ""
 
   # crane for an arm64 runner: the release of the row above, built for aarch64. The digest is the
@@ -284,35 +294,77 @@ tools:
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261209-063922
-    digest: c014ba367efa7c7af98ae9237dcd653a8ca7c71f45855bc27894659ac278ce1c
-    digest_of: the jj binary itself, the 26414784-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261219-140953
+    digest: 1ada887bbb07d3468403d4545e1ab2aa6c3c16b471fbdb64394e079c9432e4a8
+    digest_of: the jj binary itself, the 26436224-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
-    primary_digest: 2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261219-140953/jj-v0.46.0-sami.20261219-140953-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: 3b749f30c14898361357e8403f1a0f2c53f6a9e8ea310a656b6b1433049739d4
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261219-140953-x86_64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261219-140953/jj-v0.46.0-sami.20261219-140953-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
   # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
   # release's own asset digest for that tarball, which this one was read out of.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261209-063922
-    digest: 3b3a645726f1dcc2129a922c3f462f104b54403cc07dc89719d501dd98b9e03c
-    digest_of: the jj binary itself, the 22513376-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261219-140953
+    digest: 81b74fd45b3dab81335b38ae983bcad2249e486e7dc8d340447787a84eb4b9e8
+    digest_of: the jj binary itself, the 22531040-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
-    primary_digest: 39cf7c142b0f2590dd301090bb1d78615956319740c4c6aa95927529c11f0486
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261219-140953/jj-v0.46.0-sami.20261219-140953-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: 295e57797124e6d328be4aa2cdd47bc45cc30133a734552820a98c9ea095f542
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261219-140953-aarch64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261219-140953/jj-v0.46.0-sami.20261219-140953-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+
+  # watchman, which the worker image ships as jj's filesystem monitor, pinned by
+  # `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL`. The version is the part of it after the `@`, and the
+  # release tag carries a leading `v` that pin does not.
+  # bazel/ci_tools.bzl's ci_tools_archive fetches `primary` for the tests that run watchman as a
+  # declared input, as the worker image's tools stage fetches the same zip. The image holds it to
+  # its own `ARG WATCHMAN_SHA256`, which is this row's `primary_digest`: the digest of the zip the
+  # primary serves, which ci_tools_archive checks before it takes `primary_member` out.
+  # The digest is of that member, the binary itself, so the primary and the second source are held
+  # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
+  # which is what the copy holds. `primary_digest` is the `digest` GitHub's API gives the release
+  # asset, read on 2026-12-19 and equal to the sha256 of the downloaded zip.
+  - name: watchman
+    version: 2026.12.14.00
+    digest: 4eba7ab733debff9806754ce5de29c6e8119b82c143d4fd97a325fc935a899de
+    digest_of: the watchman binary itself, the 19992528-byte `watchman-v2026.12.14.00-linux/bin/watchman` member of the release zip
+    primary_source: github-release
+    primary: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux.zip
+    primary_digest: 89b75c77e8c4a9b1158644bd9c74ab4c2d2cdeb1c279bf02959b59c219542e16
+    primary_digest_of: the release zip watchman-v2026.12.14.00-linux.zip, whole
+    primary_member: watchman-v2026.12.14.00-linux/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux.zip
+    mirror_member: watchman-v2026.12.14.00-linux/bin/watchman
+
+  # watchman for an arm64 machine: the same release, its linux-arm64 zip. As on the row above, the
+  # digest is of the binary member of the zip `primary` names; `primary_digest` is the release's
+  # own asset digest for that zip, which this one was read out of.
+  - name: watchman-aarch64
+    version: 2026.12.14.00
+    digest: 05c25fcfbd9d169bd141d9e502d691f08934a32c4a6f559c7f02a01089e64250
+    digest_of: the watchman binary itself, the 18384232-byte `watchman-v2026.12.14.00-linux-arm64/bin/watchman` member of the release zip
+    primary_source: github-release
+    primary: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
+    primary_digest: 99829dbb1c0d4d99880e2ca711f7c6aee653ec871c29b43f52f4fe4f11642ffd
+    primary_digest_of: the release zip watchman-v2026.12.14.00-linux-arm64.zip, whole
+    primary_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
+    mirror_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
   # `oven-sh/setup-bun` fetches the GitHub zip itself, and .github/actions/setup-bun is the one

@@ -132,7 +132,8 @@ const (
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
 	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
-	// unread, not published, or published by a daemon older than the verdict.
+	// not published, or published by a daemon older than the verdict. A gate read that fails leaves
+	// the issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -156,15 +157,16 @@ const (
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
 // window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results.
+// acceptance and before_merge results. A parameter of the base's pull_request rules that the
+// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
 	LeftOutFactChecks        = mergewindow.UnreadChecks
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
-	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
+	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
@@ -209,7 +211,9 @@ type RunCause struct {
 // QueueRead is one read of Repo's merge queue that the merge window's reconcile made, begun at
 // ReadAt, with the entries it found grouped by the merge group GitHub builds for them. It keeps
 // which pull requests each merge group held, which neither the window's one record of the queue
-// (overwritten at each read) nor its record of merge groups keeps.
+// (overwritten at each read) nor its record of merge groups keeps. Each group stands where its
+// first entry stands, and the entries with no merge group are one group, so they can stand on
+// both sides of a merge group: QueueOrder answers the entries in queue order.
 type QueueRead struct {
 	Repo   string
 	ReadAt time.Time
@@ -373,6 +377,7 @@ type StagingLeft struct {
 	Reason       string
 	Run          int64  // zero for a conflict
 	Test         string // failed target, cancelled works or conflicting files
+	Log          string // the failed build's log line of an own failure's target; empty for none
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time // database-derived retry time for infrastructure endings

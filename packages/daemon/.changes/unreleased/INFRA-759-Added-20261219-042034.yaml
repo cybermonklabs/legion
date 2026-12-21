@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  An issue pod's jj commands no longer read the metadata of every file of the tree: watchman is now
+  jj's file monitor for the issue's workspace. The worker image carries watchman
+  (`/usr/local/bin/watchman`, `ARG WATCHMAN_TOOL`) and an empty `/var/run/legion/watchman`.
+  `workspace-init` sets `fsmonitor.backend = "watchman"` in the clone's jj configuration as its last
+  step, `jj-fsmonitor`, and a failure to set it fails no start. The roles container's launcher starts
+  watchman when it starts, has it watch the workspace, waits for its crawl and makes one snapshot
+  through it, writing a `launcher: watchman:` line for each step, and keeps it for the pod's life,
+  starting it again after an end; no role's start waits for it. Every role is told
+  `WATCHMAN_SOCK=/var/run/legion/watchman/sock`, which the launcher makes only once watchman's
+  crawl has ended (`launcher: watchman: serving at …`) and removes when it ends: a jj that finds
+  no watchman there walks the tree as before. watchman runs in `legion launcher watchman`, the init of
+  namespaces of its own that cover every directory a role's namespace covers, since any client of
+  its socket can have it run a command; the memory guard spares that init and its children that run
+  watchman or jj, but not a command a trigger runs. `docs/kubernetes/watchman-in-the-pod.md` has the
+  whole of it.
+time: 2026-12-19T04:20:34Z
+custom:
+    Issue: INFRA-759

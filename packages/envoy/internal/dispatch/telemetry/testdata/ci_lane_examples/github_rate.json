@@ -1,0 +1,125 @@
+{
+  "pr": "W1-I",
+  "subject": "notifications.envoy.github_rate.octo-org._",
+  "headers": {
+    "Nats-Msg-Id": "github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157"
+  },
+  "envelope": {
+    "event_id": "9f2c4e1a7b3d4f60a1c2e3f405162738",
+    "source": "dispatch",
+    "source_event_id": "github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157",
+    "topic": "notifications.envoy.github_rate.octo-org._",
+    "dedupe_key": "github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157",
+    "issued_at": 1797651720000,
+    "payload_summary": "github rate dispatch installation 171974194 seq 157: 57 calls, 1 hold",
+    "payload": "{\"scope_kind\":\"installation\",\"scope_id\":\"171974194\",\"app_id\":5341305,\"installation_id\":171974194,\"account\":\"octo-org\",\"deployment\":\"dispatch-60a4923\",\"project\":\"\",\"program\":\"dispatch\",\"process\":\"dispatch-60a4923-7d9f8c6b5-x2x9q/1\",\"process_started_at\":\"2026-12-19T01:02:03.456Z\",\"seq\":157,\"read_at\":\"2026-12-19T03:42:00Z\",\"previous_read_at\":\"2026-12-19T03:41:00Z\",\"leaving\":false,\"windows\":[{\"resource\":\"core\",\"limit\":15000,\"remaining\":11234,\"used\":3766,\"reset\":\"2026-12-19T04:12:44Z\"},{\"resource\":\"graphql\",\"limit\":12500,\"remaining\":12100,\"used\":400,\"reset\":\"2026-12-19T04:05:10Z\"}],\"callers\":[{\"caller\":\"ci_reconcile\",\"calls\":[{\"resource\":\"core\",\"status_class\":\"2xx\",\"count\":41},{\"resource\":\"core\",\"status_class\":\"304\",\"count\":7},{\"resource\":\"core\",\"status_class\":\"refused\",\"count\":3}]},{\"caller\":\"ci_workflow_file\",\"calls\":[{\"resource\":\"graphql\",\"status_class\":\"2xx\",\"count\":9}]},{\"caller\":\"lane_repair_body_omitted\",\"calls\":[]}],\"holds_set\":[{\"hold_id\":\"installation:171974194/core/1797653564@1797651690000\",\"scope_kind\":\"installation\",\"scope_id\":\"171974194\",\"stops\":\"resource\",\"stops_name\":\"core\",\"started_at\":\"2026-12-19T03:41:30Z\",\"until\":\"2026-12-19T03:47:00Z\",\"cause\":\"secondary_limit\",\"detail\":\"You have exceeded a secondary rate limit; Retry-After 330\"}]}",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+  },
+  "payload": {
+    "scope_kind": "installation",
+    "scope_id": "171974194",
+    "app_id": 5341305,
+    "installation_id": 171974194,
+    "account": "octo-org",
+    "deployment": "dispatch-60a4923",
+    "project": "",
+    "program": "dispatch",
+    "process": "dispatch-60a4923-7d9f8c6b5-x2x9q/1",
+    "process_started_at": "2026-12-19T01:02:03.456Z",
+    "seq": 157,
+    "read_at": "2026-12-19T03:42:00Z",
+    "previous_read_at": "2026-12-19T03:41:00Z",
+    "leaving": false,
+    "windows": [
+      {
+        "resource": "core",
+        "limit": 15000,
+        "remaining": 11234,
+        "used": 3766,
+        "reset": "2026-12-19T04:12:44Z"
+      },
+      {
+        "resource": "graphql",
+        "limit": 12500,
+        "remaining": 12100,
+        "used": 400,
+        "reset": "2026-12-19T04:05:10Z"
+      }
+    ],
+    "callers": [
+      {
+        "caller": "ci_reconcile",
+        "calls": [
+          {
+            "resource": "core",
+            "status_class": "2xx",
+            "count": 41
+          },
+          {
+            "resource": "core",
+            "status_class": "304",
+            "count": 7
+          },
+          {
+            "resource": "core",
+            "status_class": "refused",
+            "count": 3
+          }
+        ]
+      },
+      {
+        "caller": "ci_workflow_file",
+        "calls": [
+          {
+            "resource": "graphql",
+            "status_class": "2xx",
+            "count": 9
+          }
+        ]
+      },
+      {
+        "caller": "lane_repair_body_omitted",
+        "calls": []
+      }
+    ],
+    "holds_set": [
+      {
+        "hold_id": "installation:171974194/core/1797653564@1797651690000",
+        "scope_kind": "installation",
+        "scope_id": "171974194",
+        "stops": "resource",
+        "stops_name": "core",
+        "started_at": "2026-12-19T03:41:30Z",
+        "until": "2026-12-19T03:47:00Z",
+        "cause": "secondary_limit",
+        "detail": "You have exceeded a secondary rate limit; Retry-After 330"
+      }
+    ]
+  },
+  "other_subjects": [
+    "notifications.envoy.github_rate._app.5341305 (scope_kind app)",
+    "notifications.envoy.github_rate._none.dispatch (scope_kind none)"
+  ],
+  "example_time": "2026-12-19T03:42:00Z",
+  "embedded_times": [
+    {
+      "where": "headers.Nats-Msg-Id",
+      "pattern": "\\.(\\d{19})\\.installation\\.",
+      "unit": "ns",
+      "equals": "payload.process_started_at"
+    },
+    {
+      "where": "payload.holds_set[0].hold_id",
+      "pattern": "/core/(\\d+)@",
+      "unit": "s",
+      "equals": "payload.windows[0].reset"
+    },
+    {
+      "where": "payload.holds_set[0].hold_id",
+      "pattern": "@(\\d+)$",
+      "unit": "ms",
+      "equals": "payload.holds_set[0].started_at"
+    }
+  ],
+  "scope_note": "The hold's window scope (installation:<id>/core/<reset>, stops resource core) applies only once #10631 (W2-I1) is released. Before that, an installation hold stops all, and only a GraphQL scope stops the resource graphql (plan v33, W1-I I4)."
+}

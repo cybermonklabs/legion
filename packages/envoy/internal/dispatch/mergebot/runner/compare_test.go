@@ -1,0 +1,320 @@
+package runner
+
+import (
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The three captured GitHub group runs (testdata/native/README.md says how each was read and
+// trimmed).
+const (
+	// greenStaging is the merge bot's staging run of #7055 alone on main b53a7a8d: green.
+	greenStaging = "50503770135"
+	// redGroup is a staging run whose test-x86_64 (12) failed
+	// //packages/daemon/internal/daemon:daemon_group5_test; its untouched step said fail, so ci-ok
+	// failed.
+	redGroup = "50559890508"
+	// greenBrowser is a green staging run whose seven test-browser legs ran 22 browser targets.
+	greenBrowser = "50554931514"
+)
+
+func load(t *testing.T, run string) NativeEvidence {
+	t.Helper()
+	n, err := LoadNative(filepath.Join("testdata", "native", run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func ciOkConclusion(t *testing.T, n NativeEvidence) string {
+	t.Helper()
+	for _, job := range n.Jobs {
+		if job.Job == "ci-ok" {
+			return job.Conclusion
+		}
+	}
+	t.Fatalf("run %d has no ci-ok job", n.RunID)
+	return ""
+}
+
+// runnerFromNative is a runner run that saw exactly what the GitHub run saw: each check the
+// runner records with GitHub's outcome, the same targets, and the canary and the Postgres contract
+// as targets.
+func runnerFromNative(n NativeEvidence) RunnerEvidence {
+	checks := maps.Clone(nativeCheckOutcomes(n))
+	r := RunnerEvidence{Verdict: "red", Selection: n.Selection, Checks: checks}
+	if NativeVerdict(n).Green {
+		r.Verdict = "green"
+	}
+	r.Targets = NativeTargets(n)
+	status := map[Outcome]string{Passed: "PASSED", Failed: "FAILED"}
+	if s, ok := status[checks["ci-step"]]; ok {
+		for _, arch := range n.Selection.dockerArches() {
+			r.Targets = append(r.Targets, TargetResult{Label: DockerCanary, Arch: arch, Status: s})
+		}
+	}
+	if s, ok := status[checks["service-settings"]]; ok {
+		r.Targets = append(r.Targets, TargetResult{Label: PostgresContract, Arch: "x86_64", Status: s})
+	}
+	return r
+}
+
+// NativeVerdict reproduces GitHub's ci-ok conclusion of each captured run.
+func TestNativeVerdictReproducesCiOk(t *testing.T) {
+	for run, wantGreen := range map[string]bool{greenStaging: true, redGroup: false, greenBrowser: true} {
+		t.Run(run, func(t *testing.T) {
+			n := load(t, run)
+			if got := ciOkConclusion(t, n) == "success"; got != wantGreen {
+				t.Fatalf("captured ci-ok concluded %q; the fixture is not the run it names", ciOkConclusion(t, n))
+			}
+			v := NativeVerdict(n)
+			if v.Green != wantGreen {
+				t.Fatalf("NativeVerdict green=%v, GitHub's ci-ok concluded %s; reasons:\n%s", v.Green, ciOkConclusion(t, n), strings.Join(v.Reasons, "\n"))
+			}
+			if !wantGreen && !slices.ContainsFunc(v.Reasons, func(r string) bool {
+				return strings.Contains(r, "test-x86_64 (12)") || strings.Contains(r, "ci-ok: test-x86_64 ended failure")
+			}) {
+				t.Fatalf("the red run's reasons do not name its failed leg:\n%s", strings.Join(v.Reasons, "\n"))
+			}
+		})
+	}
+}
+
+// A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
+// reads every check ID and every target of both sides.
+func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
+	for _, run := range []string{greenStaging, redGroup, greenBrowser} {
+		t.Run(run, func(t *testing.T) {
+			n := load(t, run)
+			c := CompareGroup(n, runnerFromNative(n))
+			if !c.Agree {
+				t.Fatalf("disagreements:\n%s", strings.Join(c.Disagreements(), "\n"))
+			}
+			ids := map[string]bool{}
+			for _, check := range RequiredChecks {
+				ids[check.ID] = true
+			}
+			if len(c.Checks) != len(ids) {
+				t.Fatalf("%d check rows, want one for each of the %d RequiredChecks IDs", len(c.Checks), len(ids))
+			}
+			if len(c.Targets) < 100 {
+				t.Fatalf("only %d target rows: the comparison read too little of the run", len(c.Targets))
+			}
+			for _, row := range c.Targets {
+				if row.Native == nil || row.Native.Arch == "" || row.Native.Status == "" || row.Native.Key != "" {
+					t.Fatalf("target row %+v: want a native result with its architecture and status, and no key (the GitHub legs keep no execution log)", row)
+				}
+			}
+			if run == redGroup {
+				failed := slices.IndexFunc(c.Targets, func(row TargetComparison) bool {
+					return row.Label == "//packages/daemon/internal/daemon:daemon_group5_test" && row.Arch == "x86_64"
+				})
+				if failed < 0 || c.Targets[failed].Native.Status != "FAILED" {
+					t.Fatalf("the red run's failed target is not read FAILED on x86_64")
+				}
+			}
+		})
+	}
+}
+
+func jobLeg(t *testing.T, n *NativeEvidence, job, leg string) *NativeJob {
+	t.Helper()
+	for i := range n.Jobs {
+		if n.Jobs[i].Job == job && n.Jobs[i].Leg == leg {
+			return &n.Jobs[i]
+		}
+	}
+	t.Fatalf("run %d has no %s (%s)", n.RunID, job, leg)
+	return nil
+}
+
+func concludeStep(t *testing.T, job *NativeJob, label, conclusion string) {
+	t.Helper()
+	for i := range job.Steps {
+		if job.Steps[i].Label == label {
+			if job.Steps[i].Conclusion != "success" {
+				t.Fatalf("%s's step %q concluded %q in the capture; the control needs a step that passed", job.name(), label, job.Steps[i].Conclusion)
+			}
+			job.Steps[i].Conclusion = conclusion
+			return
+		}
+	}
+	t.Fatalf("%s has no step %q", job.name(), label)
+}
+
+// firstLegLabel is the first label test-x86_64 (1) requested in the capture; empty where it has
+// none, which t (where given) fails.
+func firstLegLabel(t *testing.T, n NativeEvidence) string {
+	labels := n.Selection.Legs["test-x86_64"]["1"].Labels
+	if len(labels) == 0 {
+		if t != nil {
+			t.Fatal("test-x86_64 (1) requested no label in the capture")
+		}
+		return ""
+	}
+	return canonicalLabel(labels[0])
+}
+
+// The mutated-run controls: each a copy of a green captured run with one owed result broken.
+// Each makes the native verdict red for its own reason, and CompareGroup reports the disagreement
+// with a runner run that omitted the same check; one breaks the runner side while both verdicts
+// are green.
+var controls = []struct {
+	name   string
+	run    string
+	native func(t *testing.T, n *NativeEvidence)
+	runner func(t *testing.T, r *RunnerEvidence)
+	// reason is a native verdict reason the control must give; empty where the verdict stays green.
+	reason string
+	// id is the check row that must disagree.
+	id string
+	// label, where set, names the x86_64 target row that must disagree, and absentOn the side that
+	// has no result of it.
+	label    func(n NativeEvidence) string
+	absentOn string
+}{
+	{
+		name: "the canary's result removed from a docker leg",
+		run:  greenBrowser,
+		native: func(t *testing.T, n *NativeEvidence) {
+			if !n.Selection.Legs["test-arm64"]["1"].Docker {
+				t.Fatal("test-arm64 (1) is no docker leg in the capture")
+			}
+			job := jobLeg(t, n, "test-arm64", "1")
+			before := len(job.Steps)
+			job.Steps = slices.DeleteFunc(job.Steps, func(s NativeStep) bool { return s.Label == "Check the test Docker's contract" })
+			if len(job.Steps) != before-1 {
+				t.Fatal("test-arm64 (1) has no canary step to remove")
+			}
+		},
+		reason: "test-arm64 (1): check ci-step missing",
+		id:     "ci-step",
+	},
+	{
+		name: "graph-checks.sh's step concluded failure",
+		run:  greenBrowser,
+		native: func(t *testing.T, n *NativeEvidence) {
+			concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the graph, its inputs, the image triggers and the Go test name lists", "failure")
+		},
+		reason: "test-arm64 (1): check graph-checks failed",
+		id:     "graph-checks",
+	},
+	{
+		name: "ci-ok's browser-rows step concluded failure",
+		run:  greenBrowser,
+		native: func(t *testing.T, n *NativeEvidence) {
+			concludeStep(t, jobLeg(t, n, "ci-ok", ""), "Account for every browser target's rows", "failure")
+		},
+		reason: "ci-ok: browser rows failed",
+		id:     "browser-rows",
+	},
+	{
+		name: "one requested label without a judgment, and its leg's verdict step failed",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			label := firstLegLabel(t, *n)
+			for _, leg := range n.Legs {
+				if leg.Job == "test-x86_64" && leg.Leg == "1" {
+					if _, ok := leg.Summaries[label]; !ok {
+						t.Fatalf("%s has no judgment to remove", label)
+					}
+					delete(leg.Summaries, label)
+				}
+			}
+			// bazel-cache verdict fails a requested label with no judgment, so GitHub's verdict step
+			// concludes failure on such a stream.
+			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Judge this leg", "failure")
+		},
+		reason:   "test-x86_64 (1): check verdict failed",
+		id:       "verdict",
+		label:    func(n NativeEvidence) string { return firstLegLabel(nil, n) },
+		absentOn: "native",
+	},
+	{
+		name: "a host leg's Postgres connection check concluded failure",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Check the service allows the tests' Dispatch processes", "failure")
+		},
+		reason: "test-x86_64 (1): check service-settings failed",
+		id:     "service-settings",
+	},
+	{
+		name: "one requested test missing from the runner side while both verdicts are green",
+		run:  greenStaging,
+		runner: func(t *testing.T, r *RunnerEvidence) {
+			if r.Verdict != "green" {
+				t.Fatalf("the faithful runner run is %s, not green", r.Verdict)
+			}
+			labels := r.Selection.Requested()["x86_64"]
+			i := slices.IndexFunc(r.Targets, func(t TargetResult) bool { return t.Arch == "x86_64" && t.Label == labels[0] })
+			if i < 0 {
+				t.Fatalf("the runner side has no result of %s to remove", labels[0])
+			}
+			r.Targets = slices.Delete(r.Targets, i, i+1)
+		},
+		id:       "verdict",
+		label:    func(n NativeEvidence) string { return n.Selection.Requested()["x86_64"][0] },
+		absentOn: "runner",
+	},
+	{
+		name: "ci-ok failed at its checkout",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			job := jobLeg(t, n, "ci-ok", "")
+			concludeStep(t, job, "uses actions/checkout", "failure")
+			job.Conclusion = "failure"
+		},
+		reason: `ci-ok concluded "failure"`,
+		id:     "judge",
+	},
+}
+
+func TestMutatedRunsAreRedAndDisagree(t *testing.T) {
+	for _, control := range controls {
+		t.Run(control.name, func(t *testing.T) {
+			runner := runnerFromNative(load(t, control.run))
+			native := load(t, control.run)
+			if control.native != nil {
+				control.native(t, &native)
+			}
+			if control.runner != nil {
+				control.runner(t, &runner)
+			}
+			v := NativeVerdict(native)
+			if control.runner == nil && v.Green {
+				t.Fatalf("the mutated run's native verdict is green")
+			}
+			if control.reason != "" && !slices.Contains(v.Reasons, control.reason) {
+				t.Fatalf("the native verdict does not give %q; reasons:\n%s", control.reason, strings.Join(v.Reasons, "\n"))
+			}
+			if control.runner != nil && (!v.Green || runner.Verdict != "green") {
+				t.Fatalf("both aggregate verdicts must be green: native %v (%s), runner %s", v.Green, strings.Join(v.Reasons, "; "), runner.Verdict)
+			}
+			c := CompareGroup(native, runner)
+			if c.Agree {
+				t.Fatal("CompareGroup agrees with a runner run that omitted the broken result")
+			}
+			row := slices.IndexFunc(c.Checks, func(row CheckComparison) bool { return row.ID == control.id })
+			if row < 0 || c.Checks[row].Agree {
+				t.Fatalf("check %s agrees; disagreements:\n%s", control.id, strings.Join(c.Disagreements(), "\n"))
+			}
+			if control.label != nil {
+				label := control.label(native)
+				target := slices.IndexFunc(c.Targets, func(row TargetComparison) bool { return row.Label == label && row.Arch == "x86_64" })
+				if target < 0 || c.Targets[target].Agree {
+					t.Fatalf("target %s on x86_64 agrees or has no row", label)
+				}
+				if absent := map[string]*TargetResult{"native": c.Targets[target].Native, "runner": c.Targets[target].Runner}[control.absentOn]; absent != nil {
+					t.Fatalf("target %s on x86_64 has a %s result, want none", label, control.absentOn)
+				}
+			}
+			t.Logf("native: %s", strings.Join(v.Reasons, "; "))
+			t.Logf("disagreements: %s", strings.Join(c.Disagreements(), "; "))
+		})
+	}
+}
