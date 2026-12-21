@@ -1,5 +1,6 @@
-import Cores.Workflow.MergedGate
+import Cores.Workflow.MergedGateCore
 import Cores.Workflow.Witnesses.MergedGate
+import Cores.Workflow.Witnesses.MergedGateEvents
 
 /-!
 # MergedGateUnloaded: a Settle that loads no pull request takes the merge already made
@@ -42,6 +43,17 @@ theorem unloaded_takes_merge :
 theorem control :
     MergedAtGate loadedCase 1 ∧ GatePullLoaded loadedCase.s ∧ TakesMerge loadedCase 1 default default default := by
   decide +kernel
+
+/-- A synthetic active take only records the move. The real settle starts from `loadedCase`, without the take. -/
+theorem grouped_does_not_take :
+    let x := { loadedCase with group := some { place := 1 } }
+    MergedAtGate x 1 ∧ GatePullLoaded x.s ∧
+      (moveOn x 1 default default default).group = some { place := 1, reported := true } ∧
+      ¬ TakesMerge x 1 default default default := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.MergedGateUnloaded.grouped_does_not_take' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grouped_does_not_take
 
 /-- info: 'Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unloaded_takes_merge
