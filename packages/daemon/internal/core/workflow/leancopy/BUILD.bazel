@@ -31,6 +31,7 @@ go_test(
         "lean_test.go",
         "progress_lean_test.go",
         "r9_inputs_lean_test.go",
+        "read_answer_lean_test.go",
         "rows_lean_test.go",
         "rules_lean_test.go",
         "settle_lean_test.go",
@@ -44,5 +45,7 @@ go_test(
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun/workflowcore",
+        "//packages/daemon/internal/record",
     ],
 )
