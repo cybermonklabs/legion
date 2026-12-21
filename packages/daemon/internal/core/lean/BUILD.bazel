@@ -114,5 +114,7 @@ harness_test(
         "entry-test.sh",
         ":Cores.Workflow.GateInputHeads",
         ":Cores.Workflow.ProgressCloseSettle",
+        ":Cores.Workflow.StartAgentSettle",
+        ":Cores.Workflow.Witnesses.GatePassedOnMainContract",
     ],
 )

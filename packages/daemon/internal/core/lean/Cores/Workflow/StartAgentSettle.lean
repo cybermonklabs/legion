@@ -357,14 +357,20 @@ theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  let before := returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))
-  change AgentInv (rejoinStaleFinishedAttesters before).s
-  have framed : AgentInv before.s :=
-    returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-      (settleAttestations_keeps_of hmove _ h))))
-  exact rejoinStaleFinishedAttesters_keeps before framed fun x ti hx _ _ _ =>
-    calm_keeps (rejoin_calm x ti) hx
+  let start : Stepping := { s, effects := [], «at» := at_ }
+  let attest := settleAttestations start
+  let ended := endOverRuns attest none
+  let released := releaseHeldRetro ended
+  let joined := joinCarried released
+  let before := returnLacking joined
+  have ha : AgentInv attest.s := settleAttestations_keeps_of hmove start h
+  have he : AgentInv ended.s := endOverRuns_keeps attest none ha
+  have hr : AgentInv released.s := releaseHeldRetro_keeps ended he
+  have hj : AgentInv joined.s := joinCarried_keeps released hr
+  have hb : AgentInv before.s := returnLacking_keeps joined hj
+  unfold settle settleAfterAttestations
+  exact rejoinStaleFinishedAttesters_keeps (P := fun x => AgentInv x.s)
+    before hb (fun x ti hx _ _ _ => calm_keeps (rejoin_calm x ti) hx)
 
 end StartAgentSettle
 
