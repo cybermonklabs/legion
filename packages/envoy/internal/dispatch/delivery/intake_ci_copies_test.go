@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The durable a real intake creates and binds takes, on a real hub, a message of every kind of
-// GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
-// repository and with more tokens after it, a pull request's pr.<n> among them, and none of the
-// copies the listener publishes of a CI delivery under the ci kind, ci.<event>.<action>. The
-// copies are stored first, so a filter that took one would hand it over ahead of the kinds it
-// takes.
+// A copy or Event Streams message is stored first, so a filter that takes one hands it over before
+// the ordinary webhook or settlement events this durable should receive.
 func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -41,9 +37,10 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		event, token, _ := strings.Cut(kind, ".")
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
+	publishSubject(t, js, "notifications.github.acme.widgets.stream.7.read")
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {
-		if kind == contracts.GithubCIKind {
+		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
 			continue
 		}
 		wanted = append(wanted, contracts.GithubSubject("acme", "widgets", kind), contracts.GithubSubject("acme", "widgets", kind+".7"))

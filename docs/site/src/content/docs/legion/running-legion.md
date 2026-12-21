@@ -2740,19 +2740,20 @@ nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consume
 
 In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
 two filters per GitHub kind other than `ci`: `notifications.github.<owner>.<repo>.<kind>` and
-`notifications.github.<owner>.<repo>.<kind>.>`. Get the kind list from `GithubTopicKinds` in
-`packages/envoy/internal/contracts/normalize.go`. Preserve watched-workflow filters and all other
-consumer settings. Remove the old singular `filter_subject` if present and put the replacement
-filters in `filter_subjects`. Apply the edited file and confirm the displayed diff:
+`notifications.github.<owner>.<repo>.<kind>.>`.
+Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`, including `stream` for cipher's GitHub Event Streams.
+Preserve watched-workflow filters and all other consumer settings.
+Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
+Apply the edited file and confirm the displayed diff:
 
 ```sh
 nats consumer edit ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --config consumer.json
 nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
 ```
 
-Read the final `consumer info` output. Check that each repository has both filters for every
-non-`ci` kind, that watched-workflow filters are unchanged, and that no filter overlaps
-`notifications.github.*.*.ci.>`. A failed or unreadable info request is not a successful check.
+Read the final `consumer info` output.
+Check that each repository has both filters for every non-`ci` kind, including `<repo>.stream.>`, that watched-workflow filters are unchanged, and that no filter overlaps `notifications.github.*.*.ci.>`.
+A failed or unreadable info request is not a successful check.
 An older daemon can restore its broad filters when it starts, so repeat this check before enabling
 CI copies.
 

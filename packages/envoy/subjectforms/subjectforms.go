@@ -36,6 +36,9 @@ func CanonicalRole(role string) (project, name string, legacy bool) {
 	return contracts.CanonicalRole(role)
 }
 
+// GithubEventStreamsKind is the kind token of cipher's Event Streams subjects.
+const GithubEventStreamsKind = contracts.GithubEventStreamsKind
+
 // GithubFiltersWithoutCI is contracts.GithubFiltersWithoutCI: the filter subjects of a reader of
 // every GitHub subject under prefix, a repository's subject prefix, but the copies of CI
 // deliveries (notifications.github.<owner>.<repo>.ci.>).

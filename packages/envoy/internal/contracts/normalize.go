@@ -781,14 +781,14 @@ const githubMentionKind = "mention"
 // repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
-// GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
-// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
-// none of these is not a GitHub topic kind.
+// GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
+const GithubEventStreamsKind = "stream"
+
+// GithubTopicKinds lists the kinds after a GitHub topic's owner and repository, in sorted order.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -799,14 +799,28 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI returns the exact and subtree filters for each GitHub kind except
-// GithubCIKind, so an intake keeps receiving normalized events without reading the raw CI copies.
-// prefix ends at the repository token, without a trailing dot.
+// GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
+// copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	filters := make([]string, 0, 2*len(GithubTopicKinds))
+	return githubFiltersWithoutCI(prefix, true)
+}
+
+// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
+// and settlement topics, not cipher's Event Streams.
+func GithubWebhookFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithoutCI(prefix, false)
+}
+
+func githubFiltersWithoutCI(prefix string, streams bool) []string {
+	count := len(GithubTopicKinds) - 1
+	if !streams {
+		count--
+	}
+	filters := make([]string, 0, 2*count)
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind {
-			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+			filter := prefix + "." + kind
+			filters = append(filters, filter, filter+".>")
 		}
 	}
 	return filters

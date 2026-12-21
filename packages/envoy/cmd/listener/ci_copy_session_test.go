@@ -158,3 +158,41 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		}
 	}
 }
+
+func TestAGitHubWildcardSessionGetsEventStreamsButNotCICopies(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	for _, row := range []struct {
+		session, topic string
+	}{
+		{"ses_stream_wide", "notifications.github.acme.widgets.>"},
+		{"ses_stream_kind", "notifications.github.acme.widgets.*.>"},
+	} {
+		registerFollowedSession(t, rig, row.session, row.session, contracts.LegacyAgentSubject(row.session), row.topic)
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, row.session)
+	}
+	copySeq := rig.store(t, "notifications.github.acme.widgets.ci.workflow_job.completed")
+	streamSeq := rig.store(t, "notifications.github.acme.widgets.stream.7.read")
+	prSeq := rig.store(t, "notifications.github.acme.widgets.pr.7")
+	ctx := testwait.Context(t)
+	for _, session := range []string{"ses_stream_wide", "ses_stream_kind"} {
+		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pull.Stop()
+		for _, want := range []uint64{streamSeq, prSeq} {
+			msg, err := pull.Next(ctx)
+			if err != nil {
+				t.Fatalf("%s: pull stream/PR sequence %d: %v", session, want, err)
+			}
+			if msg.StreamSeq != want {
+				t.Errorf("%s: delivered sequence %d, want %d (stream=%d, PR=%d, excluded CI=%d)", session, msg.StreamSeq, want, streamSeq, prSeq, copySeq)
+				break
+			}
+			if err := msg.Ack(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

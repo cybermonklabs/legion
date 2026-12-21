@@ -84,20 +84,43 @@ func githubKindToken(subject string) (kind string, more, ok bool) {
 // a repository. Every other topic, one that names a kind, ci among them, and one outside GitHub's
 // lane, is itself. A session follows the CI kind, its copies among it, only by naming the kind.
 func GithubTopicWithoutCI(topic string) []string {
-	if !strings.HasPrefix(topic, GithubTopicPrefix) {
+	filters := githubWildcardFilters(topic, false)
+	if len(filters) == 0 {
 		return []string{topic}
+	}
+	return filters
+}
+
+// GithubCIOnlyFromWildcard is the CI part removed when a GitHub wildcard becomes per-kind
+// filters. Explicit follows have no such part.
+func GithubCIOnlyFromWildcard(topic string) []string {
+	return githubWildcardFilters(topic, true)
+}
+
+func githubWildcardFilters(topic string, ciOnly bool) []string {
+	if !strings.HasPrefix(topic, GithubTopicPrefix) {
+		return nil
 	}
 	tokens := strings.Split(topic, ".")
 	full := slices.Index(tokens, ">")
 	if full >= 2 && full <= 4 {
-		prefix := slices.Clone(tokens[:full])
+		prefix := tokens[:full]
 		for len(prefix) < 4 {
 			prefix = append(prefix, "*")
 		}
-		return GithubFiltersWithoutCI(strings.Join(prefix, "."))
+		base := strings.Join(prefix, ".")
+		if ciOnly {
+			ci := base + "." + GithubCIKind
+			return []string{ci, ci + ".>"}
+		}
+		return GithubFiltersWithoutCI(base)
 	}
 	if len(tokens) < 5 || tokens[4] != "*" {
-		return []string{topic}
+		return nil
+	}
+	if ciOnly {
+		tokens[4] = GithubCIKind
+		return []string{strings.Join(tokens, ".")}
 	}
 	expanded := make([]string, 0, len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {

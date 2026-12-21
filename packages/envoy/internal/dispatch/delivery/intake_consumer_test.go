@@ -929,10 +929,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
-	// The events durable hears every kind of GitHub's lane but the copies of CI deliveries
-	// (githubIntakeSubjects), each kind contracts.GithubTopicKinds names but ci, right after the
-	// repository and with more tokens after it. A kind added to GithubTopicKinds changes it, and
-	// takes a new generation.
+	// The events durable excludes raw CI copies and cipher's Event Streams, which Dispatch
+	// does not handle. A change to its filter list takes a new generation.
 	3: {
 		bus.DispatchDeliveryDurable: {
 			filterSubjects: strings.Join([]string{

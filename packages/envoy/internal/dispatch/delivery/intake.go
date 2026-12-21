@@ -517,16 +517,12 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubjects are the durable's filter subjects: every GitHub event Envoy relays, of every
-// repository, but the copy of each CI delivery that GitHub's lane carries whole under the ci kind
-// (contracts.GithubFiltersWithoutCI). Those copies are the busiest kinds of the lane, and no
-// handler here reads one. The subscription callback uses intakeKey to identify wanted messages and
-// acknowledges messages with unhandled subjects without decoding them. route decides what to do
-// with the rest.
+// githubIntakeSubjects excludes raw CI copies and cipher's Event Streams. Dispatch reads neither:
+// its settlement and webhook deliveries have their own kinds.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
 // (natsversion.FixedReleases).
-var githubIntakeSubjects = contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
+var githubIntakeSubjects = contracts.GithubWebhookFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
