@@ -7,7 +7,7 @@ import (
 
 // The migration that names a document by its name's words alone: it replaces
 // search_items_name_of_the_release_before and reopens the refresh.
-const searchItemsDocumentNamesVersion = 20261221043755
+const searchItemsDocumentNamesVersion = 20261221081850
 
 // searchItemsDocumentName is the name field of the document's row.
 func searchItemsDocumentName(t *testing.T, store *Store, document string) string {

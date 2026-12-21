@@ -52,7 +52,7 @@ func SearchNameOfIssue(key, title string) string {
 // SearchNameOfDocument("infra-controller.md") and SearchNameOfDocument("Infra_Controller") are both
 // `infra controller`. Its slug is no part of it: a rename leaves the slug as it was, and a name
 // match is to read the name the document has now, not the words of a name it had.
-// search_items_name_of_the_release_before, whose body migration 20261221043755 replaces, stores a
+// search_items_name_of_the_release_before, whose body migration 20261221081850 replaces, stores a
 // name an older build wrote with its slug's words as this function's.
 func SearchNameOfDocument(name string) string {
 	stem, _ := documentNameExtension(name)
@@ -64,7 +64,7 @@ func SearchNameOfDocument(name string) string {
 // what follows the name's last `.`: 1 to 10 ASCII letters or digits, at least one of them a
 // letter, after a stem that holds a word. So `report.tar.gz` is `report.tar` and `gz`, while
 // `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem). Migration
-// 20261221043755's search_items_name_of_the_release_before reads an extension by the same rule.
+// 20261221081850's search_items_name_of_the_release_before reads an extension by the same rule.
 func documentNameExtension(name string) (stem, extension string) {
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 0 {

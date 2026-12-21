@@ -1,4 +1,4 @@
--- 20261221043755_search_items_document_names.up.sql — a document's name field is its name's words
+-- 20261221081850_search_items_document_names.up.sql — a document's name field is its name's words
 -- alone, and the refresh writes the rows stored before this migration again.
 --
 -- A document's row named it by the words of its name and then the words of its slug
