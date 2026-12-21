@@ -380,7 +380,7 @@ PY
 workflows="$repo_root/.github/workflows"
 copy() {
   mkdir -p "$work/wf"
-  cp "$workflows/ci.yaml" "$work/wf/"
+  cp "$workflows/ci.yaml" "$work/wf/" && chmod u+w "$work/wf/ci.yaml"
 }
 run_wiring() { out=$(wiring "$work/wf/ci.yaml"); }
 
