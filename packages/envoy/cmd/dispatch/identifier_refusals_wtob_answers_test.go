@@ -1577,15 +1577,32 @@ func wtobInterestReads(entry, source string, d *identifierRequestEffectDelta, su
 // wtobWriteReads adds the take-out of the interests reads B makes for the events its write
 // appended: one per owner topic subject of each (api/write_recipients.go:269-278), owed once by
 // each answer whose effects the answer's window holds (identifierWToBRequest.WindowAnswers), since
-// every write that shares a flight reads the subjects of the events it names.
-func wtobWriteReads(entry string, c *identifierWToBCase, want expectedWriteRecipients, out *identifierWToBRules) {
+// every write that shares a flight reads the subjects of the events it names. A request the case
+// sends inside the answer's window (identifierWToBFixture.Nested) reads the subjects of its own
+// events there too: one read per owner topic subject of each event the nested answer's prediction
+// names, bound to B's window rows (wtobPredictedEventIDs), and of no other event. A nested answer
+// with no prediction, or a predicted kind B's window did not append as often, is an error.
+func wtobWriteReads(entry string, c *identifierWToBCase, want expectedWriteRecipients, out *identifierWToBRules) error {
 	subjects, _ := wtobOwnerSubjects(c, want.EventIDs)
 	if n := c.Request.WindowAnswers; n > 1 {
 		subjects = slices.Repeat(subjects, n)
 	}
+	for _, nested := range c.Fixture.Nested[c.Answer] {
+		p, ok := c.Fixture.Predicted[nested]
+		if !ok {
+			return fmt.Errorf("%s: nested answer %s: %w", entry, nested, errWtobUnpredicted)
+		}
+		ids, err := wtobPredictedEventIDs(c, p.Events)
+		if err != nil {
+			return fmt.Errorf("%s: nested answer %s: %w", entry, nested, err)
+		}
+		read, _ := wtobOwnerSubjects(c, ids)
+		subjects = append(subjects, read...)
+	}
 	if takeOut, ok := wtobInterestReads(entry, "interests-read", c.B.RequestEffects, subjects); ok {
 		out.TakeOuts = append(out.TakeOuts, takeOut)
 	}
+	return nil
 }
 
 // wtobWindowReads adds the take-out of the interests reads B makes in an R4 window answer, which
@@ -1635,7 +1652,9 @@ func wtobWB1Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		return nil
 	}
 	want, pattern, err := wtobContractWant(c, wtobWB1Patterns)
-	wtobWriteReads("WB-1", c, want, out)
+	if readsErr := wtobWriteReads("WB-1", c, want, out); readsErr != nil {
+		return readsErr
+	}
 	if errors.Is(err, errWtobGap) {
 		return nil
 	}
@@ -1770,8 +1789,7 @@ func wtobWB3Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		return fmt.Errorf("WB-3 positive contract: %w", err)
 	}
 	out.Answer = append(out.Answer, wtobEnvelopeRule("WB-3", false, want))
-	wtobWriteReads("WB-3", c, want, out)
-	return nil
+	return wtobWriteReads("WB-3", c, want, out)
 }
 
 func wtobWB3Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
@@ -1943,7 +1961,9 @@ func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if err != nil {
 		return fmt.Errorf("WB-4c positive contract: %w", err)
 	}
-	wtobWriteReads("WB-4c", c, want, out)
+	if err := wtobWriteReads("WB-4c", c, want, out); err != nil {
+		return err
+	}
 	if key, _, b, ok := wtobKeyRows(c); ok && b["headers"] != nil {
 		out.Paths = append(out.Paths, wtobPrivateHeadersRule("WB-4c", wtobKeyPath(key, "headers"), want))
 	}
