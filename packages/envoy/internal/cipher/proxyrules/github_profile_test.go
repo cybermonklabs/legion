@@ -114,6 +114,8 @@ var githubNarrowingRows = []githubNarrowingRow{
 	{"a new Event Streams subscription, a write", githubOperation(http.MethodPost, "/event-subscriptions"), "/event-subscriptions", outsideTheProfile, outsideTheKind, 0},
 	{"an Event Streams subscription", githubOperation(http.MethodGet, "/event-subscriptions/{subscription_id}"), "/event-subscriptions/7", outsideTheProfile, outsideTheKind, 0},
 	{"the delete of an Event Streams subscription, a write", githubOperation(http.MethodDelete, "/event-subscriptions/{subscription_id}"), "/event-subscriptions/7", outsideTheProfile, outsideTheKind, 0},
+	{"an Event Streams subscription, by its path with a trailing slash", githubOperation(http.MethodGet, "/event-subscriptions/{subscription_id}/"), "/event-subscriptions/7/", outsideTheProfile, outsideTheKind, 0},
+	{"the delete of an Event Streams subscription, by its path with a trailing slash, a write", githubOperation(http.MethodDelete, "/event-subscriptions/{subscription_id}/"), "/event-subscriptions/7/", outsideTheProfile, outsideTheKind, 0},
 	{"an Event Streams subscription's events", githubOperation(http.MethodGet, "/event-subscriptions/{subscription_id}/events"), "/event-subscriptions/7/events", outsideTheProfile, outsideTheKind, 0},
 	{"a repository read by its id", githubOperation(http.MethodGet, "/repositories/{repository_id}"), "/repositories/41", outsideTheProfile, outsideTheKind, 0},
 	{"a GraphQL document", githubOperation(http.MethodPost, "/graphql"), "/graphql", outsideTheProfile, outsideTheKind, 0},

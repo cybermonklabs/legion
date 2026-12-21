@@ -725,8 +725,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
 		}
-		if installation != 0 {
-			fields = append(fields, "installation", installation)
+		// The slot's installation, from the value generation's Installations, else from the
+		// GitHubScopes the account binding read (requests.AirlockSecret).
+		if logged := cmp.Or(installation, account.Installation); logged != 0 {
+			fields = append(fields, "installation", logged)
 		}
 		if aborted {
 			fields = append(fields, "aborted", true)
