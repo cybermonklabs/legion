@@ -67,6 +67,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -265,6 +266,7 @@ type fullCheckoutReport struct {
 	TurnStart          time.Time            `json:"turnStart"`
 	Round              upgradeRound         `json:"round"`
 	Outcome            *fullCheckoutOutcome `json:"outcome,omitempty"`
+	OutcomePolls       int                  `json:"outcomePolls"`
 	Decline            *fullCheckoutDecline `json:"decline,omitempty"`
 	Replacement        *upgradePod          `json:"replacement,omitempty"`
 	ModelTurns         int                  `json:"modelTurns"`
@@ -495,8 +497,8 @@ func (f *fullCheckoutRun) census(s *fullCheckoutStep, commit string) (files, fol
 	for line := range strings.Lines(string(out)) {
 		meta, path, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
 		fields := strings.Fields(meta)
-		folder, _, nested := strings.Cut(path, "/")
-		if !cut || !nested || len(fields) != 4 || fields[0] != "100644" || fields[1] != "blob" {
+		folder, name, _ := strings.Cut(path, "/")
+		if !cut || folder == "" || name == "" || strings.Count(path, "/") != 1 || len(fields) != 4 || fields[0] != "100644" || fields[1] != "blob" {
 			s.fail("git ls-tree -r -l %s listed %q, which is no regular file one folder deep", commit, line)
 		}
 		n, err := strconv.ParseInt(fields[3], 10, 64)
@@ -975,8 +977,18 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 		return f.round.Round == round && f.round.OpenedAt != nil, fmt.Sprintf("%+v", f.round)
 	})
 	f.report.Round = f.round
-	if runtime.Breaks(f.round.Reasons) || !strings.HasPrefix(f.round.Reasons, "slots ") || !strings.Contains(f.round.Reasons, string(agent)) {
-		s.fail("the round %s is over %q, where it is over the slot %s alone, with no drift that breaks the pod", round, f.round.Reasons, agent)
+	var built []claim.Role
+	for _, p := range f.livePods(s) {
+		if p.UID == f.pod.PodUID {
+			built = fullCheckoutBuiltRoles(p.spec)
+		}
+	}
+	if len(built) == 0 {
+		s.fail("the pod %s is not live, or its spec names no role it was built with", f.pod.PodUID)
+	}
+	if !fullCheckoutSlotReasonAlone(f.round.Reasons, built, agent) {
+		s.fail("the round %s is over %q, where it is over one reason alone: the slot %s that the pod, built with %s, lacks",
+			round, f.round.Reasons, agent, runtime.JoinRoles(built))
 	}
 	s.note("the plan names %s, and the daemon opened the round %s at %s over %q: %s",
 		agent, round, f.round.OpenedAt.UTC().Format(time.RFC3339Nano), f.round.Reasons, read)
@@ -1013,22 +1025,95 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 	round := supervise.PodRound(f.pod.PodUID)
 	bound := f.round.OpenedAt.Add(f.r.cfg.PodUpdateGrace)
 	deadline := bound.Add(fullCheckoutRoundBudget + fullCheckoutOutcomeMargin)
-	outcome := f.awaitLine(s, time.Until(deadline), "the outcome of the round "+round, f.planMark, func(rec loggedRecord) bool {
+	want := func(rec loggedRecord) bool {
 		return (rec.Message == fullCheckoutKeptLine || rec.Message == podUpdateReplacedLine) && rec.Attrs["round"] == round
+	}
+	// Every poll before the outcome is logged reads that the stand-in still holds the implementer's
+	// turn, so the read ran inside it. A replacement deletes the pod before it logs its line, and
+	// the turn ends with the pod: a poll that finds the pod ending already is the replacement's own.
+	var outcome *loggedRecord
+	polls := 0
+	s.await(time.Until(deadline), "the outcome of the round "+round, func() (bool, string) {
+		polls++
+		if outcome = f.r.daemon.firstAfter(f.planMark, want); outcome != nil {
+			return true, ""
+		}
+		holding := f.model.holdingTurns()
+		if holding != 1 {
+			if ending, state := f.podEnding(s); !ending {
+				s.fail("at poll %d of the round's outcome, at %s, the stand-in held %d turns while the pod %s was %s and no outcome was logged: the implementer's turn ended before the round's read",
+					polls, time.Now().UTC().Format(time.RFC3339Nano), holding, f.pod.PodUID, state)
+			}
+		}
+		return false, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(), holding)
 	})
+	f.report.OutcomePolls = polls
 	read, _ := outcome.Attrs["workspaceRead"].(string)
 	by, _ := outcome.Attrs["workspaceReadBy"].(string)
 	readErr, _ := outcome.Attrs["workspaceReadError"].(string)
 	f.report.Outcome = &fullCheckoutOutcome{Line: outcome.Message, At: outcome.at.UTC(), WorkspaceRead: read, WorkspaceReadBy: by,
 		WorkspaceReadError: readErr, FromBoundSeconds: outcome.at.Sub(bound).Seconds()}
-	// The read ran inside the held turn: no other turn was asked for before its outcome. The pod
-	// a replacement deleted holds the turn no longer, so only the turns asked for are read here.
-	f.oneTurn(s)
 	if outcome.Message == fullCheckoutKeptLine {
+		// The kept pod still runs the turn the restarted daemon recorded, held by the stand-in.
+		f.heldTurnStands(s)
 		f.kept(s, round, read, by, readErr)
 		return
 	}
+	// The replacement deleted the pod that held the turn: no other turn was asked for before the
+	// outcome, and every poll before it read the turn held (above).
+	f.oneTurn(s)
 	f.replaced(s, round, read, by, outcome.at.Sub(bound))
+}
+
+// podEnding is whether the implementer's pod is gone or being deleted, as a replacement leaves it,
+// and what the cluster shows of it.
+func (f *fullCheckoutRun) podEnding(s *fullCheckoutStep) (bool, string) {
+	pod, err := f.kube.CoreV1().Pods(f.pod.Namespace).Get(context.Background(), f.pod.Name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return true, "gone"
+	case err != nil:
+		s.fail("read the pod %s/%s: %v", f.pod.Namespace, f.pod.Name, err)
+	case string(pod.UID) != f.pod.PodUID:
+		return true, "gone, its name now another pod's, " + string(pod.UID)
+	case pod.DeletionTimestamp != nil:
+		return true, "being deleted since " + pod.DeletionTimestamp.UTC().Format(time.RFC3339)
+	}
+	return false, "live, in phase " + string(pod.Status.Phase)
+}
+
+// fullCheckoutBuiltRoles is the roles and slots spec's launchers serve, read as the Sandbox runtime
+// reads a live pod's (its builtRoles): each value of a `--role` argument of a container's command.
+func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
+	var roles []claim.Role
+	for _, container := range spec.Containers {
+		for i := 0; i+1 < len(container.Command); i++ {
+			if container.Command[i] == "--role" {
+				roles = append(roles, claim.Role(container.Command[i+1]))
+				i++
+			}
+		}
+	}
+	return roles
+}
+
+// fullCheckoutSlotReasonAlone is whether a round's reasons are one reason alone: the drift of the
+// slot agent that a pod built with built lacks, as the Sandbox runtime words it (its slotsDrift:
+// "slots <built>, now <the issue's roles and the plan's slots>"), with no mark of a drift that
+// breaks the pod and nothing beside it.
+func fullCheckoutSlotReasonAlone(reasons string, built []claim.Role, agent claim.Agent) bool {
+	rest, ok := strings.CutPrefix(reasons, "slots "+runtime.JoinRoles(built)+", now ")
+	if !ok {
+		return false
+	}
+	now := strings.Split(rest, ", ")
+	want := []string{string(agent)}
+	for _, role := range built {
+		want = append(want, string(role))
+	}
+	slices.Sort(now)
+	slices.Sort(want)
+	return slices.Equal(now, want)
 }
 
 // kept reads the round's keep of the pod, which fails the run: the read failed, the issue holds the
@@ -1113,9 +1198,8 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 		return gone && replacement.UID != "", fmt.Sprintf("pods %+v", live)
 	})
 	f.report.Replacement = &replacement
-	spec, err := json.Marshal(replacement.spec)
-	if err != nil || !strings.Contains(string(spec), string(agent)) {
-		s.fail("the pod %s that replaced %s is built without the slot %s (%v)", replacement.UID, f.pod.PodUID, agent, err)
+	if built := fullCheckoutBuiltRoles(replacement.spec); !slices.Contains(built, claim.Role(agent)) {
+		s.fail("the pod %s that replaced %s is built with %s, without the slot %s", replacement.UID, f.pod.PodUID, runtime.JoinRoles(built), agent)
 	}
 	s.note("the implementer's read found no work and the round replaced the pod %s %s after its bound (an upper bound of the read's time; its lower bound is T_probe2 %s)",
 		f.pod.PodUID, fromBound.Round(time.Second), f.report.TProbe2)
