@@ -366,7 +366,7 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 			// handle. The pass's status read takes the registry's legacy handle's
 			// (WithSessionRequestWait). Both wait until the test's shared give-up, not their 10 s
 			// defaults.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+			client := setupNATS(t)
 			clock := &heldClock{now: time.Now()}
 			var logs logtest.Buffer
 			r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
