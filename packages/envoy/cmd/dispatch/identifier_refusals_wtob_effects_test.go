@@ -4052,9 +4052,14 @@ func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) err
 //     or, where B's rows after the window do not hold the document, to the document W's own request
 //     names where B's own request names B's (facts.requested); or, where the window is a
 //     write W refused and B accepted, by the versions that write's own transaction added
-//     (wtobFxRefusedWriteCount).
+//     (wtobFxRefusedWriteCount);
+//   - a row deleted with its document, whose artifacts row the same window deleted
+//     (artifact_version_counts.artifact_id references artifacts on delete cascade,
+//     store/migrations/20261203071000_artifact_version_counts.up.sql:56 at B), with its last
+//     version_count the number of the document's artifact_versions rows the window deleted, and
+//     none of them left in B's rows after the window.
 //
-// A count of any other document, another column, or a deleted count is a gap.
+// A count of any other document, another column, or any other deleted count is a gap.
 func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTables map[string][]r4TableRow) error {
 	created := map[string]bool{}
 	for _, row := range facts.tables["artifacts"] {
@@ -4072,6 +4077,17 @@ func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTab
 		return out
 	}
 	versions, wVersions := added(facts.tables), added(wTables)
+	deletedDocuments, deletedVersions := map[string]bool{}, map[string]int64{}
+	for _, row := range facts.tables["artifacts"] {
+		if wtobFxOperation(row) == "deleted" {
+			deletedDocuments[wtobFxText(wtobFxImage(row, "before")["id"])] = true
+		}
+	}
+	for _, row := range facts.tables["artifact_versions"] {
+		if wtobFxOperation(row) == "deleted" {
+			deletedVersions[wtobFxText(wtobFxImage(row, "before")["artifact_id"])]++
+		}
+	}
 	stored := map[string]int64{}
 	for _, row := range facts.after["artifact_versions"].Rows {
 		stored[wtobFxSnapshotText(row, "artifact_id")]++
@@ -4125,8 +4141,22 @@ func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTab
 			case wVersions[wDocument] != versions[artifact]:
 				return fmt.Errorf("W's window added %d versions to the document, where B's added %d", wVersions[wDocument], versions[artifact])
 			}
+		case "deleted":
+			before := wtobFxImage(row, "before")
+			document := wtobFxText(before["artifact_id"])
+			prior, _ := wtobFxInt(before["version_count"])
+			switch {
+			case len(before) != 2:
+				return fmt.Errorf("a deleted count's last image holds more than artifact_id and version_count")
+			case !deletedDocuments[document]:
+				return fmt.Errorf("a deleted count whose document's artifacts row the window did not delete")
+			case prior != deletedVersions[document]:
+				return fmt.Errorf("a deleted count of %d is not the %d versions of its document the window deleted", prior, deletedVersions[document])
+			case stored[document] != 0:
+				return fmt.Errorf("B's rows after the window still hold %d versions of a deleted count's document", stored[document])
+			}
 		default:
-			return fmt.Errorf("a row was %s, where the entry permits a count added for a created document or moved by the versions the window added", op)
+			return fmt.Errorf("a row was %s, where the entry permits a count added for a created document, moved by the versions the window added, or deleted with its document", op)
 		}
 	}
 	return nil
