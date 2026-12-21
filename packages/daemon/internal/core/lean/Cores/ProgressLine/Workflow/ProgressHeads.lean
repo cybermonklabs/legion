@@ -82,11 +82,12 @@ def HasStep (u : Task) : Prop := ∃ j < u.line.length, stepPlaced (u.line.getD 
 place of the line (`corerun/workflowcore/line.go:174-176`: both only where `tp.Kind == record.PlaceStep`). -/
 def AttestsAtSteps (u : Task) : Prop := ∀ step ∈ u.line, step.attests = true → stepPlaced step = true
 
-/-- A step's phase is its role's: a step runs as the phase its role's name gives (`plan.RunsAs`,
-`plan/plan.go:554-561`, over `builtinRoles`, `plan.go:506-511`; `plan.Line`, `plan.go:657-660`), so a step of the
-implementation is the implementer's and a step of the review the reviewer's. -/
+/-- A step's phase is its role's. An implementing step is the implementer's or a deployment role's; both must name a
+commit on completion (`api/handoff.go:351-353`). This keeps the head of a task that implements. -/
 def PhaseRoles (u : Task) : Prop :=
-  ∀ step ∈ u.line, (step.phase = Implementing → step.role = Implementer) ∧ (step.phase = Reviewing → step.role = Reviewer)
+  ∀ step ∈ u.line, (step.phase = Implementing → step.role = Implementer) ∧
+    (step.phase = Reviewing → step.role = Reviewer) ∧
+    (step.implements = true → step.role = Implementer ∨ isLegionRole step.role = false)
 
 /-- The shape of a task's line the invariant reads: fewer than `2 ^ 62` steps and implementation only at a step place
 (`Rows.Contract`), attestation only at a step place (`AttestsAtSteps`), the step places first (`StepsFirst`), a step
@@ -140,14 +141,23 @@ theorem notCarried_of_standing {u : Task} {P : Phase} (h : standing u = P) (hd :
   · have hs : standing u = Done := by unfold standing; rw [e]; rfl
     exact hd (h.symm.trans hs)
 
-/-- `u` keeps the rule on a plan whose attests is `a`. Restated 2026-12-19 (kind: copy change by a decided rule,
-LEGION 06:25:46Z, a need carried from an ended change joins only as its merged work, `VersionRules.in_change_join`,
-`VersionRules.attested_agrees_join`): a done task carried unmerged (`CarriedDone`) is exempt. -/
-def Good (a : Bool) (u : Task) : Prop := a = true → Shape u → Prem u → ¬ CarriedDone u → u.passedHead ≠ ""
+/-- A task whose line implements nothing may pass at an empty head, even before its own pull request opens. -/
+def ImplementsNothing (u : Task) : Prop := implements u = false
 
-/-- `u` carries a passed head wherever it stands past every place whose pass records it: what a write that starts `u`
-again (its steps not passed) reads of it. -/
-def PastHead (a : Bool) (u : Task) : Prop := a = true → Shape u → PastRecord u u.«at» → u.passedHead ≠ ""
+instance (u : Task) : Decidable (ImplementsNothing u) := by unfold ImplementsNothing; infer_instance
+
+/-- Two tasks of one line implement alike. -/
+theorem implementsNothing_congr {u v : Task} (h : u.line = v.line) : ImplementsNothing u ↔ ImplementsNothing v := by
+  unfold ImplementsNothing implements; rw [h]
+
+/-- A task carries its passed head once it has passed or is past its recording places, except a carried unmerged task
+or a task that implements nothing. The latter can pass at an empty head. -/
+def Good (a : Bool) (u : Task) : Prop :=
+  a = true → Shape u → Prem u → ¬ CarriedDone u → ¬ ImplementsNothing u → u.passedHead ≠ ""
+
+/-- The same head condition after every recording place, excluding tasks that implement nothing. -/
+def PastHead (a : Bool) (u : Task) : Prop :=
+  a = true → Shape u → PastRecord u u.«at» → ¬ ImplementsNothing u → u.passedHead ≠ ""
 
 theorem pastHead_of_good {a : Bool} {u : Task} (hG : Good a u) (hn : ¬ CarriedDone u) : PastHead a u :=
   fun ha hS hp => hG ha hS (Or.inr hp) hn
@@ -174,13 +184,9 @@ def FailHeld (s : State) (u : Task) : Prop :=
   ∃ id ∈ attestedInputs s u u.«at», (evidenceOf s.evidence id u.id u.«at»).2 = true ∧
     (evidenceOf s.evidence id u.id u.«at»).1.verdict ≠ VerdictPass
 
-/-- A task that waits for its attestation carries a passed head, or it implements nothing and waits on a fail of its own
-(`returnAttested`): the settle rejoins such a task (its own evidence is stale, `ownEvidenceStale`), whether or not its
-work is on main (LEGION 2026-12-19 02:28:59Z, `settlePass`, `Step.lean`), and a pass of a waiting task records no head
-(`passAttested`). -/
+/-- A task waiting for attestation carries a passed head, or it implements nothing and may have passed at "". -/
 def WaitOK (s : State) (u : Task) : Prop :=
-  s.attests = true → Shape u → u.wait = WaitAttestation →
-    u.passedHead ≠ "" ∨ (implements u = false ∧ FailHeld s u)
+  s.attests = true → Shape u → u.wait = WaitAttestation → u.passedHead ≠ "" ∨ ImplementsNothing u
 
 /-- Row `x` stands before row `y` in the order `putRow` keeps (`Stepping.lean`): by task, then place, then role. -/
 def RowBefore (x y : Row) : Prop :=
@@ -463,6 +469,14 @@ theorem noHeadlessPass_headless :
       ((step headWitnessState (NewReport 200 (headWitnessReport ""))).1.tasks.getD 1 default).passedHead = "" :=
   ⟨by heads_inv_dec (fun x => if x = "p" then 1 else 0), by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel⟩
+
+/-- A headless pass can leave `HeadsRecorded` true: no open attester reads this planner's task. Thus the per-report
+exclusion is wider than the result-state exclusion named by `headsUnrecorded_stalls` in
+`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
+theorem noHeadlessPass_wider :
+    Inv headWitnessState ∧ ¬ NoHeadlessPass headWitnessState (headWitnessReport "") ∧
+      HeadsRecorded (step headWitnessState (NewReport 200 (headWitnessReport ""))).1 :=
+  ⟨noHeadlessPass_headless.1, noHeadlessPass_headless.2.2.1, by decide +kernel⟩
 
 /-- **Finding `cx_foreignRoleReport`: `HeadsRecorded` is not an invariant of the copy.** The start
 state keeps `Inv`, `HeadsKept` and `HeadsRecorded`, and its lines have the shape `Shape`; the fact of `y`'s completion
