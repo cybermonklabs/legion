@@ -94,14 +94,7 @@ func measure(args []string, stdout, stderr *printer) (code int) {
 	g := ciruns.NewGraph(t)
 	switch {
 	case *conds:
-		status := 0
-		for _, c := range conditions(g) {
-			stdout.printf("%s\t%s\t%s\t%s\n", c.tag, c.place, c.text, c.reason)
-			if c.tag == "FAIL" && !*report {
-				status = 1
-			}
-		}
-		return status
+		return printReads(stdout, conditions(g), *report)
 	case *invocations:
 		status, err := listInvocations(g, t, *graphFile, stdout)
 		if err != nil {
@@ -109,7 +102,7 @@ func measure(args []string, stdout, stderr *printer) (code int) {
 		}
 		return status
 	}
-	lines, refused, reads := countJobs(g)
+	lines, refused := countJobs(g)
 	if len(refused) > 0 {
 		for _, r := range refused {
 			stderr.printf("ci-size: %s\n", r)
@@ -127,9 +120,16 @@ func measure(args []string, stdout, stderr *printer) (code int) {
 			status = 1
 		}
 	}
+	return max(status, printReads(stdout, append(rigReads(g), continueOnErrorReads(g)...), *report))
+}
+
+// printReads prints each read as a PASS, REVIEW or FAIL line, and gives 1 where one fails and
+// --report is not set.
+func printReads(stdout *printer, reads []traced, report bool) int {
+	status := 0
 	for _, r := range reads {
 		stdout.printf("%s\t%s\t%s\t%s\n", r.tag, r.place, r.text, r.reason)
-		if r.tag == "FAIL" && !*report {
+		if r.tag == "FAIL" && !report {
 			status = 1
 		}
 	}

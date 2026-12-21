@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,35 +19,9 @@ import (
 // reviewedConditions are the forms R1 allows, each matched as a whole: they decide whether a job
 // runs at all, never which tests it runs.
 var reviewedConditions = []struct{ form, scope, reason string }{
-	{"needs.gate.outputs.decision == 'check'", "any job, in either operand order, also inside an event guard such as (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check')", "the gate's decision: gate.py's decide_run writes draft, held, stale or check from the draft flag, the current head, merge-window:held and the runs at that head, and reads no approval, changed file or selection"},
+	{"needs.gate.outputs.decision == 'check'", "any job, in either operand order, joined to the condition by && and || alone, as inside an event guard such as (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check'); under a negation it fails", "the gate's decision: gate.py's decide_run writes draft, held, stale or check from the draft flag, the current head, merge-window:held and the runs at that head, and reads no approval, changed file or selection"},
 	{"needs.targets.outputs.reach-<job>", "its class's jobs; where CI_EXEMPT_RIG_JOB names a job, the rig class's in the rig image job and the named rig job alone", "the planning job's output for one class: true where the class's legs hold a requested test or an assigned build; read in another class's job, it fails"},
 }
-
-// advisorySteps are the steps of the jobs ci-ok needs that set continue-on-error although no
-// later step fails the job on their outcome: their failure decides nothing, so each prints as
-// REVIEW. Each names its workflow, job and step (a step with no name by its id); an entry whose
-// job holds no such step fails, so a stale entry shows.
-var advisorySteps = []struct{ workflow, job, step, reason string }{
-	{"ci.yaml", "pr-title", "Fetch HEAD's and main's history, without their files", "on a pull request a failed history fetch loses the quality report alone, which decides nothing"},
-	{"ci.yaml", "pr-title", "Find the commit the quality report measures the change against", qualityReport},
-	{"ci.yaml", "pr-title", "setup-go", qualityReport},
-	{"ci.yaml", "pr-title", "Restore the quality report's native Go cache", qualityReport},
-	{"ci.yaml", "pr-title", "Setup Bun", qualityReport},
-	{"ci.yaml", "pr-title", "Install the dependencies the quality report's tools read", qualityReport},
-	{"ci.yaml", "pr-title", "Start the quality report on the base and the head", qualityReport},
-	{"ci.yaml", "pr-title", "Wait for the quality report and judge it", qualityReport},
-	{"ci.yaml", "pr-title", "Record the run, attempt and head the quality report is of", qualityReport},
-	{"ci.yaml", "pr-title", "Keep the quality report for its publisher", qualityReport},
-	{"ci.yaml", "targets", "Warn about added changelog fragments", "a warning about added changelog fragments, which decides nothing"},
-	{"ci.yaml", "test-arm64", "Keep this leg's evidence", legEvidence},
-	{"ci.yaml", "test-x86_64", "Keep this leg's evidence", legEvidence},
-	{"ci-job-daily-report.yaml", "daily-report", "Download every leg's evidence", "the daily report names a leg whose evidence is missing, so a failed download fails nothing"},
-}
-
-const (
-	qualityReport = "a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires"
-	legEvidence   = "the leg's evidence upload, whose one reader warns and fails nothing"
-)
 
 func parseExpr(src string) (actionlint.ExprNode, error) {
 	n, err := actionlint.NewExprParser().Parse(actionlint.NewExprLexer(src + "}}"))
@@ -289,9 +262,10 @@ func isString(n actionlint.ExprNode, want string) bool {
 }
 
 // reviewed matches a reviewed form as a whole; reach holds the reach outputs that the condition's
-// job may read.
-func reviewed(n actionlint.ExprNode, reach []string) (string, bool) {
-	if x, ok := n.(*actionlint.CompareOpNode); ok && x.Kind == actionlint.CompareOpNodeKindEq &&
+// job may read. The gate comparison matches where positive says it stands joined to the condition
+// by && and || alone, so that it can only let the job run on a check decision.
+func reviewed(n actionlint.ExprNode, reach []string, positive bool) (string, bool) {
+	if x, ok := n.(*actionlint.CompareOpNode); ok && positive && x.Kind == actionlint.CompareOpNodeKindEq &&
 		(isRef(x.Left, "needs.gate.outputs.decision") && isString(x.Right, "check") ||
 			isRef(x.Right, "needs.gate.outputs.decision") && isString(x.Left, "check")) {
 		return reviewedConditions[0].form, true
@@ -304,17 +278,12 @@ func reviewed(n actionlint.ExprNode, reach []string) (string, bool) {
 	return "", false
 }
 
-// reachOutputs gives, for each job of a workflow, the reach outputs its condition may read: its
-// own class's, and in ci.yaml the rig class's in the rig image jobs.
-func reachOutputs(jobs map[string]any, inCI bool, exempt string) map[string][]string {
-	out := map[string][]string{}
-	for id := range jobs {
-		out[id] = []string{"reach-" + strings.ToLower(id)}
-	}
-	if inCI {
-		for id := range rigImageJobs(jobs, exempt) {
-			out[id] = append(out[id], "reach-"+strings.ToLower(exempt))
-		}
+// reachOutputs gives the reach outputs that job id's condition may read: its own class's, and in
+// a rig image job of the rig job that exempt names, the rig class's.
+func reachOutputs(jobs map[string]any, id, exempt string) []string {
+	out := []string{"reach-" + strings.ToLower(id)}
+	if rigImageJobs(jobs, exempt)[id] {
+		out = append(out, "reach-"+strings.ToLower(exempt))
 	}
 	return out
 }
@@ -333,9 +302,9 @@ func judge(n actionlint.ExprNode, reach []string) (fails, reviews []string) {
 		}
 		*list = append(*list, s)
 	}
-	var visit func(n actionlint.ExprNode, inChain bool)
-	visit = func(n actionlint.ExprNode, inChain bool) {
-		if form, ok := reviewed(n, reach); ok {
+	var visit func(n actionlint.ExprNode, inChain, positive bool)
+	visit = func(n actionlint.ExprNode, inChain, positive bool) {
+		if form, ok := reviewed(n, reach, positive); ok {
 			add(&reviews, form)
 			return
 		}
@@ -345,16 +314,20 @@ func judge(n actionlint.ExprNode, reach []string) (fails, reviews []string) {
 				judgeChain(n, func(s string) { add(&fails, s) }, func(s string) { add(&reviews, s) })
 			}
 			if ix, ok := x.(*actionlint.IndexAccessNode); ok {
-				visit(ix.Operand, true)
-				visit(ix.Index, false)
+				visit(ix.Operand, true, false)
+				visit(ix.Index, false, false)
 				return
 			}
-			visitChildren(n, func(c actionlint.ExprNode) { visit(c, true) })
+			visitChildren(n, func(c actionlint.ExprNode) { visit(c, true, false) })
+			return
+		case *actionlint.LogicalOpNode:
+			visit(x.Left, false, positive)
+			visit(x.Right, false, positive)
 			return
 		}
-		visitChildren(n, func(c actionlint.ExprNode) { visit(c, false) })
+		visitChildren(n, func(c actionlint.ExprNode) { visit(c, false, false) })
 	}
-	visit(n, false)
+	visit(n, false, true)
 	return fails, reviews
 }
 
@@ -466,22 +439,22 @@ func untracedKeys(job map[string]any, sc scope, ats []evalAt) map[string]bool {
 		case "exclude":
 		case "include":
 			list, isList := v.([]any)
-			if !isList && holdsExpr(v) {
+			if !isList && ciruns.HoldsExpr(v) {
 				out["*"] = true
 			}
 			for _, e := range list {
 				entry, isMap := e.(map[string]any)
-				if !isMap && holdsExpr(e) {
+				if !isMap && ciruns.HoldsExpr(e) {
 					out["*"] = true
 				}
 				for ek, ev := range entry {
-					if holdsExpr(ev) {
+					if ciruns.HoldsExpr(ev) {
 						out[strings.ToLower(ek)] = true
 					}
 				}
 			}
 		default:
-			if s, isStr := v.(string); isStr && !traceable(s, sc, ats) || !isStr && holdsExpr(v) {
+			if s, isStr := v.(string); isStr && !traceable(s, sc, ats) || !isStr && ciruns.HoldsExpr(v) {
 				out[k] = true
 			}
 		}
@@ -502,7 +475,7 @@ func traceable(s string, sc scope, ats []evalAt) bool {
 		return false
 	}
 	for _, at := range ats {
-		if v, ok := literal(s, sc, at.event, at.combo); ok && holdsExpr(v) {
+		if v, ok := literal(s, sc, at.event, at.combo); ok && ciruns.HoldsExpr(v) {
 			return false
 		}
 	}
@@ -531,93 +504,36 @@ func evalAts(g *ciruns.Graph) []evalAt {
 	return out
 }
 
-// holdsExpr says whether a YAML value holds ${{ }} anywhere in it.
-func holdsExpr(v any) bool {
-	switch x := v.(type) {
-	case string:
-		return strings.Contains(x, "${{")
-	case []any:
-		for _, e := range x {
-			if holdsExpr(e) {
-				return true
-			}
-		}
-	case map[string]any:
-		for _, e := range x {
-			if holdsExpr(e) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // conditions traces every `if:` of ci.yaml and of the workflows it calls, through each call.
 func conditions(g *ciruns.Graph) []traced {
 	var out []traced
 	ats := evalAts(g)
-	var walk func(file string, inputs map[string]string, untraced map[string][]string, place string, seen map[string]bool)
-	walk = func(file string, inputs map[string]string, untraced map[string][]string, place string, seen map[string]bool) {
-		if seen[file] || !g.Tracked[file] {
-			return
-		}
-		seen = copySet(seen, file)
-		doc := g.Doc(file)
-		if inputs != nil {
-			declared := ciruns.Map(ciruns.Map(ciruns.Map(doc["on"])["workflow_call"])["inputs"])
-			full := map[string]string{}
-			for k, v := range declared {
-				full[strings.ToLower(k)] = bare(ciruns.Map(v)["default"])
-			}
-			for k, v := range inputs {
-				full[k] = v
-			}
-			inputs = full
-		}
+	exempt := ciruns.Str(ciruns.Map(g.Doc(ciYAML)["env"])["CI_EXEMPT_RIG_JOB"])
+	walkJobs(g, sortedMap(ciruns.Map(g.Doc(ciYAML)["jobs"])), func(cl call, id string, job map[string]any, where string) (scope, bool) {
+		doc := g.Doc(cl.file)
 		wenv := ciruns.Map(doc["env"])
-		jobs := ciruns.Map(doc["jobs"])
-		reach := reachOutputs(jobs, file == ciYAML, ciruns.Str(wenv["CI_EXEMPT_RIG_JOB"]))
-		for _, id := range sortedMap(jobs) {
-			job := ciruns.Map(jobs[id])
-			if job == nil {
+		jenv := ciruns.Map(job["env"])
+		sc := scope{inputs: cl.inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job), untracedInputs: cl.untraced}
+		sc.untracedKeys = untracedKeys(job, sc, ats)
+		if v, ok := job["if"]; ok {
+			rig := ""
+			if cl.file == ciYAML {
+				rig = exempt
+			}
+			out = append(out, judgeOne(sc, condition(v), where, reachOutputs(ciruns.Map(doc["jobs"]), id, rig)))
+		}
+		for i, s := range ciruns.List(job["steps"]) {
+			step := ciruns.Map(s)
+			v, ok := step["if"]
+			if !ok {
 				continue
 			}
-			jenv := ciruns.Map(job["env"])
-			sc := scope{inputs: inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job), untracedInputs: untraced}
-			sc.untracedKeys = untracedKeys(job, sc, ats)
-			where := place + path.Base(file) + ":" + id
-			if v, ok := job["if"]; ok {
-				out = append(out, judgeOne(sc, condition(v), where, reach[id]))
-			}
-			for i, s := range ciruns.List(job["steps"]) {
-				step := ciruns.Map(s)
-				v, ok := step["if"]
-				if !ok {
-					continue
-				}
-				name := stepName(step, i)
-				ssc := sc
-				ssc.envs = []map[string]any{ciruns.Map(step["env"]), jenv, wenv}
-				out = append(out, judgeOne(ssc, condition(v), where+"/"+name, nil))
-			}
-			if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
-				passed := map[string]string{}
-				reads := map[string][]string{}
-				for k, v := range ciruns.Map(job["with"]) {
-					k = strings.ToLower(k)
-					n, ps, err := sc.trace(bare(v))
-					if err == nil {
-						passed[k] = exprString(n)
-						reads[k] = dedupe(ps.untraced)
-					} else {
-						passed[k] = bare(v)
-					}
-				}
-				walk(strings.SplitN(u[2:], "@", 2)[0], passed, reads, where+">", seen)
-			}
+			ssc := sc
+			ssc.envs = []map[string]any{ciruns.Map(step["env"]), jenv, wenv}
+			out = append(out, judgeOne(ssc, condition(v), where+"/"+stepName(step, i), nil))
 		}
-	}
-	walk(ciYAML, nil, nil, "", map[string]bool{})
+		return sc, true
+	})
 	return out
 }
 
@@ -631,14 +547,6 @@ func stepName(step map[string]any, i int) string {
 		return id
 	}
 	return fmt.Sprintf("step %d", i+1)
-}
-
-func copySet(m map[string]bool, add string) map[string]bool {
-	out := map[string]bool{add: true}
-	for k := range m {
-		out[k] = true
-	}
-	return out
 }
 
 func judgeOne(sc scope, raw, where string, reach []string) traced {

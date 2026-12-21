@@ -1,6 +1,7 @@
 package ciruns
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"sort"
@@ -532,6 +533,11 @@ func (s *shell) param(p *syntax.ParamExp) string {
 			_, set := s.f.env[name]
 			if !ok && s.lookup(name) == nil && !set || ok && val == "" && p.Exp.Op == syntax.DefaultUnsetOrNull {
 				return s.word(p.Exp.Word)
+			}
+			if !ok {
+				// A set variable whose value the walk does not know can be empty, so which side
+				// the expansion takes is not known: it stays as written, its default with it.
+				return s.text(p)
 			}
 		case syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
 			if _, set := s.f.env[name]; ok || set {
@@ -1135,13 +1141,7 @@ func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) r
 	}
 	if body, ok := s.funcs[argv[0]]; ok && s.f.depth < 4 {
 		s.called[argv[0]] = true
-		vars := make([]string, 0, len(env))
-		for k, v := range env {
-			vars = append(vars, k+"="+v)
-		}
-		sort.Strings(vars)
-		key := "func\x00" + s.f.self + "\x00" + strings.Join(argv, "\x00") + "\x00\x00" + strings.Join(vars, "\x00")
-		if !s.w.seen[key] {
+		if key := s.callKey(argv, env, body); !s.w.seen[key] {
 			s.w.seen[key] = true
 			saved, at := s.f, s.at
 			s.f.args = argv[1:]
@@ -1162,6 +1162,28 @@ func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) r
 	}
 	s.w.argv(argv, f, s)
 	return unknown
+}
+
+// callKey is the state that a call's body reads: the function's file, the directory, the
+// arguments, the environment and the value of each variable the body names. Calls of one state
+// read the body alike, so the walk reads it once for them.
+func (s *shell) callKey(argv []string, env map[string]string, body *syntax.Stmt) string {
+	vars := make([]string, 0, len(env))
+	for k, v := range env {
+		vars = append(vars, k+"="+v)
+	}
+	sort.Strings(vars)
+	var reads []string
+	syntax.Walk(body, func(n syntax.Node) bool {
+		if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil {
+			if v := s.lookup(p.Param.Value); v != nil {
+				reads = append(reads, p.Param.Value+"="+fmt.Sprint(v.known, v.variants))
+			}
+		}
+		return true
+	})
+	sort.Strings(reads)
+	return strings.Join([]string{"func", s.f.self, s.f.cwd, strings.Join(argv, "\x00"), strings.Join(vars, "\x00"), strings.Join(reads, "\x00")}, "\x00\x00")
 }
 
 func argvPath(argv []string) string {

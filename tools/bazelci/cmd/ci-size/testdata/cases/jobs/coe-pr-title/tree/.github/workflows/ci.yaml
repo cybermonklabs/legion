@@ -51,8 +51,37 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Warn about added changelog fragments
+        continue-on-error: true
+        run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
+  test-arm64:
+    needs: [targets]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Run this leg's tests
+        run: bazel test --config=ci //...
+      - name: Keep this leg's evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+  test-x86_64:
+    needs: [targets]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run this leg's tests
+        run: bazel test --config=ci //...
+      - name: Keep this leg's evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+  daily-report:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/ci-job-daily-report.yaml
   ci-ok:
-    needs: [pr-title]
+    needs: [daily-report, pr-title, targets, test-arm64, test-x86_64]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
