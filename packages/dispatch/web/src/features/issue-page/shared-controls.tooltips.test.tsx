@@ -468,12 +468,12 @@ function pressing(name: string | RegExp) {
 
 /** The roots of what `AskCard`'s children of other files draw (the rule that no shared control
  *  sets a `title` leaves them out, since the new page draws no `AskCard`): each option row
- *  (`AskChoiceRow`, the label inside the options' fieldset), the recipients (`AskRecipients`), the
- *  replies (`AskThread`) and the question's Markdown body. */
+ *  (`AskChoiceRow`, the label in the options' fieldset, whether or not it is inside the form),
+ *  the recipients (`AskRecipients`), the replies (`AskThread`) and the question's Markdown body. */
 function askCardChildren(root: HTMLElement): Element[] {
   return [
     ...root.querySelectorAll(
-      "form fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
+      "[data-ask-body] fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
     ),
   ];
 }
@@ -1585,16 +1585,20 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [mountNamed("ProofDocument, two open decisions and a block's references"), ["Should we ship?"]],
   [mountNamed("ProofDocument, a history that cannot load"), []],
+  // The issue-first card adds its issue and More menu before the byline and answer controls.
   [
     mountNamed("AskCard, an open blocking question with its session's handles open"),
     [
+      "CORE-1 CORE-1 title",
+      "More for CORE-1: Which release path?",
+      "Copy reference dispatch://CORE-1/ask/ask-1",
+      "Copy session ID session-live-0001",
+      "Copy session title Implementer",
+      "Copy tmux target legion:3",
       RUNNING_READING,
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
-      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
-      // session's handles open onto their own line under the ask body.
-      "Copy reference dispatch://CORE-1/ask/ask-1",
       // The split button's action - Ask back, as no option is picked - carries its refusal of the
       // empty box as its `title` outside `NoTooltips`, followed by its chevron. The session's
       // handles follow it, in the asker's popover, which is drawn at the end of the page's body.
@@ -1608,11 +1612,16 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("AskCard, an open approval request, compact"),
     [
+      "CORE-1 CORE-1 title",
+      "More for CORE-1: Approve spec.md (version 12)?",
+      "Copy reference dispatch://CORE-1/ask/ask-2",
+      "Copy session ID session-live-0001",
+      "Copy session title Implementer",
+      "Copy tmux target legion:3",
       RUNNING_READING,
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
-      "Copy reference dispatch://CORE-1/ask/ask-2",
       // The compact card's box and its split button stand in place: Ask back, as neither Approve
       // nor Request changes is picked, refuses an empty draft with its reason, followed by the
       // chevron.
@@ -1623,12 +1632,11 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     personAsksForApproval,
     [
+      "CORE-1 CORE-1 title",
+      "More for CORE-1: Approve spec.md (version 12)?",
+      "Copy reference dispatch://CORE-1/ask/ask-2",
       "alice",
       localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands at the end of the ask body's first line, in its one header
-      // (`ask-body/AskHeader.tsx`), and the hint names the split button's action before its
-      // chevron.
-      "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
       "More actions",
     ],

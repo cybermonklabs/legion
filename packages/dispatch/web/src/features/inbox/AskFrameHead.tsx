@@ -354,7 +354,7 @@ export function AskMoreMenu({
         aria-controls={panelId}
         aria-expanded={open}
         aria-label={name}
-        className={dsGhostControl}
+        className={`${dsGhostControl} @max-[14rem]/askhead:pointer-fine:px-1`}
         data-ask-more=""
         onClick={() => setOpen((was) => !was)}
         ref={trigger}

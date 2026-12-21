@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
@@ -27,6 +37,7 @@ import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { cardIssue } from "../features/inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { artifact } from "../features/issue-page/decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
@@ -60,7 +71,7 @@ afterAll(() => {
   getReferences.mockRestore();
 });
 
-let getIssue: ReturnType<typeof spyOn<typeof api, "getIssue">>;
+let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
   getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
@@ -190,6 +201,14 @@ function reviewedDocument(document: {
   };
 }
 
+function readDesignNotes() {
+  return spyOn(api, "getProjectArtifact").mockResolvedValue({
+    ...artifact("artifact-design", "design-notes"),
+    issue_key: null,
+    name: "Design notes",
+  });
+}
+
 /** The card's Ask back, from its split button's menu, which sends what the answer box holds as a
  *  question back in one press (offered wherever the action reads Answer). `view` reads the whole
  *  page, the portalled menu with it. */
@@ -303,9 +322,10 @@ test("AskCard keeps a deleted anchor document's quote", () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    expect(view.getByText("The surviving passage.", { exact: true })).toBeTruthy();
-    // The deleted document's quote links nowhere; the only link left is the asker's live link.
+    const quote = view.getByText("The surviving passage.", { exact: true });
+    expect(quote.closest("a")).toBeNull();
     expect(view.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/issues/CORE-1",
       "/agents/session-1/live",
     ]);
   } finally {
@@ -421,27 +441,27 @@ test("AskCard keeps an anchored document link after an answer", async () => {
   }
 });
 
-test("AskCard exposes medium urgency to screen readers without an inline label", () => {
+test("AskCard shows and announces medium urgency in its head", () => {
   const input = ask({ urgency: "med" });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    expect(view.getByRole("article", { name: "Urgency: Medium" })).toBeTruthy();
-    expect(view.queryByText("Medium", { exact: true })).not.toBeInTheDocument();
+    const card = view.getByRole("article", { name: "Urgency: Medium" });
+    expect(within(card).getByRole("img", { name: "Urgency: Medium" })).toHaveTextContent("Medium");
   } finally {
     view.unmount();
   }
 });
 
-// The card's coloured edge keeps the urgency, and its name tells a screen reader; no label on the
-// card repeats it, since the row that opens the card already names it.
-test("AskCard keeps a blocking urgency in its edge and its name, with no urgency label", () => {
+test("AskCard shows and announces blocking urgency in its head", () => {
   const input = ask({ urgency: "blocking" });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     const card = view.getByRole("article", { name: "Urgency: Blocking" });
-    expect(within(card).queryByText(/^blocking$/i)).not.toBeInTheDocument();
+    expect(within(card).getByRole("img", { name: "Urgency: Blocking" })).toHaveTextContent(
+      "Blocking"
+    );
   } finally {
     view.unmount();
   }
@@ -526,9 +546,10 @@ test("AskCard shows an inline failure when neither clipboard path can copy", asy
   try {
     // The session's own handles fold behind the author chip; open it first.
     await user.click(view.getByRole("button", { expanded: false, name: /session/ }));
-    await user.click(view.getByRole("button", { name: "Copy tmux target dev:4.7" }));
+    const copy = view.getByRole("button", { name: "Copy tmux target dev:4.7" });
+    await user.click(copy);
     expect(await view.findByText("Copy failed - select the text", { exact: true })).toBeTruthy();
-    expect(view.getByText("dev:4.7", { exact: true })).toBeTruthy();
+    expect(within(copy).getByText("dev:4.7", { exact: true })).toBeTruthy();
   } finally {
     Object.defineProperty(document, "execCommand", {
       configurable: true,
@@ -544,8 +565,9 @@ test("AskCard copies its dispatch:// reference under its issue, else under the o
   const originalClipboard = navigator.clipboard;
   const writeText = spyOn({ writeText: async () => undefined }, "writeText");
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const documentRead = readDesignNotes();
   const issueAsk = ask();
-  const documentAsk = ask({ issue_key: null });
+  const documentAsk = ask({ id: "ask-2", issue_key: null });
   const { view } = renderCard(
     <>
       <AskCard ask={issueAsk} getAskThread={emptyThread(issueAsk)} />
@@ -559,21 +581,26 @@ test("AskCard copies its dispatch:// reference under its issue, else under the o
   );
 
   try {
+    const issueCard = within(view.getByTestId("ask-ask-1"));
+    const documentCard = within(view.getByTestId("ask-ask-2"));
+    await user.click(issueCard.getByRole("button", { name: /^More for / }));
     await user.click(
-      view.getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+      issueCard.getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     );
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("dispatch://CORE-1/ask/ask-1"));
+    await user.click(documentCard.getByRole("button", { name: /^More for / }));
     await user.click(
-      view.getByRole("button", {
-        name: "Copy reference dispatch://CORE/artifact/design-notes/ask/ask-1",
+      documentCard.getByRole("button", {
+        name: "Copy reference dispatch://CORE/artifact/design-notes/ask/ask-2",
       })
     );
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("dispatch://CORE/artifact/design-notes/ask/ask-1")
+      expect(writeText).toHaveBeenCalledWith("dispatch://CORE/artifact/design-notes/ask/ask-2")
     );
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
     view.unmount();
+    documentRead.mockRestore();
   }
 });
 
@@ -829,6 +856,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
 
 // A document's ask belongs to no issue: a picture in its reply is the document's project's.
 test("AskCard uploads a picture dropped into a document ask's reply to the document's project", async () => {
+  const documentRead = readDesignNotes();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
     artifact: { name: "shot.png", slug: "shot-png" },
     version: { number: 2 },
@@ -853,6 +881,7 @@ test("AskCard uploads a picture dropped into a document ask's reply to the docum
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    documentRead.mockRestore();
   }
 });
 
@@ -2417,9 +2446,13 @@ test("an answered ask lists every option, marks the selection, and shows when it
     expect(within(options[0] as HTMLElement).getByLabelText("Selected")).toBeTruthy();
     await waitFor(() => expect(options[1]?.textContent).toContain("Wait for QA"));
 
-    const card = view.getByTestId("ask-ask-1");
-    expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
-    expect(card.querySelectorAll("time")).toHaveLength(2);
+    const card = view.getByRole("article", { name: "Urgency: Medium" });
+    expect(card.querySelector("[data-ask-byline]")).toHaveTextContent(/\basked\b/);
+    expect(view.getByTestId("ask-ask-1")).toHaveTextContent("Answered by alice");
+    expect([...card.querySelectorAll("time")].map((time) => time.dateTime)).toEqual([
+      "2026-09-10T09:00:00Z",
+      "2026-09-09T00:05:00Z",
+    ]);
     expect(card).toHaveTextContent("session:session-…");
   } finally {
     view.unmount();
@@ -2445,8 +2478,12 @@ test("AskCard shows submitted free text in its answered card", async () => {
 
     await waitFor(() => expect(view.getByText(/Answered by/)).toBeTruthy());
     const card = view.getByTestId("ask-ask-1");
-    expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
-    expect(card.querySelectorAll("time")).toHaveLength(2);
+    expect(card).toHaveTextContent("Answered by alice");
+    expect(card.querySelector("time")).toHaveAttribute("datetime", "2026-09-09T00:05:00Z");
+    expect(view.container.querySelector("[data-ask-byline] time")).toHaveAttribute(
+      "datetime",
+      "2026-09-09T00:00:00Z"
+    );
     expect(within(card).getAllByRole("listitem")[0]?.dataset.selected).toBe("true");
     expect(view.getByText("Proceed.")).toBeTruthy();
     expect(view.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
@@ -2714,7 +2751,9 @@ test("a resolved ask keeps its question and options, carries a resolution badge,
   try {
     expect(await view.findByText(input.question)).toBeTruthy();
     expect(view.getByRole("list", { name: "Options" }).children).toHaveLength(2);
-    expect(view.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    expect(
+      view.container.querySelector('[data-ask-card-head] [data-ask-state="resolved"]')
+    ).toHaveTextContent("Retracted");
     const resolution = input.resolution;
     if (resolution === undefined) {
       throw new Error("resolved Ask fixture is missing its resolution");
@@ -3355,6 +3394,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
     await waitFor(() => expect(view.getByText(/Answered by/)).toBeTruthy());
 
     expect(view.container.querySelector(`[data-ask-copy="${reference}"]`)).not.toBeNull();
+    await user.click(view.getByRole("button", { name: /^More for / }));
     expect(view.getByRole("button", { name: `Copy reference ${reference}` })).toBeTruthy();
   } finally {
     view.unmount();

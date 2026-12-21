@@ -262,11 +262,7 @@ function AskByline({
     <AskAsker
       ask={asker}
       label={
-        <span
-          className="min-w-0 @max-[18rem]/ask-body:[overflow-wrap:anywhere]"
-          data-ask-asker-name=""
-          title={tooltips ? title : undefined}
-        >
+        <span data-ask-asker-name="" title={tooltips ? title : undefined}>
           {typeof name === "string" && name.includes("-")
             ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
                 word.includes("-") ? (
@@ -319,14 +315,14 @@ function AskByline({
         </span>
       )}
       <span
-        className="flex min-w-0 items-baseline gap-x-2 @max-[18rem]/ask-body:flex-wrap"
+        className="flex min-w-0 items-baseline gap-x-2 @max-[21rem]/ask-body:flex-wrap"
         data-byline-line=""
       >
         {/* Keep room for the badge below the provenance when both cannot share the line. */}
-        <span className="flex min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[18rem]/ask-body:basis-full @max-[14rem]/ask-body:flex-wrap">
+        <span className="flex min-h-(--byline-box) min-w-0 max-w-full flex-wrap items-baseline gap-x-2 @max-[21rem]/ask-body:basis-full">
           {author.id === "" ? null : (
             <span
-              className="min-w-0 font-medium [overflow-wrap:normal] @max-[14rem]/ask-body:basis-full"
+              className="min-w-min max-w-max grow basis-[min-content] font-medium [overflow-wrap:normal]"
               data-byline-name=""
             >
               {named}
@@ -339,7 +335,7 @@ function AskByline({
               {...marks?.pageChrome}
             >
               {author.id === "" ? null : (
-                <span aria-hidden="true" className="mr-2 @max-[14rem]/ask-body:hidden">
+                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:hidden">
                   ·
                 </span>
               )}

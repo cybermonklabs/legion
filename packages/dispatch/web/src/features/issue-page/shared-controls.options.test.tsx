@@ -47,6 +47,7 @@ import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
+import { ROW_MARKER } from "../../components/row-marker";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,
@@ -4889,7 +4890,7 @@ function AskRow({
   getAskThread?: (id: string) => Promise<AskRead>;
 }): ReactNode {
   return (
-    <div data-testid="ask-row" tabIndex={-1}>
+    <div {...ROW_MARKER} data-inbox-row={ask.id} data-testid="ask-row" tabIndex={-1}>
       <AskCard
         ask={ask}
         getAskThread={getAskThread}

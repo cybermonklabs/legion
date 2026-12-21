@@ -330,9 +330,15 @@ async function readsFrame(host: Locator, what: string, person = false, settled =
   const asked = drawnField(provenance, "asked");
   const time = drawnField(provenance, "time");
   const name = drawnField(provenance, "asker");
-  expect
-    .soft(asked.span.left, `${what}: asked follows the name`)
-    .toBeGreaterThanOrEqual(name.span.right - 1);
+  if (asked.span.top >= name.span.bottom - 1) {
+    expect
+      .soft(Math.abs(asked.span.left - name.span.left), `${what}: asked starts the next line`)
+      .toBeLessThanOrEqual(1);
+  } else {
+    expect
+      .soft(asked.span.left, `${what}: asked follows the name on the same line`)
+      .toBeGreaterThanOrEqual(name.span.right - 1);
+  }
   expect
     .soft(time.span.left, `${what}: the time follows asked`)
     .toBeGreaterThanOrEqual(asked.span.right - 1);

@@ -131,7 +131,11 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
         return element.parentElement === null || shown(element.parentElement);
       }
       // Tailwind's sr-only word keeps its accessible text but paints no part of it.
-      if (style.position === "absolute" && style.overflow === "hidden" && style.clip !== "auto") {
+      if (
+        style.position === "absolute" &&
+        style.overflow === "hidden" &&
+        (style.clip !== "auto" || style.clipPath !== "none")
+      ) {
         const box = element.getBoundingClientRect();
         if (box.width <= 1 && box.height <= 1) return false;
       }
