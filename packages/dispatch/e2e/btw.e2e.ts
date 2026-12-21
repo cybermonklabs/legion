@@ -28,8 +28,7 @@ async function post(page: Page): Promise<Record<string, unknown>> {
   return (await response).request().postDataJSON() as Record<string, unknown>;
 }
 
-// @pr: The /btw delivery mode's own row: the token is stripped and one comment-level delivery goes out.
-test("/btw with a surviving mention strips its token and sends one comment-level mode @pr", async ({
+test("/btw with a surviving mention strips its token and sends one comment-level mode", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
