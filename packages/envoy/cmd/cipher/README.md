@@ -59,8 +59,8 @@ log's own format escapes the same way.
 People and launchers use its other forms to log a
 machine in
 (`agent-secrets machine
-login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
-session's pending requests and grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
+login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect the
+enrollment's pending requests and grants (`agent-secrets self`). People and agents manage secrets with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
 store (AWS Secrets Manager, GCP Secret Manager or a 1Password vault, or, on a local stack, the
 memory store's file the broker's settings name as `memory_secrets_file`) under whatever credential
@@ -85,13 +85,13 @@ login; a service's login is revoked on Dispatch's machine-login page. The helper
 list|revoke` and `grant list` to a process inside a registered session's process tree
 (`IN_SESSION`), so an agent's own commands cannot act as its operator. `grant revoke <grant_id>`
 run inside a session is the session's own revoke instead, which `agent-secrets revoke` makes too:
-it signs as the broker identity the session's use command takes, and the broker ends only a grant
-of that identity's enrollment and refuses any other (`NOT_YOURS`), which stays its holder's, its
-operator's or its approver's to end; a private project's grant the session does not name is
-answered as an unknown grant (`NOT_FOUND`). Processes that sign as one enrollment share its grants: each
-session of a person who ran `agent-secrets login` on the machine signs as that sign-in's one
-enrollment, and processes that share one key dir sign as its enrollment, so each can end the
-others' grants. The machine-command check covers that tree only: a process a
+it signs as the broker identity the session's use command takes. The broker requires the same
+enrollment and, when known, the same session. Other grants get `NOT_YOURS` and stay their
+requester's, operator's or approver's to end. A private project's grant the session cannot see is
+answered as an unknown grant (`NOT_FOUND`). Processes of a person's sign-in share the enrollment
+and its authority. Session IDs keep ordinary requests separate but do not make processes that
+share a key separate security principals. The machine-command check covers the registered process
+tree only: a process a
 session sends out of it (`( cmd & )`, `setsid -f`, a tmux server it started) passes, and the same user can stop
 the helper anyway. Such a process can list and revoke its operator's own machine logins, never a
 service's machine login, and its operator's grants, which include grants the operator approved on
@@ -280,17 +280,16 @@ until that sign-in leaves the box.
 A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
 
-Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
-request for each name of an enrollment, so while one session's request waits for its person the
-broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
-The note a command leaves in the renewal directory's `pending/` for each request names what it
-asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
-reads the notes of its own enrollment and broker address before it asks: a pending request that
-asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
-approval runs the command with that request's grant, and if it ends expired or cancelled the
-command asks once for its own; one that holds one of its names and asked for anything else, or
-that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
-and the command asks for its own once it is decided. Both waits count against the one `--wait`.
+A sign-in can serve several sessions through one enrollment. Each session has at most one
+pending request per secret. The enrollment can hold up to 16 pending requests per secret across
+its sessions. At the limit, a new request gets `PENDING_REQUEST_LIMIT` and does not wait on
+another session's card.
+The use form always asks the broker first. A live grant for its session serves before any
+pending request. Otherwise the broker joins a request for the same session, names, target and
+lifetime. On `REQUEST_PENDING`, it waits behind an overlapping request of the same session
+and asks again after the decision. Both waits count against one `--wait`. The renewer uses
+the request IDs recorded in `pending/` to keep the enrollment alive; the use form does not
+use those files to decide what to wait on.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,

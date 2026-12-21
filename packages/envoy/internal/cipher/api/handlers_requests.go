@@ -624,8 +624,19 @@ type sessionActionBody struct {
 	SessionID string `json:"session_id"`
 }
 
+func readSessionAction(w http.ResponseWriter, r *http.Request) (*string, bool) {
+	if r.ContentLength == 0 {
+		return nil, true
+	}
+	var body sessionActionBody
+	if !readJSON(w, r, &body, "INVALID_REQUEST") {
+		return nil, false
+	}
+	return &body.SessionID, true
+}
+
 // cancelRequest ends a pending request for an enrollment of the principal that made it.
-// A caller with a session id must also match the request's session. A mismatch is 403 NOT_YOURS.
+// With a body, a known caller session must also match the request's session (403 NOT_YOURS).
 // Before that check, a session other than the one that holds the request is answered 404 exactly as
 // for an id no request has when the request touches a private project the session cannot see, and
 // 503 PROJECT_ACCESS_UNAVAILABLE, cancelling nothing, when Dispatch could not say.
@@ -634,13 +645,9 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	if !ok {
 		return
 	}
-	var body sessionActionBody
-	var sessionID *string
-	if r.ContentLength != 0 {
-		if !readJSON(w, r, &body, "INVALID_REQUEST") {
-			return
-		}
-		sessionID = &body.SessionID
+	sessionID, ok := readSessionAction(w, r)
+	if !ok {
+		return
 	}
 	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID, sessionID)
 	switch {
@@ -781,13 +788,9 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	if !ok {
 		return
 	}
-	var body sessionActionBody
-	var sessionID *string
-	if r.ContentLength != 0 {
-		if !readJSON(w, r, &body, "INVALID_REQUEST") {
-			return
-		}
-		sessionID = &body.SessionID
+	sessionID, ok := readSessionAction(w, r)
+	if !ok {
+		return
 	}
 	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID, sessionID)
 	switch {

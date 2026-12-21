@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testApprover owns DEEL_API_KEY, a human-tier secret, so every request for it is an approval
@@ -1991,5 +1992,71 @@ func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
 	status, body = ts.session(t, key, enrollment, http.MethodPost, ask(), nil)
 	if status != http.StatusOK {
 		t.Fatalf("bodyless revoke = %d %s, want 200", status, body)
+	}
+}
+
+func TestCreateLocksTheCanonicalEnrollmentID(t *testing.T) {
+	t.Parallel()
+	for _, spelling := range []string{"canonical", "upper-case"} {
+		t.Run(spelling, func(t *testing.T) {
+			ts := newTestServer(t)
+			id, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+			caller := id
+			if spelling == "upper-case" {
+				caller = strings.ToUpper(id)
+				if caller == id {
+					t.Fatal("the canonical UUID needs at least one lower-case digit")
+				}
+			}
+			tx, err := ts.Store.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended($1, 0))`,
+				`["`+id+`","DEEL_API_KEY"]`); err != nil {
+				t.Fatal(err)
+			}
+			type reply struct {
+				status int
+				body   []byte
+			}
+			request := signAgentSecretRequest(t, key, ts.URL, "read the invoice", "DEEL_API_KEY")
+			answered := make(chan reply, 1)
+			go func() {
+				status, body := ts.session(t, key, caller, http.MethodPost, "/v1/requests",
+					map[string]string{"request": request, "session_id": "session-a"})
+				answered <- reply{status, body}
+			}()
+			early := testwait.Until(t, "a reply or a waiter on the canonical enrollment lock", func() (*reply, bool) {
+				select {
+				case got := <-answered:
+					return &got, true
+				default:
+				}
+				var waiting bool
+				const waitingForThisLock = `select exists(select 1 from pg_locks h join pg_locks w
+					using (locktype,database,classid,objid,objsubid)
+					where h.pid=pg_backend_pid() and h.granted and not w.granted and h.locktype='advisory')`
+				if err := tx.QueryRow(t.Context(), waitingForThisLock).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return nil, waiting
+			})
+			if early != nil {
+				t.Fatalf("request returned HTTP %d %s while its canonical enrollment lock was held", early.status, early.body)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-answered:
+				if got.status != http.StatusOK || decode[wireCreateRequestResponse](t, got.body).State != "pending" {
+					t.Fatalf("request after lock release = HTTP %d %s, want pending", got.status, got.body)
+				}
+			case <-testwait.Context(t).Done():
+				t.Fatal("request did not resume after lock release")
+			}
+		})
 	}
 }

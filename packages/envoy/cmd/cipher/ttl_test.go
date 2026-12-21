@@ -285,7 +285,7 @@ func TestExplicitCancelAndRevokeSendASessionBody(t *testing.T) {
 			broker := newTTLBroker(t, session)
 			keyDir := newKeyDir(t)
 			for _, row := range []struct {
-				args              []string
+				args               []string
 				cancelled, revoked string
 			}{
 				{args: []string{"cancel", "req-own"}, cancelled: "req-own"},

@@ -496,3 +496,30 @@ func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 		t.Fatalf("session B's second successor = %+v, %v; want its own successor %s", again, err, *next.GrantID)
 	}
 }
+
+func TestTheLockedOrdinaryLookupDoesNotReuseAnotherSessionsGrant(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a")
+	if err != nil || first.GrantID == nil {
+		t.Fatalf("session A's request = %+v, %v; want a live grant", first, err)
+	}
+	for _, row := range []struct {
+		session  string
+		mayWrite bool
+	}{
+		{"session-a", false},
+		{"session-b", true},
+	} {
+		tx, err := m.Store.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := requestScope{enrollmentID: enrollment, session: Session{Request: row.session}}
+		mayWrite, err := lockedForInsert(t.Context(), tx, scope, []string{"AUTO_TOKEN"}, first.LifetimeSeconds, true, record.Target{}, nil, "", nil)
+		_ = tx.Rollback(t.Context())
+		if err != nil || mayWrite != row.mayWrite {
+			t.Fatalf("locked recheck for %s = %t, %v; want may-write %t", row.session, mayWrite, err, row.mayWrite)
+		}
+	}
+}

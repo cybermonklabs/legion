@@ -160,16 +160,13 @@ source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 decided_by: session:2b8627f4-9a2a-4c12-85bf-910144bc0b5c
 ```
 
-The session that cancels need not be the one that asked: a request belongs to the principal that
-made it, so you cancel your own request from another box, the next pod of a Legion role cancels what
-the pod before it asked for, and a machine cancels its request after its helper restarted. Another
-person, another role of the same issue and another machine of the same fleet are refused
-`NOT_YOURS`, as is every session but the one that asked when its broker enrollment records no owner,
-which is any enrollment made before the broker recorded owners
-([Concepts](/legion/broker/concepts/#requests-and-grants)). A request of a private Dispatch project
-is the exception: a session other than the one that holds it cancels it only when its own
-credential names the project for a person still on its list, and any other session, yours
-included, gets `no such request (NOT_FOUND)`, as for an unknown id.
+Cancel from the session that made the request. If neither the caller nor its enrollment names
+a session, the CLI can cancel another request of the same owner. Calls without a body also keep
+the owner check. The owner is the person, Legion claim or machine that made the request
+([Concepts](/legion/broker/concepts/#requests-and-grants)). A mismatch is `NOT_YOURS`.
+A request of a private Dispatch project also requires project access when the caller uses a
+different enrollment. If the caller's credential does not name the project for a person still
+on its list, the broker returns `NOT_FOUND`, as it does for an unknown ID.
 
 ## End a session
 

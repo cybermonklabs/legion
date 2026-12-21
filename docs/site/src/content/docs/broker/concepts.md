@@ -1648,7 +1648,10 @@ The broker evaluates every name
   approval: an App with no installation on an account in effect, a cut that leaves no permission
   but `metadata` and a repository the installation does not reach are each refused
   `422 PROFILE_MINT_REFUSED` then, and nobody is asked (the release of a grant answers the first
-  `502 MINT_FAILED`).
+  `502 MINT_FAILED`). An ask that a request already waiting for a person will join, or refuse
+  `REQUEST_PENDING`, puts no request to a person, so it gets no check: no token is minted and none
+  of the enrollment's checks is spent; if that request is decided before the ask takes its locks,
+  the ask is checked before it goes to a person.
   Where it reaches no verdict, the request waits for its approver as before and the release makes
   the refusal. GitHub gives no verdict when it is out of reach, when it answers a 5xx or a rate
   limit, and when it refuses the App itself with a `401`, `403` or `404`. The broker reaches no
@@ -1856,15 +1859,17 @@ The broker evaluates every name
   Deploy and pin a broker release that supports both fields before a service uses this protocol.
 - When every name is automatic, the request is granted at once.
 - A request that needs a decision is **pending**. The broker writes an approval card with the
-  request's session and reason. A session comes from the enrollment when it records one; otherwise,
-  it comes from the request. Requests with neither session ID are treated as one session.
-  Sessions that share one sign-in get separate cards. Within one session, a repeat for the same
-  names, target and lifetime joins the pending request. An overlapping request that differs gets
-  `REQUEST_PENDING`. The use form waits on its own session's request: it uses the decision when
-  the local note matches its names and target, and otherwise asks after the decision.
-  An enrollment can hold 16 pending requests per secret across sessions. At the limit a new
-  request gets `PENDING_REQUEST_LIMIT` and does not wait on someone else's card.
-  A request whose record is signed for another broker address, another
+  request's session and reason. A session comes from the enrollment when it records one, or from
+  the request otherwise. Requests with neither session ID are treated as one session.
+  The use form asks the broker first. A live grant of the same session takes priority over a
+  pending request. Otherwise the broker joins a pending request of that session for the same
+  names, target and lifetime. If a pending request of that session overlaps but differs, the
+  broker returns `REQUEST_PENDING`. The use form waits for the named request to end, then asks
+  again. The sign-in renewer records request IDs only to keep the enrollment alive.
+  Sessions that share one sign-in get separate cards. An enrollment can hold 16 pending requests
+  per secret across sessions. At the limit a new request gets `PENDING_REQUEST_LIMIT` and does
+  not wait on another session's card.
+  A pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
   its names, the broker ends it, cancelled by the broker with a detail that says the broker moved,
@@ -1897,13 +1902,16 @@ not the box the request came from.
 Any other value of `default-grant` is refused
 (`default-grant-malformed`). A secret with `max-grant` requires that shorter
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
-While a grant lives, a new request from the same session for exactly the same names and the same
-lifetime gets the same grant back, without asking anyone again, as long as the current policy still
-allows it.
+While a grant lives, a new request of the same enrollment and session for the same names and
+target can reuse it before any pending request applies, as long as the current policy allows it.
+A request with `--ttl` gets only a grant whose request asked for that lifetime. One with no
+`--ttl` gets a grant whose request asked for the default, or that lasts at least the default
+from now. The broker checks again under its locks, so an approval during the ask can serve it.
 `agent-secrets self` lists the enrollment's pending requests and live grants, with the session and
 reason for each. `agent-secrets cancel` and `agent-secrets revoke` send the session information.
-The broker uses the enrollment owner rules for callers that send no body or name no session in
-either the enrollment or the body. Processes that share a sign-in are not separate security principals.
+The broker applies the existing ownership checks to a request with no body or no known session:
+cancel checks the owner, and revoke checks the enrollment. Processes that share a sign-in are
+not separate security principals.
 The broker lists a grant only while both the grant and its enrollment are live.
 
 A grant binds to a session name under one principal.
@@ -2091,20 +2099,19 @@ Every project's daemon logs in as the same service under an account of its own, 
 pod states another project's claim token is another owner and takes nothing of that claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
-Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
-(`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
-(`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):
-a person reads their request from another box, the next pod of a claim cancels what the pod before
-it asked for, and a second machine of the same fleet, or another role of the same issue, reads
-neither.
+Any enrollment of the same owner can read a request (`agent-secrets status`). Cancelling it with
+the current CLI also requires the request's session when the caller has a session ID. A CLI
+caller with no session ID on either the enrollment or the request can still cancel another
+request of the same owner. Calls without a body keep the owner check alone. A different
+owner or a different session where the session check applies gets `NOT_YOURS`.
 A request of a private Dispatch project, by a secret's project tag, a project a credential it has
 had names, or an issue key its reason names, is read and cancelled, apart from the enrollment it
 hangs off, only by an enrollment whose own credential names that project for a person still on the
 project's list. Every other enrollment, of the same owner or not, is answered `404 NOT_FOUND`, as
 for an id no request has (`hide.go`, `HideRequestFromSession`), so `NOT_YOURS` never says
 that a private project's request exists. A person reads such a request from another box only when
-that box's session named the project, and the next pod of a claim cancels it only when its account
-maps to the project.
+that box's session named the project. Cancelling also requires the applicable ownership and session
+checks above.
 An enrollment that records no owner, every one made before the broker recorded owners, reads and
 cancels its own requests alone.
 [A person's pod](#a-persons-pod) records its person as its owner, as the person's box does.

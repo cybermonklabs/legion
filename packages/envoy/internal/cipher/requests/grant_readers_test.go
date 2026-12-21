@@ -35,7 +35,7 @@ import (
 
 // mainLiveGrantsQuery preserves main's expiry test and order, with the session and reason that
 // self lists beside each grant.
-const mainLiveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at, coalesce(e.session_id, r.session_id), r.reason from grants g
+const mainLiveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), r.reason from grants g
 		join enrollments e on e.id=g.enrollment_id
 		join requests r on r.id=g.request_id
 		where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())

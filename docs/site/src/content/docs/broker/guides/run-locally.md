@@ -324,6 +324,8 @@ projects: -
 lease_expires_at: 2026-10-11T01:51:13Z
 source: the broker AGENT_SECRETS_URL names (memory)
 grant: f81251ab-6552-450c-9eca-12a793a29f4c (request 86237327-1f78-4c79-82a5-4f71174e71c5, expires 2026-10-11T01:38:14Z)
+  session: -
+  reason: -
 ```
 
 Two minutes later that grant releases nothing (`GRANT_NOT_LIVE`), `self` no longer lists it, and
