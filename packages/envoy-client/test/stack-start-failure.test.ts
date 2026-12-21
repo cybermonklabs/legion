@@ -1,11 +1,11 @@
 // packages/envoy-client/test/stack-start-failure.test.ts
 //
-// A stack whose start fails stops what it started, and a stop that fails too is kept behind the
-// start's own failure, never in its place (failureAfterStop, test/envoy-stack.ts). Bun prints the
-// errors of an AggregateError in order, so the start's own failure prints first.
+// A Dispatch stack whose start fails stops what it started, and a stop that fails too is kept
+// behind the start's own failure, never in its place (failureAfterStop, test/dispatch-stack.ts).
+// Bun prints the errors of an AggregateError in order, so the start's own failure prints first.
 
 import { expect, test } from "bun:test";
-import { failureAfterStop } from "./envoy-stack";
+import { failureAfterStop } from "./dispatch-stack";
 
 const STOP_FAILED = "Stopping the Dispatch stack failed after its start failed";
 
@@ -42,14 +42,14 @@ test("a stop that fails is kept behind the start's own failure, which prints fir
 });
 
 test("a stop that throws before it returns a promise is kept behind the start's failure too", async () => {
-  const start = new Error("the listener exited 1");
+  const start = new Error("Dispatch exited (1)");
   const refusal = new Error("kill ESRCH");
   const failure = await failureAfterStop(
     start,
     () => {
       throw refusal;
     },
-    "Stopping the Envoy stack failed after its start failed"
+    STOP_FAILED
   );
   const [first, second] = (failure as AggregateError).errors as [unknown, Error];
   expect(first).toBe(start);

@@ -10,6 +10,7 @@ A correct backend can take longer than an arbitrary retry span to exit under loa
 When the binary's bound does end, the error names the database and the backends still attached from `pg_stat_activity`;
 clear those backends rather than retrying the test.
 
-A Bun test's database (`ownDatabase` of `@legion/test-fixtures/postgres`, the Dispatch test stack's among them) drops it the same way, with one wait rather than retries.
-On a 55006 it prints the backends still attached from `pg_stat_activity`, waits through `until` of `@legion/test-fixtures/wait` until those backends have left, and drops once more.
+A Bun test's database (`ownDatabase` of `@legion/test-fixtures/postgres`, the Dispatch test stack's among them) drops it with one wait and no retries.
+On a 55006 it prints the backends still attached from `pg_stat_activity`, waits through `until` of `@legion/test-fixtures/wait` until those backends have left, and drops once more; a second 55006 fails naming the backends attached then.
 Its wait ends at the row's guard under `bun test` and at `LEGION_PROOF_DEADLINE_MS` outside it, and past that the drop fails naming each backend still attached, with its pid and state.
+A wait around the drop ends at the same deadline and gives up first, so it names those backends from `dropsWaiting` (`packages/claude-envoy/tests/codex-shared-real.test.ts`).

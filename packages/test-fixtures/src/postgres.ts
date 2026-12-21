@@ -124,35 +124,49 @@ interface Backend {
 /** PostgreSQL's 55006, object_in_use. */
 const OBJECT_IN_USE = "55006";
 
+/** Each drop that waits now for backends to leave, by database, with them as its wait last read. */
+const waitingDrops = new Map<string, readonly Backend[]>();
+
+/**
+ * One line for each drop of an owned database that waits now for backends to leave, naming each
+ * backend as the drop's wait last read it. A wait around a drop ends at the same deadline as the
+ * drop's own wait and gives up first, before the drop's failure names them, so such a wait names
+ * them from here (codex-shared-real.test.ts's teardown steps).
+ */
+export function dropsWaiting(): string[] {
+  return [...waitingDrops].map(
+    ([name, backends]) =>
+      `Dropping ${name} answered 55006 and waits for its backends to leave: ${described(backends)}`
+  );
+}
+
 /**
  * Drops `name` from `server` with force. PostgreSQL's forced drop sends each other backend of the
  * database SIGTERM, waits 5 s for them to exit, and answers 55006 while one is still attached
  * (CountOtherDBBackends). On that answer this names each backend still attached, waits until those
  * backends have left pg_stat_activity, and drops once more: two attempts at most, the second only
- * once the named backends are gone. The wait is `until` of `./wait`, which ends at the row's guard
- * under `bun test` and at LEGION_PROOF_DEADLINE_MS outside it; past that, the drop fails naming
- * each backend still there with its pid and state. The Go tests' `testdb.Drop`
+ * once the named backends are gone, and a second 55006 fails naming the backends attached then.
+ * The wait is `until` of `./wait`, which ends at the row's guard under `bun test` and at
+ * LEGION_PROOF_DEADLINE_MS outside it; past that, the drop fails naming each backend still there
+ * with its pid and state, and while it runs `dropsWaiting` names them. The Go tests' `testdb.Drop`
  * (packages/daemon/internal/testpg/testdb/testdb.go) names its holders the same way.
  */
 async function dropOwned(server: string, name: string): Promise<void> {
   const statement = `drop database if exists ${name} with (force)`;
   const admin = new SQL(server);
   try {
-    try {
-      await admin.unsafe(statement);
-      return;
-    } catch (error) {
-      if (!(error instanceof SQL.PostgresError) || error.errno !== OBJECT_IN_USE) throw error;
-    }
+    if ((await inUseRefusal(admin, statement)) === undefined) return;
     let attached = await backendsOf(admin, name);
     console.error(
       `Dropping ${name} answered 55006: backends still attached after the forced drop's SIGTERM: ` +
         `${described(attached)}; waiting for them to leave`
     );
     const pids = attached.map((backend) => backend.pid);
+    waitingDrops.set(name, attached);
     try {
       await until(`backends ${pids.join(", ")} to leave database ${name}`, async () => {
         attached = (await backendsOf(admin, name)).filter((backend) => pids.includes(backend.pid));
+        waitingDrops.set(name, attached);
         return attached.length === 0;
       });
     } catch (gaveUp) {
@@ -161,10 +175,29 @@ async function dropOwned(server: string, name: string): Promise<void> {
           `still attached: ${described(attached)}`,
         { cause: gaveUp }
       );
+    } finally {
+      waitingDrops.delete(name);
     }
-    await admin.unsafe(statement);
+    const refusedAgain = await inUseRefusal(admin, statement);
+    if (refusedAgain === undefined) return;
+    throw new Error(
+      `Dropping ${name} answered 55006 again once backends ${pids.join(", ")} had left: ` +
+        `backends attached now: ${described(await backendsOf(admin, name))}`,
+      { cause: refusedAgain }
+    );
   } finally {
     await admin.close();
+  }
+}
+
+/** Runs the forced drop, and answers PostgreSQL's 55006 where it refused the drop so. */
+async function inUseRefusal(admin: SQL, statement: string): Promise<Error | undefined> {
+  try {
+    await admin.unsafe(statement);
+    return undefined;
+  } catch (error) {
+    if (error instanceof SQL.PostgresError && error.errno === OBJECT_IN_USE) return error;
+    throw error;
   }
 }
 

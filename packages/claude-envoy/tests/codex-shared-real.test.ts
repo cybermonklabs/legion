@@ -21,6 +21,7 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline"
+import { dropsWaiting } from "@legion/test-fixtures/postgres"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
@@ -2563,7 +2564,15 @@ describe("the Envoy plugin on the real Codex binary", () => {
           const failed = await settled(what, ran)
           if (failed !== undefined) failures.push(failed)
         } catch (gaveUp) {
-          failures.push(gaveUp)
+          // A drop inside the step waits until this same deadline and gives up after this wait
+          // does, so the backends it waits on are named here.
+          const drops = dropsWaiting()
+          const message = gaveUp instanceof Error ? gaveUp.message : String(gaveUp)
+          failures.push(
+            drops.length === 0
+              ? gaveUp
+              : new Error(`${message}; ${drops.join("; ")}`, { cause: gaveUp }),
+          )
         }
       }
       for (const socket of sockets) socket.close()

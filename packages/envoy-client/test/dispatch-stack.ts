@@ -9,7 +9,6 @@ import {
   awaitReady,
   buildGoBinaries,
   checkoutBinaries,
-  failureAfterStop,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
@@ -330,4 +329,27 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       "Stopping the Dispatch stack failed after its start failed"
     );
   }
+}
+
+/**
+ * Runs `stop` after `failure`, a stack's start's own failure, and answers the error the start
+ * throws: `failure` itself when the stop succeeds, else an `AggregateError` whose `cause` and
+ * first error are `failure` and whose second, `stopFailed`, has the stop's error as its `cause`.
+ * Bun prints an AggregateError's errors in order and not its own message, so the start's own
+ * failure prints first and the stop's behind it, never in its place (`ownDatabase` of
+ * `@legion/test-fixtures/postgres` reports a failed creation whose drop failed in the same form).
+ */
+export async function failureAfterStop(
+  failure: unknown,
+  stop: () => Promise<void>,
+  stopFailed: string
+): Promise<unknown> {
+  try {
+    await stop();
+  } catch (stopError) {
+    return new AggregateError([failure, new Error(stopFailed, { cause: stopError })], stopFailed, {
+      cause: failure,
+    });
+  }
+  return failure;
 }

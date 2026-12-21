@@ -392,29 +392,6 @@ export async function releaseAll(releases: (() => Promise<void>)[], what: string
   }
 }
 
-/**
- * Runs `stop` after `failure`, a stack's start's own failure, and answers the error the start
- * throws: `failure` itself when the stop succeeds, else an `AggregateError` whose `cause` and
- * first error are `failure` and whose second, `stopFailed`, has the stop's error as its `cause`.
- * Bun prints an AggregateError's errors in order and not its own message, so the start's own
- * failure prints first and the stop's behind it, never in its place (`ownDatabase` of
- * `@legion/test-fixtures/postgres` reports a failed creation whose drop failed in the same form).
- */
-export async function failureAfterStop(
-  failure: unknown,
-  stop: () => Promise<void>,
-  stopFailed: string
-): Promise<unknown> {
-  try {
-    await stop();
-  } catch (stopError) {
-    return new AggregateError([failure, new Error(stopFailed, { cause: stopError })], stopFailed, {
-      cause: failure,
-    });
-  }
-  return failure;
-}
-
 /** How long a rig gives a process to come up, and how much of its log an error quotes. */
 export interface ReadyBudget {
   readonly timeoutMs: number;
@@ -660,11 +637,8 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     if (options.signal?.aborted === true) throw new Error("the Envoy stack's start was stopped");
     return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, exited, stop };
   } catch (error) {
-    throw await failureAfterStop(
-      error,
-      stop,
-      "Stopping the Envoy stack failed after its start failed"
-    );
+    await stop();
+    throw error;
   }
 }
 
