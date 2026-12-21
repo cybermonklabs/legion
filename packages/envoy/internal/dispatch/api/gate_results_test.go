@@ -354,6 +354,20 @@ func TestTheGateFailsAPullRequestDispatchHoldsNoHeadOf(t *testing.T) {
 	}
 }
 
+func TestTheGateFindsTheStoredPullRequestWithoutCase(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCheck)
+	r.pass(t, "k1", headCommit)
+	want, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, mergebot.SnapshotChecks{})
+	if err != nil || !want.Read || len(want.Failing) != 0 {
+		t.Fatalf("#70 as stored, %s: got %+v, error %v; want k1 passing and no error", r.repo, want, err)
+	}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, "Acme/Widgets", r.base, 70, mergebot.SnapshotChecks{})
+	if err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+		t.Errorf("#70 asked as Acme/Widgets: got %+v, error %v; want %+v, the answer for %s, and no error", got, err, want, r.repo)
+	}
+}
+
 func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
