@@ -1609,3 +1609,67 @@ func TestBazelModesSendSHA256Commits(t *testing.T) {
 		}
 	})
 }
+
+// The reporter's unit must distinguish canary legs, but stay the same when a leg reruns.
+func TestStagingCanaryFailureSurvivesARerunOfAnotherLeg(t *testing.T) {
+	const target = "//packages/envoy/internal/dockercanary:dockercanary_test"
+	makeCapture := func(status string) string {
+		dir := filepath.Join(t.TempDir(), "docker-canary")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprintf(`{"label":%q,"configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1}`, target)
+		writeFile(t, filepath.Join(dir, "configs.json"), `["ci"]`)
+		writeFile(t, filepath.Join(dir, "test-results.jsonl"), fmt.Sprintf(`{"id":%s,"status":%q}`+"\n", id, status))
+		writeFile(t, filepath.Join(dir, "bep.json"), fmt.Sprintf(
+			`{"id":{"targetConfigured":{"label":%q}},"configured":{"targetKind":"sh_test rule"}}`+"\n"+
+				`{"id":{"testResult":%s},"testResult":{"status":%q}}`+"\n"+
+				`{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":%q,"totalRunCount":1}}`+"\n",
+			target, id, status, target, status)+lastMessageEvent)
+		return dir
+	}
+	failing, passing := makeCapture("FAILED"), makeCapture("PASSED")
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "staging\n\nMerge-bot-member: #12 "+recordedCommit)
+	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	binary := cmdtest.Build(t, "ci-report")
+	stub := newDispatchStub(t, storedAnswer)
+	env := []string{envVar(dispatchURL, stub.url), envVar(resultsToken, bazelToken),
+		envVar("GITHUB_EVENT_NAME", "push"), envVar("GITHUB_REF", "refs/heads/automation/merge-bot/example/1"),
+		envVar("DISPATCH_STAGING_MEMBERS", "true")}
+	var evidence citarget.Evidence
+	for i, row := range []struct {
+		capture, leg, want string
+		attempt            int64
+	}{
+		{failing, "test-arm64 (1)", citarget.StateFail, 1},
+		{passing, "test-arm64 (2)", citarget.StateFail, 1},
+		{passing, "test-arm64 (2)", citarget.StateFail, 2},
+		{passing, "test-arm64 (1)", citarget.StatePass, 3},
+	} {
+		got := runReporter(t, binary, repo, env, "--bazel-results", row.capture,
+			"--bazel-results-unit", row.capture+"="+row.leg, "--unit", "test-arm64",
+			"--commit", commit, "--project", "ACME")
+		requests := stub.requests()
+		if got.code != 0 || len(requests) != i+1 {
+			t.Fatalf("%s attempt %d: exit %d and %d requests, want exit 0 and %d requests:\n%s",
+				row.leg, row.attempt, got.code, len(requests), i+1, got.stderr)
+		}
+		var posted citarget.TargetReportInput
+		if err := json.Unmarshal(requests[i].body, &posted); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(posted.Members, []citarget.GroupMember{{Number: 12, Head: recordedCommit}}) {
+			t.Errorf("report for %s attempt %d lost staging members: %+v", row.leg, row.attempt, posted.Members)
+		}
+		evidence.Reports = append(evidence.Reports, citarget.Report{Header: citarget.Header{
+			Commit: posted.Commit, Job: "test-arm64", Unit: posted.Unit, Configuration: posted.Configuration,
+			Invocation: posted.Invocation, RunID: 100, RunAttempt: row.attempt, CheckRunID: int64(200 + i),
+		}, Records: posted.Records, Summaries: posted.Summaries})
+		if answer := citarget.DeriveAt(evidence, commit, citarget.Selector{Target: target}); answer.State != row.want {
+			t.Errorf("%s attempt %d reported unit %q: canary verdict = %s, want %s",
+				row.leg, row.attempt, posted.Unit, answer.State, row.want)
+		}
+	}
+}
