@@ -22,7 +22,7 @@ effects (`grows_*`), so the ids the settle mints above 0 keep the counter at or 
 
 namespace Workflow
 
-open AwaitAgentRepeat StartAgent StartAgentStep
+open AwaitAgentRepeat StartAgent StartAgentStep StartAgentMove
 
 set_option linter.unusedSimpArgs false
 
@@ -90,7 +90,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   have hjX : j < X.tasks.length := hd.1 ▸ hj
   have hg : Y.tasks.getD j default = Y.tasks[j] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-  rcases hd.2.2 j with h | h
+  rcases hd.2.2 j with h | ⟨-, h⟩
   · have hYj : Y.tasks.getD j default = X.tasks.getD j default := hg.trans (by rw [hg] at h; exact h)
     rw [hg] at h
     rw [h] at hl ⊢
@@ -334,6 +334,41 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
   · rw [hq']
   · rw [hq']
 
+
+/-- The end of the waits for a verifying starts nothing: each task keeps its state, its hold and every start owed to
+it, and a released task that is a live start runs, so it waits for its attestation again, which is no empty wait. -/
+theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s := by
+  rw [releaseVerifying_eq]
+  split
+  · exact Calm.refl _
+  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+  · show ((x.s.tasks.map releasedTask).map (·.id)) = x.s.tasks.map (·.id)
+    rw [List.map_map]
+    congr 1
+    funext t
+    obtain ⟨w, hw⟩ := releasedTask_eq t
+    show (releasedTask t).id = t.id
+    rw [hw]
+  · intro u hu hl _
+    obtain ⟨u0, hu0, rfl⟩ := List.mem_map.mp hu
+    by_cases hv : (u0.wait != WaitVerifying) = true
+    · have he : releasedTask u0 = u0 := by unfold releasedTask; rw [if_pos hv]
+      rw [he] at hl ⊢
+      exact ⟨u0, hu0, rfl, rfl, rfl, rfl, hl⟩
+    · have he : releasedTask u0 =
+          { u0 with wait := if (u0.state == TaskPassed) = true then "" else WaitAttestation } := by
+        unfold releasedTask
+        rw [if_neg hv]
+      rw [he] at hl ⊢
+      have hwa : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+        rw [if_neg (by rw [(hl.1 : u0.state = TaskRunning)]; decide)]
+      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
+      rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+      · have hw' : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = "" := hw
+        rw [hwa] at hw'
+        exact absurd hw' (by show WaitAttestation ≠ ""; decide)
+      · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
 /-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodup) :
     Calm x.s (rejoinAttester x ti).s := by
@@ -341,6 +376,8 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodu
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
+  split
+  · exact waitVerifying_calm x ti
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
     rintro - ⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
@@ -477,8 +514,10 @@ theorem grows_returnLacking (st : Stepping) : ProgressEntry.Grows st (returnLack
     show ProgressEntry.Grows st (lackingStep st.s t q)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact hq.trans (ProgressEntry.grows_returnInput _ _ _ _ _)
+    · split
+      · exact hq.trans (ProgressEntry.grows_waitVerifying _ _)
+      · rw [← returnInput_moved]
+        exact hq.trans (ProgressEntry.grows_returnInput _ _ _ _ _)
     · split
       · exact hq.trans (ProgressEntry.grows_rejoinAttester _ _)
       · exact hq
@@ -498,8 +537,10 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
       show ProgressEntry.Grows q (lackingStep st.s t q)
       unfold lackingStep
       split
-      · rw [← returnInput_moved]
-        exact ProgressEntry.grows_returnInput _ _ _ _ _
+      · split
+        · exact ProgressEntry.grows_waitVerifying _ _
+        · rw [← returnInput_moved]
+          exact ProgressEntry.grows_returnInput _ _ _ _ _
       · split
         · exact ProgressEntry.grows_rejoinAttester _ _
         · exact ProgressEntry.Grows.refl _
@@ -510,12 +551,15 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
       unfold lackingStep
       split
       · rename_i hc
-        intro hqids
-        have hi : lastImplementation (lackingTask q t) ≠ 0 := by
-          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-          exact hc.2
-        rw [← returnInput_moved] at hqids ⊢
-        exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq hq0 hqids
+        split
+        · intro _
+          exact calm_keeps (waitVerifying_calm q _) hq
+        · intro hqids
+          have hi : lastImplementation (lackingTask q t) ≠ 0 := by
+            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+            exact hc.2
+          rw [← returnInput_moved] at hqids ⊢
+          exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq hq0 hqids
       · split
         · intro _
           exact calm_keeps (rejoin_calm q _ hq.2.2) hq
@@ -531,7 +575,12 @@ theorem settle_keeps_of
         AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt) (hids : IdsPositive (settle s at_).2) :
     AgentInv (settle s at_).1 := by
-  let A0 : Stepping := { s, effects := [], «at» := at_ }
+  let A0 := releaseVerifying { s, effects := [], «at» := at_ }
+  have k0 : AgentInv A0.s := calm_keeps (releaseVerifying_calm _) h
+  have c0 : 0 ≤ A0.s.lastEffect.toInt := by
+    dsimp only [A0]
+    rw [releaseVerifying_eq]
+    split <;> exact h0
   let A1 := settleAttestations A0
   let A2 := endOverRuns A1 none
   let A3 := releaseHeldRetro A2
@@ -541,11 +590,11 @@ theorem settle_keeps_of
   have h3 := StartAgentMove.idsPositive_of_grows (grows_joinCarried A3) h4
   have h2 := StartAgentMove.idsPositive_of_grows (grows_releaseHeldRetro A2) h3
   have h1 := StartAgentMove.idsPositive_of_grows (grows_endOverRuns A1 none) h2
-  have c1 : 0 ≤ A1.s.lastEffect.toInt := StartAgentMove.counter (grows_settleAttestations A0) h0 h1
+  have c1 : 0 ≤ A1.s.lastEffect.toInt := StartAgentMove.counter (grows_settleAttestations A0) c0 h1
   have c2 : 0 ≤ A2.s.lastEffect.toInt := StartAgentMove.counter (grows_endOverRuns A1 none) c1 h2
   have c3 : 0 ≤ A3.s.lastEffect.toInt := StartAgentMove.counter (grows_releaseHeldRetro A2) c2 h3
   have c4 : 0 ≤ A4.s.lastEffect.toInt := StartAgentMove.counter (grows_joinCarried A3) c3 h4
-  have k1 : AgentInv A1.s := settleAttestations_keeps_of hmove A0 h h0 h1
+  have k1 : AgentInv A1.s := settleAttestations_keeps_of hmove A0 k0 c0 h1
   have k2 : AgentInv A2.s := endOverRuns_keeps A1 none k1
   have k3 : AgentInv A3.s := releaseHeldRetro_keeps A2 k2 c2 h3
   have k4 : AgentInv A4.s := joinCarried_keeps A3 k3

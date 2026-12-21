@@ -369,7 +369,9 @@ theorem carried_passedTask (s : State) (u : Task) (hs : u.state = TaskPassed) (h
   refine ⟨Or.inr (Or.inl hs), Or.inl hw, fun h => ?_, fun _ => hatt, fun _ => ⟨hend, hlen⟩, fun h => ?_,
     fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h) (by decide)
+  · rcases h with h | ⟨h, -⟩
+    · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
@@ -1080,6 +1082,12 @@ theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-! ## `returnAttested` -/
 
+/-- The hold of a task for a verifying writes its wait alone: it adds no effect. -/
+theorem grows_waitVerifying (x : Stepping) (ti : Nat) : Grows x (waitVerifying x ti) := by
+  rcases waitVerifying_cases x ti with e | ⟨-, e⟩ <;> rw [e]
+  · exact Grows.refl _
+  · exact ⟨[], by simp, Or.inl rfl⟩
+
 /-- `returnAttested` only adds effects. -/
 theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st (returnAttested st ti c).2 := by
   unfold returnAttested returnAttestedAt
@@ -1088,10 +1096,16 @@ theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st
   · exact Grows.refl _
   · split
     · exact Grows.refl _
-    · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
-      refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
-      intro id r hr
-      exact hr.trans (fr_tellInputHead _ _ _ _ _).2
+    · split
+      -- while a task verifies the failed inputs are held, each hold adding no effect
+      · refine holdInputs_inv (Grows st) (fun x _ hx => hx.trans (grows_waitVerifying x _)) _ _ ?_
+        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
+        intro id r hr
+        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
+      · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
+        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
+        intro id r hr
+        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
 
 /-- Where `returnAttested` returns failed inputs, the task waits for its attestation (running at its step on a plan
 that attests, implementing nothing, so carried) and its exemptions leave the list; the tells keep every field the
@@ -1119,13 +1133,16 @@ private theorem returnAttested_true_keeps_with {P Q : List (String × Int64)} {s
         cases hm : implements (st.s.tasks.getD ti default)
         · rfl
         · exact absurd (by simp only [hm, Bool.or_true, Bool.true_or]) hg
-      have hW := waitAttestation_keepsQ h hi hrun hstep hatt
+      have hW : Keeps Q (waitAttestation st ti) := waitAttestation_keepsQ h hi hrun hstep hatt
         (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ
-      have hsW := hs.imp (noJoins_waitAttestation st ti hi) id
-      refine returnInputs_keeps_with ?_ _ _ _ ?_
-      · exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
-      · exact forIn_invariant _ _ _ (fun r : Stepping => NoJoinedLines r.s ∨ GroupEntryKeeps) hsW
-          (fun source r hr => hr.imp (fun hj => noJoins_of_view hj (fr_tellInputHead r source _ _ _).1.tasks) id)
+      split
+      · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_
+        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
+      · have hsW := hs.imp (noJoins_waitAttestation st ti hi) id
+        refine returnInputs_keeps_with ?_ _ _ _ ?_
+        · exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
+        · exact forIn_invariant _ _ _ (fun r : Stepping => NoJoinedLines r.s ∨ GroupEntryKeeps) hsW
+            (fun source r hr => hr.imp (fun hj => noJoins_of_view hj (fr_tellInputHead r source _ _ _).1.tasks) id)
 
 theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)

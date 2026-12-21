@@ -87,7 +87,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -856,9 +856,12 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
+// These fixtures roll back to a schema before the store's claim fields and joined wait records.
 const (
-	coreObligationsVersion = 20261217084904
-	coreAgentWaitVersion   = 20261217084907
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+	coreObligationsVersion    = 20261217084904
+	coreAgentWaitVersion      = 20261217084907
 )
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through

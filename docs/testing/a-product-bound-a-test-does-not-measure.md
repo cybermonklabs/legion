@@ -8,7 +8,7 @@ Dispatch's listener client (`packages/envoy/internal/dispatch/envoy`) ends each 
 The claim lease on a delivery attempt (`model.DeliveryClaimLapse`, a minute) rests on that window: nothing renews a claim while its one try is held, and once the claim has lapsed the delivery sweep sends the attempt again.
 A test that measures an issuer's or a broker's answer, not these bounds, must not mistake a slow local issuer or stub broker for an outage.
 
-- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
+- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewVerifierSet`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
   The arm replaces each IO bound with the test's absolute wall-clock give-up (`testwait.GiveUpAt`).
   An armed token client has no competing `Client.Timeout`; its arm stays active through response-body reads and is released on failure or body close.
   A transport that records a form or response wraps the client's inherited transport, not `http.DefaultTransport`, so it keeps that arm.
