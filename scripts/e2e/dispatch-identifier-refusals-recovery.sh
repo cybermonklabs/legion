@@ -245,10 +245,13 @@ harness_main() {
       const retentionBytes = Buffer.from(await Bun.file(`${root}/recovery-retention.json`).arrayBuffer());
       const retention = JSON.parse(retentionBytes.toString("utf8"));
       if (digest(retentionBytes) !== report.retention_sha256 || retention.base_commit !== process.env.BASE_COMMIT ||
-          !Array.isArray(retention.problems) || retention.problems.length !== 0 || !retention.r_deleted?.text_trees?.length ||
+          !Array.isArray(retention.problems) || retention.problems.length !== 0 ||
+          !retention.r_dropped?.length || !retention.r_deleted?.text_trees?.length ||
+          JSON.stringify(retention.r_dropped) !== JSON.stringify(retention.b_dropped) ||
+          JSON.stringify(retention.r_dropped) !== JSON.stringify(retention.selected_partitions) ||
           JSON.stringify(retention.r_deleted) !== JSON.stringify(retention.b_deleted) ||
           JSON.stringify(retention.r_deleted) !== JSON.stringify(retention.selected) || !retention.reads?.length) {
-        throw new Error("the retention record does not bind B, or names a problem, or R and B did not delete exactly what retainBoundQuery selects");
+        throw new Error("the retention record does not bind B, or names a problem, or R and B did not drop exactly the partitions of text_trees at or below the bound and delete exactly their rows and the cursors below it");
       }
     }
   '
