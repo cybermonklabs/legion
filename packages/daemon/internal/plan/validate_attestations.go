@@ -1,15 +1,25 @@
 package plan
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
-func newAttestationWalk(tasks []Task, implements []bool, reverse bool) attestationWalk {
+type attestationDirection bool
+
+const (
+	towardAttestedWork attestationDirection = false
+	towardAttesters    attestationDirection = true
+)
+
+func newAttestationWalk(tasks []Task, implements []bool, direction attestationDirection) attestationWalk {
 	at := make(map[string]int, len(tasks))
 	for i, task := range tasks {
 		at[task.ID] = i
 	}
 	w := attestationWalk{edges: make([][]int, len(tasks))}
 	add := func(from, to int) {
-		if reverse {
+		if direction == towardAttesters {
 			from, to = to, from
 		}
 		w.edges[from] = append(w.edges[from], to)
@@ -77,28 +87,29 @@ type attestationWalk struct {
 	extraTasks         []int
 }
 
+func (w *attestationWalk) queueUnseen(task, source int) {
+	if w.seen[task] != w.walk {
+		w.seen[task], w.source[task] = w.walk, source
+		w.pending = append(w.pending, task)
+	}
+}
+
 func (w *attestationWalk) from(roots []int) {
 	w.walk++
 	for _, root := range roots {
-		if w.seen[root] != w.walk {
-			w.seen[root], w.source[root] = w.walk, root
-			w.pending = append(w.pending, root)
-		}
+		w.queueUnseen(root, root)
 	}
 	for len(w.pending) > 0 {
 		i := w.pending[len(w.pending)-1]
 		w.pending = w.pending[:len(w.pending)-1]
 		for _, j := range w.edges[i] {
-			if w.seen[j] != w.walk {
-				w.seen[j], w.source[j] = w.walk, w.source[i]
-				w.pending = append(w.pending, j)
-			}
+			w.queueUnseen(j, w.source[i])
 		}
 	}
 }
 
 func (w *attestationWalk) reached(i int) bool {
-	return w.seen[i] == w.walk
+	return w.walk != 0 && w.seen[i] == w.walk
 }
 
 func (w *attestationWalk) target(i int, tasks []Task) string {
@@ -168,33 +179,43 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	var checks []attester
 	byKey := map[string][]int{}
 	var added []int
-	held := map[string]int{}
+	remainingRoles := map[string]int{}
 	for i, task := range tasks {
-		clear(held)
+		clear(remainingRoles)
 		if len(done) != 0 {
 			for _, role := range heldRoles[task.ID] {
-				held[role]++
+				remainingRoles[role]++
 			}
 		}
 		for n, step := range effective[task.ID] {
-			// A role's next occurrence is the same step even when its position or key changes.
-			kept := held[step.Role] > 0
+			kept := remainingRoles[step.Role] > 0
 			if kept {
-				held[step.Role]--
+				remainingRoles[step.Role]--
 			}
 			if n <= last[i] || !StepAttests(step.Step, step.Type) {
 				continue
 			}
 			checkKey := len(makers[step.Key]) != 0
 			checkDone := len(done) != 0 && !kept
+			if !checkKey && !checkDone {
+				continue
+			}
+			check := len(checks)
+			checks = append(checks, attester{task: i, place: n})
+			if implements[i] {
+				if _, sameKey := slices.BinarySearch(makers[step.Key], i); sameKey {
+					checks[check].keyTarget = task.ID
+				}
+				if checkDone && done[task.ID] {
+					checks[check].doneTarget = task.ID
+				}
+				continue
+			}
 			if checkKey {
-				byKey[step.Key] = append(byKey[step.Key], len(checks))
+				byKey[step.Key] = append(byKey[step.Key], check)
 			}
 			if checkDone {
-				added = append(added, len(checks))
-			}
-			if checkKey || checkDone {
-				checks = append(checks, attester{task: i, place: n})
+				added = append(added, check)
 			}
 		}
 	}
@@ -202,9 +223,11 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 		return found.refusals()
 	}
 
-	// Walk from all done work once, and from all implementations of each contested key once.
-	// Walking separately from each attester would repeatedly read the same integration chain.
-	walk := newAttestationWalk(tasks, implements, true)
+	// Walking separately from each integration task would repeatedly read the same chain.
+	var walk attestationWalk
+	if len(added) != 0 || len(byKey) != 0 {
+		walk = newAttestationWalk(tasks, implements, towardAttesters)
+	}
 	if len(added) != 0 {
 		for i, task := range tasks {
 			if node, ok := walk.terminals[i]; ok && done[task.ID] {

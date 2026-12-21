@@ -86,14 +86,20 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 		}
 		implements[i] = lastAt[i] >= 0 || !task.NamesSteps() && task.Owner == ""
 	}
-	walk := newAttestationWalk(p.Tasks, implements, false)
 	var roots []int
 	for i, task := range p.Tasks {
 		if !implements[i] && slices.ContainsFunc(task.Steps, attesting) {
-			roots = append(roots, walk.origin(i))
+			roots = append(roots, i)
 		}
 	}
-	walk.from(roots)
+	var walk attestationWalk
+	if len(roots) != 0 {
+		walk = newAttestationWalk(p.Tasks, implements, towardAttestedWork)
+		for i, root := range roots {
+			roots[i] = walk.origin(root)
+		}
+		walk.from(roots)
+	}
 	var found []unattestedTask
 	for i, task := range p.Tasks {
 		last := lastAt[i]

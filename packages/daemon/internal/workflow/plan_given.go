@@ -981,9 +981,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	return version, tasks, steps
 }
 
-// Judge the rows before naming agents: a task that keeps its steps may hold types or keys that
-// differ from the ones today's configuration would assign.
-func versionAttestationRefusals(tasks []plan.Task, steps []record.PlanStep, stored *record.StoredPlan) []plan.Refusal {
+func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.PlanStep, stored *record.StoredPlan) []plan.Refusal {
 	done := map[string]bool{}
 	if stored != nil {
 		for _, task := range stored.Tasks {
@@ -992,7 +990,7 @@ func versionAttestationRefusals(tasks []plan.Task, steps []record.PlanStep, stor
 			}
 		}
 	}
-	if len(done) == 0 && !slices.ContainsFunc(steps, func(step record.PlanStep) bool {
+	if len(done) == 0 && !slices.ContainsFunc(effectiveStepRows, func(step record.PlanStep) bool {
 		return step.Type == plan.TypeImplementation && step.AgentKey != ""
 	}) && !slices.ContainsFunc(tasks, func(task plan.Task) bool { return task.Attests != nil }) {
 		return nil
@@ -1009,13 +1007,13 @@ func versionAttestationRefusals(tasks []plan.Task, steps []record.PlanStep, stor
 		}
 	}
 	// givenRows appends each task's entire line before the next task's.
-	typed := make([]plan.AttestationStep, len(steps))
+	typed := make([]plan.AttestationStep, len(effectiveStepRows))
 	effective := make(map[string][]plan.AttestationStep, len(tasks))
-	for start := 0; start < len(steps); {
-		id := steps[start].Task
+	for start := 0; start < len(effectiveStepRows); {
+		id := effectiveStepRows[start].Task
 		end := start
-		for ; end < len(steps) && steps[end].Task == id; end++ {
-			step := steps[end]
+		for ; end < len(effectiveStepRows) && effectiveStepRows[end].Task == id; end++ {
+			step := effectiveStepRows[end]
 			typed[end] = plan.AttestationStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type}
 		}
 		effective[id] = typed[start:end]
