@@ -963,13 +963,18 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 }
 
-// A run that joins the side question an earlier run left waiting names that question on its row,
-// so a third press, once the joining run has applied its rewrite and while the question still
-// waits, finds it waiting too: the third run joins it as well, and the writer session gets only
-// the one side question the first run sent.
+// A run that joins the side question an earlier run left waiting names that question on its row
+// from its start, so a third press, once the joining run has applied its rewrite and while the
+// question still waits, finds it waiting too and joins it: the writer session gets the one side
+// question the first run sent, and its one answer reaches the third run. This is the join path's
+// own test: a joining run that named the question only some time after its start would leave the
+// third press finding none, and the third run would send a second one. The session's frames are
+// read once the third run has ended rewritten, which it does only after its side question's
+// answer or wait is over, so a second question it sent at any point is counted.
 func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, []string{"btw", "steer"})
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteRewritten)
@@ -979,30 +984,32 @@ func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
 	}
 	joiningRun := rig.runRow(id).run
-	pollUntil(t, 20*time.Second, "the joining run's rewrite", func() bool {
+	testwait.Until(t, "joining run "+joiningRun+" to apply its rewrite", func() (rewriteRun, bool) {
 		row := rig.runRow(id)
-		return row.run == joiningRun && row.state == model.RewriteRewritten
+		return row, row.run == joiningRun && row.state == model.RewriteRewritten
 	})
 
 	if third := rig.rewrite(id); !third.Started {
 		t.Fatalf("the press after the joining run's rewrite applied answered %+v, want a new run", third)
 	}
 	thirdRun := rig.runRow(id).run
-	// The third run's side question is settled once its row names a question the session was
-	// sent: the one already out where it joins it, else one it sent itself.
-	pollUntil(t, 20*time.Second, "the third run's row to name a side question the writer session was sent", func() bool {
-		row := rig.runRow(id)
-		return row.run == thirdRun && row.questionMessage != nil &&
-			slices.ContainsFunc(rig.listener.frames(), func(frame listenerFrame) bool { return frame.id == *row.questionMessage })
+	rig.answerSideQuestion(question, agentAnswer)
+	record := testwait.Until(t, "the run record of rewrite run "+thirdRun, func() (map[string]string, bool) {
+		found := runRecordOf(t, logged, thirdRun)
+		return found, found != nil
 	})
+	if record["outcome"] != "rewritten" {
+		t.Fatalf("the third run's record is %v, want a rewrite", record)
+	}
 	if frames := rig.listener.frames(); len(frames) != 1 || frames[0].id != question {
 		t.Fatalf("the writer session got %d side question frames, want only the first run's, %s", len(frames), question)
 	}
 	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 1 {
 		t.Fatalf("%d side question messages, want the first run's alone", asked)
 	}
-	if named := deref(rig.runRow(id).questionMessage); named != question {
-		t.Fatalf("the third run's row names the side question %q, want %s", named, question)
+	if row := rig.runRow(id); row.run != thirdRun || deref(row.questionMessage) != question {
+		t.Fatalf("the ask's row is run %s naming the side question %q, want the third run %s naming %s",
+			row.run, deref(row.questionMessage), thirdRun, question)
 	}
 }
 
@@ -1031,6 +1038,8 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 	if joining := rig.rewrite(id); !joining.Started {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
 	}
+	// Only a Rewrite run's BuildRecord reads word_questions here, and the first run's read it before
+	// the lock was taken, so the one backend queued behind the lock is the joining run's.
 	waitForDatabaseLocks(t, reading, 1)
 	if started := rig.runRow(id); started.run == firstRun || deref(started.questionMessage) != question {
 		t.Fatalf("the joining run's row as its start committed it is run %s naming the side question %q, want a new run naming %s",

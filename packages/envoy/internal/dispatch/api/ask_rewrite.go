@@ -192,10 +192,10 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	}
 	// The run takes the row unless a fresh run holds it: a request while one runs is answered
 	// that run's state and starts nothing. A run older than the bound is one a stopped process
-	// left, which a new run replaces. Every column a run writes starts empty, so nothing of the run
-	// before reaches this one's card or record, save the side question still out: the row names it
-	// in the transaction that found it waiting, so whatever becomes of this run, a later press
-	// finds it waiting too and asks the session no second one.
+	// left, which a new run replaces. Every column a run writes but question_message starts empty,
+	// so nothing of the run before reaches this one's card or record. question_message takes the
+	// side question still out, in the transaction that found it waiting, so the row the next press
+	// reads it from (waitingAskRewriteQuestion) names it whatever becomes of this run.
 	err = tx.QueryRow(ctx, `
 		insert into ask_rewrites (ask_id, run, state, asked_by, original, question_message)
 		values ($1, $2, 'rewriting', $3, $4, $6)
@@ -546,7 +546,7 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 	s.detached.Go(func() {
 		switch {
 		case run.waiting != nil:
-			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, run.waiting.message, run.waiting.question, run.waiting.deadline)
+			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
 		case s.sideQuestionSession(ctx, subject.Writer):
 			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline)
 		default:
@@ -583,14 +583,13 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	return s.awaitRewriteAnswer(waiting, subject.Writer, message.ID, question, deadline)
+	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
 }
 
-// awaitRewriteAnswer waits on waiting until deadline for writer's answer to message, the side
-// question asked as question.
-func (s *server) awaitRewriteAnswer(waiting context.Context, writer, message, question string, deadline time.Time) sideAnswer {
-	answer := reviewer.Answer{Question: question, Text: s.awaitSideAnswer(waiting, message, writer, deadline)}
-	return sideAnswer{answer: answer, message: message}
+// awaitRewriteAnswer waits on waiting, until asked's wait ends, for writer's answer to asked.
+func (s *server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) sideAnswer {
+	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
+	return sideAnswer{answer: answer, message: asked.message}
 }
 
 // awaitSideAnswer waits until deadline for session's reply to the message id, and answers its
