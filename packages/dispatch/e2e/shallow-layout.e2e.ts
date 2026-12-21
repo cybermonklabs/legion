@@ -56,6 +56,7 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { fixture, type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
 
+import { createAsk } from "./api";
 import { nextFrames } from "./frames";
 import { measureLayout } from "./layout-measure";
 import {
@@ -268,10 +269,14 @@ async function baseReasons(page: Page): Promise<string[]> {
   ];
 }
 
+/** Scratch: run between the head's settled read and the base's read. */
+let beforeBaseRead: ((page: Page) => Promise<void>) | undefined;
+
 /** The base's blocks in the default mode: the head's own page, read once with its nesting gates
  *  taken out, which are put back after. Records why the base leaves the document out, and a gate
  *  count other than this build's. */
 async function blocksWithoutGates(page: Page, reading: ShallowReading): Promise<BlockReading> {
+  await beforeBaseRead?.(page);
   const gates = await setNestingGates(page, "remove");
   try {
     reading.problems.push(...gateProblems("this build's page", gates, NESTING_GATE_RULES));
@@ -1040,4 +1045,55 @@ test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
       await Promise.all(pages.map(({ context }) => context.close()));
     }
   }
+});
+
+const FORCED_CHIP_TITLE = "scratch: the turn chip drawn between the head's read and the base's";
+
+const FORCED_ASKER = {
+  actor: { id: "e2e-shallow-layout-agent", kind: "session" as const },
+  as: "agent" as const,
+};
+
+// SLOW(>=2s): a corpus task list stored through the API, drawn on its version page and compared
+// with an ask opened between the head's read and the base's.
+test(FORCED_CHIP_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DOCUMENT_MS + 60_000);
+  await seedProject();
+  const entry = fixture("tasks");
+  const version = await seedView("version", entry.markdown, entry.name);
+  const key = /^\/issues\/([^/]+)\//.exec(version.path)?.[1];
+  if (key === undefined) throw new Error(`no issue key in ${version.path}`);
+  const { head } = await openPages(browser, { kind: "gates-removed" });
+  const reading = readingOf(entry.name, WINDOW);
+  const forced: unknown[] = [];
+  beforeBaseRead = async (page) => {
+    if (forced.length > 0) return;
+    const chip = page.getByTestId("issue-whose-turn");
+    await expect(chip, "no turn chip before the forced ask").toHaveCount(0);
+    const before = await readBlocks(editorOf(page, "version"));
+    const ask = await createAsk(
+      key,
+      { question: "Is the chip drawn between the reads?" },
+      FORCED_ASKER
+    );
+    await expect(chip).toBeVisible({ timeout: DRAW_MS });
+    await nextFrames(page);
+    const after = await readBlocks(editorOf(page, "version"));
+    forced.push({
+      after: after.boxes,
+      ask: ask.id,
+      before: before.boxes,
+      chip: await chip.textContent(),
+    });
+  };
+  try {
+    await compareDocument(head.page, undefined, version, [{ reading, viewport: WINDOW }], false);
+  } finally {
+    beforeBaseRead = undefined;
+    await attachRecord(testInfo, FORCED_CHIP_TITLE, { forced, reading });
+    await head.context.close();
+  }
+  expect(forced, "the ask opened between the head's read and the base's").toHaveLength(1);
+  expect(reading.kept, reading.reasons.join("\n")).toBe(true);
+  expect(readingFailures([reading]), "the pair read over the forced chip").toEqual([]);
 });
