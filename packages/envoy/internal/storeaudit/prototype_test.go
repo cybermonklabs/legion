@@ -326,7 +326,10 @@ func TestTheRecorderNamesTheCallersOfEachStreamRequest(t *testing.T) {
 			} `json:"client"`
 		}
 		require.NoError(t, json.Unmarshal(msg.Data, &event), "%s", msg.Data)
-		if verb, store, ok := streamRequest(event.Subject); ok && event.Client.Name != "storeaudit admin" {
+		// The hub's own admin, whose placement probe's answers can still be on their way when the
+		// subscription is made, and the run's admin are the target's own users.
+		ours := event.Client.Name == "storeaudit admin" || strings.HasSuffix(event.Client.Name, "/hub admin")
+		if verb, store, ok := streamRequest(event.Subject); ok && !ours {
 			seen[key{store, verb}] = append(seen[key{store, verb}], fmt.Sprintf("audit event from %s on %s at %s (%s)", event.Client.Name, event.Server, event.Timestamp, event.Client.Account))
 		}
 	}
