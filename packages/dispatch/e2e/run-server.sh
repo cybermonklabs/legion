@@ -518,6 +518,15 @@ fi
 # other than on or off.
 native_removal_step=${DISPATCH_NATIVE_REMOVAL_STEP-off}
 
+# Dispatch's inbox prefix (DISPATCH_INBOX_PREFIX), read before the sweep below. Unset passes
+# nothing, which every e2e run but the native removal step's acceptance row keeps; that row's
+# server starts beside the step's turn-on record, with NATS, and is handed the prefix in Dispatch's
+# form.
+inbox_prefix_env=()
+if [ -n "${DISPATCH_INBOX_PREFIX+set}" ]; then
+  inbox_prefix_env=(DISPATCH_INBOX_PREFIX="$DISPATCH_INBOX_PREFIX")
+fi
+
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
 # ones it answered at before (DISPATCH_FORMER_ORIGINS), read before the sweep below. Unset is the
 # server's own none, which every run keeps but e2e/served-addresses.e2e.ts's, whose servers stand
@@ -701,6 +710,7 @@ exec "${listen[@]}" env \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   DISPATCH_NATIVE_REMOVAL_STEP="$native_removal_step" \
+  "${inbox_prefix_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \

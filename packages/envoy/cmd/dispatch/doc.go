@@ -72,6 +72,19 @@
 // it failed or the schema read failed first, with the error in the log alone, and step false.
 // turned_on_at is the record's time, null where no record was read.
 //
+// unproven_session_removals is the record of subscriber DELETEs by a credential that names a
+// session in its actor but proves none (api.UnprovenSessionRemovals): kinds holds the time of the
+// last such DELETE of each kind of credential, transition, tmux and other, null where none was
+// made, started_at the time a release that keeps the record first served, and span_started_at the
+// start of its latest span of minute heartbeats with no gap of more than 10 minutes. The kind is
+// the caller's own word: tmux where the actor's origin names a tmux pane, transition for the
+// shared agent token otherwise, and other for any other credential. The member is a copy that the
+// latch's minute tick refreshes, so the probe reads nothing for it: state is unread, with no time,
+// until a refresh succeeds and while the last one failed, and read otherwise. After a gap, until a
+// heartbeat succeeds, it still shows the old span_started_at. started_at and span_started_at are
+// null where the record holds no start row, as after a start whose insert of it failed, which the
+// next start writes again.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -90,6 +103,10 @@
 // naming the record's time and commit, and serves with the step on. A read of the record that fails
 // at start is logged and refuses no start: /healthz then names the failed read, and each removal
 // answers 503 from its own read. No start writes the record.
+//
+// Once the registry admits it and before it serves, a process writes the start time of the record
+// of unproven session removals unless one is there, within 5 seconds; a failure is logged and the
+// process serves.
 //
 // # GitHub read attempts in readiness
 //

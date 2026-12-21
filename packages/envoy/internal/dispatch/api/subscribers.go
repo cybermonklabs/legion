@@ -394,14 +394,23 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 // version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
 // resolves for an ask's follower, with another refusal.
 // A person at a browser removes any session's subscription, recorded as themselves (actingPerson),
-// whatever named says. The session every other credential acts as - the one a broker-issued token
-// proved, else the one named names (bearerSessionActor) - removes its own subscription, recorded
-// as that session, with no scope: the act is its own and no person's. Removing another session's
-// is the person's act: a credential holding the person scope makes it as its person
-// (actingPerson), the agent beside them the one named names (actSessionFromBody), and every other
-// credential is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds
-// no person scope and names no session, or names one other than the session it proved, is told
-// that first, as bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
+// whatever named says. Where the step is on, so does a credential that proves no session of its own
+// and holds the person scope, the agent beside them the one named names (actSessionFromBody): the
+// scope is asked before the path's session is taken as the caller's own, so a person's removal is
+// the person's even where named names that session. A credential that proves no session and holds
+// no person scope, and whose named names a session, first raises its kind's time of the last such
+// DELETE (recordUnprovenRemoval), at either value of the step; where that write fails the request
+// answers 503 ENVOY_UNAVAILABLE and does nothing more. Where the step is on, every credential that
+// proves no session and holds no person scope is then refused 403 OAUTH_SCOPE_REQUIRED naming the
+// person scope, before any removal record or Envoy call: only the session's own broker-issued
+// credential or a person removes a follow there. Otherwise, as at main, the session every other
+// credential acts as - the one a broker-issued token proved, else the one named names
+// (bearerSessionActor) - removes its own subscription, recorded as that session, with no scope:
+// the act is its own and no person's. Removing another session's is the person's act: a credential
+// holding the person scope makes it as its person (removingPerson), and every other credential is
+// refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds no person scope
+// and names no session, or names one other than the session it proved, is told that first, as
+// bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
 func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, TurnOnState, bool) {
 	step, err := s.deps.Latch.ReadStep(r.Context(), s.deps.Store.Pool)
 	if err != nil {
@@ -418,21 +427,31 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		acting, ok := s.actingPerson(w, r)
 		return acting, step, ok
 	}
+	provesSession := credentialProvesSession(caller)
+	holdsPerson := caller.Credential.Holds(model.ScopePerson)
+	if step.On() && !provesSession && holdsPerson {
+		return s.removingPerson(w, r, named, step)
+	}
+	if !provesSession && !holdsPerson {
+		if named != nil && named.Kind == "session" && strings.TrimSpace(named.ID) != "" {
+			if err := s.recordUnprovenRemoval(r.Context(), s.unprovenRemovalKind(r, named)); err != nil {
+				s.log().Warn("dispatch: a subscriber DELETE could not store the time of a removal by a credential that proves no session", "error", err)
+				writeUnprovenRemovalUnrecorded(w, r)
+				return model.Actor{}, TurnOnState{}, false
+			}
+		}
+		if step.On() {
+			refuseUnprovenRemoval(w, r)
+			return model.Actor{}, TurnOnState{}, false
+		}
+	}
 	sessionID := r.PathValue("session_id")
 	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, step, true
-	case caller.Credential.Holds(model.ScopePerson):
-		// actingPerson cannot refuse the scope here, which the caller has just been read to
-		// hold; it still refuses a `session` parameter naming a session other than the one a
-		// broker-issued token proved.
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
-			return model.Actor{}, TurnOnState{}, false
-		}
-		actor, ok := actSessionFromBody(w, r, acting, named)
-		return actor, step, ok
+	case holdsPerson:
+		return s.removingPerson(w, r, named, step)
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, TurnOnState{}, false
@@ -442,6 +461,19 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 			sessionID, model.ScopePerson))
 		return model.Actor{}, TurnOnState{}, false
 	}
+}
+
+// removingPerson is subscriptionRemover's writer for a credential that holds the person scope: its
+// person (actingPerson), with the agent beside them the one named names (actSessionFromBody).
+// actingPerson cannot refuse the scope here, which the caller has just been read to hold; it still
+// refuses a `session` parameter naming a session other than the one a broker-issued token proved.
+func (s *server) removingPerson(w http.ResponseWriter, r *http.Request, named *model.Actor, step TurnOnState) (model.Actor, TurnOnState, bool) {
+	acting, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, TurnOnState{}, false
+	}
+	actor, ok := actSessionFromBody(w, r, acting, named)
+	return actor, step, ok
 }
 
 // subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read

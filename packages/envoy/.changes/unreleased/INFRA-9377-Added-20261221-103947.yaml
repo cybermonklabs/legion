@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Where the native follow-removal step is on, the four subscriber DELETEs, of an issue and of a
+  project document on `/api/v1` and `/api/v2`, refuse a credential that proves no session and
+  holds no person scope with 403 `OAUTH_SCOPE_REQUIRED`, before they record anything or ask the
+  listener; such a credential with the person scope is then recorded as its person. At either value
+  of the step, such a DELETE whose actor names a session stores the time of the last one of its kind
+  (`transition`, `tmux` or `other`) in the new table `unproven_session_removals`, and answers 503
+  `ENVOY_UNAVAILABLE`, removing nothing, where that time cannot be stored. A server writes the
+  record's start time in `unproven_session_removals_since` once the registry admits it, and each
+  minute a heartbeat that starts a new span after a gap of more than 10 minutes. `/healthz`'s
+  `native_removal` gains `unproven_session_removals`, a copy the minute tick refreshes, and the test
+  hook `POST /api/v1/native-removal/_test/tick` runs one tick now.
+time: 2026-12-21T10:39:47Z
+custom:
+  Issue: INFRA-9377

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -252,6 +253,8 @@ func (state *startupState) serve() {
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	// Boot pass (unleased).
+	recordStartTime(ctx, database)
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
@@ -291,6 +294,25 @@ func (state *startupState) serve() {
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
+	}
+}
+
+// startTimeInsertTimeout bounds the start's insert of the start time of the record of unproven
+// session removals (recordStartTime), as schemaRefreshTimeout bounds the refresh of the registry
+// row beside it: an insert that waits on the pool, or on a lock of the row that another process's
+// minute tick holds, holds back serving by no more than this.
+const startTimeInsertTimeout = 5 * time.Second
+
+// recordStartTime writes the start time of the record of unproven session removals
+// (api.RecordStartTime) once the registry has admitted this process and before it serves, so a
+// process the registry refuses writes none. A failure is logged and the process serves: the
+// native removal step's turn-on then finds no start time, as before a first start, until a later
+// start writes it.
+func recordStartTime(ctx context.Context, database *store.Store) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeInsertTimeout)
+	defer cancel()
+	if err := api.RecordStartTime(ctx, database.Pool); err != nil {
+		slog.Warn("dispatch: record the start time of unproven session removals", "error", err)
 	}
 }
 

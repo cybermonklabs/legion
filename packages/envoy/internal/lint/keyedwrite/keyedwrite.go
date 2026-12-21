@@ -158,6 +158,14 @@ var Allowed = []Exception{
 	// next, and an admission deletes the rows of every process that is no member, so a count a
 	// crash left behind is cleared rather than replayed.
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
+	// The time of a subscriber DELETE by a credential that names a session but proves none
+	// (api's subscriptionRemover), raised before the removal writes any record, at either value of
+	// the native removal step. It records that the request was made, whatever the request writes
+	// after it, so it commits on its own: in a transaction of the request it would mark the key,
+	// and a keyed repeat after a 503 that wrote no removal record would answer 409 KEY_COMMITTED
+	// where main runs the removal again. It only raises a time with greatest(), so a repeat after
+	// a takeover writes nothing a reader tells apart.
+	{Function: Function{"internal/dispatch/api/unproven_removals.go", "server.recordUnprovenRemoval"}, Reason: "records that a subscriber DELETE was made, whatever it writes after, and must mark no key"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations

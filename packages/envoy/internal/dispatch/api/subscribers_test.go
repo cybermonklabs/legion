@@ -86,6 +86,9 @@ type fakeListener struct {
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
+	// refuseInterest, when set, answers a read of one session's interest in place of its row when
+	// it returns true.
+	refuseInterest func(w http.ResponseWriter) bool
 }
 
 type unsubscribeCall struct {
@@ -163,6 +166,9 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 				rows = append(rows, row)
 			}
 			WriteJSON(w, http.StatusOK, rows)
+			return
+		}
+		if state.refuseInterest != nil && state.refuseInterest(w) {
 			return
 		}
 		topics, ok := state.interests[sessionID]
@@ -904,7 +910,10 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 
 // A session removes its own subscription with no scope: the deployment's shared token, which
 // holds none, naming the session in actor, removes it on both versions, and the removal is recorded
-// as that session. Removing another session's subscription is the person's act: the same token
+// as that session. Where the native removal step is on, on a database that holds its turn-on
+// record, the same removal is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope, with
+// nothing removed, since the shared token proves no session. Removing another session's
+// subscription is the person's act: the same token
 // naming a session other than the path's is refused 403 OAUTH_SCOPE_REQUIRED naming the person
 // scope, with nothing removed, a bearer that names no session is told so (400 ACTOR_KIND), and a
 // personal token holding the person scope, sending no body, removes it as its person. An issue of
@@ -980,6 +989,22 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		if by := removedBy(t, own.session); by.Kind != "session" || by.ID != own.session {
 			t.Fatalf("%s's removal of its own subscription on %s is recorded as %#v, want the session", own.session, own.version, by)
 		}
+	}
+
+	stepOn := storetest.Open(t)
+	writeTurnOnRecord(t, stepOn)
+	onFrame := newLatchFrame(t, stepOn, stepOn)
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + onFrame.key + "/subscribers/" + onFrame.session
+		refused := agentRequest(t, onFrame.handler, http.MethodDelete, target, naming(onFrame.session), "agent-token")
+		if refused.Code != http.StatusForbidden || responseCode(t, refused) != apicode.OAuthScopeRequired.Name() ||
+			refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopePerson) {
+			t.Fatalf("step on: %s removing its own subscription on %s: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
+				onFrame.session, version, refused.Code, refused.Header().Get("WWW-Authenticate"), refused.Body.String())
+		}
+	}
+	if calls := onFrame.listener.unsubscribeCalls(); len(calls) != 0 {
+		t.Fatalf("step on: the refused removals reached the listener: %#v", calls)
 	}
 
 	for _, version := range []string{"v1", "v2"} {

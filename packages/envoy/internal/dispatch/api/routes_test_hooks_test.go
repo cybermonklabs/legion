@@ -35,6 +35,7 @@ var testHookNames = []string{
 	"GET /api/v1/issues/_test/task-progress-worker",
 	"PUT /api/v1/issues/_test/task-progress-worker/pause",
 	"DELETE /api/v1/issues/_test/task-progress-worker/pause",
+	"POST /api/v1/native-removal/_test/tick",
 }
 
 // testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its

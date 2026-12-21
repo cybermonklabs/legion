@@ -467,7 +467,7 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false}}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}}}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -508,7 +508,17 @@ balancer's or Kubernetes' readiness probe at it.
   the record that the database probe makes at each request after it reads `schema_version`, or
   `read_failed` when either read failed: the error goes to the server's log, never to the answer,
   and `step` is then `false`. `turned_on_at` is when the record was written, or `null` when no
-  record was read. [The native removal step](#the-native-removal-step) says more.
+  record was read. `unproven_session_removals` is the record of subscriber `DELETE`s by a
+  credential that names a session in its `actor` but proves none:
+  `kinds` holds the time of the last such `DELETE` of each kind of credential, `null` where none was
+  made, `started_at` when a release that keeps the record first served, and `span_started_at` the
+  start of its latest span of minute heartbeats with no gap of more than 10 minutes. The kind is the
+  caller's own word, never proven: `tmux` where the `actor`'s `origin` names a tmux pane,
+  `transition` for the shared agent token otherwise, and `other` for any other credential, a
+  personal token among them. The member is a copy that each server refreshes once a minute, so the
+  probe reads nothing for it: `state` is `unread`, with no time, until a refresh succeeds and while
+  the last one failed, and `read` otherwise. [The native removal step](#the-native-removal-step)
+  says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -646,6 +656,24 @@ Where the record exists, Dispatch refuses to start while `DISPATCH_NATS_DISABLED
 setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. A server whose value is `off` and that finds
 the record at start logs a warning naming the record's time and commit, and serves with the step
 on. A server that cannot read the record at start logs the error and starts.
+
+Where the step is on, a subscriber `DELETE` whose credential proves no session and holds no `person`
+scope is refused `403 OAUTH_SCOPE_REQUIRED`, before it records anything or asks the listener: only
+the session's own broker-issued credential, or a person, removes a session's follow. At either
+value of the step, such a `DELETE` whose `actor` names a session first stores the time of the
+last one of its kind, which `/healthz` reports as `native_removal.unproven_session_removals`;
+where that time cannot be stored, the `DELETE` answers `503 ENVOY_UNAVAILABLE`, saying that
+nothing was recorded, and removes nothing.
+
+A server writes the record's `started_at` once the registry admits it and before it serves, unless
+one is there; each server's minute tick writes the heartbeat, and a heartbeat that finds the last
+one more than 10 minutes old starts a new span. Two things a reader of `/healthz` may not expect:
+
+- After a gap, until a server's heartbeat succeeds, `/healthz` still shows the old
+  `span_started_at`, although the span has broken.
+- A server whose insert of `started_at` failed logs it and serves, and `started_at` and
+  `span_started_at` read `null`; the heartbeat of an absent row writes nothing, so the row stays
+  absent until a server next starts and writes it.
 
 ### Turning the native removal step off
 

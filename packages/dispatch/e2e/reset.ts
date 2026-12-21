@@ -275,6 +275,12 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
+  // The times of subscriber DELETEs by a credential that names a session but proves none, and
+  // the start row of that record (migration 20261221100943_unproven_session_removals). No foreign
+  // key reaches them: a time a scenario left would read as a later scenario's DELETE. Emptied, the
+  // start row reads as none, as before a first start, and the server's next start writes it again.
+  "unproven_session_removals",
+  "unproven_session_removals_since",
 ];
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and

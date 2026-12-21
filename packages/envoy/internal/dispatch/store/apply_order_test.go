@@ -804,7 +804,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
-	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
+	"unproven_session_removals": {
+		meets: "unproven_session_removals_kind_check, two of the kinds of credential, unique as the key",
+		rows:  []map[string]string{{"kind": "'transition'"}, {"kind": "'tmux'"}},
+	},
+	"user_threads.kind": {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{

@@ -3,6 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -79,11 +82,14 @@ const (
 // NativeRemovalState is /healthz's native_removal object. Setting is the configured value, which
 // only the latch holds. TurnedOnAt, Record and Step come from one read of the turn-on record, so
 // Step is true exactly when that read found the record, and false where it failed.
+// UnprovenSessionRemovals is the copy of the record of unproven session removals that the latch's
+// minute tick last read.
 type NativeRemovalState struct {
-	Setting    bool       `json:"setting"`
-	TurnedOnAt *time.Time `json:"turned_on_at"`
-	Record     string     `json:"record"`
-	Step       bool       `json:"step"`
+	Setting                 bool                    `json:"setting"`
+	TurnedOnAt              *time.Time              `json:"turned_on_at"`
+	Record                  string                  `json:"record"`
+	Step                    bool                    `json:"step"`
+	UnprovenSessionRemovals UnprovenSessionRemovals `json:"unproven_session_removals"`
 }
 
 // Latch is one process's latch of the native removal step: the only holder of the setting
@@ -95,6 +101,12 @@ type Latch struct {
 	inboxPrefixSet bool
 	commit         string
 	clock          clock.Clock
+	// logger is where the minute tick writes its failures; nil is the default logger.
+	logger *slog.Logger
+	// unprovenRemovals is the copy of the record of unproven session removals that /healthz
+	// reports: the minute tick's last read of it, and nil until a read succeeds and while the last
+	// one failed, so /healthz adds no statement of its own for it.
+	unprovenRemovals atomic.Pointer[UnprovenSessionRemovals]
 }
 
 // NewLatch is the latch of a process on pool whose setting is setting, whose DISPATCH_INBOX_PREFIX
@@ -117,9 +129,10 @@ func (l *Latch) ReadStep(ctx context.Context, q store.Queryer) (TurnOnState, err
 
 // Healthz is the native_removal object of one /healthz answer, built from read, the read of the
 // turn-on record its caller made for that answer. A read that failed or never ran reports
-// read_failed, the step off and no time, never a record absent that it did not read.
+// read_failed, the step off and no time, never a record absent that it did not read. The record of
+// unproven session removals is the minute tick's copy, unread where it holds none.
 func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
-	answer := NativeRemovalState{Setting: l != nil && l.setting}
+	answer := NativeRemovalState{Setting: l != nil && l.setting, UnprovenSessionRemovals: UnprovenSessionRemovals{State: unprovenRemovalsUnread}}
 	switch record, found := read.State.Record(); {
 	case !read.Read:
 		answer.Record = turnOnRecordReadFailed
@@ -127,6 +140,11 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 		answer.TurnedOnAt, answer.Record, answer.Step = &record.TurnedOnAt, turnOnRecordPresent, true
 	default:
 		answer.Record = turnOnRecordAbsent
+	}
+	if l != nil {
+		if removals := l.unprovenRemovals.Load(); removals != nil {
+			answer.UnprovenSessionRemovals = *removals
+		}
 	}
 	return answer
 }
@@ -145,5 +163,61 @@ func (l *Latch) Run(ctx context.Context, serving <-chan struct{}) {
 		if err := l.clock.Sleep(ctx, duty.JitteredWithin(time.Minute)); err != nil {
 			return
 		}
+		l.tick(ctx)
 	}
+}
+
+// latchStatementTimeout bounds each statement of the minute tick, so a database that stalls one,
+// or a lock another transaction holds on the record's start row, holds the tick for no longer:
+// the statement fails, its failure is logged, and the next tick tries again. It runs on the real
+// clock, never the latch's, which only waits between ticks.
+const latchStatementTimeout = 5 * time.Second
+
+// tick is one pass of the minute tick: the heartbeat of the record of unproven session removals
+// (writeUnprovenRemovalsHeartbeat), then the copy of that record that /healthz reports, read again.
+// A failure of either is logged, and a failed read leaves the copy unread.
+func (l *Latch) tick(ctx context.Context) {
+	heartbeat, cancel := context.WithTimeout(ctx, latchStatementTimeout)
+	err := writeUnprovenRemovalsHeartbeat(heartbeat, l.pool)
+	cancel()
+	if err != nil {
+		l.log().Warn("dispatch: write the heartbeat of the record of unproven session removals", "error", err)
+	}
+	reading, cancel := context.WithTimeout(ctx, latchStatementTimeout)
+	read, err := ReadUnprovenRemovals(reading, l.pool)
+	cancel()
+	if err != nil {
+		l.unprovenRemovals.Store(nil)
+		l.log().Warn("dispatch: read the record of unproven session removals for /healthz", "error", err)
+		return
+	}
+	removals := unprovenSessionRemovalsOf(read)
+	l.unprovenRemovals.Store(&removals)
+}
+
+// log is the logger the latch writes its lines to.
+func (l *Latch) log() *slog.Logger {
+	if l.logger != nil {
+		return l.logger
+	}
+	return slog.Default()
+}
+
+// tickNativeRemovalLatch runs one pass of this process's latch's minute tick now, on the process
+// the call reaches alone, so a test of a real process reads what a tick does without waiting out
+// the minute. A server with no latch has no tick to run. Test-only: mounted only under
+// Deps.TestHooksEnabled.
+func (s *server) tickNativeRemovalLatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	if s.deps.Latch == nil {
+		status, body := testHookFailure(http.StatusServiceUnavailable, "LATCH_UNAVAILABLE", "this server runs no latch of the native removal step")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+		return
+	}
+	s.deps.Latch.tick(r.Context())
+	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
 }

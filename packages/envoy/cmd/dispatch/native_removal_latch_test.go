@@ -271,7 +271,8 @@ func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turne
 }
 
 // require requires the answer's native_removal object to hold exactly setting, turned_on_at at
-// turnedOnAt, or null where it is nil, record and step.
+// turnedOnAt, or null where it is nil, record and step, beside the record of unproven session
+// removals, which unproven_removals_test.go reads.
 func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
 	t.Helper()
 	var got struct {
@@ -288,7 +289,8 @@ func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *tim
 		t.Fatalf("decode native_removal of %s: %v", a.body, err)
 	}
 	sameTime := (got.TurnedOnAt == nil) == (turnedOnAt == nil) && (turnedOnAt == nil || got.TurnedOnAt.Equal(*turnedOnAt))
-	if len(a.NativeRemoval) != 4 || got.Setting != setting || !sameTime || got.Record != record || got.Step != step {
+	_, unproven := a.NativeRemoval["unproven_session_removals"]
+	if len(a.NativeRemoval) != 5 || !unproven || got.Setting != setting || !sameTime || got.Record != record || got.Step != step {
 		t.Fatalf("/healthz native_removal = %s, want setting %t, turned_on_at %v, record %s and step %t:\n%s", encoded, setting, turnedOnAt, record, step, a.body)
 	}
 }

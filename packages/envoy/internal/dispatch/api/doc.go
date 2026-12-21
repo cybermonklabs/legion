@@ -512,6 +512,11 @@
 // a proof a github_user_id that is not a positive decimal returns 400 INVALID_QUERY. The answer
 // carries no ETag.
 //
+// POST /api/v1/native-removal/_test/tick runs one pass of the native removal latch's minute tick
+// on the process the call reaches, now: the heartbeat of the record of unproven session removals
+// and the refresh of the copy of it that /healthz reports. It returns {"ok": true}, or 503
+// LATCH_UNAVAILABLE from a server that runs no latch.
+//
 // # Event payloads and dashboard refresh
 //
 // Event payloads identify what changed so the dashboard can refresh the affected reads.

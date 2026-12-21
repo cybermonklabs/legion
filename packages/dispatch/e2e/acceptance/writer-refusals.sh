@@ -178,6 +178,22 @@
 #                 project-scope                         a message post on another project's issue (a
 #                                                       private one) on a token named to one project:
 #                                                       403 PROJECT_SCOPE; on its own project's issue
+#   step-on     the native removal step's acceptance row: on a NATS server of its own (natsd with
+#               ENVOY_NOTIFICATIONS) and a new database of its own on the stack's PostgreSQL server,
+#               which a first boot of this stack's server with the step off migrates and whose turn-on
+#               record psql then writes, runs `step-on-row` on a stack of its own over that database,
+#               with the step on, that NATS and Dispatch's inbox prefix, then drops the database:
+#                 step-on                               the four rows of step-on-row PASS
+#   step-on-row the step-on row's child section (run on that stack, whose turn-on record keeps the
+#               step on):
+#                 unsubscribe-own-refused-{issue,document}-{v1,v2}
+#                                                       ses-other, named as actor on the shared
+#                                                       bearer, removes its own subscription to a
+#                                                       fresh owner: 403 OAUTH_SCOPE_REQUIRED, no
+#                                                       unsubscribe of ses-other at the fake Envoy,
+#                                                       and for an issue no
+#                                                       subscription.remove_requested or
+#                                                       subscription.removed of ses-other
 #   setting     c-setting (plan.md's Departure D1): envoy-dispatch built from this tree, started
 #               with no subcommand, each run on a new database of its own on the stack's PostgreSQL
 #               server (the stack's live server would hold a run that reads the setting), a bound of
@@ -264,6 +280,9 @@ sections:
   reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
   kept          the OpenAPI scope comparison and its two controls, then each refusal that stays,
                 refused and then admitted
+  step-on       self-unsubscribe with the native removal step on, on a stack of its own whose
+                database holds the step's turn-on record before its server starts
+  step-on-row   step-on's child section, run on that stack
   setting       the removed status-scope setting refuses the server's boot, and a daemon's
                 publication writes no role-holder mark
   text          no text names a removed refusal, the four new commands have help, and issue-update
@@ -278,7 +297,7 @@ fi
 
 readonly section="$1"
 case "$section" in
-  close | close-rule | spec | tree | person-scope | own-post | reads | kept | setting | text) ;;
+  close | close-rule | spec | tree | person-scope | own-post | reads | kept | step-on | step-on-row | setting | text) ;;
   *)
     printf 'unknown section: %s\n' "$section" >&2
     usage
@@ -324,17 +343,31 @@ cli_env
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 # The database of this run's own that make_child_db made, which the EXIT trap drops when
-# drop_child_db has not: close-rule's stack and the setting section's server boots use one.
+# drop_child_db has not: close-rule's and step-on's stacks and the setting section's server boots
+# use one.
 child_db=""
 child_db_maint_url=""
 child_db_url=""
-# The PID of the server boot_setting started while it runs, which the EXIT trap stops by that PID
-# when boot_setting has not.
+# The PID of the server boot_setting or the step-on section's first boot started while it runs,
+# which the EXIT trap stops by that PID when the section has not.
 setting_pid=""
+# The PIDs of the step-on section's NATS server and of its child harness while they run, which the
+# EXIT trap stops when the section has not: the child harness first, whose own trap stops the stack
+# it started, then the NATS server that stack used.
+step_on_nats_pid=""
+step_on_child_pid=""
 
 cleanup() {
+  if [[ -n "$step_on_child_pid" ]]; then
+    kill "$step_on_child_pid" 2>/dev/null || true
+    wait "$step_on_child_pid" 2>/dev/null || true
+  fi
   if [[ -n "$setting_pid" ]]; then
     stop_setting_server "$setting_pid"
+  fi
+  if [[ -n "$step_on_nats_pid" ]]; then
+    kill "$step_on_nats_pid" 2>/dev/null || true
+    wait "$step_on_nats_pid" 2>/dev/null || true
   fi
   if [[ -n "$child_db" && -n "$child_db_maint_url" ]]; then
     env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
@@ -2940,33 +2973,21 @@ run_kept() {
   kept_project_scope
 }
 
-# --- section: setting ----------------------------------------------------------------------------
+# --- a server of the stack's own build beside the stack ------------------------------------------
 
-# How long a boot of the setting section may run, and what a build that removed the setting says.
-readonly setting_bound_s=20
-readonly removed_setting_text="DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset"
+held_args=()
 
-setting_bin=""
-setting_app_pem=""
-setting_issue=""
-setting_counts=""
-
-# boot_setting ROW VALUE: starts $setting_bin with no subcommand and DISPATCH_LEGION_STATUS_SCOPE set
-# to VALUE, in the environment e2e/run-server.sh gives the stack's own server and nothing else,
-# serving on a socket held-port.py opens on 127.0.0.1 port 0, so the kernel picks the port. It
-# must exit 1 within setting_bound_s with a message that names the setting as removed
-# (removedSettings, packages/envoy/cmd/dispatch/settings.go). A run still alive at the bound is
-# stopped by its PID and fails the row, and so does any other exit.
-#
-# Its database is a new one of its own on the stack's PostgreSQL server (make_child_db), dropped
-# once the run has ended, not the stack's own: a build that reads the setting would wait on the
-# stack's database for the stack's live server, whose dev sign-in key it does not hold, to lapse
-# (processes.ErrKeySetMismatch, internal/dispatch/processes), and exit 1 after about 20 s, and a
-# second run there would wait the same for the first.
-boot_setting() {
-  local row="$1" value="$2" log="$work/boot-$2.log" rc=0 started listening setting
+# held_server_args SETTING...: sets held_args to held-port.py's arguments for a server in the
+# environment e2e/run-server.sh gives the stack's own server and nothing else, each SETTING
+# (NAME=VALUE) first, serving on a socket held-port.py opens on 127.0.0.1 port 0, so the kernel
+# picks the port. The server's environment is exactly what held-port.py's --pass and --env name.
+# The two settings that hold a secret, the database URL and the App key, reach it through the
+# environment rather than through any process's arguments, as run-server.sh hands them: its caller
+# exports DATABASE_URL and DISPATCH_APP_PEM_B64.
+held_server_args() {
+  local setting
   local -a settings=(
-    "DISPATCH_LEGION_STATUS_SCOPE=${value}"
+    "$@"
     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=${dispatch_dir}/e2e/fake-broker-account-token"
     "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:${FAKE_BROKER_PORT}"
     DISPATCH_DEV_SIGNIN=1
@@ -2996,20 +3017,242 @@ boot_setting() {
     XDG_CONFIG_HOME=/nonexistent
     XDG_DATA_HOME=/nonexistent
   )
-  # The server's environment is exactly what held-port.py's --pass and --env name. The two settings
-  # that hold a secret, the database URL and the App key, reach it through the environment rather
-  # than through any process's arguments, as run-server.sh hands them.
-  local -a held=(--fd-env DISPATCH_LISTEN_FD --pass PATH --pass DATABASE_URL --pass DISPATCH_APP_PEM_B64)
+  held_args=(--fd-env DISPATCH_LISTEN_FD --pass PATH --pass DATABASE_URL --pass DISPATCH_APP_PEM_B64)
   if [[ -n "$saved_tmpdir" ]]; then
-    held+=(--pass TMPDIR)
+    held_args+=(--pass TMPDIR)
   fi
   for setting in "${settings[@]}"; do
-    held+=(--env "$setting")
+    held_args+=(--env "$setting")
   done
+}
+
+# --- section: step-on ----------------------------------------------------------------------------
+
+# The bounds of the step-on section's first boot, its own rather than boot_setting's: that boot
+# migrates a new database before it listens, so it waits as long as the harness waits for the
+# Dispatch server (with-harness.sh), and its stop waits out Dispatch's own stop grace (stopGrace,
+# packages/envoy/cmd/dispatch/shutdown.go, 30 s) and ten seconds more.
+readonly step_on_boot_bound_s=600
+readonly step_on_stop_bound_s=40
+# The inbox prefix the step-on stack's server is handed, in Dispatch's form,
+# _INBOX_envoy.dispatch.<identity>.
+readonly step_on_inbox_prefix="_INBOX_envoy.dispatch.e2e-step-on"
+# The rows step-on-row runs, each of which the step-on row requires to pass.
+readonly -a step_on_rows=(
+  unsubscribe-own-refused-issue-v1
+  unsubscribe-own-refused-issue-v2
+  unsubscribe-own-refused-document-v1
+  unsubscribe-own-refused-document-v2
+)
+
+step_on_nats_url=""
+step_on_app_pem=""
+
+# start_step_on_nats: builds packages/envoy's natsd and starts it as start_nats does
+# (node-visibility-census-lib.sh): on a port the kernel picks, with ENVOY_NOTIFICATIONS, since a
+# server exits 1 on a bus that answers without it (run-server.sh). Sets step_on_nats_url from the
+# client address it logs, once it logs that stream.
+start_step_on_nats() {
+  local line waited=0
+  mkdir -p "$work/bin" "$work/nats-store"
+  (cd -- "$dispatch_dir/../envoy" && go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd) >"$work/natsd-build" 2>&1 ||
+    fixture_fail "build natsd in ${dispatch_dir}/../envoy" "$(tail -c 600 "$work/natsd-build")"
+  "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
+  step_on_nats_pid=$!
+  until grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/nats.log"; do
+    kill -0 "$step_on_nats_pid" 2>/dev/null || fixture_fail "start natsd" "it exited: $(tail -c 600 "$work/nats.log")"
+    ((waited < 300)) || fixture_fail "start natsd" "it provisioned no ENVOY_NOTIFICATIONS within 60 s: $(tail -c 600 "$work/nats.log")"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  line="$(grep -m 1 -E 'Listening for client connections on [^ ]+:[0-9]+$' "$work/nats.log")" ||
+    fixture_fail "start natsd" "it logged no client address: $(tail -c 600 "$work/nats.log")"
+  step_on_nats_url="nats://${line##* }"
+}
+
+# boot_step_on_database: boots the stack's own server build, packages/envoy/dispatch-e2e, which
+# run-server.sh built, once on the step-on database (child_db_url) with the step off and NATS
+# turned off, so that its migration creates every table, the turn-on record's among them. Once it
+# listens it is sent SIGTERM and must exit by itself within step_on_stop_bound_s, since its graceful
+# stop deregisters its server_processes row, and a row left live would hold back the step-on
+# server's admission to the registry. A boot that does not listen within step_on_boot_bound_s, or
+# that has to be killed, fails the fixture, naming the boot.
+boot_step_on_database() {
+  local log="$work/step-on-boot.log" server_bin="$dispatch_dir/../envoy/dispatch-e2e" started waited=0
+  [[ -x "$server_bin" ]] || fixture_fail "find the stack's server build" "${server_bin} is no executable run-server.sh built"
+  held_server_args
+  (
+    export DATABASE_URL="$child_db_url" DISPATCH_APP_PEM_B64="$step_on_app_pem"
+    exec python3 "$repo_root/scripts/e2e/lib/held-port.py" exec "${held_args[@]}" -- "$server_bin"
+  ) >"$log" 2>&1 &
+  setting_pid=$!
+  started="${EPOCHREALTIME/[.,]/}"
+  until grep -qF 'msg="dispatch: listening"' "$log"; do
+    kill -0 "$setting_pid" 2>/dev/null ||
+      fixture_fail "boot the step-on database" "the server exited before it listened: $(tail -c 600 "$log")"
+    ((${EPOCHREALTIME/[.,]/} - started < step_on_boot_bound_s * 1000000)) ||
+      fixture_fail "boot the step-on database" "the server did not listen within ${step_on_boot_bound_s}s: $(tail -c 600 "$log")"
+    sleep 0.2
+  done
+  printf 'step-on: the first boot listened %d ms after it started\n' "$(((${EPOCHREALTIME/[.,]/} - started) / 1000))"
+  kill "$setting_pid"
+  while kill -0 "$setting_pid" 2>/dev/null && ((waited < step_on_stop_bound_s * 5)); do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  if kill -0 "$setting_pid" 2>/dev/null; then
+    fixture_fail "stop the step-on database's first boot" \
+      "it still ran ${step_on_stop_bound_s}s after SIGTERM, and a kill would leave its registry row live: $(tail -c 600 "$log")"
+  fi
+  wait "$setting_pid" || true
+  setting_pid=""
+}
+
+# run_step_on: the step-on row, on the shared stack: a NATS server and a database of its own, the
+# database migrated by a first boot (boot_step_on_database) and then given the turn-on record, which
+# psql writes on that database rather than through psql_fixture, which writes on the shared one.
+# The turn-on record keeps the step on for every later row of a database and refuses the reset's
+# delete, and the shared server runs with NATS turned off, which a server beside the record refuses
+# to start with, so the record never reaches the shared database. Then step-on-row runs on a stack
+# with-harness.sh starts over that database with the step on, that NATS and Dispatch's inbox
+# prefix, with the shared stack's reuse, stack and port variables unset as close-rule's run unsets
+# them. The database is dropped once that run has ended, and the row passes when each of its rows
+# passed.
+run_step_on() {
+  require_env DATABASE_URL FAKE_GITHUB_PORT FAKE_BROKER_PORT
+  require_commands go psql python3 openssl createdb dropdb
+  loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
+  local row="step-on" child_rc=0 passed=0 step_on_row
+
+  start_step_on_nats
+  step_on_app_pem="$(openssl genrsa 2048 2>/dev/null)" || fixture_fail "make the GitHub App key" "openssl genrsa failed"
+  make_child_db e2e_9377_on
+  boot_step_on_database
+  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$child_db_url" -v ON_ERROR_STOP=1 -Atqc \
+    "insert into native_removal_latch (build_commit, setting_seen) values ('e2e-step-on', 'on')" \
+    >"$work/psql.out" 2>"$work/psql" || fixture_fail "write the turn-on record on ${child_db}" "psql: $(<"$work/psql")"
+
+  (
+    cd -- "$dispatch_dir"
+    exec env \
+      -u DISPATCH_E2E_REUSE_SERVERS \
+      -u DISPATCH_E2E_STACKS \
+      -u DISPATCH_E2E_STACK_COUNT \
+      -u DISPATCH_E2E_FILE_STORE_BUCKET \
+      -u DISPATCH_E2E_PROCESSES \
+      -u PLAYWRIGHT_BASE_URL \
+      -u DEV_OIDC_ISSUER_PORT \
+      -u DISPATCH_E2E_PORT \
+      -u DISPATCH_E2E_PORT_A \
+      -u DISPATCH_E2E_PORT_B \
+      -u FAKE_BROKER_PORT \
+      -u FAKE_EMBEDDER_PORT \
+      -u FAKE_ENVOY_PORT \
+      -u FAKE_GITHUB_PORT \
+      -u FAKE_MODEL_PORT \
+      -u PLAIN_HTTP_PORT \
+      -u REAL_BROKER_PORT \
+      -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
+      DISPATCH_NATIVE_REMOVAL_STEP=on \
+      DISPATCH_E2E_NATS_URLS="$step_on_nats_url" \
+      DISPATCH_INBOX_PREFIX="$step_on_inbox_prefix" \
+      DATABASE_URL="$child_db_url" \
+      bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh step-on-row
+  ) >"$work/step-on-row.out" 2>&1 &
+  step_on_child_pid=$!
+  wait "$step_on_child_pid" || child_rc=$?
+  step_on_child_pid=""
+
+  kill "$step_on_nats_pid" 2>/dev/null || true
+  wait "$step_on_nats_pid" 2>/dev/null || true
+  step_on_nats_pid=""
+  drop_child_db
+
+  for step_on_row in "${step_on_rows[@]}"; do
+    if grep -qxF "PASS: step-on-row/${step_on_row}" "$work/step-on-row.out"; then
+      passed=$((passed + 1))
+    fi
+  done
+  if ((child_rc == 0 && passed == ${#step_on_rows[@]})); then
+    row_pass "$row"
+  else
+    row_fail "$row" "exit=$child_rc" "STEP_ON_ROW_FAILED" "$(sanitize_line <"$work/step-on-row.out")"
+  fi
+}
+
+# no_removal_of_session ISSUE: ISSUE holds no subscription.remove_requested and no
+# subscription.removed of ses-other, read on the database this section's stack runs on.
+no_removal_of_session() {
+  psql_fixture "count ${session}'s removal events of $1" "select count(*) from events
+    where issue_key = '$1' and type in ('subscription.remove_requested', 'subscription.removed')
+      and payload ->> 'session_id' = '${session}'"
+  [[ "$(<"$work/psql.out")" == "0" ]]
+}
+
+# unsubscribe_own_refused ROW VERSION OWNER: unsubscribe_own's request where the native removal step
+# is on: ses-other, named as actor on the shared bearer, which proves no session, removes its own
+# subscription to a fresh OWNER with DELETE /api/VERSION/<owner>/subscribers/ses-other. It must
+# answer 403 OAUTH_SCOPE_REQUIRED, the fake Envoy must record no unsubscribe of ses-other from the
+# owner's topic, and an issue must hold no subscription.remove_requested or subscription.removed of
+# ses-other, checked where unsubscribe_own checks one.
+unsubscribe_own_refused() {
+  local row="$1" version="$2" owner="$3"
+  reads_owner "$owner"
+  seed_interests "$(interests_of "$reads_base")"
+  send DELETE "/api/${version}${reads_path}/subscribers/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  if [[ "$status" != "403" || "$(api_code)" != "OAUTH_SCOPE_REQUIRED" ]]; then
+    row_fail_http "$row"
+  elif unsubscribed "$session" "${reads_base}.>"; then
+    row_fail "$row" "$status" "ASSERT_KEPT" "the fake Envoy recorded an unsubscribe of ${session} from ${reads_base}.>"
+  elif [[ "$owner" == "issue" ]] && ! no_removal_of_session "$plain_issue"; then
+    row_fail "$row" "$status" "ASSERT_NO_REMOVAL" "${plain_issue} holds $(<"$work/psql.out") removal events of ${session}"
+  else
+    row_pass "$row"
+  fi
+}
+
+# run_step_on_row: the step-on row's child section, on the stack run_step_on starts, whose
+# DATABASE_URL is the step-on database. It makes no database of its own, as run_close_rule makes none.
+run_step_on_row() {
+  require_env DATABASE_URL
+  require_commands psql
+  loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
+  unsubscribe_own_refused unsubscribe-own-refused-issue-v1 v1 issue
+  unsubscribe_own_refused unsubscribe-own-refused-issue-v2 v2 issue
+  unsubscribe_own_refused unsubscribe-own-refused-document-v1 v1 document
+  unsubscribe_own_refused unsubscribe-own-refused-document-v2 v2 document
+}
+
+# --- section: setting ----------------------------------------------------------------------------
+
+# How long a boot of the setting section may run, and what a build that removed the setting says.
+readonly setting_bound_s=20
+readonly removed_setting_text="DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset"
+
+setting_bin=""
+setting_app_pem=""
+setting_issue=""
+setting_counts=""
+
+# boot_setting ROW VALUE: starts $setting_bin with no subcommand and DISPATCH_LEGION_STATUS_SCOPE set
+# to VALUE, in the environment e2e/run-server.sh gives the stack's own server and nothing else,
+# serving on a socket held-port.py opens on 127.0.0.1 port 0, so the kernel picks the port. It
+# must exit 1 within setting_bound_s with a message that names the setting as removed
+# (removedSettings, packages/envoy/cmd/dispatch/settings.go). A run still alive at the bound is
+# stopped by its PID and fails the row, and so does any other exit.
+#
+# Its database is a new one of its own on the stack's PostgreSQL server (make_child_db), dropped
+# once the run has ended, not the stack's own: a build that reads the setting would wait on the
+# stack's database for the stack's live server, whose dev sign-in key it does not hold, to lapse
+# (processes.ErrKeySetMismatch, internal/dispatch/processes), and exit 1 after about 20 s, and a
+# second run there would wait the same for the first.
+boot_setting() {
+  local row="$1" value="$2" log="$work/boot-$2.log" rc=0 started listening
+  held_server_args "DISPATCH_LEGION_STATUS_SCOPE=${value}"
   make_child_db e2e_6654_set
   (
     export DATABASE_URL="$child_db_url" DISPATCH_APP_PEM_B64="$setting_app_pem"
-    exec python3 "$repo_root/scripts/e2e/lib/held-port.py" exec "${held[@]}" -- "$setting_bin"
+    exec python3 "$repo_root/scripts/e2e/lib/held-port.py" exec "${held_args[@]}" -- "$setting_bin"
   ) >"$log" 2>&1 &
   setting_pid=$!
   started="${EPOCHREALTIME/[.,]/}"
@@ -3714,6 +3957,8 @@ case "$section" in
   person-scope) run_person_scope ;;
   own-post)   run_own_post ;;
   reads)      run_reads ;;
+  step-on)    run_step_on ;;
+  step-on-row) run_step_on_row ;;
   kept)       run_kept ;;
   setting)    run_setting ;;
   text)       run_text ;;

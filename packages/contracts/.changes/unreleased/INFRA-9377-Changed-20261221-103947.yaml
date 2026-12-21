@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents and the API types generated from them describe the four
+  subscriber DELETEs' refusal of a credential that proves no session where the native removal step
+  is on, and carry the test hook `POST /api/v1/native-removal/_test/tick`.
+time: 2026-12-21T10:39:47Z
+custom:
+  Issue: INFRA-9377
