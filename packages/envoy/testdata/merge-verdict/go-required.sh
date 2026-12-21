@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# < 3 )); then
-    printf 'Usage: %s <package> <test> <subtest>...\n' "$0" >&2
+if (( $# < 2 )); then
+    printf 'Usage: %s <package> <test> [<subtest>...]\n' "$0" >&2
     exit 2
 fi
 package=$1
@@ -18,12 +18,16 @@ for name in "$parent" "$@"; do
         exit 2
     fi
 done
-cases=$(IFS='|'; printf '%s' "$*")
+filter="^$parent\$"
+if (( $# > 0 )); then
+    cases=$(IFS='|'; printf '%s' "$*")
+    filter+="/^($cases)\$"
+fi
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 events=$(mktemp)
 trap 'rm -f -- "$events"' EXIT
-go test -json -count=1 -run "^$parent$/^($cases)$" "$package" | tee "$events"
+go test -json -count=1 -run "$filter" "$package" | tee "$events"
 
 jq -nre --arg parent "$parent" --args '
     (reduce inputs as $event ({};
