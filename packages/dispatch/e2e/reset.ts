@@ -242,7 +242,7 @@ const tables = [
   "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
-  // The rows the parent pull requests move owes a check (migration 20261221042812), which a trigger
+  // The rows the parent pull requests move owes a check (migration 20261221211017), which a trigger
   // of pull_request_heads writes: an owe a scenario left would send the next scenario's pass to
   // GitHub for a row it never wrote.
   "pull_request_moves_owed",
