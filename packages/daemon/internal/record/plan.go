@@ -30,9 +30,8 @@ import (
 // has no rows, and goes on as it did then. The count of starts of a step is not the plan's: it lives
 // in step_starts alone, one row for each run, at the place TaskPlace.StepPlace names. Beside them,
 // plan_branches holds each branch name a generation of the issue gave to one of its tasks (store
-// migration 20261202072600_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it
-// gives and decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan
-// deletes it.
+// migration 20261202072600_task_copies). A later allocation uses it to recognize a previously used
+// name. A carried plan copies it, and neither DeleteTasks nor DeletePlan deletes it.
 // A task's hold is a column of its row (store migration 20261204000100_task_held), and so are the
 // wait of the step at its place and the reason a start of that step that waits for its agent kept
 // (store migration 20261204000200_step_wait), and what else that start kept for after the wait
@@ -300,10 +299,12 @@ type PlanTask struct {
 	Place          TaskPlace
 	Counts         ReturnCounts
 	Branch         string
-	JoinConflicts  []string
-	JoinUnmerged   bool
-	JoinAttempt    int
-	HoldReason     HoldReason
+	// BranchAllocation is nonzero when this task was freshly assigned a previously used ref.
+	BranchAllocation int64
+	JoinConflicts    []string
+	JoinUnmerged     bool
+	JoinAttempt      int
+	HoldReason       HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
 	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
 	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
@@ -582,12 +583,7 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 
 // MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
 // (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
-// the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
-// whose retro and merge are that task's alone (Running, and the workflow's walk of each task,
-// Walk.Merges).
+// or more than one task no task needs, which plan.Supported refuses.
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
@@ -647,24 +643,22 @@ func OwnersRetro(steps []PlanStep) bool {
 	return len(steps) > 0 && !implements(steps)
 }
 
-// TaskOfBranch is the task of p whose branch branch is in repo, for issue, and whether one is: the
-// one rule by which a pull request on branch is a task's (PullRequest.Task). A task's branch is a
-// branch of its issue's repository alone (inIssueRepository, compared with repo without case as every
-// read of a repository name in the record compares it), so a pull request of another repository on
-// a branch of the same name is no task's, whatever its branch (dispatch://INFRA-5910 D7). A task
-// whose row holds branch is its task. A task whose row holds none (BranchOf reads the issue's own
-// branch for it, claim.IssueBranch) holds that branch, while no task's row holds it, in two cases
-// alone. It started (unstarted) on that branch; each start now gives a task its branch
-// (AssignTaskBranch, which counts the issue's branch given while a started task holds none). Or
-// it has not started and takes the issue's branch at its first start (takesIssueBranch). Any
-// other task that has not started was given no branch, and its first start can give it another
-// than the issue's, so it holds none: no pull request on the issue's branch is its own before
-// then. A started task holds the branch before one that has not. In the daemon a row of a started
-// task holds no branch only for that task of the release before, which ran plans of one task
-// (plan.Supported); where several such started tasks hold the branch, it is no one task's, and the
-// answer is none.
+// TaskOfBranch also predicts a name for a task that has not started. A stored branch,
+// including a legacy task's implicit issue branch, wins over a prediction.
 func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool) {
-	if branch == "" || !inIssueRepository(issue, repo) {
+	if !inIssueRepository(issue, repo) {
+		return "", false
+	}
+	return p.taskOfBranch(issue.Key, branch, true)
+}
+
+// AssignedTaskOfBranch does not count a prediction as ownership of an existing working copy.
+func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
+	return p.taskOfBranch(issue, branch, false)
+}
+
+func (p StoredPlan) taskOfBranch(issue, branch string, predict bool) (string, bool) {
+	if branch == "" {
 		return "", false
 	}
 	for _, task := range p.Tasks {
@@ -672,29 +666,31 @@ func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool
 			return task.Task, true
 		}
 	}
-	if branch != claim.IssueBranch(issue.Key) {
-		return "", false
-	}
-	merging, merges := p.MergingTask()
-	var started, takes string
-	var starts int
-	for _, task := range p.Tasks {
-		if task.Branch != "" {
-			continue
+	var matched string
+	if branch == claim.IssueBranch(issue) {
+		for _, task := range p.Tasks {
+			if task.Branch == "" && !task.unstarted() {
+				if matched != "" {
+					return "", false
+				}
+				matched = task.Task
+			}
 		}
-		if !task.unstarted() {
-			started, starts = task.Task, starts+1
-		} else if takesIssueBranch(task, merging, merges) {
-			takes = task.Task
+		if matched != "" {
+			return matched, true
 		}
 	}
-	switch {
-	case starts == 1:
-		return started, true
-	case starts > 1:
-		return "", false
+	if predict {
+		for _, task := range p.Tasks {
+			if task.Branch == "" && task.unstarted() && plan.TaskBranch(issue, task.Task) == branch {
+				if matched != "" {
+					return "", false
+				}
+				matched = task.Task
+			}
+		}
 	}
-	return takes, takes != ""
+	return matched, matched != ""
 }
 
 // HoldsBranch says whether a pull request of repo on branch is one of issue, whose plan at its
@@ -722,16 +718,6 @@ func inIssueRepository(issue Issue, repo string) bool {
 		of = issue.Repo
 	}
 	return of == "" || strings.EqualFold(repo, of)
-}
-
-// takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false
-// where it holds none, StoredPlan.MergingTask), takes the issue's own branch at its first start
-// before any other task can start: it is the task that merges and needs none, so it is the whole
-// of the issue's work and its first start is the generation's first, which AssignTaskBranch gives
-// the issue's branch. A plan whose task that merges needs another starts that other first, and
-// which of its tasks starts first is not known before then.
-func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
-	return ok && merging == task.Task && len(task.Needs) == 0
 }
 
 // unstarted says whether t has not started its work: it waits, or a stop took it before its first
@@ -1141,12 +1127,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}, Roles: roles.roles(issue, generation), RetroBesideMerge: besideMerge, TaskAttestations: attestations}
-	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
-		where plan_tasks.issue = $1 and plan_tasks.generation = $2 order by plan_tasks.task`, issue, int64(generation))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	if plan.Tasks, err = scanPlanTasks(rows); err != nil {
+	if plan.Tasks, err = s.PlanTasksAt(ctx, tx, issue, generation); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	// role_steps reads the generation's steps from plan_steps once, materialized for agent_roles
@@ -1172,6 +1153,16 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return plan, nil
+}
+
+// PlanTasksAt reads task rows without loading the plan's steps or role prompts.
+func (s *Postgres) PlanTasksAt(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error) {
+	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
+		where plan_tasks.issue = $1 and plan_tasks.generation = $2 order by plan_tasks.task`, issue, int64(generation))
+	if err != nil {
+		return nil, err
+	}
+	return scanPlanTasks(rows)
 }
 
 // PlansOf is the plan of each of issues at the issue's own generation (the issues row's), by issue,
@@ -1355,7 +1346,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
-	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
+	plan_tasks.branch, plan_tasks.branch_allocation, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
@@ -1397,7 +1388,7 @@ func (s *planTaskScan) targets() []any {
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
-		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
+		&task.Branch, &task.BranchAllocation, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
@@ -1599,21 +1590,21 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
-			backward_moves, branch, join_conflicts,
+			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
-			backward_moves, branch, join_conflicts,
+			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to
 			from plan_tasks where issue = $1 and generation = $2`
-		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
-			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
+		names = []string{`insert into plan_branches (issue, generation, branch)
+			select issue, $3, branch from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
 		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
 			from task_attestations where issue = $1 and generation = $2`)

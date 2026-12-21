@@ -2508,6 +2508,7 @@ type TaskJoined struct {
 	Conflicts  []string
 	Unmerged   bool
 	Attempt    int
+	Allocation int64
 	// Head and Inputs are the immutable snapshot the outbox merged, not moving branch names.
 	Head                string
 	Inputs              map[string]string

@@ -81,8 +81,8 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 
 	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
 		keyed(t, "b", "", []string{"reviewer:b"}), kBlock, zBlock)))
-	if again := tasksOf(t, pool, engine, root.Key)["b"]; again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b.2" {
-		t.Fatalf("task b added back = %+v, want a new task running on legion/LEGION-208.b.2", again)
+	if again := tasksOf(t, pool, engine, root.Key)["b"]; again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b" {
+		t.Fatalf("task b added back = %+v, want a new task running on legion/LEGION-208.b", again)
 	}
 	if removals := copyRemovals(t, pool); !reflect.DeepEqual(removals, want) {
 		t.Fatalf("the rows that remove a task's working copy after version 3 added b back = %+v, want version 2's one %+v alone", removals, want)

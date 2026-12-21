@@ -8,6 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+// TaskBranch names an unassigned task's branch, independently of its start order.
+func TaskBranch(issue, id string) string {
+	if id == DefaultTask {
+		return claim.IssueBranch(issue)
+	}
+	return claim.TaskBranch(issue, TaskSlug(id))
+}
+
 // hashedPrefix and hashedBytes make a slug of a hash (TaskSlug): `t-`, then the first hashedBytes
 // bytes of the SHA-256 of the id, written as 2 × hashedBytes lower-case hexadecimal characters.
 const (

@@ -365,11 +365,7 @@ type Store interface {
 	// and its issue, open ones first, then the newest merge first, then in number order, repo
 	// compared without case, as rows alone.
 	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
-	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
-	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
-	// repo compared without case as PullRequestByNumber compares it, and the zero time when no clear
-	// deleted it or its row held no clock.
-	ClearedPullRequestClock(ctx context.Context, tx pgx.Tx, repo string, number int) (time.Time, error)
+	PullRequestClear(ctx context.Context, tx pgx.Tx, repo string, number int) (PullRequestClear, error)
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
 	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
@@ -1225,18 +1221,8 @@ type Store interface {
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// IssuesWithJoinWaiters is each issue whose current plan holds a running task waiting for its join.
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
-	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
-	// for the first task of the generation to start, else the first give of the task's slug that
-	// the generation has given no task, even one a later version removed, and that no earlier
-	// generation gave where this one is the issue's next change. The one task of a plan of one
-	// takes the issue's own branch again where the generation gave each of its names to the one
-	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
-	// never take one name.
+	// AssignTaskBranch gives a task its fixed GitHub branch once, or returns the branch it holds.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
-	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
-	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
-	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
@@ -1255,6 +1241,7 @@ type Store interface {
 	// PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
 	// current generation, in one read; an issue with no plan rows at that generation has none.
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	PlanTasksAt(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// TaskActsOf reads every act of the project's current plans, by issue and task ID.
 	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)
 	// GatesOf is every design gate issue holds, by step: one entry for each step the issue's

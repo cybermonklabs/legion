@@ -39,10 +39,10 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
 	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// one task, x, which waits with no branch and so takes the issue's branch at its first start;
+	// default, which waits with no branch and takes the issue's branch at its first start;
 	// LEGION-211 has no plan rows.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"x"}} {
+		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"default"}} {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-" + key, Source: record.PlanSourceOwner,
 				GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: given}
 			var tasks []record.PlanTask
@@ -69,19 +69,19 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 		}
 	}
 	at := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
-	open("a-opened", 41, "legion/LEGION-209", at, false)
+	open("a-opened", 41, "legion/LEGION-209.a", at, false)
 	open("b-opened", 42, "legion/LEGION-209.b", at.Add(time.Minute), false)
-	open("x-opened", 43, "legion/LEGION-210", at, false)
+	open("default-opened", 43, "legion/LEGION-210", at, false)
 	open("alone-opened", 44, "legion/LEGION-211", at, false)
 	open("wip-opened", 45, "legion/LEGION-210.wip", at.Add(time.Minute), false)
-	open("a-reopened", 41, "legion/LEGION-209", at.Add(2*time.Minute), true)
+	open("a-reopened", 41, "legion/LEGION-209.a", at.Add(2*time.Minute), true)
 
 	for _, want := range []struct {
 		issue, task, head string
 		number            int
 	}{
 		{"LEGION-209", "a", "head-a-reopened", 41}, {"LEGION-209", "b", "head-b-opened", 42},
-		{"LEGION-210", "x", "head-x-opened", 43}, {"LEGION-211", "", "head-alone-opened", 44},
+		{"LEGION-210", "default", "head-default-opened", 43}, {"LEGION-211", "", "head-alone-opened", 44},
 	} {
 		var pr *record.PullRequest
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -102,7 +102,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 		count      int
 	}{
 		{"LEGION-209", "a's and b's alone", 2},
-		{"LEGION-210", "x's #43 alone: the pull request on legion/LEGION-210.wip, a branch no task holds, records nothing", 1},
+		{"LEGION-210", "default's #43 alone: the pull request on legion/LEGION-210.wip, a branch no task holds, records nothing", 1},
 	} {
 		var every []record.PullRequest
 		seedRecord(t, pool, func(tx pgx.Tx) error {

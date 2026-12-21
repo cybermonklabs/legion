@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -40,4 +42,55 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 			chain[0].Name, err)
 	}
 	runTheWaysBack(t, conn, 0, 0, "ACME")
+}
+
+func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const version = 20261221082259
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	if _, err := st.Pool().Exec(ctx, `
+		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('ACME-1', 1, 1, 'owner', 'plan', 'owner', now());
+		insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch)
+			values ('ACME-1', 1, 'a', 1, 'Legacy a.', 'waiting', 'legion/ACME-1.a.2');
+		insert into plan_branches (issue, generation, branch, one_task) values
+			('ACME-1', 1, 'legion/ACME-1', true),
+			('ACME-1', 1, 'legion/ACME-1.a.2', false)`); err != nil {
+		t.Fatal(err)
+	}
+	assertBranch := func() {
+		t.Helper()
+		var branch string
+		if err := st.Pool().QueryRow(ctx, `select branch from plan_tasks where issue = 'ACME-1' and task = 'a'`).Scan(&branch); err != nil || branch != "legion/ACME-1.a.2" {
+			t.Fatalf("the branch held by a = (%q, %v), want its stored numbered branch", branch, err)
+		}
+	}
+	up := func() {
+		t.Helper()
+		if got := migrateThrough(t, st, version); got != 1 {
+			t.Fatalf("applied %d migrations, want the fixed task branch migration alone", got)
+		}
+		var hasColumn bool
+		if err := st.Pool().QueryRow(ctx, `select exists (select from information_schema.columns
+			where table_schema = current_schema() and table_name = 'plan_branches' and column_name = 'one_task')`).Scan(&hasColumn); err != nil || hasColumn {
+			t.Fatalf("plan_branches.one_task exists = (%v, %v), want false", hasColumn, err)
+		}
+		assertBranch()
+	}
+	up()
+	if _, err := st.Pool().Exec(ctx, `insert into plan_branches (issue, generation, branch) values ('ACME-1', 2, 'legion/ACME-1.b')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, "fixed task branches"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("restore allocator schema: %v", err)
+	}
+	want := []string{"legion/ACME-1=true", "legion/ACME-1.a.2=false", "legion/ACME-1.b=false"}
+	got := rowsAsText(t, st, `select branch || '=' || one_task::text from plan_branches order by generation, branch`)
+	if !slices.Equal(got, want) {
+		t.Fatalf("history after way back = %v, want %v", got, want)
+	}
+	assertBranch()
+	up()
 }

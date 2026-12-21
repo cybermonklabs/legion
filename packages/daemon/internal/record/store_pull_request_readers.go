@@ -575,16 +575,20 @@ func queryPullRequestRow(ctx context.Context, tx pgx.Tx, readBy, query string, a
 	return &row.PullRequest, nil
 }
 
-func (s *Postgres) ClearedPullRequestClock(ctx context.Context, tx pgx.Tx, repo string, number int) (time.Time, error) {
+type PullRequestClear struct {
+	Clock       time.Time
+	RetiredTask bool
+}
+
+func (s *Postgres) PullRequestClear(ctx context.Context, tx pgx.Tx, repo string, number int) (PullRequestClear, error) {
 	var clock *time.Time
-	if err := tx.QueryRow(ctx, `select max(head_updated_at) from cleared_pull_requests where lower(repo) = lower($1) and number = $2`,
-		repo, number).Scan(&clock); err != nil {
-		return time.Time{}, fmt.Errorf("read the clock of cleared pull request %s#%d: %w", repo, number, err)
+	var retired bool
+	err := tx.QueryRow(ctx, `select max(head_updated_at), coalesce(bool_or(retired_task), false)
+		from cleared_pull_requests where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&clock, &retired)
+	if err != nil {
+		return PullRequestClear{}, fmt.Errorf("read the clear of pull request %s#%d: %w", repo, number, err)
 	}
-	if clock == nil {
-		return time.Time{}, nil
-	}
-	return *clock, nil
+	return PullRequestClear{Clock: utcOrZero(clock), RetiredTask: retired}, nil
 }
 
 // PullRequestRecorded says whether a pull request of repo is recorded by number, as

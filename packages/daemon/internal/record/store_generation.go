@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,7 +236,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // transaction (clearPullRequests): GitHub can deliver an opened or a reopen of it after the clear,
 // late or replayed from a message the intake gave up on, however late, and the workflow records
 // such an event only when it is newer than that clock (workflow's pullRequestOpened,
-// ClearedPullRequestClock). The merge task's merged row, where present, is saved as the issue's
+// PullRequestClear). The merge task's merged row, where present, is saved as the issue's
 // snapshot before the rows go, so the merge outlives them (clearPullRequests, which chooses that
 // row in generation for issue key, the current generation for every other issue).
 // The clock's row is never deleted: a pull request recorded again is fenced by its own row from
@@ -244,7 +245,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // names the moved row's issue (RenameIssueRepository).
 func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) ([]string, error) {
 	where := by.relatedRows()
-	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
+	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, false, key); err != nil {
 		return nil, err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
@@ -294,7 +295,7 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
 	describe := fmt.Sprintf("clear the generation of %s for its next change", issue)
 	where := clearedIssue.relatedRows()
-	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, issue, generation, issue); err != nil {
+	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, issue, generation, false, issue); err != nil {
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
@@ -483,7 +484,7 @@ func notOpen(where string) string {
 // a clear leaves is the newest merge it knows. The snapshot is on the issue's own row
 // (Issue.Merge), which no clear touches, so the merge outlives the row this deletes and the issue
 // keeps its positive evidence (MergeHistoryOf).
-func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
+func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, retireTask bool, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
 		merged_into_issue_base, merged_as_own, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
@@ -536,10 +537,11 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	}
 	tag, err := tx.Exec(ctx, `with cleared as (
 			delete from pull_requests where `+selects+` returning issue, repo, number, head_updated_at)
-		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
-		select repo, number, issue, head_updated_at, now() from cleared
+		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at, retired_task)
+		select repo, number, issue, head_updated_at, now(), `+strconv.FormatBool(retireTask)+` from cleared
 		on conflict (repo, number) do update set issue = excluded.issue,
-			head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at), cleared_at = excluded.cleared_at`,
+			head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at),
+			cleared_at = excluded.cleared_at, retired_task = cleared_pull_requests.retired_task or excluded.retired_task`,
 		args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)

@@ -380,21 +380,27 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if recorded != nil && classify.LateLifecycle(fact.UpdatedAt, recorded.HeadUpdatedAt) {
 		return intake.Result{}, nil
 	}
-	// A new generation deletes a pull request that is not open and keeps its clock
-	// (record.Store.ClearedPullRequestClock), so an opened or reopened of it no newer than that
-	// clock - late, or replayed from a message the intake gave up on, however late - finds no row
-	// for the fence above and would bring it back open at the head it had then. It records nothing.
 	if recorded == nil {
-		cleared, err := ghrepo.Under(e.cfg.RepositoryRenames, fact.Repo, func(name string) (time.Time, error) {
-			return e.store.ClearedPullRequestClock(ctx, tx, name, fact.Number)
+		cleared, err := ghrepo.Under(e.cfg.RepositoryRenames, fact.Repo, func(name string) (record.PullRequestClear, error) {
+			return e.store.PullRequestClear(ctx, tx, name, fact.Number)
 		})
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if !fact.UpdatedAt.IsZero() && !cleared.IsZero() && !fact.UpdatedAt.After(cleared) {
-			e.logOnCommit(ctx, "workflow: a late opened of a pull request a new generation cleared records nothing",
-				"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared)
+		if cleared.RetiredTask || !fact.UpdatedAt.IsZero() && !cleared.Clock.IsZero() && !fact.UpdatedAt.After(cleared.Clock) {
+			e.logOnCommit(ctx, "workflow: an opened event of a cleared pull request records nothing",
+				"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared.Clock)
 			return intake.Result{}, nil
+		}
+		if !linked && s.walk.Branch == fact.Branch {
+			task, _ := s.plan.TaskOf(s.walk.Task)
+			preparing, err := record.TaskBranchPreparing(ctx, tx, task)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if preparing {
+				return intake.Result{Unspent: true}, nil
+			}
 		}
 	}
 	reopened := false

@@ -5,9 +5,8 @@ package record
 // daemon's host (the workspace package's TaskDir). It runs on the lifecycle lane, one at a time
 // with the issue's starts, its stops and its workspace's removal. Branch is the branch the removed
 // task held, and never the issue's own: the task that holds that branch works in the issue's own
-// working copy, which only the issue's removal takes (WorkspaceRemove). A generation gives a
-// branch name to one task (Store.AssignTaskBranch), so a task the version adds back takes a
-// branch, and a working copy, of its own.
+// working copy, which only the issue's removal takes (WorkspaceRemove). If another task
+// already uses the same branch, the removal must leave its checkout in place.
 type TaskCopyRemove struct {
 	// Task is the id of the task the version removed, as the plan's rows named it.
 	Task string `json:"task"`

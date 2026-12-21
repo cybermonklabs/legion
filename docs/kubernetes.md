@@ -170,6 +170,10 @@ Moved to [`docs/kubernetes/cutting-over-to-the-pod-owned-disk.md`](kubernetes/cu
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-this-release.md`](rollbacks/sections/rolling-back-this-release.md#rolling-back-this-release).
 
+#### Rolling back fixed task branch names
+
+Follow [`docs/rollbacks/20261221082259_fixed_task_branches.md`](rollbacks/20261221082259_fixed_task_branches.md).
+
 #### Rolling back the release that lists a head's checks in its CI wake
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md`](rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md#rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake).

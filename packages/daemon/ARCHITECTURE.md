@@ -95,9 +95,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
 
-- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
-  GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch, and it goes on with the same pull request.
+- At its first start, a task takes `legion/<KEY>` if its id is `default`, or `legion/<KEY>.<task slug>` otherwise.
+  An assigned branch, including a numbered branch or an existing pull request's branch, stays with its task.
+  Before using a retired ref for new work, the daemon checks that the new start preserves the old head and moves the ref only if its head still matches the one it checked.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.

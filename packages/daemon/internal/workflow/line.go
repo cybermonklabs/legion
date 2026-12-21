@@ -536,7 +536,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
+		if starts && joinsNeeds(*w, issue.Key, s.plan) {
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {
@@ -614,8 +614,12 @@ func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, a
 }
 
 // joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
+func joinsNeeds(w Walk, key string, stored *record.StoredPlan) bool {
+	if w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0 {
+		return true
+	}
+	task, _ := stored.TaskOf(w.Task)
+	return task.BranchAllocation != 0
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

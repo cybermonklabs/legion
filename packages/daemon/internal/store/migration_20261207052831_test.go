@@ -309,8 +309,8 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 		from plan_tasks t join issues i on i.key = t.issue where t.issue = 'LEGION-209'`); !reflect.DeepEqual(got, []string{"held step 3 '' held testing"}) {
 		t.Fatalf("LEGION-209 after the migration = %q, want its task held at its tester's step and the issue held from testing", got)
 	}
-	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch || ' ' || one_task from plan_branches order by issue`); !reflect.DeepEqual(got,
-		[]string{"LEGION-205 1 legion/LEGION-205 true", "LEGION-206 1 legion/LEGION-206 true"}) {
+	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch from plan_branches order by issue`); !reflect.DeepEqual(got,
+		[]string{"LEGION-205 1 legion/LEGION-205", "LEGION-206 1 legion/LEGION-206"}) {
 		t.Fatalf("the branches given after the migration = %q, want the issue's branch of each plan of one task it wrote", got)
 	}
 	if got := rowsAsText(t, store, `select (count(*) filter (where issue = 'LEGION-207'))::text || ' ' || count(*) from issue_plans`); !reflect.DeepEqual(got, []string{"0 10"}) {

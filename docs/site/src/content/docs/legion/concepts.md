@@ -253,9 +253,10 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A task starts after the tasks it names in `needs` pass their steps.
+It takes `legion/<KEY>` for `default` or `legion/<KEY>.<task slug>` for any other id, so a check can name the branch before the task starts.
+A task keeps its recorded branch, including the branch of an existing pull request.
+A later task can join the work of its needed tasks for testing and review, and its attestation of their joined work gates the merge.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and

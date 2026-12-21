@@ -13,17 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts with no branch of its own: at its first step the one task
-// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
-// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
-// own assertion, so a start that gave the task a branch of its own fails all three.
-func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
+func TestTheDefaultTaskTakesTheIssuesBranchAndQueuesNoJoin(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
-		ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+		ownersPlan(t, root.Key, root.Generation, 1, keyed(t, "default", "Build the widget.", []string{"implementer", "reviewer"}))))
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -42,13 +38,7 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	}
 }
 
-// Each task that starts takes its branch (startTaskCopy), and each that does not hold the issue's
-// own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
-// row that names it (start): the row makes its branch on GitHub, at the work of its needs.
-// Each case writes the plan's rows through the record and starts each task on its scope itself, as
-// startReady does, so each task starts where the case puts it; the third is a state no start writes
-// (see the case).
-func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
+func TestTaskStartsQueueTheirOwnBranchRows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -62,29 +52,25 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 		rows []string
 	}{
 		{
-			name:     "the second task takes the first give of its slug and queues its row",
+			name:     "both named tasks need their branches",
 			needs:    map[string][]string{"a": nil, "b": nil},
 			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
+			branches: map[string]string{"a": "legion/LEGION-208.a", "b": "legion/LEGION-208.b"},
+			rows:     []string{"a", "b"},
 		},
 		{
-			name:     "a task that needs another queues its row",
-			needs:    map[string][]string{"a": nil, "b": {"a"}},
-			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
-		},
-		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds joinsNeeds's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
-			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
-			needs:    map[string][]string{"a": {"b"}, "b": nil},
-			starts:   []string{"a"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": ""},
+			name:     "default does not need its own branch row even after another task starts",
+			needs:    map[string][]string{"a": nil, "default": nil},
+			starts:   []string{"a", "default"},
+			branches: map[string]string{"a": "legion/LEGION-208.a", "default": "legion/LEGION-208"},
 			rows:     []string{"a"},
+		},
+		{
+			name:     "default waits for a join when it has a need",
+			needs:    map[string][]string{"default": {"b"}, "b": nil},
+			starts:   []string{"default"},
+			branches: map[string]string{"default": "legion/LEGION-208", "b": ""},
+			rows:     []string{"default"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,7 +82,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			tasks := map[string]record.PlanTask{}
 			var rows []record.PlanTask
 			var steps []record.PlanStep
-			for _, id := range []string{"a", "b"} {
+			for id := range tc.needs {
 				tasks[id] = record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
 					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
 				rows = append(rows, tasks[id])
@@ -152,5 +138,29 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 				t.Fatalf("the tasks the task_branch rows name = %v, want %v", named, tc.rows)
 			}
 		})
+	}
+}
+
+func TestPlanRefusesDefaultWhileALegacyTaskHoldsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Testing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"tester:a"}),
+		keyed(t, "default", "", []string{"implementer:default"}),
+		keyed(t, "z", "", []string{"reviewer:z"}, "a", "default")))
+	if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 ||
+		result.Refusal.Reasons[0].Task != "default" || !strings.Contains(result.Refusal.Reasons[0].Reason, "legion/LEGION-208") ||
+		!strings.Contains(result.Refusal.Reasons[0].Reason, "task a") {
+		t.Errorf("registration returned %+v, want a refusal naming default, the branch and its holder a", result.Refusal)
+	}
+	tasks := tasksOf(t, pool, engine, root.Key)
+	if _, added := tasks["default"]; added || tasks["a"].Branch != claim.IssueBranch(root.Key) {
+		t.Errorf("the refused version left tasks %+v, want a unchanged and default absent", tasks)
 	}
 }

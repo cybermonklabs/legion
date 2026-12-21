@@ -5,7 +5,7 @@ package api
 // working copy before a phase task's prompt, gains `branch`: the branch of the task whose working
 // copy the shim adopts. It is absent for the issue's own working copy, the shim's own workspace,
 // and otherwise names a branch of a task of the issue's plan, `legion/<KEY>.<part>`
-// (claim.TaskBranch, claim.TaskBranchOfGive); the daemon refuses to send a branch that is the
+// (including an assigned numbered branch); the daemon refuses to send a branch that is the
 // branch of no issue and of no task (`AdoptWorkingCopy.Validate`, claim.BranchTask), since the shim
 // decides from it which working copy the adoption is of. Why: each task of an owner's plan is to
 // work in a working copy of its own, beside the issue's, and its worker's commits are authored in

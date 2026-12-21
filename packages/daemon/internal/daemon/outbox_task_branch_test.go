@@ -338,34 +338,91 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// A next change starts its tasks on the work its issue's earlier generation merged, so a task of
-// the change starts at its base's head now. Generation 1 gave task b a branch, which
-// GitHub keeps at b's head of then, and main moved on with the merge. At generation 2, the issue's
-// next change, b's start gives it a branch GitHub does not have, and its branch row makes that
-// branch at main's head, leaving generation 1's branch of b where it stood.
-//
-// The fault it catches is the next change's b handed generation 1's branch again, which its row finds
-// on GitHub and leaves at generation 1's head (its control: TestATaskWithNoNeedsStartsAtTheDefaultBranch,
-// where a generation that gave the name no task before makes the branch at main's head).
-func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
+func TestNextChangeReusesOnlyABranchWhoseHeadIsInItsStart(t *testing.T) {
+	for _, displaced := range []bool{false, true} {
+		name := "old head is in main"
+		if displaced {
+			name = "old head would be lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			reuseTaskRef(t, false, displaced)
+		})
+	}
+}
+
+func TestReaddedTaskStartsAtTheNewBaseOnItsOwnRef(t *testing.T) {
+	reuseTaskRef(t, true, false)
+}
+
+func reuseTaskRef(t *testing.T, removed, displaced bool) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
 	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
-	old := rig.github.Commit(t, rig.branch(t, "b"), map[string]string{"b.txt": "b\n"}, "b at generation 1")
-	main := rig.github.Commit(t, "main", map[string]string{"b.txt": "b\n"}, "the merge of generation 1")
+	branch := rig.branch(t, "b")
+	stale, err := rig.queue("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := fixturegit.Isolated(t, t.TempDir())
+	old := rig.github.Head(t, "main")
+	if removed {
+		git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, old)
+	} else {
+		old = rig.github.Commit(t, branch, map[string]string{"b.txt": "b\n"}, "b at generation 1")
+		if !displaced {
+			git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", old)
+		}
+	}
+	main := rig.github.Commit(t, "main", map[string]string{"main.txt": "main\n"}, "main moved forward")
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/acme/widgets":
+			_, _ = io.WriteString(w, `{"node_id":"test-repo","full_name":"acme/widgets","default_branch":"main"}`)
+		case "POST /graphql":
+			var req struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.Contains(req.Query, "updateRefs") ||
+				req.Variables["beforeOid"] != old || req.Variables["afterOid"] != main ||
+				req.Variables["name"] != "refs/heads/"+branch || req.Variables["repositoryId"] != "test-repo" {
+				t.Errorf("ref update = %+v, decode error %v", req, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return true
+			}
+			git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, main, old)
+			_, _ = io.WriteString(w, `{"data":{"updateRefs":{"clientMutationId":null}}}`)
+		default:
+			return false
+		}
+		return true
+	})
 	next := taskBranchIssue
-	next.Generation, next.NextChange = 2, 2
-	rows, steps := plannedRows(1, []plannedTask{{id: "a"}, {id: "b"}})
+	version := 2
+	if !removed {
+		next.Generation, next.NextChange = 2, 2
+		version = 1
+	}
+	rows, steps := plannedRows(version, []plannedTask{{id: "a"}, {id: "b"}})
 	for i := range rows {
 		rows[i].Generation = next.Generation
 	}
 	for i := range steps {
 		steps[i].Generation = next.Generation
 	}
-	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: version, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
 			return err
+		}
+		if removed {
+			task := storedTaskID(t, tx, rig.records, next.Key, next.Generation, "b")
+			if err := rig.records.StopTask(ctx, tx, task, "old task stopped"); err != nil {
+				return err
+			}
+			if err := rig.records.DeleteTasks(ctx, tx, next.Key, next.Generation, []string{"b"}); err != nil {
+				return err
+			}
 		}
 		if err := rig.records.PutPlan(ctx, tx, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
@@ -384,19 +441,46 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start the next change of %s: %v", next.Key, err)
 	}
-	row, err := rig.rowOf(next.Generation, "b")
+	id, err := rig.queueAt(next.Generation, "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute the branch row of task b of the next change: %v", err)
+	if err := rig.execute(stale); err != nil {
+		t.Fatalf("a branch row for the earlier work did not finish: %v", err)
 	}
-	branch := rig.taskAt(t, next.Generation, "b").BranchOf(next.Key)
-	if head := rig.github.Head(t, branch); head != main {
-		t.Fatalf("task b of the next change was given %s, which stands at %q, want main's head %s (generation 1 left b at %s)", branch, head, main, old)
+	if got := rig.github.Head(t, branch); got != old {
+		t.Errorf("the earlier work's row moved %s to %s, want it left at %s", branch, got, old)
 	}
-	if head := rig.github.Head(t, "legion/LEGION-208.b"); head != old {
-		t.Fatalf("legion/LEGION-208.b stands at %q after the next change's row, want generation 1's head %s left as it stood", head, old)
+	err = rig.execute(id)
+	if displaced {
+		if err == nil {
+			t.Error("the new start did not hold when the reused ref had unmerged work")
+		}
+	} else if err != nil {
+		t.Errorf("execute the branch row of task b of the next change: %v", err)
+	}
+	if got := rig.taskAt(t, next.Generation, "b").Branch; got != branch {
+		t.Errorf("the next change assigned %q, want %q", got, branch)
+	}
+	want := main
+	if displaced {
+		want = old
+	}
+	if got := rig.github.Head(t, branch); got != want {
+		t.Errorf("reused ref %s stands at %s, want %s", branch, got, want)
+	}
+	if !displaced && err == nil {
+		worker := rig.github.Commit(t, branch, map[string]string{"new.txt": "new work\n"}, "work of the new task")
+		retry, err := rig.queueAt(next.Generation, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.execute(retry); err != nil {
+			t.Errorf("retrying the join after the task added its own work: %v", err)
+		}
+		if head := rig.github.Head(t, branch); head != worker {
+			t.Errorf("retry moved %s to %s, want the new task's head %s", branch, head, worker)
+		}
 	}
 }
 

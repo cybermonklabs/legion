@@ -46,7 +46,7 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 		row, _ := s.plan.TaskOf(task)
 		id = fmt.Sprintf("task-joined:%s:%d:%s:%d:%v", key, issue.Generation, task, row.JoinAttempt, row.StepWaitSince)
 		joined = intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key),
-			Needs: row.Needs, Attempt: row.JoinAttempt}
+			Needs: row.Needs, Attempt: row.JoinAttempt, Allocation: row.BranchAllocation}
 		if s.plan.TaskAttestations {
 			inputs, ready := s.plan.JoinInputs(task)
 			if !ready {
@@ -319,25 +319,14 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	}
 }
 
-// The one task of a plan of one starts at its first step at once, on the issue's own branch: it
-// needs none and takes that branch at its first start (record.Store.AssignTaskBranch), so the start
-// queues no task_branch row and its step waits for no join, the outcome of a task of several that
-// holds the issue's branch and needs none.
-//
-// It is the twin of TestEachStartOfATaskWaitsForItsJoin's last case on a plan of one task, and
-// ends no join after the start (firstStepRaw), so a step that waited is read waiting.
-//
-// The fault it catches is the one task of a plan of one waiting for a join (its control:
-// joinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
-// waits, and the assertions of the rows, the starts and the wait each fail).
-func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
+func TestDefaultTaskWithoutNeedsStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
+		planTask{id: "default", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
 
 	firstStepRaw(t, pool, engine, root.Key)
 
@@ -348,8 +337,8 @@ func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 		t.Errorf("the implementer's starts of %s = %+v, want a's one", root.Key, starts)
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
-	if branch := tasks["a"].BranchOf(root.Key); branch != claim.IssueBranch(root.Key) {
-		t.Errorf("task a works on %s, want the issue's own branch %s", branch, claim.IssueBranch(root.Key))
+	if branch := tasks["default"].BranchOf(root.Key); branch != claim.IssueBranch(root.Key) {
+		t.Errorf("default works on %s, want the issue's own branch %s", branch, claim.IssueBranch(root.Key))
 	}
-	assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
+	assertWaits(t, tasks, "default", stepPlace(1), record.StepWaitNone)
 }

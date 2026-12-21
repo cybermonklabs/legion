@@ -133,10 +133,19 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	}
 	closeOf2("closed-2", time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC), nil)
 	again := tasksOf(t, pool, engine, root.Key)["b"]
-	if again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b.2" {
-		t.Fatalf("task b added back = %+v, want a new task running on legion/LEGION-208.b.2", again)
+	if again.State != record.TaskRunning || again.Branch != bBranch {
+		t.Errorf("task b added back = %+v, want a new task running on %s", again, bBranch)
+		// Exercise the event fence in the control even when the old allocator picks a suffix.
+		seedTaskBranch(t, pool, root.Key, "b", bBranch)
 	}
-	mustTake(t, "the open of #3", apply("opened-3", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 3, Branch: again.Branch,
+	mustTake(t, "the reopen of the retired #2", apply("reopened-2", intake.PullRequestOpened{
+		Repo: "sjawhar/legion", Number: 2, Branch: bBranch, Base: "main", HeadSHA: "head-b",
+		Reopened: true, UpdatedAt: time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC),
+	}))
+	if rows := pullRequestRows(t, pool, 2); rows != 0 {
+		t.Errorf("the record holds %d rows of retired pull request #2 after its reopen, want none", rows)
+	}
+	mustTake(t, "the open of #3", apply("opened-3", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 3, Branch: bBranch,
 		Base: "main", HeadSHA: "head-b2", UpdatedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}))
 	opened := recordedPullRequestOf(t, pool, root.Key, "b")
 	if opened == nil || opened.Number != 3 || opened.State != record.PullRequestOpen {
@@ -205,18 +214,7 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 	}
 }
 
-// A version that replaces the stopped one task of a plan of one task keeps the issue's open pull
-// request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
-// the issue's branch, the one its start gave it as the one task of a plan of one
-// (record.Store.AssignTaskBranch), with its open pull request #42 there; its owner stops it, and
-// version 2 gives task y in its place. No row closes #42, #42's row stands, y starts on
-// that branch, and #42 is y's pull request and the issue's merge: the issue goes on on its
-// branch and its pull request, as an issue of one task does whose version replaces its task.
-//
-// The fault it catches is a replacement that closes the one pull request of an issue of one task
-// (its control: closeRemovedPullRequests closing the pull request of every removed task, so one
-// row closes #42 and its row goes).
-func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
+func TestAVersionThatReplacesThePlansOneTaskRetiresItsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -239,25 +237,26 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	}
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
-	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
-		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)
+	want := record.TaskPullRequestsClose{Generation: root.Generation, Numbers: []int{42}, Comment: "Task x was removed from the plan."}
+	if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, []record.TaskPullRequestsClose{want}) {
+		t.Fatalf("pull request closes after replacing x = %+v, want %+v", closes, want)
 	}
-	if rows := pullRequestRows(t, pool, 42); rows != 1 {
-		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want its one row", rows)
+	if rows := pullRequestRows(t, pool, 42); rows != 0 {
+		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want none", rows)
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
-	if y, ok := tasks["y"]; len(tasks) != 1 || !ok || y.State != record.TaskRunning || y.Branch != branch {
-		t.Fatalf("the tasks of %s after version 2 = %+v, want y alone, running on %s", root.Key, tasks, branch)
+	if y, ok := tasks["y"]; len(tasks) != 1 || !ok || y.State != record.TaskRunning || y.Branch != "legion/LEGION-208.y" {
+		t.Fatalf("the tasks of %s after replacing x = %+v, want y alone on its own branch", root.Key, tasks)
 	}
-	if ofY := recordedPullRequestOf(t, pool, root.Key, "y"); ofY == nil || ofY.Number != 42 || ofY.State != record.PullRequestOpen {
-		t.Fatalf("y's pull request after version 2 = %+v, want the open #42", ofY)
+	if ofY := recordedPullRequestOf(t, pool, root.Key, "y"); ofY != nil {
+		t.Fatalf("y's pull request after version 2 = %+v, want none", ofY)
 	}
 	var merge *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
 		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key)
 		return err
 	})
-	if merge == nil || merge.Number != 42 {
-		t.Fatalf("the issue's merge after version 2 = %+v, want #42", merge)
+	if merge != nil {
+		t.Fatalf("the issue's merge after replacing x = %+v, want none", merge)
 	}
 }

@@ -100,29 +100,13 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 	}
 	result.Head = head
 
-	tip, found, err := refCommit(ctx, github, repo, branch)
+	tip, created, err := startRef(ctx, github, repo, branch, head)
 	if err != nil {
 		return Result{}, err
 	}
-	if !found {
-		made := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
-		if made == nil {
-			result.Outcome = Made
-			return result, nil
-		}
-		// A branch another party made after the read is no refusal: GitHub refuses the create of
-		// a ref that exists, as Create reads it (alreadyExists), and the branch is read again and
-		// judged below as any other.
-		var answer *githubrest.Answer
-		if !errors.As(made, &answer) || answer.Status != http.StatusUnprocessableEntity || !alreadyExists(answer.Body) {
-			return Result{}, fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, made)
-		}
-		if tip, found, err = refCommit(ctx, github, repo, branch); err != nil {
-			return Result{}, err
-		}
-		if !found {
-			return Result{}, fmt.Errorf("create %s on %s at %s: GitHub answered that it exists, and the branch is gone", ref, repo, head)
-		}
+	if created {
+		result.Outcome = Made
+		return result, nil
 	}
 	if tip != head && tip != mergedHead {
 		held, err := Holds(ctx, github, repo, tip, head)
@@ -169,6 +153,64 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		result.Outcome = Stands
 	}
 	return result, nil
+}
+
+// StartAt advances a retired ref only if the proposed start contains its current tip.
+// A concurrent update is left in place unless it already set the exact proposed head.
+func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, head string, rules *leakguard.RuleSet) (_ Result, err error) {
+	defer func() { err = withRefusal(err) }()
+	if _, err := refOf(ctx, repo, branch, rules); err != nil {
+		return Result{}, err
+	}
+	tip, created, err := startRef(ctx, github, repo, branch, head)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Tip: tip, Head: head, Outcome: Left}
+	switch {
+	case created:
+		result.Outcome = Made
+		return result, nil
+	case tip == head:
+		result.Outcome = Stands
+		return result, nil
+	}
+	kept, err := Holds(ctx, github, repo, head, tip)
+	if err != nil || !kept {
+		return result, err
+	}
+	moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head)
+	switch {
+	case err != nil:
+		return Result{}, err
+	case moved:
+		result.Outcome = Moved
+	case now == head:
+		result.Outcome = Stands
+	default:
+		result.Tip = now
+	}
+	return result, nil
+}
+
+func startRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, head string) (tip string, created bool, err error) {
+	tip, found, err := refCommit(ctx, github, repo, branch)
+	if err != nil || found {
+		return tip, false, err
+	}
+	ref := "refs/heads/" + branch
+	created, err = createRef(ctx, github, repo, ref, head)
+	if err != nil || created {
+		return "", created, err
+	}
+	tip, found, err = refCommit(ctx, github, repo, branch)
+	if err != nil {
+		return "", false, err
+	}
+	if !found {
+		return "", false, fmt.Errorf("create %s on %s at %s: GitHub answered that it exists, and the branch is gone", ref, repo, head)
+	}
+	return tip, false, nil
 }
 
 // updateRefsMutation is GitHub's GraphQL mutation updateRefs over one ref: its update to afterOid

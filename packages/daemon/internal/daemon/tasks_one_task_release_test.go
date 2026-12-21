@@ -63,8 +63,8 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	r.workStep(reviewer, review)
 	r.walkOn(nil)
 
-	if given, want := r.branchesGiven(), []string{claim.IssueBranch(r.key) + " one task"}; !slices.Equal(given, want) {
-		t.Fatalf("plan_branches holds %v for %s, want %v alone, the issue's branch the upgrade gave as to a plan of one task: no name is given", given, r.key, want)
+	if given, want := r.branchesGiven(), []string{claim.IssueBranch(r.key)}; !slices.Equal(given, want) {
+		t.Fatalf("plan_branches holds %v for %s, want the issue's branch alone: %v", given, r.key, want)
 	}
 	if queued := r.queued(); slices.Contains(queued, string(record.OutboxKindTaskBranch)) {
 		t.Fatalf("the outbox queued the rows %v for %s after the upgrade, want no task_branch row", queued, r.key)
@@ -130,11 +130,10 @@ func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
 	return task
 }
 
-// branchesGiven is each name plan_branches holds as given for the issue, `<branch>` and ` one task`
-// where it was given as to a plan of one task, in branch order.
+// branchesGiven reads the surviving branch history, without the old plan-size flag.
 func (r *leftIssueRig) branchesGiven() []string {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select branch, one_task from plan_branches where issue = $1 order by generation, branch`, r.key)
+	rows, err := r.st.Pool().Query(context.Background(), `select branch from plan_branches where issue = $1 order by generation, branch`, r.key)
 	if err != nil {
 		r.t.Fatalf("read the names given for %s: %v", r.key, err)
 	}
@@ -142,12 +141,8 @@ func (r *leftIssueRig) branchesGiven() []string {
 	var given []string
 	for rows.Next() {
 		var branch string
-		var oneTask bool
-		if err := rows.Scan(&branch, &oneTask); err != nil {
+		if err := rows.Scan(&branch); err != nil {
 			r.t.Fatal(err)
-		}
-		if oneTask {
-			branch += " one task"
 		}
 		given = append(given, branch)
 	}

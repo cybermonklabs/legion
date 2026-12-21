@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,139 +12,107 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
-// the branch its row holds already, else the first name the generation has not given, in this
-// order: the issue's own branch (claim.IssueBranch), then each give of the task's slug
-// (claim.TaskBranchOfGive over plan.TaskSlug), legion/<issue>.<slug> first. GitHub keeps a branch
-// and its commits after the task that held it was stopped and a later version removed it, so a
-// name is given where the generation gave it (plan_branches, which neither DeleteTasks nor
-// DeletePlan deletes) and where another task of the generation holds it (BranchOf): a task that a
-// release before this one started works on the issue's own branch with no branch on its row, so
-// the issue's branch counts as given while such a task stands. So two tasks never share one name,
-// a task that starts after the first task to start was removed does not take the issue's branch,
-// and a removed id that comes back takes a later give of its slug.
-//
-// One case is different, so that a plan of one task goes on on the issue's branch: where the plan
-// holds this task alone and the generation gave each name it gave to the one task of a plan of one
-// (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
-// it, whatever its plan holds later.
-//
-// Every generation from the issue's newest next change on (issues.newest_next_change, the
-// generation that change opened, which the end of the change and a re-admission keep) also counts
-// each name a generation before that change gave, save the issue's own branch: that generation's
-// work merged, and GitHub keeps each of its branches, the join branches with them, at the head it
-// stood at then. So a task of the next change takes a name GitHub does not have, which the task's
-// branch row makes at the head of its base, and a task of a re-admission after it takes the name it
-// held in the change, as a re-admission gives each task its name again. The issue's own branch is
-// given again to the first task to start, as in every generation, and the next change's
-// issue_branch row moves it to the head of its base.
-//
-// The name is written on the task's row and among the names the generation gave, with whether the
-// plan held the task alone. The generation's task rows are locked first, so two transactions that
-// start two tasks of the issue at one time give their names one after the other. A task the plan
-// does not hold is refused, naming it.
 func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error) {
 	describe := fmt.Sprintf("give task %s of %s at generation %d its branch", task.id, task.issue, task.generation)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
-	rows, err := tx.Query(ctx, `select task, branch, state from plan_tasks where issue = $1 and generation = $2
-		order by task for update`, task.issue, int64(task.generation))
+	rows, err := tx.Query(ctx, `select task, branch, state, running_kind, position from plan_tasks
+		where issue = $1 and generation = $2 order by task for update`, task.issue, int64(task.generation))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	type taskRow struct {
-		task, branch string
-		state        TaskState
-	}
-	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRow, error) {
-		var r taskRow
-		return r, row.Scan(&r.task, &r.branch, &r.state)
+	var selected PlanTask
+	branch := plan.TaskBranch(task.issue, task.id)
+	own := claim.IssueBranch(task.issue)
+	var holder, ownHolder, legacy string
+	var legacyCount int
+	var r PlanTask
+	_, err = pgx.ForEachRow(rows, []any{&r.Task, &r.Branch, &r.State, &r.Place.Kind, &r.Place.Position}, func() error {
+		if r.Task == task.id {
+			selected = r
+		} else if r.Branch == branch {
+			holder = r.Task
+		}
+		if r.Branch == own {
+			ownHolder = r.Task
+		} else if r.Branch == "" && !r.unstarted() {
+			legacy, legacyCount = r.Task, legacyCount+1
+		}
+		return nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	given := map[string]bool{}
-	held := false
-	for _, r := range tasks {
-		switch {
-		case r.task == task.id && r.branch != "":
-			return r.branch, nil
-		case r.task == task.id:
-			held = true
-		case r.state != TaskWaiting || r.branch != "":
-			given[PlanTask{Branch: r.branch}.BranchOf(task.issue)] = true
-		}
-	}
-	if !held {
+	if selected.Task == "" {
 		return "", fmt.Errorf("%s: the plan holds no such task", describe)
 	}
-	names, err := tx.Query(ctx, `select branch, one_task, generation = $2 from plan_branches where issue = $1 and (generation = $2
-		or (branch <> $3 and generation < (select newest_next_change from issues where key = $1 and newest_next_change <= $2)))`,
-		task.issue, int64(task.generation), claim.IssueBranch(task.issue))
-	if err != nil {
+	if selected.Branch != "" {
+		return selected.Branch, nil
+	}
+	legacyOwn := ownHolder == "" && legacyCount == 1 && legacy == task.id
+	if legacyOwn {
+		branch, holder = own, ""
+	} else if branch == own && holder == "" && ownHolder == "" && legacyCount != 0 {
+		holder = legacy
+	}
+	if holder != "" {
+		return "", fmt.Errorf("%s: branch %s is already held by task %s", describe, branch, holder)
+	}
+	if _, err := tx.Exec(ctx, `update plan_tasks set branch = $4, branch_allocation = case
+		when not $5::boolean and exists (select from plan_branches where issue = $1 and branch = $4 and generation <= $2)
+		then nextval('task_branch_allocation') else 0 end
+		where issue = $1 and generation = $2 and task = $3`,
+		task.issue, int64(task.generation), task.id, branch, legacyOwn); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	type nameRow struct {
-		branch  string
-		oneTask bool
-		current bool
-	}
-	named, err := pgx.CollectRows(names, func(row pgx.CollectableRow) (nameRow, error) {
-		var r nameRow
-		return r, row.Scan(&r.branch, &r.oneTask, &r.current)
-	})
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
-	}
-	var gave []nameRow
-	for _, r := range named {
-		if r.current {
-			gave = append(gave, r)
-		} else {
-			given[r.branch] = true
-		}
-	}
-	alone := len(tasks) == 1
-	if !alone || slices.ContainsFunc(gave, func(r nameRow) bool { return !r.oneTask }) {
-		for _, r := range gave {
-			given[r.branch] = true
-		}
-	}
-	branch, slug := claim.IssueBranch(task.issue), plan.TaskSlug(task.id)
-	for give := 1; given[branch]; give++ {
-		branch = claim.TaskBranchOfGive(task.issue, slug, give)
-	}
-	// The one name the generation can give again is the issue's branch, to the task a plan of one
-	// holds alone, so that name keeps its first row.
-	if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task) values ($1, $2, $3, $4)
-		on conflict (issue, generation, branch) do nothing`, task.issue, int64(task.generation), branch, alone); err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
-	}
-	if _, err := tx.Exec(ctx, `update plan_tasks set branch = $4 where issue = $1 and generation = $2 and task = $3`,
-		task.issue, int64(task.generation), task.id, branch); err != nil {
+	if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch) values ($1, $2, $3)
+		on conflict do nothing`, task.issue, int64(task.generation), branch); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
 	return branch, nil
 }
 
-// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
-// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
-// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
-// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
-// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
-// goes on on the issue's branch and its pull request.
-func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var alone bool
-	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
-		issue, int64(generation)).Scan(&alone); err != nil {
-		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
+func TaskBranchPreparing(ctx context.Context, tx pgx.Tx, task PlanTask) (bool, error) {
+	if task.BranchAllocation == 0 || task.StepWait != StepWaitJoin {
+		return false, nil
 	}
-	return alone, nil
+	_, prepared, err := TaskRefStart(ctx, tx, task.BranchAllocation, task.Branch)
+	return !prepared, err
+}
+
+// The checkpoint belongs to one allocation, even if the task joins again.
+func TaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) (head string, written bool, err error) {
+	err = tx.QueryRow(ctx, `select head, written from task_ref_starts where allocation = $1 and branch = $2`,
+		allocation, branch).Scan(&head, &written)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return head, written, err
+}
+
+func KeepTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch, head string) (string, bool, error) {
+	var written bool
+	err := tx.QueryRow(ctx, `insert into task_ref_starts (allocation, branch, head) values ($1, $2, $3)
+		on conflict do nothing returning head, written`, allocation, branch, head).Scan(&head, &written)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TaskRefStart(ctx, tx, allocation, branch)
+	}
+	return head, written, err
+}
+
+func FinishTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) error {
+	_, err := tx.Exec(ctx, `update task_ref_starts set written = true where allocation = $1 and branch = $2 and not written`, allocation, branch)
+	return err
+}
+
+// GitHub can reopen a closed pull request on a reused ref even if its original webhook was lost.
+func RetireTaskRefPullRequests(ctx context.Context, tx pgx.Tx, issue, repo string, numbers []int) error {
+	_, err := tx.Exec(ctx, `insert into cleared_pull_requests (issue, repo, number, cleared_at, retired_task)
+		select $1, $2, number, now(), true from (select distinct unnest($3::integer[]) as number) retired
+		on conflict (repo, number) do update set retired_task = true where not cleared_pull_requests.retired_task`, issue, repo, numbers)
+	return err
 }
 
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in

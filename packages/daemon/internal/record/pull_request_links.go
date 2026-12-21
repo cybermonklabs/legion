@@ -154,7 +154,7 @@ func (s *Postgres) ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, is
 	if !held {
 		return nil
 	}
-	if err := s.clearPullRequests(ctx, tx, selects, describe, "", 0, issue, repo, number); err != nil {
+	if err := s.clearPullRequests(ctx, tx, selects, describe, "", 0, false, issue, repo, number); err != nil {
 		return err
 	}
 	noteIssueWrite(ctx, issue)

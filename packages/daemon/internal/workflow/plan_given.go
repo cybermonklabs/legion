@@ -261,6 +261,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	if refused := branchRefusals(fact.Issue, given.stored, given.tasks); len(refused) != 0 {
+		return givenVersion{}, intake.PlanRefused(refused), nil
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -591,7 +594,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			if err := e.closeRemovedPullRequests(ctx, tx, fact, removed); err != nil {
 				return writtenVersion{}, err
 			}
-			if err := e.removeTaskCopies(ctx, tx, fact, given.stored, removed); err != nil {
+			if err := e.queueTaskCopyRemovals(ctx, tx, fact, given.stored, removed); err != nil {
 				return writtenVersion{}, err
 			}
 		}
@@ -610,27 +613,37 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-// closeRemovedPullRequests deletes the row of the pull request of each task of fact's issue that
-// fact's version removes (removed), and queues the close of each such pull request that is open,
-// one row for each (record.TaskPullRequestsClose), with the comment `Task <id> was removed from
-// the plan.`, in the version's transaction: GitHub keeps a pull request open until someone closes
-// it. A row's task is read from its branch against the plan in force (record.PullRequest.Task), so
-// the rows are read before the removed tasks go (DeleteTasks). A row left behind would be no
-// task's, and one on the issue's own branch would read as the pull request of a task that waits
-// with no branch of its own (record.StoredPlan.TaskOfBranch), and as the issue's merge where that
-// task merges; so a closed or merged row goes too. A task a later version adds back starts on a
-// branch of its own (record.Store.AssignTaskBranch), and no fact of the closed pull request finds
-// a row.
-//
-// One pull request is kept as it is: the one on the issue's own branch, where the version holds
-// one task alone and the generation gave each of its branch names to the one task of a plan of one
-// (record.Store.GaveBranchesToOneTask). That task takes the issue's own branch at its start
-// (AssignTaskBranch): it is the task a later version of a plan of one gives in place of its
-// stopped task, which goes on on the issue's branch and its pull request, as the task before it
-// did.
-//
-// It runs for a version of the issue's own generation alone (givenVersion.recorded): a row's task
-// is read at that generation, and a plan waiting at generation 0 has no task that started.
+func branchRefusals(key string, previous *record.StoredPlan, next []record.PlanTask) []plan.Refusal {
+	owners := make(map[string]string, len(next))
+	var refused []plan.Refusal
+	for _, task := range next {
+		branch := plan.TaskBranch(key, task.Task)
+		if previous != nil {
+			before, existed := previous.TaskOf(task.Task)
+			if existed {
+				if id, held := previous.AssignedTaskOfBranch(key, before.BranchOf(key)); held && id == task.Task {
+					continue
+				}
+			}
+			if holder, held := previous.AssignedTaskOfBranch(key, branch); held &&
+				slices.ContainsFunc(next, func(other record.PlanTask) bool { return other.Task == holder }) {
+				refused = append(refused, heldTaskBranch(task.Task, branch, holder))
+				continue
+			}
+		}
+		if holder := owners[branch]; holder != "" {
+			refused = append(refused, heldTaskBranch(task.Task, branch, holder))
+			continue
+		}
+		owners[branch] = task.Task
+	}
+	return refused
+}
+
+func heldTaskBranch(task, branch, holder string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s needs branch %s, which task %s holds", task, branch, holder)}
+}
+
 func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, removed []string) error {
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
 	if err != nil {
@@ -639,17 +652,6 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 	for _, pr := range prs {
 		if !slices.Contains(removed, pr.Task) {
 			continue
-		}
-		if pr.Branch == claim.IssueBranch(fact.Issue) && len(fact.Plan.Tasks) == 1 {
-			goesOn, err := e.store.GaveBranchesToOneTask(ctx, tx, fact.Issue, fact.Generation)
-			if err != nil {
-				return err
-			}
-			if goesOn {
-				e.logOnCommit(ctx, "workflow: the pull request of the plan's one task stays with the task the version gives in its place",
-					"issue", fact.Issue, "task", pr.Task, "pullRequest", pr.Number, "branch", pr.Branch, "version", fact.Plan.Version)
-				continue
-			}
 		}
 		if pr.State == record.PullRequestOpen {
 			if err := e.enqueue(ctx, tx, fact.Issue, record.TaskPullRequestsClose{Generation: fact.Generation, Numbers: []int{pr.Number},
@@ -666,19 +668,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// removeTaskCopies queues the removal of the working copy of each task of fact's issue that fact's
-// version removes (removed), one row for each (record.TaskCopyRemove), in the version's
-// transaction: the deletion of the task's rows (DeleteTasks) leaves the jj workspace on its branch
-// beside the issue's own working copy, and nothing else removes it before the issue's own removal
-// at its linger's expiry (the daemon's removeWorkspace). The branch is read from stored, the plan
-// in force, before the tasks go. A task that never started holds no branch and has no working
-// copy, and the task that holds the issue's own branch (record.PlanTask.BranchOf) works in the
-// issue's own working copy, which goes only with the issue: neither queues a row, so a plan of one
-// task queues none. A task a later version adds back takes a branch of its own
-// (record.Store.AssignTaskBranch), so no removal reaches its working copy. It runs for a version of
-// the issue's own generation alone (givenVersion.recorded), as the close of a removed task's pull
-// request does.
-func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string) error {
+func (e *Engine) queueTaskCopyRemovals(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string) error {
 	for _, task := range stored.Tasks {
 		branch := task.BranchOf(fact.Issue)
 		if !slices.Contains(removed, task.Task) || branch == claim.IssueBranch(fact.Issue) {

@@ -517,10 +517,10 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 			t.Fatalf("cleared pull requests after the write = %+v, want the one row %+v", got, merged)
 		}
 		for repo, want := range map[string]time.Time{to: merged.clock, from: {}} {
-			clock, err := records.ClearedPullRequestClock(ctx, tx, repo, 42)
+			clear, err := records.PullRequestClear(ctx, tx, repo, 42)
 			must(t, err)
-			if !clock.Equal(want) {
-				t.Fatalf("the clock of %s#42 = %s, want %s", repo, clock, want)
+			if !clear.Clock.Equal(want) {
+				t.Fatalf("the clock of %s#42 = %s, want %s", repo, clear.Clock, want)
 			}
 		}
 		again, err := RenameIssueRepository(ctx, tx, "LEGION-1", from, to)

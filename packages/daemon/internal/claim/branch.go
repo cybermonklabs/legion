@@ -3,7 +3,6 @@ package claim
 import (
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -77,11 +76,7 @@ var notSlugs = []string{
 	strings.TrimPrefix(JoinBranchSuffix, "."),
 }
 
-// laterGive is the part of a task's branch after the issue key for a later give of a slug in one
-// generation (TaskBranchOfGive): the slug, a dot and the give's number, 2 or more, written with no
-// leading zero. A slug holds no dot, so this part holds exactly one and a first give's part none:
-// no first give of any slug is a later give of another.
-var laterGive = regexp.MustCompile(`^([^.]+)\.([2-9]|[1-9][0-9]+)$`)
+var legacyNumberedTaskPart = regexp.MustCompile(`^([^.]+)\.([2-9]|[1-9][0-9]+)$`)
 
 // IsTaskSlug reports whether slug is a task's slug: of a slug's shape (taskSlug) and none of the
 // words no slug may be (notSlugs).
@@ -98,22 +93,9 @@ func TaskBranch(issue, slug string) string {
 	return IssueBranch(issue) + "." + slug
 }
 
-// TaskBranchOfGive is the branch of the give-th name slug takes in one generation of issue's plan:
-// the slug's own branch (TaskBranch) for the first give, legion/<issue>.<slug>.<give> from the
-// second on. A branch given to a task is never given to another task of its generation, so a task
-// whose slug's branch went to a task that was then removed takes a later give.
-func TaskBranchOfGive(issue, slug string, give int) string {
-	if give <= 1 {
-		return TaskBranch(issue, slug)
-	}
-	return TaskBranch(issue, slug) + "." + strconv.Itoa(give)
-}
-
-// BranchTask is the issue of a task's branch and the task's part of it, and whether branch is one:
-// part is "" for the issue's own branch, the slug for a slug's first give (TaskBranch) and the
-// slug, a dot and the number for a later give (TaskBranchOfGive), so TaskBranch(issue, part) is
-// branch again. An issue key holds no dot, so the first dot after legion/<KEY> ends the key; a
-// branch whose part after it is neither a slug (IsTaskSlug) nor a later give of one is no task's.
+// BranchTask reads the issue and the part of its task's branch after the issue key.
+// The part is empty on the issue branch, a slug on a task branch, or a slug and a number on
+// a legacy numbered branch. It cannot be a join suffix.
 func BranchTask(branch string) (issue, part string, ok bool) {
 	name, ok := strings.CutPrefix(branch, issueBranchPrefix)
 	if !ok {
@@ -137,12 +119,10 @@ func BranchName(branch string) (issue, name string, ok bool) {
 	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
 }
 
-// isTaskPart reports whether part, a task's branch after legion/<KEY>., is a slug (IsTaskSlug) or
-// a later give of one (laterGive).
 func isTaskPart(part string) bool {
 	if IsTaskSlug(part) {
 		return true
 	}
-	given := laterGive.FindStringSubmatch(part)
+	given := legacyNumberedTaskPart.FindStringSubmatch(part)
 	return given != nil && IsTaskSlug(given[1])
 }
