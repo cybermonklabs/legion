@@ -152,6 +152,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
+		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}

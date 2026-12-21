@@ -274,8 +274,14 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 			}
 			held := rig.notificationSubjects(t)
-			if want := []string{"notifications.github.example-org.Hello-World.ci.status.success"}; row.copied && !slices.Equal(held, want) || !row.copied && len(held) != 0 {
-				t.Fatalf("%s holds %q, want a copy: %t", bus.Stream, held, row.copied)
+			want := []string{}
+			if row.copied {
+				want = append(want, "notifications.github.example-org.Hello-World.ci.status.success",
+					"notifications.github.example-org.Hello-World.repository")
+			}
+			slices.Sort(held)
+			if !slices.Equal(held, want) {
+				t.Fatalf("%s holds %q, want %q", bus.Stream, held, want)
 			}
 		})
 	}

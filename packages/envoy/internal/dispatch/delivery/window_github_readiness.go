@@ -15,9 +15,11 @@ import (
 
 // The current target is baseRef.target, not baseRefOid: GitHub can retain the latter after
 // the branch moves. A positive merge answer must also name both parents of the test merge.
-const windowReadinessRollup = `{commit{oid} contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename
+const windowReadinessRollupNodes = `totalCount pageInfo{hasNextPage endCursor} nodes{__typename id
   ... on CheckRun{name databaseId status conclusion checkSuite{app{databaseId}}}
-  ... on StatusContext{context state createdAt}}}}`
+  ... on StatusContext{context state createdAt}}`
+
+const windowReadinessRollup = `{commit{oid} contexts(first:100){` + windowReadinessRollupNodes + `}}`
 
 const windowReadinessSelection = ` baseRef{target{oid}} readinessHead:statusCheckRollup` + windowReadinessRollup +
 	` potentialMergeCommit{oid parents(first:3){nodes{oid}} readinessMerge:statusCheckRollup` + windowReadinessRollup + `}`
@@ -67,68 +69,114 @@ func windowReadinessReview(raw json.RawMessage) string {
 	}
 }
 
-func windowReadinessChecks(raw json.RawMessage, sha string, required []string) *mergewindow.GitHubReadinessChecks {
+func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo windowRepo, cost *windowPassCost,
+	raw json.RawMessage, sha string, required []string) *mergewindow.GitHubReadinessChecks {
 	out := &mergewindow.GitHubReadinessChecks{Commit: sha, Contexts: []mergewindow.GitHubCheckEvidence{}}
 	if string(raw) == "null" {
 		return out
 	}
-	var rollup struct {
-		Commit   windowReadinessOID `json:"commit"`
-		Contexts *struct {
-			Total *int `json:"totalCount"`
-			Page  *struct {
-				Next *bool `json:"hasNextPage"`
-			} `json:"pageInfo"`
-			Nodes []*struct {
-				Kind       string    `json:"__typename"`
-				Name       string    `json:"name"`
-				Run        int64     `json:"databaseId"`
-				Status     string    `json:"status"`
-				Conclusion string    `json:"conclusion"`
-				Context    string    `json:"context"`
-				State      string    `json:"state"`
-				At         time.Time `json:"createdAt"`
-				Suite      struct {
-					App struct {
-						ID int64 `json:"databaseId"`
-					} `json:"app"`
-				} `json:"checkSuite"`
-			} `json:"nodes"`
-		} `json:"contexts"`
-	}
-	if json.Unmarshal(raw, &rollup) != nil || rollup.Commit.OID != sha || rollup.Contexts == nil {
-		return nil
-	}
-	page := rollup.Contexts
-	if page.Total == nil || page.Page == nil || page.Page.Next == nil || *page.Page.Next ||
-		page.Nodes == nil || *page.Total != len(page.Nodes) {
-		return nil
-	}
-	for _, n := range page.Nodes {
-		if n == nil {
+	total, count := -1, 0
+	var seen map[string]bool
+	var cursor string
+	for pageIndex := range 5 {
+		var rollup struct {
+			Commit   windowReadinessOID `json:"commit"`
+			Contexts *struct {
+				Total *int `json:"totalCount"`
+				Page  *struct {
+					Next   *bool  `json:"hasNextPage"`
+					Cursor string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []*struct {
+					Kind       string    `json:"__typename"`
+					ID         string    `json:"id"`
+					Name       string    `json:"name"`
+					Run        int64     `json:"databaseId"`
+					Status     string    `json:"status"`
+					Conclusion string    `json:"conclusion"`
+					Context    string    `json:"context"`
+					State      string    `json:"state"`
+					At         time.Time `json:"createdAt"`
+					Suite      struct {
+						App struct {
+							ID int64 `json:"databaseId"`
+						} `json:"app"`
+					} `json:"checkSuite"`
+				} `json:"nodes"`
+			} `json:"contexts"`
+		}
+		if json.Unmarshal(raw, &rollup) != nil || rollup.Commit.OID != sha || rollup.Contexts == nil {
 			return nil
 		}
-		switch n.Kind {
-		case "CheckRun":
-			if n.Name == "" || n.Run <= 0 || n.Status == "" {
-				return nil
-			}
-			if slices.Contains(required, n.Name) {
-				out.Contexts = append(out.Contexts, mergewindow.GitHubCheckEvidence{Name: n.Name,
-					App: n.Suite.App.ID, Run: n.Run, State: n.Status, Conclusion: n.Conclusion})
-			}
-		case "StatusContext":
-			if n.Context == "" || n.State == "" || n.At.IsZero() {
-				return nil
-			}
-			if slices.Contains(required, n.Context) {
-				out.Contexts = append(out.Contexts, mergewindow.GitHubCheckEvidence{Name: n.Context, State: n.State, At: n.At})
-			}
-		default:
+		page := rollup.Contexts
+		if page.Total == nil || *page.Total < 0 || *page.Total > 500 || page.Page == nil || page.Page.Next == nil ||
+			page.Nodes == nil || total >= 0 && total != *page.Total {
 			return nil
 		}
+		total = *page.Total
+		count += len(page.Nodes)
+		if count > total || *page.Page.Next && (count == total || len(page.Nodes) == 0 || page.Page.Cursor == "" || page.Page.Cursor == cursor) {
+			return nil
+		}
+		if *page.Page.Next && seen == nil {
+			seen = make(map[string]bool, total)
+		}
+		for _, n := range page.Nodes {
+			if n == nil {
+				return nil
+			}
+			if seen != nil {
+				if n.ID == "" || seen[n.ID] {
+					return nil
+				}
+				seen[n.ID] = true
+			}
+			switch n.Kind {
+			case "CheckRun":
+				if n.Name == "" || n.Run <= 0 || n.Status == "" {
+					return nil
+				}
+				if slices.Contains(required, n.Name) {
+					out.Contexts = append(out.Contexts, mergewindow.GitHubCheckEvidence{Name: n.Name,
+						App: n.Suite.App.ID, Run: n.Run, State: n.Status, Conclusion: n.Conclusion})
+				}
+			case "StatusContext":
+				if n.Context == "" || n.State == "" || n.At.IsZero() {
+					return nil
+				}
+				if slices.Contains(required, n.Context) {
+					out.Contexts = append(out.Contexts, mergewindow.GitHubCheckEvidence{Name: n.Context, State: n.State, At: n.At})
+				}
+			default:
+				return nil
+			}
+		}
+		if !*page.Page.Next {
+			if count == total {
+				return out
+			}
+			return nil
+		}
+		if pageIndex == 4 {
+			break
+		}
+		cursor = page.Page.Cursor
+		var data struct {
+			Repository struct {
+				Commit struct {
+					Checks json.RawMessage `json:"statusCheckRollup"`
+				} `json:"object"`
+			} `json:"repository"`
+		}
+		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){
+		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
+		contexts(first:100,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
+			map[string]any{"owner": repo.owner, "name": repo.name, "oid": sha, "after": cursor}, &data, cost); err != nil {
+			return nil
+		}
+		raw = data.Repository.Commit.Checks
 	}
-	return out
+	return nil
 }
 
 func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) *mergewindow.GitHubReadiness {
@@ -164,9 +212,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, 
 	rules := result.rules
 	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews,
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
-	out.HeadChecks = windowReadinessChecks(p.ReadinessHead, p.Head, rules.required)
+	out.HeadChecks = r.windowReadinessChecks(ctx, repo, cost, p.ReadinessHead, p.Head, rules.required)
 	if mergeMatches {
-		out.MergeChecks = windowReadinessChecks(merge.Checks, merge.OID, rules.required)
+		out.MergeChecks = r.windowReadinessChecks(ctx, repo, cost, merge.Checks, merge.OID, rules.required)
 	}
 	return out
 }

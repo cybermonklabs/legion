@@ -123,7 +123,7 @@ The merge window reconcile runs a repair pass at start and every five minutes, w
 It starts with the repository whose last first turn was longest ago, or one never first, in configuration order.
 It records each attempt and the first turn in `merge_window_reconcile_attempts` before starting its read.
 Replicas share the rotation across lease handoffs; a repository started near the deadline still gets a first turn on a later pass, and one the deadline leaves unstarted is a failure of the pass, logged as not started.
-For each repository the repair pass reads the merge queue, which also answers the default branch and its head, so a push to the base whose event was lost is repaired there, and the default branch's rules, since no event the listener's App receives says a ruleset changed.
+For each repository the repair pass reads the merge queue, which also answers the default branch and its head, and the default branch's rules. These reads can find a lost push or policy change.
 It then reads directly, at most 40 a pass and the longest owed first, each open pull request that owes a read: each `merge_window_repairs` row, each whose head row holds another head than its facts, each with its state, reviews, stack or approval check unread, in a repository whose merge bot mode is not `off` each open head row with no facts, and in check mode each whose head's checks name a run of the check the last read does not hold.
 It reads the CODEOWNERS file only where a push to the base touched a path GitHub reads it at or says too little to tell (forced, created, deleted, no commits or as many as GitHub lists, a commit naming no paths).
 A pass reads pull requests' changed files in one step after every repository's read, for every repository it read, a complete read or a repair, quiet or not (`readPassFiles`).
@@ -166,7 +166,7 @@ No read writes `approval_check_asked`, so a read that stored a run still running
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
 An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next repair pass reads it, since its check is unread.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
-The repair passes, the cold starts and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so none runs beside another.
+The repair passes, cold starts and ordinary refreshes share their original reconcile lease. A separate bounded reader takes pull requests whose GitHub observations an event invalidated, so a delayed repository list does not stop that work.
 A pull request whose reviews are unread is not read again by a refresh: the next repair pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next repair pass, or before GitHub's own wait after a rate limit.
 The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
@@ -239,9 +239,11 @@ A run of that name by another App is read again at each pass while the head's ch
 Approval-check repair adds no reads in review mode or with no check configured, and without that configuration its selection remains the selection of a window without the check.
 The mergeability repair is independent of approval-check mode.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
+The listener's CI record still supplies checks for the existing approval path.
 It also supplies the checks of a head with a run of the approval check read there.
 An absent, expired or failed CI read does not establish readiness.
+
+Dispatch also records the GitHub review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base. A missing page is not a complete read. An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result. The separate readiness coverage clock advances only after a complete repository read. These observations do not change the admission policy in this release.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.

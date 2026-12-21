@@ -38,6 +38,7 @@ type Snapshot struct {
 	QueueCap                     int
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
+	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
 	// built the snapshot from, for the moment it gives way (giveWayAt).
 	readAt    *time.Time

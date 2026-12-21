@@ -284,7 +284,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if options.bodies {
 			input.Raw = body
 		}
-		items := contracts.GithubEnvelopes(input, trigger)
+		// Status and ruleset inputs use the same explicitly named App as the status copies.
+		// A signed delivery from a different webhook must not start a second event source.
+		var items []contracts.Envelope
+		switch event {
+		case "status", "repository_ruleset":
+			if githubAppWebhook(targetType, targetID, options.statusApp) {
+				items = contracts.GithubEnvelopes(input, trigger)
+			}
+		default:
+			items = contracts.GithubEnvelopes(input, trigger)
+		}
 		carried := &deliveryBody{input: input, size: len(body)}
 		for _, item := range items {
 			if err := item.Validate(); err != nil {

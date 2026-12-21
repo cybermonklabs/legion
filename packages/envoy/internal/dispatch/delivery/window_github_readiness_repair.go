@@ -20,8 +20,6 @@ const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
 	go func() {
-		defer close(ordinary)
-		defer close(readiness)
 		for {
 			select {
 			case <-ctx.Done():

@@ -73,7 +73,8 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
 			set = &o.MergeChecks
 		}
 		if *set == nil || (*set).Commit != want.SHA || !slices.ContainsFunc((*set).Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Run == 0 && g.Name == want.Context && (g.At.After(want.At) || g.At.Equal(want.At) && strings.EqualFold(g.State, want.State))
+			return !want.At.IsZero() && g.Run == 0 && g.Name == want.Context &&
+				(g.At.After(want.At) || g.At.Equal(want.At) && strings.EqualFold(g.State, want.State))
 		}) {
 			remaining = append(remaining, want)
 		}
@@ -107,11 +108,14 @@ func windowRawReadinessStatus(repos []string, envelope *contracts.Envelope) (win
 	if json.Unmarshal([]byte(envelope.Payload), &payload) != nil || payload.Kind != "readiness_status" {
 		return windowSource{}, false, nil
 	}
-	at := envelopeTime(payload.At)
-	if payload.SHA == "" || payload.Context == "" || payload.State == "" || at == nil || !strings.EqualFold(payload.Repo, repo) {
+	if payload.SHA == "" || payload.Context == "" || payload.State == "" || !strings.EqualFold(payload.Repo, repo) {
 		return windowSource{repo: repo}, true, errWindowMalformed
 	}
-	return windowSource{repo: repo, readinessStatus: &windowReadinessStatus{SHA: payload.SHA, Context: payload.Context, State: payload.State, At: *at}}, true, nil
+	s := windowReadinessStatus{SHA: payload.SHA, Context: payload.Context, State: payload.State}
+	if at := envelopeTime(payload.At); at != nil {
+		s.At = *at
+	}
+	return windowSource{repo: repo, readinessStatus: &s}, true, nil
 }
 
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {

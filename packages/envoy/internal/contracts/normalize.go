@@ -1230,9 +1230,9 @@ func githubPayload(event string, body map[string]any) string {
 			data = map[string]string{"kind": "policy", "repo": repo, "action": action}
 		}
 	case "status":
-		if sha, name, state, at := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"]), stringValue(body["created_at"]); sha != "" && name != "" && state != "" && at != "" {
+		if sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"]); sha != "" && name != "" && state != "" {
 			data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
-				"context": name, "state": state, "created_at": at}
+				"context": name, "state": state, "created_at": stringValue(body["created_at"])}
 		}
 	case "pull_request":
 		data = map[string]string{

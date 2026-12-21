@@ -51,17 +51,18 @@ type SnapshotPullRequest struct {
 // merge queue as the last recorded read of it found it, front first, and when that read began
 // (QueueReadAt, nil before the first), its pull requests, and the issues they name.
 type SnapshotInput struct {
-	Repo                   string
-	ReadAt                 *time.Time
-	DefaultBranch, BaseSHA string
-	RequiredChecks         []string
-	Rules                  BranchRules
-	ApprovalCheck          ApprovalCheck
-	MergeGroups            []string
-	Queue                  []QueueEntry
-	QueueReadAt            *time.Time
-	PullRequests           []SnapshotPullRequest
-	Issues                 map[string]IssueFacts
+	Repo                      string
+	ReadAt                    *time.Time
+	GitHubReadinessCompleteAt *time.Time
+	DefaultBranch, BaseSHA    string
+	RequiredChecks            []string
+	Rules                     BranchRules
+	ApprovalCheck             ApprovalCheck
+	MergeGroups               []string
+	Queue                     []QueueEntry
+	QueueReadAt               *time.Time
+	PullRequests              []SnapshotPullRequest
+	Issues                    map[string]IssueFacts
 }
 
 // BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
@@ -84,7 +85,8 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
 		RequiredChecks: in.RequiredChecks, Rules: in.Rules, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
-		PullRequests: make([]PullRequest, len(in.PullRequests)),
+		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
+		PullRequests:              make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {
 	case in.ReadAt == nil:
