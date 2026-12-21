@@ -339,7 +339,8 @@ type ciHeadSet struct {
 	ordered bool
 }
 
-// ciHeadSetsOf is the heads each scope of proved is read at, by the scope (ciRepoScopeOf): "" for
+// ciHeadSetsOf, which serves only a read that names a commit, is the heads each scope of proved is
+// read at, by the scope (ciRepoScopeOf): "" for
 // the checks that name no repository in `ci_repo`, whose heads are of every repository (R4), and
 // the repository, lower-cased, for the checks that name one, whose heads are of
 // that repository alone (R3). Each scope's heads are read once (issueCIHeads), at a generation of
@@ -381,7 +382,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // repository the one head delivery.NewestPullRequestHead answers, and in one the head of the
 // lowest MergeRank among its rows. If it cannot order the merges, it returns no heads and false.
 //
-// For ?at= it also selects the named commit wherever it heads an open or merged pull
+// It also selects the named commit wherever it heads an open or merged pull
 // request among those rows, including linked pull requests. A repository and commit already
 // selected needs no second read. A commit that heads no open or merged pull request there adds
 // no head, so ciAt answers it not_derived_at: the head of a pull request in another repository
@@ -432,12 +433,8 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 }
 
 // withNamedCommitHeads is heads followed by each of attributed whose commit is at, the commit a
-// reader named, unless heads holds its repository and commit already (withCIHead), and heads
-// alone where at is noCommitNamed.
+// reader named, unless heads holds its repository and commit already (withCIHead).
 func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
-	if at == noCommitNamed {
-		return heads
-	}
 	for _, head := range attributed {
 		if head.HeadSHA == at {
 			heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
@@ -765,7 +762,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
 			fmt.Sprintf("No CI run named %s is on %s.", name, at), words), nil
 	case ciOKProvesNothing(run):
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKUntestedDetail(run, at), words), nil
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKProvesNothingDetail(run, at), words), nil
 	case run.status != ciRunCompleted:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
 			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
@@ -821,14 +818,14 @@ func ciOKRunProvesNothing(name string, started time.Time) bool {
 	return contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started)
 }
 
-// ciOKUntestedDetail is the detail of a run of ci-ok's at at that proves nothing
+// ciOKProvesNothingDetail is the detail of a run of ci-ok's at at that proves nothing
 // (ciOKProvesNothing).
-func ciOKUntestedDetail(run *ciRun, at string) string {
+func ciOKProvesNothingDetail(run *ciRun, at string) string {
 	if run.startedAt.IsZero() {
-		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
 			run.name, at, ciOKEvidenceEndText)
 	}
-	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
 		run.name, at, run.startedAt.UTC().Format(time.RFC3339), ciOKEvidenceEndText)
 }
 

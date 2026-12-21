@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -25,10 +26,19 @@ import (
 )
 
 // gateCheck is k1, a before_merge check, and gateCheckReworded the same check after its words
-// moved.
+// moved. gateBranchCheck, gateBranchCheckReworded and gateBranchCICheck are gateCheck,
+// gateCheckReworded and ciEachHeadVerification naming gateBranch, the branch a row opens pull
+// request #70 on. While no check of an issue names branches, a check that names no branch and has
+// no result at the head keeps no pull request out (the owner's interim, gateResultsOf), so a row
+// that holds a check to the rule of a pass at the head names a branch.
 const (
-	gateCheck         = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe gate answers at the pull request's head.\n:::\n"
-	gateCheckReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe gate answers at the pull request's current head alone.\n:::\n"
+	gateCheck               = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe gate answers at the pull request's head.\n:::\n"
+	gateCheckReworded       = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe gate answers at the pull request's current head alone.\n:::\n"
+	gateBranch              = "legion/GATE-1-p1"
+	gateBranchCheck         = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"" + gateBranch + "\"}\nThe gate answers at the pull request's head.\n:::\n"
+	gateBranchCheckReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"" + gateBranch + "\"}\nThe gate answers at the pull request's current head alone.\n:::\n"
+	gateBranchCICheck       = ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\"" + gateBranch + "\"}\n" +
+		"The server builds at the head.\n:::\n"
 )
 
 // gateRig is an issue of acme/widgets with the Verification document verification, whose pull
@@ -123,54 +133,149 @@ func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit st
 	}
 }
 
+// readinessAt is the gate's answer for pull request number of the rig's issue at head, and the
+// bot's readiness from it (botReadiness).
 func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.IssueResults, mergebot.Readiness) {
 	t.Helper()
 	results, err := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, number, r.evidence)
 	if err != nil {
 		t.Fatalf("the gate's answer of %s at %s: %v", r.issue, head, err)
 	}
-	priority := 1
-	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
-	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue,
-			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return results, mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, "main", mergewindow.ApprovalCheck{})
+	return results, botReadiness(r.issue, head, number, results)
 }
 
+// botReadiness is Ready's answer from results for pull request number of issue at head, a pull
+// request whose every other fact holds: the window frees it, it is approved and mergeable, and
+// ci-ok passed at head.
+func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
+	priority := 1
+	own := deliveryrank.Base{Issue: issue, Project: "GATE", Board: "a"}
+	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
+			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, "main", mergewindow.ApprovalCheck{})
+}
+
+// TestTheGateAnswerAtAHead reads the gate's answer at a pull request's head and the bot's
+// readiness from it (readinessAt). A check that names a branch passes only where a pass of it
+// stands at the head: a pass at an older head, a retracted pass and a pass whose check's words
+// moved leave the pull request out, and a check CI proves passes on its run at the head. While no
+// check of the issue names branches, a check that names no branch and whose answer at the head is
+// no result, with no CI side or a CI run absent there, keeps the pull request out of no group (the
+// owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d), and the gate
+// still fails it. A fail of such a check at the head, a pass and a fail of it there, a run of it
+// there that has not finished, a run the window's snapshot cannot decide, a head the gate reads no
+// run at (not_derived_at, after a push past the snapshot; no_head, an issue with no pull request
+// head) and a read of it there that failed still leave the pull request out, as does a fail of
+// another check beside it, and so does no result once a check of the issue names branches: at the
+// issue's own head, after the one pull request on that check's branch merged. The results route at
+// the head answers no pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
+	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 	for _, row := range []struct {
 		name, verification, head string
+		// number is the pull request the bot asks about, #70 where it is 0.
+		number int
 		// arrange records the results of the case.
 		arrange func(t *testing.T, r gateRig)
 		// evidence is the snapshot's checks of the pull request at head (gateRig.evidence).
 		evidence mergebot.SnapshotChecks
-		ready    bool
+		// want is the bot's readiness, and failing the checks the gate's answer fails.
+		want    mergebot.Readiness
+		failing []string
+		// errorNames, where it is set, is the pull request the gate's error names instead of an
+		// answer: one the issue holds no head of, which the bot leaves out as facts not read.
+		errorNames string
 	}{
-		{name: "a pass at the current head", verification: gateCheck, head: headCommit, ready: true,
+		{name: "a pass at the current head", verification: gateCheck, head: headCommit, want: ready,
 			arrange: func(t *testing.T, r gateRig) { r.pass(t, "k1", headCommit) }},
-		{name: "a pass at an older head", verification: gateCheck, head: newHeadCommit,
+		{name: "a pass at an older head", verification: gateBranchCheck, head: newHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
+				// r.head stores #70 at headCommit, so it comes before the write of the newer head.
+				r.head(t, 70, gateBranch, headCommit, nil)
 				r.pass(t, "k1", headCommit)
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
-		{name: "a retracted pass", verification: gateCheck, head: headCommit,
+		{name: "a retracted pass", verification: gateBranchCheck, head: headCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
+				r.head(t, 70, gateBranch, headCommit, nil)
 				id := r.pass(t, "k1", headCommit)
 				if response := retractAsPerson(t, r.handler, id, "The run was against the wrong branch."); response.Code != http.StatusCreated {
 					t.Fatalf("retract %s: status=%d body=%s", id, response.Code, response.Body.String())
 				}
 			}},
-		{name: "a pass whose check words moved", verification: gateCheck, head: headCommit,
+		{name: "a pass whose check words moved", verification: gateBranchCheck, head: headCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
+				r.head(t, 70, gateBranch, headCommit, nil)
 				r.pass(t, "k1", headCommit)
-				uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateCheckReworded)
+				uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateBranchCheckReworded)
 			}},
-		{name: "a check CI proves, whose run passed at the head", verification: ciEachHeadVerification, head: headCommit, ready: true,
+		{name: "a check CI proves, whose run passed at the head", verification: gateBranchCICheck, head: headCommit, want: ready,
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}},
 			arrange: func(t *testing.T, r gateRig) {
+				r.head(t, 70, gateBranch, headCommit, nil)
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
+			}},
+		{name: "a check that names no branch, with no result at the head", verification: gateCheck, head: headCommit,
+			want: ready, failing: []string{"k1"}, arrange: func(*testing.T, gateRig) {}},
+		{name: "a check that names no branch, whose result at the head is a fail", verification: gateCheck, head: headCommit,
+			want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				if response := recordResult(t, r.handler, r.issue, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+					t.Fatalf("record a fail of k1 at %s: status=%d body=%s", headCommit, response.Code, response.Body.String())
+				}
+			}},
+		{name: "a check that names no branch, with a pass and a fail at the head", verification: gateCheck, head: headCommit,
+			want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.pass(t, "k1", headCommit)
+				if response := recordResult(t, r.handler, r.issue, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+					t.Fatalf("record a fail of k1 at %s: status=%d body=%s", headCommit, response.Code, response.Body.String())
+				}
+			}},
+		{name: "a check that names no branch with no result at the head, beside one whose result there is a fail", head: headCommit,
+			verification: gateCheck + "\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe gate fails at the pull request's head.\n:::\n",
+			want:         resultsNotPassed, failing: []string{"k1", "k2"},
+			arrange: func(t *testing.T, r gateRig) {
+				if response := recordResult(t, r.handler, r.issue, resultBody("k2", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+					t.Fatalf("record a fail of k2 at %s: status=%d body=%s", headCommit, response.Code, response.Body.String())
+				}
+			}},
+		{name: "a check CI proves that names no branch, whose run at the head has not finished", verification: ciEachHeadVerification, head: headCommit,
+			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
+			want:     resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
+		{name: "a check CI proves that names no branch, whose run at the head the window's snapshot cannot decide", verification: ciEachHeadVerification, head: headCommit,
+			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}},
+			want:     resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
+		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push past the snapshot", verification: ciEachHeadVerification, head: headCommit,
+			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
+			want:     resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				// #70 moved to newHeadCommit after the window's snapshot at headCommit, so headCommit
+				// heads no pull request of the issue, and the gate reads no run there (not_derived_at).
+				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
+			}},
+		// Under the one applicability rule the gate reads the stored head of the pull request it is
+		// asked about, so for #70, which the issue no longer holds, it answers an error naming
+		// acme/widgets#70, and the bot leaves #70 out as facts not read: the interim lets no such
+		// pull request in.
+		{name: "a check CI proves that names no branch, of an issue the gate reads no head of", verification: ciEachHeadVerification, head: headCommit,
+			evidence:   mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
+			errorNames: "acme/widgets#70",
+			arrange: func(t *testing.T, r gateRig) {
+				// #70 is no longer attributed to the issue, so the issue holds no pull request head.
+				writeHead(t, r.served.deps.Store, "acme/widgets", 70, headCommit, "open", "")
+			}},
+		{name: "a check that names no branch, with no result at the issue's own head, after the part on a branch check's branch merged",
+			verification: gateBranchCheck + "\n:::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n",
+			head:         newHeadCommit, number: 71, want: resultsNotPassed, failing: []string{"w1"},
+			arrange: func(t *testing.T, r gateRig) {
+				merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+				r.head(t, 70, gateBranch, headCommit, &merged)
+				r.head(t, 71, "legion/GATE-1", newHeadCommit, nil)
+				r.pass(t, "k1", headCommit)
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -178,19 +283,57 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			r := newGateRig(t, row.verification)
 			r.evidence = row.evidence
 			row.arrange(t, r)
-			results, readiness := r.readinessAt(t, row.head, 70)
-			if row.ready {
-				if !readiness.Ready || !results.Read || len(results.Failing) != 0 {
-					t.Fatalf("at %s the gate answers %+v and the bot reads %+v; want the pull request ready", row.head, results, readiness)
+			number := cmp.Or(row.number, 70)
+			if row.errorNames != "" {
+				if _, err := r.gate.ResultsAt(t.Context(), r.issue, row.head, r.repo, r.base, number, r.evidence); err == nil || !strings.Contains(err.Error(), row.errorNames) {
+					t.Fatalf("at #%d's head %s the gate answers error %v; want an error naming %s", number, row.head, err, row.errorNames)
 				}
 				return
 			}
-			if readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed || !slices.Equal(results.Failing, []string{"k1"}) {
-				t.Fatalf("at %s the gate answers %+v and the bot reads %+v; want k1 failing and the pull request left out for its issue's results",
-					row.head, results, readiness)
+			results, readiness := r.readinessAt(t, row.head, number)
+			if readiness != row.want || !results.Read || !slices.Equal(results.Failing, row.failing) {
+				t.Fatalf("at #%d's head %s the gate answers %+v and the bot reads %+v; want the results read, failing %v, and %+v",
+					number, row.head, results, readiness, row.failing, row.want)
+			}
+			read := readResultsAt(t, r.handler, r.issue, row.head)
+			for _, check := range row.failing {
+				if stands := checkOf(t, read, check).PassStands; stands.Answer == model.PassStandsYes {
+					t.Errorf("the results route at %s answers %s %+v; want no pass of it, as the gate fails it", row.head, check, stands)
+				}
 			}
 		})
 	}
+	// With the window's snapshot in place of GitHub at the head, the gate's read gives a check that
+	// names no branch no read_failed at an open pull request's head, so this case gives
+	// gateResultsOf that answer at the head, as
+	// TestTheGateLeavesTheResultsUnreadWhereAReadAtThePullRequestFailed does, and Ready its results.
+	t.Run("a check that names no branch, whose read at the head failed", func(t *testing.T) {
+		t.Parallel()
+		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
+		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
+			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
+		}
+	})
+	// The gate's read answers a check CI proves absent only for a ci-ok run that proves no check
+	// (ciOKProvesNothing): the window's snapshot answers a name it holds no run of as
+	// snapshot_undecided. A Verification document takes no new check naming ci-ok (docs'
+	// ciCheckRuleCIOK), as results_ci_ok_test.go says, so this case gives gateResultsOf that answer at
+	// the head, a check that a document written before that rule holds, and Ready its results.
+	t.Run("a check CI proves that names no branch, whose run at the head is absent", func(t *testing.T) {
+		t.Parallel()
+		check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
+			CI:         &model.CheckCI{Run: mergebot.CIOKCheck, State: model.CIStateNoResult, Case: ciCaseAbsent, Commit: headCommit, Repo: "acme/widgets"},
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		if readiness := botReadiness("GATE-1", headCommit, 70, results); !readiness.Ready || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
+			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
+		}
+	})
 	t.Run("a missing issue", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, gateCheck)
@@ -432,8 +575,8 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 		{name: "a ci_repo check spelled with .git", check: "c1", verification: ciRepoCheck("acme/widgets.git")},
 		{name: "a ci_repo check spelled in capitals with .GIT", check: "c1", verification: ciRepoCheck("Acme/Widgets.GIT")},
 		{name: "a ci_repo check spelled with spaces around it", check: "c1", verification: ciRepoCheck(" acme/widgets ")},
-		// A blank ci_repo names no repository, so the ordinary read compares the check with every
-		// head, and the gate requires it at the other repository's pull request too.
+		// A blank ci_repo names no repository, so the check applies to a pull request of every
+		// repository, and the gate requires it at the other repository's pull request too.
 		{name: "a blank ci_repo", check: "c1", verification: ciRepoCheck(" "), other: []string{"c1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

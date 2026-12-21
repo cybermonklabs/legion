@@ -58,12 +58,15 @@ type statesIssueSpec struct {
 }
 
 // statesIssue is one issue of the run: its key as Dispatch filed it, its title, the row it is
-// driven by, and the number and branch of its pull request.
+// driven by, and the number and branch of its pull request. opened is the pull request the daemon's
+// record holds for it, and tester says whether its tester's run is started in the record (seed).
 type statesIssue struct {
 	key, title, row string
 	number          int
 	branch          string
 	links           []string
+	opened          statesPull
+	tester          bool
 }
 
 // head is the commit of issue's pull request named word: 40 lower-case hexadecimal characters of
@@ -142,10 +145,20 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/check-states.sh")
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
-	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
+	// daemon's project is its Dispatch project, so the run's project is a short one of its own
+	// unless a case's fixtures name one (statesCase.Project).
 	proof.cfg.Project = "CS" + randomSuffix(t)[:6]
-	if slices.ContainsFunc(cases, func(c statesCase) bool { return c.Name == "applicability" }) {
-		proof.cfg.Project = "ACME"
+	named := ""
+	for _, c := range cases {
+		if c.Project != "" && named != "" && c.Project != named {
+			t.Fatalf("the selected cases need the projects %s and %s; a run has one", named, c.Project)
+		}
+		if c.Project != "" {
+			named = c.Project
+		}
+	}
+	if named != "" {
+		proof.cfg.Project = named
 	}
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 16
@@ -182,7 +195,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Cleanup(r.dispatchDB.Close)
 	r.setUpDispatch()
 	if r.pane != nil {
-		r.prepareStatesTesterPane()
+		r.prepareStatesTesterPane(r.paneTarget())
 	}
 	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
 	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
@@ -234,16 +247,14 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 30 * time.Second}}
 }
 
-// The duplicate gate is forced because a group's fixture titles share words.
+// The duplicate gate is forced because a group's fixture titles share words. Each issue is filed in
+// its case's repository (statesCase.Repo), and the project's default repository is the first
+// selected case's, whose CI-results runs the CI reconcile pass lists first.
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	projectRepo := liveRepo
-	if r.pane != nil {
-		projectRepo = "acme/legion"
-	}
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": projectRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": r.cases[0].Repo}, http.StatusOK, nil)
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -253,16 +264,16 @@ func (r *statesProof) setUpDispatch() {
 			var created struct {
 				Key string `json:"key"`
 			}
-			input := map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true}
-			if projectRepo != liveRepo && c.Name == statesCIResultsGroup {
-				input["repo"] = liveRepo
-			}
+			input := map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true, "repo": c.Repo}
 			r.dispatch.user(http.MethodPost, "/api/v1/issues", input, http.StatusCreated, &created)
 			if created.Key == "" {
 				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
 			}
 			base++
 			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			// The daemon's record holds each issue's pull request on liveRepo, where the CI-record
+			// group drives its heads, except the one the tester pane tests (paneTarget).
+			issue.opened = statesPull{repo: liveRepo, number: issue.number, branch: issue.branch, head: issue.head("opened")}
 			verification := statesCIVerification
 			if spec.verification != nil {
 				verification = spec.verification(issue)
@@ -277,9 +288,12 @@ func (r *statesProof) setUpDispatch() {
 }
 
 // seed records each issue as the daemon would hold it while its tester works: a root handed to
-// Legion, in testing, on an open pull request, holding its tree's admission slot with its lifecycle
-// open, and a role prompt file of its tester, its implementer and its reviewer. The daemon holds
-// the check states of an issue it records alone (workflow's checkState).
+// Legion, in testing, on its open pull request (statesIssue.opened), with its spec's design gate
+// opened, which the merge bot reads before it stages or lands a pull request (mergebot's
+// readIssue), holding its tree's admission slot with its lifecycle open, and a role prompt file of
+// its tester, its implementer and its reviewer. The issue the tester pane tests also holds its
+// tester's open run (statesIssue.tester). The daemon holds the check states of an issue it records
+// alone (workflow's checkState).
 func (r *statesProof) seed() {
 	t := r.t
 	t.Helper()
@@ -295,21 +309,17 @@ func (r *statesProof) seed() {
 		}
 	}
 	var engine *workflow.Engine
-	if r.pane != nil {
+	if slices.ContainsFunc(all, func(issue *statesIssue) bool { return issue.tester }) {
 		engine = workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
-			repo, number, branch, head := liveRepo, issue.number, issue.branch, issue.head("opened")
-			if r.pane != nil && issue.row == "named" {
-				pull := r.pane.initial
-				repo, number, branch, head = pull.repo, pull.pull.number, pull.pull.branch, pull.pull.head
-			}
+			pull := issue.opened
 			// The seed writes the issue at testing with the plan, the task and the tester's open run
 			// that put it there, as the daemon holds an issue whose tester works (seedIssueAt).
 			seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-				Key: issue.key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: issue.key, Project: r.cfg.Project,
+				Key: issue.key, Repo: pull.repo, DefaultBranch: "main", GitHubRepo: pull.repo, Tree: issue.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 			}, phase.Testing)
@@ -317,25 +327,21 @@ func (r *statesProof) seed() {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
-				State: record.PullRequestOpen, Issue: issue.key, Repo: repo, Number: number, Branch: branch,
-				HeadSHA: head, Base: "main", Failing: []string{},
+				State: record.PullRequestOpen, Issue: issue.key, Repo: pull.repo, Number: pull.number, Branch: pull.branch,
+				HeadSHA: pull.head, Base: "main", Failing: []string{},
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 			}); err != nil {
 				return err
 			}
-			// The merge bot reads the design gate the daemon publishes before it stages or lands a
-			// pull request (mergebot's readIssue); an issue in testing has had its gate opened.
-			if r.pane != nil {
-				approved := 1
-				if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec,
-					ArtifactID: listed.PrimaryArtifactID, LatestVersion: approved, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-					return err
-				}
+			approved := 1
+			if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec,
+				ArtifactID: listed.PrimaryArtifactID, LatestVersion: approved, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+				return err
 			}
 			if err := r.admit(ctx, tx, issue.key); err != nil {
 				return err
 			}
-			if r.pane != nil && issue.row == "named" {
+			if issue.tester {
 				if err := startRoles(ctx, tx, r.records, engine, seeded, []claim.Role{claim.RoleTester}); err != nil {
 					return err
 				}

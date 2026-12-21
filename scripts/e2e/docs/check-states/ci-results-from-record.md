@@ -1,30 +1,40 @@
 # CI results from the record
 
 Run `CHECK_STATES_E2E_CASES=ci-results-from-record bash scripts/e2e/check-states.sh`.
-Each row uses the real listener, Dispatch and daemon and reads the stored state and daemon event.
-The stand-in must log no request attributable to state settlement.
 
-| Row | Input | Assertion |
+Dispatch takes a CI job's result for a check's state from the listener's CI record of the head and never from GitHub, driven through the real Envoy listener's GitHub webhook route, the real `envoy-dispatch` with its delivery intake, its check states settler and its CI reconcile pass, and the whole daemon `legion start` boots, over a PostgreSQL the caller names, a `nats-server` of the run's own and a stand-in of GitHub's REST API that logs what made each request (case group `ci-results-from-record`):
+a terminal success the record held before Dispatch started is published yes at its first settle;
+a terminal success in the record is published yes;
+a run in progress is not yes until its terminal success reaches the listener, whose settlement then publishes yes;
+a pull request's new head's success never makes its former head pass, and nothing reads the former head from GitHub;
+and a current head no webhook of its run reached, and one whose record expired, are each recovered by the CI reconcile pass and published yes;
+in every row the stand-in logs no request attributable to state settlement.
+Each row waits for its states on the `check.state_changed` events Dispatch appends.
+
+The group's issues are filed in `acme/widgets`, and the daemon runs over the fake runtime; no agent runs.
+It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and what the daemon holds (its store's `HeadStates`, and its engine's `workflow: a check state is held`).
+
+The stand-in logs each request with what made it, read off the credential it carries: an App JWT is Dispatch's App (an installation lookup or a token mint), the daemon's workflow token is the daemon's own read, and each installation token it mints is one of Dispatch's two App clients'.
+A minted token is the CI reconcile pass's once the stand-in has seen it list the runs of the CI-results workflows, which that pass alone lists, in every pass; the driver waits for that listing before any case drives a head.
+Every other minted token is the client of Dispatch's API, the one GitHub client the check states settler could reach, and a read of a commit's check runs, check suites or statuses made with it is attributable to state settlement: the stand-in answers it 500 and logs it so.
+The listener is given no GitHub address and reads nothing from GitHub.
+
+Two inputs differ from a deployment's, so a row sees in minutes what a deployment sees in days.
+The CI record's bucket is made before the listener starts with an age limit of three minutes in place of seven days: the listener opens a bucket it finds as it is, and Dispatch reads the limit off it.
+The `pull_request` deliveries of `former-head` and `recovered-current` carry GitHub's `updated_at` of eleven minutes ago, past the ten minutes the CI reconcile pass leaves a head's webhooks before it takes the head up.
+Dispatch runs that pass at its start and every ten seconds (`DISPATCH_TEST_CI_RECONCILE_AT_START`, `DISPATCH_TEST_CI_RECONCILE_INTERVAL`); no setting touches the settler, the delivery intake or the record watch.
+
+| row | driven by | read back as |
 | :--- | :--- | :--- |
-| `before-start` | A terminal success enters the listener's record while Dispatch is stopped; the listener is killed before settlement. | The first settle after Dispatch starts publishes `k3` yes, with CI case `success`, without a settlement event. |
-| `record-only` | The listener receives a terminal success for the open pull request's head. | `k3` is stored and published yes, with CI case `success`. |
-| `late-terminal` | A run starts, stays in progress for ten seconds, and then succeeds. | `k3` is never yes during the wait and becomes yes after the terminal settlement. |
-| `former-head` | A pull request moves from H1 to H2, where its run succeeds. | H2 is yes; H1 is never yes and is not read from GitHub after H2 is recovered. |
-| `recovered-current` | One current head has a missing terminal webhook and another has an expired record. | The reconcile pass reads each head, the listener settles each recovered record, and each becomes yes. |
+| `before-start` | #n opened at H; Dispatch stopped; `acme-unit`'s terminal success at H posted to the listener, which is then killed before its summary loop settles it; Dispatch started again with the listener down | the record holds the success and no settlement of #n reached the bus; the first state of `k3` at H after the start is yes, CI case `success` (`initial-event`) |
+| `record-only` | #n opened at H; `acme-unit`'s one delivery, its terminal success | `k3` at H yes, CI case `success`, in Dispatch's `check_states` too (`yes`) |
+| `late-terminal` | #n opened at H; `acme-unit`'s check run started; ten seconds; its terminal success | the in-progress state is not yes, CI case `not_completed`, and no yes comes in the ten seconds (`no-yes-before-terminal`); the listener's settlement of #n, then yes (`yes-after-settlement`) |
+| `former-head` | `acme-unit` in progress at H1 and #n opened there; its terminal success at H2; #n's `synchronize` from H1 to H2 | `k3` at H2 yes (`h2-yes`); `k3` at H1 never yes, and not yes in Dispatch or the daemon (`no-yes-at-h1`); a CI reconcile pass after the move took #n up at H2 (`h2-taken-up`) and no request read H1 (`no-read-of-h1`) |
+| `recovered-current` | #c opened at Hc, no webhook of `acme-unit` there, GitHub holding its success; #e opened at He before the second row with `acme-unit` in progress, GitHub holding its success since | the CI reconcile pass's read of Hc (`recovery-read`), then the listener's settlement of #c and yes, none before the read (`current-yes`); He's record gone from the bucket (`expired`), the pass's read of He (`expired-recovery-read`), then a settlement of #e and yes (`expired-yes`) |
 
-Every row requires the daemon to hold the published yes and the GitHub request log to hold no state-settler request.
+In every row the daemon holds the row's yes (`daemon-holds-yes`) and the stand-in's log holds no request attributable to state settlement (`settler-requests`).
 
-## Controls
-
-Plant each fault alone in product code, leaving the driver unchanged.
-
-| Fault | Required failure |
-| :--- | :--- |
-| Make the settler call `CommitCheckRuns`. | `record-only` fails at `settler-requests`. |
-| Skip the first settle after Dispatch starts. | `before-start` fails at `initial-event`. |
-| Treat an in-progress run as a pass. | `late-terminal` fails at `no-yes-before-terminal`. |
-| Substitute H2's record for H1's. | `former-head` fails at `no-yes-at-h1`. |
-| Remove the recovery-to-settler mark. | `recovered-current` fails at `current-yes`. |
-| Make `handleChecksEnvelope` mark nothing. | `late-terminal` fails at `yes-after-settlement` and `recovered-current` at `current-yes`. |
-
-The recovery-to-settler mark is the mark from `handleChecksEnvelope`: the reconcile pass writes the recovered run into the record and the listener's settlement reaches that handler.
+**Negative controls.**
+Each is a planted fault in the product code of `packages/envoy`, run alone, with the driver unchanged: a settler that calls `CommitCheckRuns` fails `record-only` at `settler-requests`; a start that does not settle the heads held then fails `before-start` at `initial-event`; a run not completed read as a pass fails `late-terminal` at `no-yes-before-terminal`; H2's record read for H1 fails `former-head` at `no-yes-at-h1`; and a `handleChecksEnvelope` (`internal/dispatch/delivery/intake.go`) that marks nothing fails `late-terminal` at `yes-after-settlement` and `recovered-current` at `current-yes`.
+The recovery-to-settler mark of `recovered-current` is that same mark: the CI reconcile pass writes a recovered run into the record, and the listener's settlement of that record, which `handleChecksEnvelope` marks, is the one way the recovered success reaches the settler (the pass's own `markPullRequest`, `internal/dispatch/cireconcile/pass.go`, marks only where a read brings no record).
+So the control that removes the recovery-to-settler mark and the one that makes `handleChecksEnvelope` mark nothing plant the same change, and it fails `recovered-current` at `current-yes`.
