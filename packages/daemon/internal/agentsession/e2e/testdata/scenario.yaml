@@ -2,6 +2,14 @@
 # answers each prompt that contains its match; the first rule that matches wins, so a rule whose
 # match contains another rule's match comes first.
 rules:
+  - name: tool-identity
+    match: e2e-tool-identity
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "id -u; LC_ALL=C cat ../dsn ../gateway-token-owner ../model-token; true"}
+      - text: e2e-tool-identity done
+
   - name: actors
     match: e2e-actors
     steps:

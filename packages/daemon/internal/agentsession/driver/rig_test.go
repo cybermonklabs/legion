@@ -84,6 +84,7 @@ type rig struct {
 	t       *testing.T
 	log     *sessionlog.PG
 	exec    *executor.Executor
+	execCfg executor.Config
 	execDir string
 	model   *model
 	agents  map[string][]byte
@@ -122,16 +123,23 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.exec, err = executor.New(executor.Config{
+	r.execCfg = executor.Config{
 		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(), Toolwrap: toolwrapBin,
 		Resolve: registry.Resolver(self), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	r.openExecutor()
 	t.Cleanup(func() { _ = r.exec.Close() })
 	return r
+}
+
+func (r *rig) openExecutor() {
+	r.t.Helper()
+	ex, err := executor.New(r.execCfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.exec = ex
 }
 
 // agent adds a definition file whose role prompt is prompt, calling models in order.
@@ -146,13 +154,15 @@ func (r *rig) agent(name, prompt string, models ...string) {
 // the driver has let each of its sessions go.
 func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver, func()) {
 	r.t.Helper()
+	// A driver started before an executor crash still holds the old endpoint.
+	ex := r.exec
 	cfg := Config{
 		Log: r.log, Model: r.model.call, Owner: owner,
 		Executor: func(_ context.Context, id string) (executor.Commander, error) {
 			if id != "driver-test" {
 				return nil, sessionlog.ErrNoExecutor
 			}
-			return r.exec, nil
+			return ex, nil
 		},
 		Agents: func(name string) ([]byte, error) {
 			body, ok := r.agents[name]

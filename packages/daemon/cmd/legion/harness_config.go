@@ -34,12 +34,14 @@ type harnessConfig struct {
 	CostLimit       *float64             `yaml:"cost_limit"`
 	Operators       []string             `yaml:"operators"`
 	StdioActor      string               `yaml:"stdio_actor"`
+	RecordDir       string               `yaml:"record_dir"`
+	OutputDir       string               `yaml:"output_dir"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
 	Toolwrap string `yaml:"toolwrap"`
 	Executor struct {
 		ID        string `yaml:"id"`
-		Dir       string `yaml:"dir"`
 		Workdir   string `yaml:"workdir"`
+		ToolUser  string `yaml:"tool_user"`
 		Listen    string `yaml:"listen"`
 		URL       string `yaml:"url"`
 		TokenFile string `yaml:"token_file"`
@@ -116,8 +118,10 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"compact-at", cfgInt(cfg.CompactAt)},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},
 		{"cost-limit", cfgFloat(cfg.CostLimit)},
-		{"executor-dir", cfgString(cfg.Executor.Dir)},
+		{"record-dir", cfgString(cfg.RecordDir)},
+		{"output-dir", cfgString(cfg.OutputDir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},
+		{"tool-user", cfgString(cfg.Executor.ToolUser)},
 		{"toolwrap", cfgString(cfg.Toolwrap)},
 		{"executor-listen", cfgString(cfg.Executor.Listen)},
 		{"executor-url", cfgString(cfg.Executor.URL)},

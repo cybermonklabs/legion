@@ -335,8 +335,9 @@ func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 }
 
 // A call whose executor record is gone after a crash, with its toolwrap and its process, is shown
-// to the model as one that may have run, and is not run again. Control: a driver that runs a
-// missing call again starts a second tool_started, and the test fails.
+// to the model as one that may have run. The new driver must not even send Run: the log's
+// duplicate-start fence would hide an attempted retry from the count of tool_started events.
+// Control: a driver that sends Run for a missing call fails the observed command count.
 func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: time.Second, poll: time.Second})
@@ -358,8 +359,11 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 		data, err := os.ReadFile(path)
 		return rec, err == nil && json.Unmarshal(data, &rec) == nil && rec.State == toolwrap.StateRunning
 	})
-	// Freeze toolwrap so it records nothing, kill the tool, delete the record, then kill toolwrap:
-	// the machine lost every trace of the call.
+	// The executor stops before the record disappears; only a new executor can report it missing.
+	if err := r.exec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Freeze toolwrap so the crash leaves no exit record.
 	if err := syscall.Kill(rec.Supervisor, syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
@@ -372,8 +376,22 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	r.start("next", nil)
+	r.openExecutor()
+	observed := &observedRuns{Commander: r.exec}
+	r.start("next", func(c *Config) {
+		resolve := c.Executor
+		c.Executor = func(ctx context.Context, id string) (executor.Commander, error) {
+			ex, err := resolve(ctx, id)
+			if err != nil || ex != observed.Commander {
+				return ex, err
+			}
+			return observed, nil
+		}
+	})
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	if n := observed.runs.Load(); n != 0 {
+		t.Errorf("the next driver sent %d Run commands after finding the record missing", n)
+	}
 	var result event.Event
 	for _, ev := range r.events(sid) {
 		switch ev.Kind {
@@ -395,6 +413,16 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	if len(last) != 1 || !last[0].isError || last[0].text != mayHaveRunText {
 		t.Fatalf("the model read the call's result as %+v, want the may-have-run text as an error", last)
 	}
+}
+
+type observedRuns struct {
+	executor.Commander
+	runs atomic.Int32
+}
+
+func (o *observedRuns) Run(ctx context.Context, run executor.Run) error {
+	o.runs.Add(1)
+	return o.Commander.Run(ctx, run)
 }
 
 // A turn whose first model fails falls back to the next and ends done; a turn whose every model

@@ -46,6 +46,232 @@ type rig struct {
 	logs chan string
 }
 
+func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
+	r := newRig(t)
+	_ = r.e.Close()
+	out := t.TempDir()
+	r.e = r.openWith(out, 0)
+	r.run("burst", `printf '%065536d' 0; sleep 1; `+waitForGo)
+	path := filepath.Join(out, r.sid.String()+".burst.out")
+	rec := r.record("burst")
+	r.stopRunningToolAtCleanup(rec)
+	if rec.Output != path {
+		t.Fatalf("record %+v, want output at %s", rec, path)
+	}
+	testwait.Eventually(t, "the live output on disk", func() bool {
+		info, err := os.Stat(path)
+		return err == nil && info.Size() == 65536
+	})
+	for _, pattern := range []string{"*.out", "*/*.out"} {
+		if matches, err := filepath.Glob(filepath.Join(r.dir, pattern)); err != nil || len(matches) != 0 {
+			t.Fatalf("output in the record directory: %v, %v", matches, err)
+		}
+	}
+	_ = r.e.Close()
+	r.e = r.openWith(t.TempDir(), 0)
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("burst"); res.Status != event.StatusOK || res.OutputRef == nil || res.OutputRef.To != 2 {
+		t.Fatalf("result %+v, want ok with two chunks from the old output directory", res)
+	}
+	testwait.Eventually(t, "the record and old output to go", func() bool {
+		return r.record("burst") == nil && !fileExists(path)
+	})
+}
+
+func TestAnExecutorRemovesOutputItHasNoRecordOf(t *testing.T) {
+	r := newRig(t)
+	_ = r.e.Close()
+	out := t.TempDir()
+	dir := sessionDir(r.dir, r.sid)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(out, r.sid.String()+".kept.out")
+	orphans := []string{filepath.Join(out, r.sid.String()+".gone.out"), filepath.Join(dir, "gone.in"), filepath.Join(dir, "gone.log")}
+	for _, path := range append([]string{kept}, orphans...) {
+		if err := os.WriteFile(path, []byte("output from before the restart"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.log.plan(t, r.sid, "kept")
+	zero := 0
+	if err := toolwrap.WriteRecord(recordPath(r.dir, r.sid, "kept"), &toolwrap.Record{
+		State: toolwrap.StateExited, Session: r.sid, Call: "kept", Epoch: r.epoch, Output: kept, ExitCode: &zero,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.e = r.openWith(out, 0)
+	for _, path := range orphans {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("orphan %s: stat answered %v, want missing", path, err)
+		}
+	}
+	if got := text(r.result("kept")); got != "output from before the restart" {
+		t.Fatalf("kept result text = %q, want the contents of its output file", got)
+	}
+	testwait.Eventually(t, "the collected output to go", func() bool { return !fileExists(kept) })
+}
+
+func TestAnOutputDirHasOneExecutor(t *testing.T) {
+	r := newRig(t)
+	_ = r.e.Close()
+	out := t.TempDir()
+	r.e = r.openWith(out, 0)
+	cfg := r.e.cfg
+	cfg.Dir = t.TempDir()
+	second, err := New(cfg)
+	if second != nil {
+		_ = second.Close()
+	}
+	if !errors.Is(err, ErrDirHeld) {
+		t.Fatalf("a second executor on %s: %v, want ErrDirHeld", out, err)
+	}
+}
+
+func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
+	t.Run("removed while a call runs", func(t *testing.T) {
+		r := newRig(t)
+		r.run("normal", "true")
+		r.result("normal")
+		testwait.Eventually(t, "ordinary cleanup", func() bool { return r.record("normal") == nil })
+		if r.e.Err() != nil {
+			t.Fatalf("ordinary cleanup lost the executor: %v", r.e.Err())
+		}
+		r.run("lost-call", "sleep 30")
+		rec := r.record("lost-call")
+		r.stopRunningToolAtCleanup(rec)
+		if err := os.RemoveAll(r.dir); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-r.e.Lost():
+		case <-time.After(2 * time.Second):
+			t.Fatal("the executor did not detect the lost call")
+		}
+		if err := r.e.Err(); !errors.Is(err, ErrRecordDirLost) || !strings.Contains(err.Error(), "lost-call") {
+			t.Fatalf("Err() = %v, want ErrRecordDirLost naming lost-call", err)
+		}
+		err := r.e.Run(testwait.Context(t), r.command("too-late", shellArgs{Command: "touch too-late"}))
+		if !errors.Is(err, ErrRecordDirLost) {
+			t.Fatalf("Run answered %v, want ErrRecordDirLost", err)
+		}
+		if _, ok := r.log.started(t, r.sid, "too-late"); ok || fileExists(r.file("too-late")) {
+			t.Fatal("Run started a tool after the executor lost its records")
+		}
+	})
+	t.Run("identity replaced while idle", func(t *testing.T) {
+		r := newRig(t)
+		if err := os.WriteFile(filepath.Join(r.dir, ".identity"), []byte(uuid.NewString()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch})
+		if !errors.Is(err, ErrRecordDirLost) {
+			t.Fatalf("Reconcile answered %v, want ErrRecordDirLost", err)
+		}
+		select {
+		case <-r.e.Lost():
+		default:
+			t.Fatal("the executor did not signal the lost identity")
+		}
+	})
+	t.Run("record directory replaced with a file", func(t *testing.T) {
+		r := newRig(t)
+		if err := os.Rename(r.dir, filepath.Join(t.TempDir(), "old-records")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(r.dir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "not-running", Epoch: r.epoch}); !errors.Is(err, ErrRecordDirLost) {
+			t.Fatalf("Kill answered %v, want ErrRecordDirLost", err)
+		}
+	})
+}
+
+func TestADroppedStartingRecordDoesNotLoseTheExecutor(t *testing.T) {
+	r := newRig(t)
+	_ = r.e.Close()
+	r.e = r.openWith(r.dir, 2*time.Second)
+	_, rec := r.held("held")
+	t.Cleanup(func() { _ = syscall.Kill(-rec.PGID, syscall.SIGKILL) })
+	if err := os.WriteFile(rec.Output, make([]byte, ChunkSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}}
+	if got, err := r.e.Reconcile(testwait.Context(t), cmd); err != nil || len(got.Live) != 1 {
+		t.Fatalf("Reconcile = %+v, %v; want held live", got, err)
+	}
+	testwait.Eventually(t, "the follower to read the starting record and its output", func() bool {
+		return len(r.log.chunks(t, r.sid, "held")) == 1
+	})
+	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if !toolwrap.WaitFor(100*time.Millisecond, func() bool { return !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) }) {
+		t.Fatal("the held supervisor did not die")
+	}
+	if got, err := r.e.Reconcile(testwait.Context(t), cmd); err != nil || len(got.Missing) != 1 || r.record("held") != nil {
+		t.Fatalf("Reconcile = %+v, %v; want held missing with no record", got, err)
+	}
+	select {
+	case <-r.e.Lost():
+		t.Fatalf("dropping a starting record lost the executor: %v", r.e.Err())
+	case <-time.After(3 * time.Second):
+	}
+	if err := r.e.Err(); err != nil {
+		t.Fatal(err)
+	}
+	r.run("next", "echo next")
+	if got := text(r.result("next")); got != "next\n" {
+		t.Fatalf("next result = %q, want next", got)
+	}
+}
+
+func TestRemoveRetiredWaitsForItsTools(t *testing.T) {
+	r := newRig(t)
+	_ = r.e.Close()
+	out := t.TempDir()
+	r.e = r.openWith(out, 0)
+	r.run("retiring", "sleep 30")
+	rec := r.record("retiring")
+	r.stopRunningToolAtCleanup(rec)
+	if err := RemoveRetired(r.dir, out); !errors.Is(err, ErrDirHeld) {
+		t.Fatalf("retiring an open executor: %v, want ErrDirHeld", err)
+	}
+	_ = r.e.Close()
+	if err := RemoveRetired(r.dir, out); !errors.Is(err, ErrLiveTools) {
+		t.Fatalf("retiring an executor with a live toolwrap: %v, want ErrLiveTools", err)
+	}
+	if !fileExists(out) || r.record("retiring") == nil {
+		t.Fatal("the refusal removed the output directory or live record")
+	}
+	if err := syscall.Kill(rec.Supervisor, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "toolwrap and its tool to die", func() bool {
+		return !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) && !toolwrap.Alive(rec.PID, rec.Start)
+	})
+	for range 2 {
+		if err := RemoveRetired(r.dir, out); err != nil || fileExists(r.dir) || fileExists(out) {
+			t.Fatalf("retiring stopped executor: %v, want both directories gone", err)
+		}
+	}
+}
+
+func (r *rig) stopRunningToolAtCleanup(rec *toolwrap.Record) {
+	r.t.Helper()
+	if rec == nil {
+		r.t.Fatal("Run returned without its running record")
+	}
+	r.t.Cleanup(func() {
+		if toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
+			_ = syscall.Kill(rec.Supervisor, syscall.SIGTERM)
+		}
+	})
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	return newRigIn(t, t.TempDir(), nil)
@@ -63,6 +289,10 @@ func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 // open opens a new executor over the rig's directory, as a restarted executor does. Its tools run
 // under the legion-toolwrap binary TestMain resolved.
 func (r *rig) open() *Executor {
+	return r.openWith(r.dir, 20*time.Millisecond)
+}
+
+func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	r.t.Helper()
 	logf := func(format string, args ...any) {
 		r.t.Logf(format, args...)
@@ -72,9 +302,9 @@ func (r *rig) open() *Executor {
 		}
 	}
 	e, err := New(Config{
-		ID: "executor-test", Dir: r.dir, Workdir: r.work, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Workdir: r.work, Toolwrap: toolwrapBin,
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
-		Grace: 500 * time.Millisecond, Poll: 20 * time.Millisecond, Logf: logf,
+		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -676,7 +906,7 @@ func (r *rig) held(call string) (io.WriteCloser, *toolwrap.Record) {
 	}
 	r.log.plan(r.t, r.sid, call)
 	spec, err := json.Marshal(toolwrap.Spec{
-		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.dir, r.sid, call),
+		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.e.cfg.OutputDir, r.sid, call),
 		Argv: []string{"sh", "-c", "touch ran"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: r.work, Grace: 500,
 	})
 	if err != nil {
