@@ -5169,6 +5169,51 @@ func TestLegacyMergeApprovalRecoveryAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestForwardMergeWithoutReviewNeverRerunsAFinalPlaceAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name, mergeRole string
+		lastPhase       workflow.Phase
+	}{
+		{"reviewer at merge", workflow.Reviewer, workflow.Retro},
+		{"reviewer at retro", workflow.Merger, workflow.Retro},
+		{"reviewer after merge", workflow.Merger, workflow.Reviewing},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start := caseAt(2, false)
+			start.Tasks[0].Line = []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer},
+				{Phase: workflow.Merging, Role: c.mergeRole},
+				{Phase: c.lastPhase, Role: workflow.Reviewer},
+			}
+			start.Rows, start.Runs = nil, nil
+			start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
+			pr := start.PullRequest
+			pr.Head = "h3"
+			events := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
+				Task: "a", Cause: "synchronize", PullRequest: pr,
+			})}
+			states, effects := goAnswers(start, events)
+			got := states[0]
+			if got.PullRequest.Head != "h3" || got.Tasks[0].At != 2 || len(got.Tasks[0].Reruns) != 0 ||
+				got.PullRequest.ResetWhy != "" || slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectOweTask
+			}) {
+				t.Fatalf("forward merge changed the review state: pull request=%+v, task=%+v, effects=%+v",
+					got.PullRequest, got.Tasks[0], effects[0])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

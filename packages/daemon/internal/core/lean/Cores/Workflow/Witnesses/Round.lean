@@ -199,8 +199,74 @@ theorem recovery_requires_completion : ForwardNeedsCompletion step :=
   forward_without_completion_owes_review.1
 
 theorem recovery_without_completion_refuted : ¬ ForwardNeedsCompletion recoverWithoutCompletion := by
+  unfold ForwardNeedsCompletion
   decide +kernel
 
+
+/-- The reviewer role belongs to the merge, the retro, or a review after the merge. -/
+def finalReviewer (mergeRole : String) (lastPhase : Phase) : State :=
+  { atMerge default with
+    tasks := [task "a" [implementer, lineStep Merging mergeRole false false "",
+      lineStep lastPhase Reviewer false false TypeReview] 2],
+    rows := [], runs := [] }
+
+def NoFinalRerun (next : State → Event → State × List Effect) (s : State) : Prop :=
+  let out := next s forwardHead
+  out.1.pullRequest.head = "h3" ∧ (out.1.tasks.getD 0 default).«at» = 2 ∧
+    (out.1.tasks.getD 0 default).reruns = [] ∧ out.1.pullRequest.resetWhy = "" ∧
+    out.2.any (·.kind == EffectOweTask) = false
+
+theorem forward_skips_reviewer_at_merge : NoFinalRerun step (finalReviewer Reviewer Retro) := by
+  unfold NoFinalRerun
+  decide +kernel
+
+theorem forward_skips_reviewer_at_retro : NoFinalRerun step (finalReviewer Merger Retro) := by
+  unfold NoFinalRerun
+  decide +kernel
+
+theorem forward_skips_reviewer_after_merge : NoFinalRerun step (finalReviewer Merger Reviewing) := by
+  unfold NoFinalRerun
+  decide +kernel
+
+def FinalRecoveryPlaces (next : State → Event → State × List Effect) : Prop :=
+  NoFinalRerun next (finalReviewer Reviewer Retro) ∧
+  NoFinalRerun next (finalReviewer Merger Retro) ∧
+  NoFinalRerun next (finalReviewer Merger Reviewing)
+
+theorem forward_skips_final_reviewer : FinalRecoveryPlaces step :=
+  ⟨forward_skips_reviewer_at_merge, forward_skips_reviewer_at_retro, forward_skips_reviewer_after_merge⟩
+
+/-- Put back the zero-only place check on the forward-recovery path. -/
+def zeroOnlyRecovery (s : State) (e : Event) : State × List Effect := Id.run do
+  let out := step s e
+  if e.kind != EventPullRequest || e.pullRequest.newWork || out.1.pullRequest.head == s.pullRequest.head then
+    return out
+  let (ti, found) := taskIndex out.1.tasks e.pullRequest.task
+  if !found then return out
+  let t := out.1.tasks.getD ti default
+  let pr := out.1.pullRequest
+  let place := rolePlace t Reviewer
+  if place == 0 || standing t != Merging || pr.state != PullRequestOpen || pr.approval.yes ||
+      pr.resetWhy != "" || !t.reruns.isEmpty then
+    return out
+  let row := rowAt out.1.rows t.id place Reviewer
+  let d := row.decision
+  if completionDecided row d && d.state == DecisionApproved && d.head == s.pullRequest.head then
+    return ({ out.1 with pullRequest.approval := { yes := true, head := d.head } }, out.2)
+  let why := "no recorded approval names the prior head"
+  let st := rerunAgain { s := { out.1 with pullRequest.resetWhy := why }, effects := out.2, «at» := e.«at» }
+    ti why [place] false
+  return (st.s, st.effects)
+
+theorem zero_only_recovery_refuted :
+    ¬ NoFinalRerun zeroOnlyRecovery (finalReviewer Reviewer Retro) ∧
+    ¬ NoFinalRerun zeroOnlyRecovery (finalReviewer Merger Retro) ∧
+    ¬ NoFinalRerun zeroOnlyRecovery (finalReviewer Merger Reviewing) := by
+  unfold NoFinalRerun
+  decide +kernel
+
+theorem final_recovery_plant_refuted : ¬ FinalRecoveryPlaces zeroOnlyRecovery :=
+  fun h => zero_only_recovery_refuted.1 h.1
 
 #print axioms github_review_inert
 #print axioms github_approval_refuted

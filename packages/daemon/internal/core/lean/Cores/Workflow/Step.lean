@@ -1207,7 +1207,7 @@ def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) : Steppin
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
   let place := rolePlace t Reviewer
-  if place == 0 || standing t != Merging || pr.state != PullRequestOpen || pr.approval.yes ||
+  if !isStepPlace t place || place >= t.«at» || standing t != Merging || pr.state != PullRequestOpen || pr.approval.yes ||
       pr.resetWhy != "" || !t.reruns.isEmpty then
     return st
   let row := rowAt st.s.rows t.id place Reviewer

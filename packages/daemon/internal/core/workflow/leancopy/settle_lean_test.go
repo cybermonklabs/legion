@@ -462,7 +462,8 @@ func TestLean_RoundRules_round_names_only_own(t *testing.T) {
 var reviewCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Round",
 	"Workflow.Witnesses.Round.github_review_inert",
 	"Workflow.Witnesses.Round.forward_restores_completed_approval",
-	"Workflow.Witnesses.Round.recovery_requires_completion")
+	"Workflow.Witnesses.Round.recovery_requires_completion",
+	"Workflow.Witnesses.Round.forward_skips_final_reviewer")
 
 func TestLean_ReviewCompletion_gitHubInert(t *testing.T) {
 	reviewCompletion.Check(t, "Workflow.Witnesses.Round.github_review_inert")
@@ -474,6 +475,10 @@ func TestLean_ReviewCompletion_forwardRestores(t *testing.T) {
 
 func TestLean_ReviewCompletion_requiresCompletion(t *testing.T) {
 	reviewCompletion.Check(t, "Workflow.Witnesses.Round.recovery_requires_completion")
+}
+
+func TestLean_ReviewCompletion_skipsFinalReviewer(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.forward_skips_final_reviewer")
 }
 
 var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",

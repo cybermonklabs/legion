@@ -696,6 +696,11 @@
       "test": "TestLean_ReviewCompletion_requiresCompletion"
     },
     {
+      "name": "Workflow.Witnesses.Round.forward_skips_final_reviewer",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_skipsFinalReviewer"
+    },
+    {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
@@ -10999,6 +11004,13 @@
       "module": "Cores.Workflow.Witnesses.Round",
       "refutes": "Workflow.Witnesses.Round.recovery_requires_completion",
       "witness": "Workflow.Witnesses.Round.recovery_without_completion_refuted"
+    },
+    {
+      "id": "review-recover-final-place",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.forward_skips_final_reviewer",
+      "witness": "Workflow.Witnesses.Round.final_recovery_plant_refuted"
     },
     {
       "id": "go-started-waiter-kept",
