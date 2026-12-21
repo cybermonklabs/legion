@@ -534,7 +534,7 @@ theorem completionInputs_ne {s : State} {t : Task} {p : Int64} (hr : (completion
     (hn : attestedInputs s t p ≠ []) : (completionInputs s t p).1 ≠ [] := by
   have tail : ∀ acc : List Input,
       let res := Id.run (forIn (attestedInputs s t p) ((none : Option (List Input × Bool)), acc) fun id __s =>
-        if ((taskOf s.tasks id).fst.passedHead == "" || id != t.id && !stepsPassed (taskOf s.tasks id).fst) = true then
+        if ((taskOf s.tasks id).fst.passedHead == "" || id != t.id && !inputPassed (taskOf s.tasks id).fst) = true then
           pure (ForInStep.done (some ([], false), __s.snd))
         else pure (ForInStep.yield (none, putInput __s.snd { key := id, head := (taskOf s.tasks id).fst.passedHead })))
       (res.1 = none ∨ res.1 = some ([], false)) ∧ (res.1 = none → res.2 ≠ []) := by
@@ -1195,8 +1195,10 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
-theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
+theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) := by
+  have before := Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro
+    (Ph.endOverRuns (p := none) (Ph.settleAttestations (ph_init s at_ h)))))
+  exact rejoinStaleFinishedAttesters_keeps _ before fun _ _ hx _ _ _ => hx.rejoinAttester
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=
