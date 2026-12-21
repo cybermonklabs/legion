@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Envoy skill keeps the `curl` of `GET /v1/roles/<role>` for a shell where `ENVOY_TOKEN_FILE`
+  is set, and tells a Legion pod's shell without that file to use `envoy_role_get`. A Legion pod's
+  shell has that file only where its daemon hands its pods the listener's bearer; without it the
+  listener refuses the call. Before, the skill sent every Legion pod's shell to that `curl`.
+time: 2026-12-20T03:32:30Z
+custom:
+  Issue: pr11040

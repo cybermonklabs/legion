@@ -685,6 +685,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	if o.bootSupervisor != nil {
+		o.bootSupervisor(s.supervisor)
+	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
 	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
 	// the supervision, which exists only now; the runtime was built inside openSupervision before
@@ -915,6 +919,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The boot is named on the hold's session, as a daemon with the workflow names its boot once
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
+	}
+	if wakePacer != nil {
+		wakePacer.SetBoot(bootID)
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on

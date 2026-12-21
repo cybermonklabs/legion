@@ -26,8 +26,8 @@ export const OWN_CONTRACT = daemonContract(pkg, import.meta.dir);
 export const PROJECT = "skillsstandin";
 /** The repository and default branch the stand-in's state puts every issue on: its seventh and
  *  eighth words, the rig's world (rig-world.json), which the pane's addressing reads too. */
-export const REPOSITORY = RIG_WORLD.repository;
-export const DEFAULT_BRANCH = RIG_WORLD.defaultBranch;
+const REPOSITORY = RIG_WORLD.repository;
+const DEFAULT_BRANCH = RIG_WORLD.defaultBranch;
 export const REPO = [REPOSITORY, DEFAULT_BRANCH] as const;
 
 export interface Standin {

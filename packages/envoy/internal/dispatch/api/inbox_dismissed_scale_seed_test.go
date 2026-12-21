@@ -106,9 +106,7 @@ func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label 
 	}
 }
 
-// dismissedScaleMessagePairs writes count Agent threads: a one-off message to the session and the
-// session's reply under it, which is every row an Agent row is read from (no delivery row, since
-// the Inbox leaves out only a root an attempt was accepted on).
+// dismissedScaleMessagePairs writes count Agent threads, each with a direct message and a reply.
 func dismissedScaleMessagePairs(t *testing.T, shape *dismissedScaleShape, label string, count, olderThan int) {
 	t.Helper()
 	ctx := context.Background()

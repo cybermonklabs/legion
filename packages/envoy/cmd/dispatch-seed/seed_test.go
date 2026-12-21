@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -227,6 +228,55 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
+}
+
+func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
+	document := drawnDocument{
+		title: "Example",
+		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
+			{ID: "heading", Type: "heading", From: 0, To: 6},
+			{ID: "heading", Type: "heading", From: 6, To: 12},
+		}}},
+	}
+	if count := documentWindowCount(document); count != 1 {
+		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
+	}
+}
+
+func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	planned, err := planSearch(ctx, newSizes(testScale))
+	if err != nil {
+		t.Fatalf("plan the seed: %v", err)
+	}
+	database := storetest.Open(t)
+	seedAtOnce(t, testScale, database)
+
+	// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
+	rows, err := database.Pool.Query(ctx, `
+		select 'issue' as kind, count(*) from issues i
+		where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
+		union all
+		select kind, count(*) from embeddings
+		where kind in `+refs.WindowKinds+` and text_snapshot ~ '[^[:space:]]'
+		group by kind
+	`)
+	if err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	seeded := map[string]int{}
+	var kind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
+		seeded[kind] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	if !maps.Equal(planned.Kinds, seeded) {
+		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
+	}
 }
 
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule

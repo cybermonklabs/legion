@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
@@ -298,7 +298,13 @@ test("envoy-send sends to the listener and with the bearer its envoy.json names"
     }),
   )
   const send = Bun.spawn(
-    ["bun", resolve(import.meta.dir, "../bin/envoy-send.ts"), "ses_receiver", "file", "send"],
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../bin/envoy-send.ts"),
+      "ses_receiver",
+      "file",
+      "send",
+    ],
     {
       cwd: scratch,
       env: {
@@ -329,6 +335,10 @@ function envoyConfig(token: string): string {
   return file
 }
 
+// A printed resend command starts `bun` by name, under a HOME of this file's own, where a version
+// manager's shim of bun exits 1, so the running bun's directory goes first on its PATH.
+const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
+
 /**
  * Runs `envoy-send` as a person does, against the stand-in listener, with a bearer file: with
  * `args`, or as `command` through bash. `env` replaces the environment it runs in, which is
@@ -345,14 +355,14 @@ async function runEnvoySend(
   const file = envoyConfig(options.token ?? fixtureSecret("listener"))
   const send = Bun.spawn(
     options.command === undefined
-      ? ["bun", resolve(import.meta.dir, "../bin/envoy-send.ts"), ...args]
+      ? [process.execPath, resolve(import.meta.dir, "../bin/envoy-send.ts"), ...args]
       : ["bash", "-c", options.command],
     {
       cwd: scratch,
       env: {
         ...NO_TRANSPILER_CACHE,
         ...(options.env ?? {
-          PATH: process.env["PATH"] ?? "",
+          PATH: bunFirstPath,
           HOME: scratch,
           ENVOY_CONFIG_FILE: file,
         }),
@@ -625,7 +635,7 @@ test("the printed resend goes to the send's listener from a shell whose settings
     )
     const again = await runEnvoySend([], {
       command: resend,
-      env: { PATH: process.env["PATH"] ?? "", HOME: scratch, XDG_CONFIG_HOME: xdg },
+      env: { PATH: bunFirstPath, HOME: scratch, XDG_CONFIG_HOME: xdg },
     })
     expect(again.code).toBe(0)
     expect(other).toEqual([])

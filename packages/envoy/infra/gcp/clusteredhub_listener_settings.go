@@ -59,17 +59,17 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 }
 
 // newClusteredHubListenerSettings resolves the session listener l, declared at path, and the
-// listener user the hub renders for it: both nil without one, where natsReplicas, which only the
-// listener takes, is refused, and so is tailnet, whose hosts forward the Tailscale Service's port
-// 9020 to it. The listener runs as its machine id in a pod of its own and serves on every address
-// of that pod on the listener's default port, reached through its cluster Service, which a
-// NetworkPolicy admits the tailnet entry's pods and the pods of clientNamespaces alone to, and
-// where each tailnet host forwards the Tailscale Service's port 9020; it reaches NATS through the
-// hub's client Service. Its machine id is tailnet.serviceName by default with tailnet and
-// required without it, where no other name of the hub's is the listener's, and is held, naming
-// <path>.machineId, to the durable of the listener's consumer-name mode
-// (core.CheckMachineIDInMode): with consumerNames fresh that is a fresh name, listener-<id>~ and
-// 22 characters, so a plain id fits up to 223 bytes rather than 246. Without tailnet,
+// listener user the hub renders for it: both nil without one, where natsReplicas and
+// notificationsRetention, which only the listener takes, are refused, and so is tailnet, whose
+// hosts forward the Tailscale Service's port 9020 to it. The listener runs as its machine id in a
+// pod of its own and serves on every address of that pod on the listener's default port, reached
+// through its cluster Service, which a NetworkPolicy admits the tailnet entry's pods and the pods
+// of clientNamespaces alone to, and where each tailnet host forwards the Tailscale Service's port
+// 9020; it reaches NATS through the hub's client Service. Its machine id is tailnet.serviceName by
+// default with tailnet and required without it, where no other name of the hub's is the
+// listener's, and is held, naming <path>.machineId, to the durable of the listener's consumer-name
+// mode (core.CheckMachineIDInMode): with consumerNames fresh that is a fresh name, listener-<id>~
+// and 22 characters, so a plain id fits up to 223 bytes rather than 246. Without tailnet,
 // clientNamespaces names at least one namespace, since nothing else reaches the listener. The
 // credential it requires of a caller is clusteredHubListenerCredentialFor's to resolve. A listener
 // that requires none answers on the Service's tailnet name and on every further address
@@ -109,6 +109,9 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		}
 		if args.NatsReplicas != nil {
 			return nil, nil, core.InputErrorf("natsReplicas", "natsReplicas is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NATS_REPLICAS)")
+		}
+		if args.NotificationsRetention != nil {
+			return nil, nil, core.InputErrorf("notificationsRetention", "notificationsRetention is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NOTIFICATIONS_RETENTION)")
 		}
 		return nil, nil, nil
 	}
@@ -222,6 +225,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		AllowedHosts:            hosts,
 		NATSReplicas:            s.natsReplicas,
 		StreamMaxBytes:          s.streamMaxBytes,
+		NotificationsRetention:  s.notificationsRetention,
 		SenderMessagesPerMinute: rate,
 		SenderMessageBurst:      burst,
 		ConsumerNames:           l.ConsumerNames,

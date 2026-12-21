@@ -324,6 +324,10 @@
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 #                             before the hard kill of its process group (default 30)
+#   SKILL_SCENARIOS_JUDGE_IMAGE  the tag Docker holds the judge image's bytes under, in place of its
+#                             digest (judge_image), for a Docker that loaded it and cannot pull
+#                             (//packages/pi-legion:bun_test_judge_docker); it must end in `-` and
+#                             the first eight hex of that digest, or every command refuses it
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
 #                             cgroup.subtree_control. The caller must be able to move a process
 #                             into it: cgroup v2 checks write access to the common ancestor's
@@ -686,6 +690,18 @@ judge_thinking=high
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+# SKILL_SCENARIOS_JUDGE_IMAGE names the tag a Docker holds those bytes under, where a loaded tarball
+# recorded no registry digest (a requires-docker Bazel target's, bazel/images), so judge_image would
+# make that Docker pull, which it cannot. A loaded tag ends in the first eight hex of its row's
+# digest (bazel/images/tags.bzl); one that does not end in judge_image's names another image, whose
+# pass would say nothing of the image a judge runs.
+if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
+  judge_digest=${judge_image##*@sha256:}
+  case $SKILL_SCENARIOS_JUDGE_IMAGE in
+  *"-${judge_digest:0:8}") judge_image=$SKILL_SCENARIOS_JUDGE_IMAGE ;;
+  *) fail "SKILL_SCENARIOS_JUDGE_IMAGE is $SKILL_SCENARIOS_JUDGE_IMAGE, which does not end in -${judge_digest:0:8}, the start of judge_image's digest: it names another image than $judge_image" ;;
+  esac
+fi
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a

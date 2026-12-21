@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,6 +87,28 @@ func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error
 
 func sameCommits(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+// The ordinary read cannot call a pod clean when it cannot learn which tags the clone fetched from
+// origin. The failure reaches the caller instead of becoming an empty list.
+func TestAnOriginTagReadFailureFailsTheWorkspaceRead(t *testing.T) {
+	t.Parallel()
+	runner := newLocalRunner(t)
+	f := newMergedFixture(t, runner, "")
+	runSetup(t, f.issue.Dir, "jj", "describe", "-m", "local work", "-R", f.issue.Dir)
+	if _, work := f.readIn(ReadWork); len(work) != 1 {
+		t.Fatalf("the control read lists %v, want the one local commit", work)
+	}
+	unavailable := errors.New("the origin tag query failed")
+	run := func(args ...string) (string, error) {
+		if slices.Contains(args, `remote_tags(remote=exact:"origin")`) {
+			return "", unavailable
+		}
+		return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), f.issue.Dir, nil, args)
+	}
+	if _, _, _, err := ReadWork(run, "jj", f.issue.Dir, nil); !errors.Is(err, unavailable) {
+		t.Fatalf("the ordinary read after the tag query fails = %v, want %v", err, unavailable)
+	}
 }
 
 // A pod whose working copy is an empty commit on its last pull request's final head H, after

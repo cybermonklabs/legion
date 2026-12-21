@@ -547,9 +547,9 @@ func (s *server) boundClaimWalk() string {
 // when the walk failed. It runs in a savepoint of the claim's own transaction rather than on it
 // directly, because a failed statement aborts the transaction it ran in: on the transaction
 // itself, a failed advisory walk would make the claim's COMMIT a rollback and lose a claim that
-// had otherwise succeeded. The savepoint is the same device writeAdvice uses to keep a write
-// whose advice query failed (write_advice.go), and the failure is logged once there too
-// (logAdviceError). It is never retried: the field is a hint, the claim is the write.
+// had otherwise succeeded. The savepoint is readOnSavepoint's, the one writeAdvice uses to keep a
+// write whose advice query failed (write_advice.go), and the failure is logged once, as there. It
+// is never retried: the field is a hint, the claim is the write.
 //
 // A statement's failure is therefore never the claim's. A cancelled request and a lost
 // connection are not statement failures, and they used to be the claim's: a context cancelled
@@ -564,36 +564,18 @@ func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key st
 	// here cannot skip the savepoint's rollback and leave the claim's transaction holding an
 	// aborted savepoint that its COMMIT would then refuse.
 	walkCtx := context.WithoutCancel(ctx)
-	walk, err := tx.Begin(walkCtx)
-	if err != nil {
-		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
-		return nil
-	}
+	var managed bool
 	// Healthy walks complete in single-digit milliseconds. Bound this one at claimWalkTimeout, as
 	// the advice path bounds the same predicate, so neither a future plan regression nor the
 	// detached context above can hold the issue's owner lock and a pool connection indefinitely.
-	if _, err := walk.Exec(walkCtx, s.boundClaimWalk()); err != nil {
-		_ = walk.Rollback(walkCtx)
-		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
-		return nil
-	}
-	// The walk is legionManagedStatusSQL, unless a test stood a statement of its own in for it
-	// (server.claimWalkStatement).
-	managed, err := legionManagedStatusBy(walkCtx, walk, cmp.Or(s.claimWalkStatement, legionManagedStatusSQL), key)
-	if err != nil {
-		_ = walk.Rollback(walkCtx)
-		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
-		return nil
-	}
-	// SET LOCAL crosses a released savepoint, so restore the claim transaction's default before
-	// releasing this one, exactly as writeAdvice does. An error path rolls the savepoint back,
-	// which clears the setting.
-	if _, err := walk.Exec(walkCtx, "set local statement_timeout = default"); err != nil {
-		_ = walk.Rollback(walkCtx)
-		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
-		return nil
-	}
-	if err := walk.Commit(walkCtx); err != nil {
+	readErr, lostErr := readOnSavepoint(walkCtx, tx, readUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
+		// The walk is legionManagedStatusSQL, unless a test stood a statement of its own in for it
+		// (server.claimWalkStatement).
+		var err error
+		managed, err = legionManagedStatusBy(walkCtx, walk, cmp.Or(s.claimWalkStatement, legionManagedStatusSQL), key)
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
 		return nil
 	}

@@ -67,6 +67,7 @@ import (
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
+var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
 
 // apiTimeout bounds one call the runtime makes: each request of its requests' Kubernetes client,
 // from the moment the client's rate limiter lets it go (requestConfig), and any call its clients do
@@ -80,6 +81,9 @@ const recheckInterval = 500 * time.Millisecond
 // Runtime is the Agent Sandbox runtime. Build one with New.
 type Runtime struct {
 	namespace, project, image, storageClass string
+	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
+	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
+	dispatchProject string
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -345,6 +349,9 @@ type Runtime struct {
 	// occupiedCaches are the cache names RepositoryCache found held by another repository's cache and
 	// has logged, so each is logged once.
 	occupiedCaches map[string]bool
+	// cacheSweepAfter is the last Sandbox attempted by a cache pass that ran out of time.
+	// The next pass starts after this name. Read and written under mu.
+	cacheSweepAfter string
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
@@ -458,6 +465,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no namespace")
 	case opts.Project == "":
 		return refuse("no project")
+	case opts.DispatchProject == "":
+		return refuse("no Dispatch project: the project the issues of project %q are recorded under", opts.Project)
 	case !strings.Contains(opts.Image, "@sha256:"):
 		return refuse("image %q is not pinned by digest (…@sha256:…)", opts.Image)
 	case opts.StorageClass == "":
@@ -588,7 +597,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		earlierMemoryGuard = &earlier
 	}
 	r := &Runtime{
-		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
+		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
@@ -1416,7 +1425,9 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 // connection and locator in the recorded running pod.
 //
 // A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
-// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. The built-in
+// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. An older
+// shim that answers clean without affirming side-head coverage is supplemented by the launcher's
+// all-head read; where that cannot be made, the read fails and the pod is kept. The built-in
 // reviewer's shim works in the ordinary issue workspace as every other role's does, so a
 // known-current reviewer (PluginContract equal to this daemon's contract) answers by its own read.
 // An already-running built-in reviewer generation from an earlier own-clone deployment can still
@@ -1436,6 +1447,12 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 	pod := held.Locator.Sandbox.PodUID
 	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
+	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
+			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
+		}
+		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
 	case err != nil:
@@ -1610,9 +1627,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // next sweep judges it again. The image probe's Sandbox (labelled legion.dev/probe) is no claim's
 // and never an orphan: the probe deletes it, and its shutdown time has the controller delete it
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
-// either: the claim path passes over it, and sweepCaches keeps, repairs or retires it after the
-// claim path. known's located claims join the watch, unless it already holds a newer incarnation
-// of the claim, and are evaluated at once: all of them in one hold of r.mu, in which the line of
+// either: reconciliation skips it, and SweepRepositoryCaches keeps, repairs or retires it
+// separately. Known claims with locators join the watch unless it already holds a newer
+// incarnation, and are evaluated at once: in one hold of r.mu, in which the line of
 // each pod end read while no claim of its pod was watched is written too (adopt, tellEndReadings).
 // A pod's event reads its end under r.mu as well (captureEndReading), so at a boot, whose
 // informers read every end that came while no daemon ran before that hold, an event before the
@@ -1669,7 +1686,6 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 			errs = append(errs, err)
 		}
 	}
-	r.sweepCaches(ctx)
 	return errors.Join(errs...)
 }
 
@@ -1686,9 +1702,8 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,
-// on its way out, and is nothing of u's to warn about. No cache Sandbox is ever warned of, for the
-// account as for the image: ReconcileOrphans passes over it before the call, since its own sweep
-// replaces its pod for either drift without a relaunch to wait for.
+// on its way out, and is nothing of u's to warn about. ReconcileOrphans skips cache Sandboxes:
+// SweepRepositoryCaches replaces their pods for either drift without waiting for a launch.
 func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	pod := r.storedPod(u.GetName())
 	if !ownedBy(pod, u.GetUID()) {

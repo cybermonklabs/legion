@@ -228,11 +228,13 @@ describe("the dispatch CLI the package ships", () => {
     });
 
     // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
-    // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
+    // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well. The shim
+    // runs `exec bun` under this file's HOME, where a version manager's shim of bun exits 1, so the
+    // running bun's directory goes first on its PATH.
     test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", () => {
       const help = Bun.spawnSync(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", unpacked], {
         env: {
-          PATH: process.env.PATH ?? "",
+          PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
           HOME: work,
           CDPATH: ".",
           DISPATCH_HOST: "omp",

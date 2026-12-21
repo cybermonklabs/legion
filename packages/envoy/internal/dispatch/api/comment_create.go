@@ -1348,10 +1348,8 @@ type commentReads struct {
 // (asks.QueueFollowers).
 //
 // Its caller holds the owner's lock that every comment insert takes (lockCommentOwner, or the
-// issue write's lockIssueOwners) and sends this batch once that lock is taken, never in the batch
-// that takes it: beside an earlier build in the fleet, store.LockOwnerAndRead drops the answer of
-// the read it guards and runs that read again behind the owner's row, so a clock read in that batch
-// would run before the row is locked. Sent after it, the clock runs under the lock and the row.
+// issue write's lockIssueOwners) and sends this batch once that lock is taken, so the clock runs
+// under the lock.
 //
 // The comment's row is only queued, so its block index and its references hold nothing yet, and
 // both reads answer as much. The index's blocks and their mentions are read after the batch, and
