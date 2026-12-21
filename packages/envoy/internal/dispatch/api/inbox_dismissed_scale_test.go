@@ -55,8 +55,7 @@ import (
 // every plan node produced or threw away and the shared buffers it accessed, under both plans a
 // connection runs a statement with; the rest - writes, row and advisory locks, the transaction's
 // own begin and commit - are counted in number and in the rows they changed or locked
-// (dismissedScaleWork). What each is held to, and the measurement that set it, is written at
-// dismissedScaleBounds.
+// (dismissedScaleWork). See dismissedScaleBounds for why the operations have different bounds.
 //
 // # What these numbers are, and what they are not
 //
@@ -417,6 +416,14 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // no-dismissed shape, which holds the same 1,600 undismissed rows they read at the pile. Each
 // bound's rows multiple also holds the statements the request sent and the rows its statements
 // that are not reads changed or locked (TestDismissedScaleHoldsTheInboxsReads).
+//
+// Buffer accesses are bounded as well as rows: two plans can visit the same rows, but a heap
+// lookup for each one can cost more page accesses than an index-only scan.
+// Dismissed reads have a larger buffer allowance because each of the Reply and Agent queries
+// can fetch a full page before they are merged. A page with more threads of one kind can use
+// more buffers without doing work proportional to the dismissal history.
+// Named dismissal records buffers without bounding their ratio: the small baseline can use a
+// bitmap scan or separate primary-key probes for the same set of IDs.
 //
 // The unread-count control drops only the covering index and checks that the Reply count loses
 // its index-only plan. The whole route's buffer bound is measured separately, with the index.

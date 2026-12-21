@@ -106,8 +106,8 @@ func inboxReplyMatchQuery(source, mark string) string {
 }
 
 // inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
-// (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
-// mark.
+// whose newest reply is at or before the read mark. The selector uses user_threads_unread_covering
+// or the narrower user_threads_unread while both indexes are kept.
 var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
 
 // inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each

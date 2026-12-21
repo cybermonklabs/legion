@@ -67,9 +67,8 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows. It is a variable, not a
-// function, so the keyed-write guard (api's keyed_write_guard_test.go) reads its text where
-// Resolve sends it.
+// present projects. Resolve's other access tables have no shadows. Keep the statement in a
+// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
