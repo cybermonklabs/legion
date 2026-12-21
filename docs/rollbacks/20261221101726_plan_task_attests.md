@@ -45,6 +45,10 @@ order by selected.issue, selected.generation;
 
 3. If the issue still waits for its first step and has no plan at its current generation, have its owner register a plan without `attests` at that generation or let the first step run.
    If the first step takes a plan with a list, finish or cancel the run as in step 1.
+   For a parked child whose merge history has been answered, request new work: that starts a next change whose first step writes a newer row.
+   For a root that left before its first step, re-admit it and drain it as in step 1.
+   For a member held at `admitted` while its tree lingers, release it into a tree that adopts it, or re-admit the root.
+   For an issue in the default-steps group, the owner cannot register a plan, so only letting the first step run clears it.
 
 4. Repeat the blocking read.
    If you cannot drain a listed plan, keep the current release.
