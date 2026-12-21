@@ -23,7 +23,7 @@ The file requires `odatrace`; an ordinary `legion_test` run does not execute the
 It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
-`forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
+Each forced-order run's target holds a `go_srcs` of its own over the tests of the packages it runs (`forced_order_daemon_go_srcs`, `forced_order_linked_go_srcs`, `forced_order_v2_10_29_go_srcs`, `forced_order_intake_go_srcs`), so a change to a package that one run alone compiles reruns that run alone. `forced_order_linked_go_srcs` depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
 The rig opens its database through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
 The service gives it `DISPATCH_TEST_DATABASE_URL` and waits until the server is ready before the tests run.
 An absent database must not turn this proof into skipped tests.
