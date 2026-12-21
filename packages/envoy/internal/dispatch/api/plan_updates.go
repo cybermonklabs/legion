@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -261,35 +260,35 @@ func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.A
 		}
 		next.RequestedBy = &request
 	}
-	if next.State != "waiting" {
+	if next.State != docs.OwnerItemWaiting {
 		if change.WaitsOn != nil || change.CheckAt != nil {
 			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "waits_on and check_at are only for waiting items")
 		}
 		next.WaitsOn, next.CheckAt = nil, nil
 	}
-	if next.State != "done" {
+	if next.State != docs.OwnerItemDone {
 		if change.EvidenceURL != nil {
 			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "evidence_url is only for done items")
 		}
 		next.EvidenceURL = ""
 	}
-	if next.State != "dropped" {
+	if next.State != docs.OwnerItemDropped {
 		if change.Reason != nil || change.DecidedBy != nil {
 			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "reason and decided_by are only for dropped items")
 		}
 		next.Reason, next.DecidedBy = "", nil
 	}
 	switch next.State {
-	case "open":
-	case "waiting":
+	case docs.OwnerItemOpen:
+	case docs.OwnerItemWaiting:
 		if next.WaitsOn == nil || next.CheckAt == nil || next.CheckAt.IsZero() || next.CheckAt.After(now.Add(24*time.Hour)) {
 			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a waiting item needs waits_on and a check_at no more than 24 hours ahead")
 		}
-	case "done":
+	case docs.OwnerItemDone:
 		if !planItemLink(next.EvidenceURL) {
 			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a done item needs a link to its evidence")
 		}
-	case "dropped":
+	case docs.OwnerItemDropped:
 		if strings.TrimSpace(next.Reason) == "" || next.DecidedBy == nil || next.DecidedBy.Person == "" || !planItemLink(next.DecidedBy.Link) {
 			return docs.OwnerItem{}, errorf(apicode.PlanUpdateInput, "a dropped item needs a reason, a decider and a link to the decision")
 		}
@@ -323,31 +322,28 @@ func planItemLink(link string) bool {
 func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor, kind docs.OwnerItemWaitKind, raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	switch kind {
-	case "time":
+	case docs.OwnerItemWaitTime:
 		if value == "" {
 			return "", nil
 		}
-	case "ask":
+	case docs.OwnerItemWaitAsk:
 		if id, err := uuid.Parse(value); err == nil {
 			return id.String(), nil
 		}
 		if ref, ok := text.ParseRef(value, s.deps.Origins); ok && ref.Kind == "ask" {
-			if id, err := uuid.Parse(ref.ID); err == nil {
-				return id.String(), nil
-			}
 			id, err := s.planItemRecordID(ctx, tx, viewer, ref)
 			if err != nil || id != "" {
 				return id, err
 			}
 		}
-	case "issue":
+	case docs.OwnerItemWaitIssue:
 		if ref, ok := text.ParseRef(value, s.deps.Origins); ok && ref.Kind == "issue" {
 			value = ref.ID
 		}
 		if key := strings.ToUpper(value); text.IsIssueKey(key) {
 			return key, nil
 		}
-	case "pull_request":
+	case docs.OwnerItemWaitPullRequest:
 		if link, err := url.Parse(value); err == nil && strings.EqualFold(link.Host, "github.com") && link.Scheme == "https" && link.User == nil {
 			path := strings.Split(strings.Trim(link.Path, "/"), "/")
 			if len(path) == 4 && path[2] == "pull" {
@@ -398,10 +394,67 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 		}
 		return yes, nil
 	}
-	// A version attributed to several writers does not prove who wrote this decision.
-	return len(node.MadeBy) == 1 && slices.ContainsFunc(node.MadeBy, func(actor model.Actor) bool {
-		return actor.Kind == "user" && actor.Proven && model.CanonicalLogin(actor.ID) == decision.Person
-	}), nil
+	authors := node.MadeBy
+	switch {
+	case ref.Kind == "artifact":
+		version, valid := ref.ArtifactVersion(decision.Link)
+		if !valid || !fitsIntegerColumn(version) || node.Kind != "artifact" {
+			return false, nil
+		}
+		authors, err = s.planArtifactDecisionAuthors(ctx, tx, node.ID, version)
+	case ref.Kind == "block" && ref.Item == "" && ref.Pin != 0:
+		// The historical block read has text, not provenance for that text.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(authors) != 1 {
+		return false, nil
+	}
+	author := authors[0]
+	return author.Kind == "user" && author.Proven && model.CanonicalLogin(author.ID) == decision.Person, nil
+}
+
+func (s *server) planArtifactDecisionAuthors(ctx context.Context, tx pgx.Tx, id string, version int) ([]model.Actor, error) {
+	var authors []model.Actor
+	var document bool
+	var err error
+	if version != 0 {
+		err = tx.QueryRow(ctx, `select authors from artifact_versions where artifact_id = $1 and number = $2`, id, version).Scan(&authors)
+	} else {
+		err = tx.QueryRow(ctx, `
+			select number, authors, markdown is not null
+			from artifact_versions where artifact_id = $1 order by number desc limit 1
+		`, id).Scan(&version, &authors, &document)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the decision's version authors: %w", err)
+	}
+	if document {
+		// The check-in already holds the shared connection and issue lock. Read room
+		// text without ask enrichment or waiting for recovery, then match on tx.
+		current, err := s.deps.Docs.Text(docs.WithoutRecoveryWait(ctx), id)
+		if errors.Is(err, docs.ErrServiceUnavailable) || errors.Is(err, docs.ErrDocumentUnloadable) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var matches bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from artifact_versions where artifact_id = $1 and number = $2 and markdown = $3
+		)`, id, version, current).Scan(&matches); err != nil {
+			return nil, fmt.Errorf("match live decision text to its version: %w", err)
+		}
+		if !matches {
+			return nil, nil
+		}
+	}
+	return authors, nil
 }
 
 func (s *server) planItemRecordID(ctx context.Context, tx pgx.Tx, viewer model.Actor, ref text.Ref) (string, error) {

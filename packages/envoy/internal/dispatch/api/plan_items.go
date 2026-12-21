@@ -107,9 +107,9 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 			continue
 		}
 		switch item.State {
-		case "done":
+		case docs.OwnerItemDone:
 			answer.Closed.Done++
-		case "dropped":
+		case docs.OwnerItemDropped:
 			answer.Closed.Dropped++
 		}
 		answer.Items = append(answer.Items, planItem{OwnerItem: item, Kind: "owner"})

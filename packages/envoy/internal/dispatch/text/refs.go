@@ -194,6 +194,53 @@ func ParseRef(value string, origins Origins) (Ref, bool) {
 	return located[0].Ref, true
 }
 
+// ArtifactVersion reads the version named by the whole link that produced r. Zero means live;
+// false means the link does not unambiguously name an artifact version or its live view.
+func (r Ref) ArtifactVersion(link string) (int, bool) {
+	if r.Kind != "artifact" || ReferenceAt(link, 0) != link {
+		return 0, false
+	}
+	var number string
+	if strings.HasPrefix(link, "dispatch://") {
+		segment := link[strings.LastIndexByte(link, '/')+1:]
+		_, suffix, pinned := strings.Cut(segment, "@")
+		if !pinned {
+			return 0, true
+		}
+		var ok bool
+		number, ok = strings.CutPrefix(suffix, "v")
+		if !ok {
+			return 0, false
+		}
+	} else {
+		page, err := url.Parse(link)
+		if err != nil {
+			return 0, false
+		}
+		param := "v"
+		if r.Project != "" {
+			param = "version"
+		}
+		versions := searchParams(page.RawQuery)[param]
+		switch len(versions) {
+		case 0:
+			return 0, true
+		case 1:
+			number = versions[0]
+		default:
+			return 0, false
+		}
+	}
+	if !versionPattern.MatchString(number) {
+		return 0, false
+	}
+	version, err := strconv.Atoi(number)
+	if err != nil {
+		return 0, false
+	}
+	return version, true
+}
+
 // extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
 // bounded (Extract's reading of text, InBound) and not when not (ParseRef's of a request).
 func extractAt(body string, origins Origins, bounded bool) []Located {

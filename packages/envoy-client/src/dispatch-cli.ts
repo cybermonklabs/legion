@@ -729,7 +729,6 @@ export async function runDispatchCli(
     cwd: io.cwd,
     command: commandName(parsed.tool),
   });
-  // Keep diagnostics off standard output when the command prints a complete JSON answer.
   const wholeJson =
     parsed.tool === "dispatch_delivery_rank" ||
     parsed.tool === "dispatch_plan_update" ||

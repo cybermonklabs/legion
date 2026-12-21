@@ -25,6 +25,137 @@ type checkedPlanItem struct {
 	} `json:"decided_by"`
 }
 
+func TestPlanDropUsesTheLinkedArtifactVersionAuthor(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{issueCreateScope: true, settle: pastTheRun})
+	issue := rig.issue(t, brokerTestProject, "An owner needs a decision to drop an item", nil)
+	createIssueDocument(t, rig.handler, issue, "plan.md", ":::plan_task{#cancel}\nCancel the old job.\n:::\n")
+	const original = "Alice decided to cancel."
+	const replacement = "Bob decided to keep the job."
+	const standing = ":::callout{#standing kind=\"note\" title=\"\"}\nAlice's note does not change.\n:::\n"
+	decision := createIssueDocument(t, rig.handler, issue, "decision.md", shipIt(original)+"\n\n"+standing)
+	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	revised := dispatchRequest(t, rig.handler, http.MethodPost, uploads, map[string]any{
+		"name": "decision.md", "content": shipIt(replacement) + "\n\n" + standing,
+		"precondition": uploadBaseNamed(t, rig.handler, uploads, "decision.md"),
+	}, "bob")
+	if revised.Code != http.StatusCreated {
+		t.Fatalf("Bob's upload: %d %s", revised.Code, revised.Body)
+	}
+	if got := decodeBody[uploadedArtifact](t, revised); got.Artifact.ID != decision.ID || got.Version.Number != 2 {
+		t.Fatalf("Bob's upload wrote %s version %d, want %s version 2", got.Artifact.ID, got.Version.Number, decision.ID)
+	}
+	for _, version := range []struct {
+		number, writer, content string
+	}{{"1", "alice", original}, {"2", "bob", replacement}} {
+		read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+decision.ID+"/versions/"+version.number, nil)
+		if read.Code != http.StatusOK {
+			t.Fatalf("read version %s: %d %s", version.number, read.Code, read.Body)
+		}
+		got := decodeBody[artifactVersionText](t, read)
+		if !strings.Contains(got.Markdown, version.content) || len(got.Authors) != 1 ||
+			got.Authors[0].Kind != "user" || got.Authors[0].ID != version.writer || !got.Authors[0].Proven {
+			t.Fatalf("version %s stores %q by %+v, want %q by proven user %s", version.number, got.Markdown, got.Authors, version.content, version.writer)
+		}
+	}
+	private := createProjectDocument(t, rig.handler, privateTestProject, "decision.md", original+"\n")
+	rig.makePrivate(t)
+	privateAlias := testServerURL + "/projects/" + privateTestProject + "/documents/" + private.Slug + "?version=1"
+	ref := "dispatch://" + issue + "/artifact/" + decision.Slug
+	block := ref + "#b-ship%5Fit"
+	dashboard := testServerURL + "/issues/" + issue + "/artifacts/" + decision.Slug
+	base := "/api/v2/issues/" + issue
+	item := func(t *testing.T) checkedPlanItem {
+		t.Helper()
+		read := rig.asPerson(t, http.MethodGet, base+"/items", nil)
+		if read.Code != http.StatusOK {
+			t.Fatalf("read item: %d %s", read.Code, read.Body)
+		}
+		got := decodeBody[struct {
+			Items []checkedPlanItem `json:"items"`
+		}](t, read).Items
+		if len(got) != 1 || got[0].Block != "cancel" || got[0].Version < 1 {
+			t.Fatalf("read items = %+v, want the cancel item", got)
+		}
+		return got[0]
+	}
+	for _, row := range []struct {
+		name, link, requester, decider string
+		browser, confirmed             bool
+	}{
+		{name: "version 1 by Alice", link: ref + "@v1", requester: "alice", decider: "alice", confirmed: true},
+		{name: "version 2 is not by Alice", link: ref + "@v2", requester: "alice", decider: "alice"},
+		{name: "version 2 by Bob", link: ref + "@v2", requester: "bob", decider: "bob", confirmed: true},
+		{name: "pinned block does not prove its original author's decision", link: block + "@v1", requester: "alice", decider: "alice"},
+		{name: "pinned block in version 2 is not by Alice", link: block + "@v2", requester: "alice", decider: "alice"},
+		{name: "pinned block does not borrow the author of another block", link: ref + "#b-standing@v2", requester: "bob", decider: "bob"},
+		{name: "pinned block version does not exist", link: block + "@v42", requester: "alice", decider: "alice"},
+		{name: "requester differs from author", link: ref + "@v2", requester: "alice", decider: "bob"},
+		{name: "version does not exist", link: ref + "@v42", requester: "alice", decider: "alice"},
+		{name: "version exceeds the column", link: ref + "@v2147483648", requester: "alice", decider: "alice"},
+		{name: "malformed dashboard version", link: dashboard + "?v=1&v=2", requester: "bob", decider: "bob"},
+		{name: "dashboard version 1", link: dashboard + "?v=1", requester: "alice", decider: "alice", confirmed: true},
+		{name: "dashboard version 2", link: dashboard + "?v=2", requester: "alice", decider: "alice"},
+		{name: "live text is not by Alice", link: ref, requester: "alice", decider: "alice"},
+		{name: "live text by Bob", link: ref, requester: "bob", decider: "bob", confirmed: true},
+		{name: "project dashboard hidden", link: privateAlias, requester: "alice", decider: "alice"},
+		{name: "project dashboard visible", link: privateAlias, requester: "alice", decider: "alice", browser: true, confirmed: true},
+		{name: "unsettled live text", link: ref, requester: "bob", decider: "bob"},
+		{name: "version with two authors", link: ref + "@v3", requester: "alice", decider: "alice"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			switch row.name {
+			case "unsettled live text":
+				pending := shipIt("Alice wrote another decision that has not settled.") + "\n"
+				if _, err := replaceDocumentText(rig.database, rig.deps.Docs, decision.ID, pending, model.Actor{Kind: "user", ID: "alice", Proven: true}); err != nil {
+					t.Fatal(err)
+				}
+				read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+decision.ID+"/text", nil)
+				if read.Code != http.StatusOK {
+					t.Fatalf("read the unsettled text: %d %s", read.Code, read.Body)
+				}
+				if got := decodeBody[artifactText](t, read); !got.Unsettled || got.Version == nil || *got.Version != 2 {
+					t.Fatalf("read the unsettled text: %s", read.Body)
+				}
+			case "version with two authors":
+				bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
+				if _, err := replaceDocumentText(rig.database, rig.deps.Docs, decision.ID, shipIt("Bob edited the unsettled decision.")+"\n", bob); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := settleDocumentVersion(rig.database, rig.deps.Docs, decision.ID, bob)
+				if err != nil || !saved.Wrote || saved.Version.Number != 3 || len(saved.Version.Authors) != 2 {
+					t.Fatalf("settle the two authors' edits: %+v, %v", saved, err)
+				}
+			}
+			before := item(t)
+			body := map[string]any{
+				"note": "Record the linked decision.",
+				"changes": []map[string]any{{
+					"item_id": before.ID, "revision": before.Version, "state": "dropped", "reason": "Retire the job",
+					"requested_by": map[string]string{"person": row.requester, "link": row.link},
+					"decided_by":   map[string]string{"person": row.decider, "link": row.link},
+				}},
+			}
+			path := base + "/plan-updates"
+			var request *http.Request
+			if row.browser {
+				request = newDispatchRequest(t, http.MethodPost, path, body, "alice")
+			} else {
+				request = rig.caller.presenting(t, http.MethodPost, path, scopedToken, body)
+			}
+			request.Header.Set(contracts.IdempotencyKeyHeader, "artifact-decision-"+strconv.FormatInt(before.Version, 10))
+			if wrote := rig.serve(request); wrote.Code != http.StatusOK {
+				t.Fatalf("drop referencing %s: %d %s", row.link, wrote.Code, wrote.Body)
+			}
+			got := item(t)
+			if got.State != "dropped" || got.Version != before.Version+1 || got.Decided == nil || got.Decided.Confirmed != row.confirmed {
+				t.Errorf("drop referencing %s (%s requested, %s decided) = %+v, decision %+v; want dropped and confirmed=%t",
+					row.link, row.requester, row.decider, got, got.Decided, row.confirmed)
+			}
+		})
+	}
+}
+
 func TestPlanCheckInIsAtomicAndDoesNotWriteThePlan(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})

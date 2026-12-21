@@ -317,7 +317,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			if err != nil {
 				return nil, err
 			}
-			row.setText(text)
+			row.setText(&text)
 		case include.text:
 			textRows = append(textRows, index)
 			ids = append(ids, row.ID)
@@ -338,7 +338,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			return nil, err
 		}
 		for position, index := range textRows {
-			rows[index].setText(texts[position])
+			rows[index].setText(&texts[position])
 		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
@@ -354,7 +354,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	return rows, nil
 }
 
-func (row *artifactV2) setText(text artifactText) {
+func (row *artifactV2) setText(text *artifactText) {
 	row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 	row.Asks = text.Asks
 }

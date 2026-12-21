@@ -180,7 +180,6 @@ function makeInstance(version: Version, raw: Schema, extent: Extent, depth = 0):
   }
 }
 
-/** The operation of `route` as its generated document writes it. */
 function operationOf(route: string) {
   const [method = "", path = ""] = route.split(" ");
   const version = versionOf(path);
@@ -189,7 +188,6 @@ function operationOf(route: string) {
   return { method: method.toLowerCase(), path, operation, version };
 }
 
-/** The JSON schema `route` declares for its `status`. */
 function answerSchema(route: string, status: number) {
   const { operation, method, path, version } = operationOf(route);
   const answer = operation.responses[String(status)];

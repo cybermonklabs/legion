@@ -52,6 +52,39 @@ func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
 	}
 }
 
+func TestArtifactVersionReadsTheCutWithoutChangingTheTarget(t *testing.T) {
+	const server = "https://dispatch.example"
+	for _, row := range []struct {
+		link, target string
+		version      int
+		valid        bool
+	}{
+		{"dispatch://CORE-1/artifact/design", "CORE-1/design", 0, true},
+		{"dispatch://CORE-1/artifact/design@v2", "CORE-1/design", 2, true},
+		{"dispatch://CORE/artifact/design@v3", "CORE/design", 3, true},
+		{"dispatch://agent/ses_one/artifact/design@v4", "agent/ses_one/design", 4, true},
+		{"dispatch://CORE-1/artifact/design@v9223372036854775808", "CORE-1/design", 0, false},
+		{"dispatch://CORE-1/artifact/design@v2!", "CORE-1/design", 0, false},
+		{server + "/issues/CORE-1/artifact/design?v=2", "CORE-1/design", 2, true},
+		{server + "/issues/CORE-1/artifacts/design?v=%32#b-x", "CORE-1/design", 2, true},
+		{server + "/issues/CORE-1/spec?v=1", "CORE-1/spec", 1, true},
+		{server + "/issues/CORE-1/spec?v=bad", "CORE-1/spec", 0, false},
+		{server + "/issues/CORE-1/spec?v=", "CORE-1/spec", 0, false},
+		{server + "/issues/CORE-1/spec?v=1&v=2", "CORE-1/spec", 0, false},
+		{server + "/projects/CORE/documents/design?version=3", "CORE/design", 3, true},
+		{server + "/agents/ses_one/artifacts/design?v=4", "agent/ses_one/design", 4, true},
+	} {
+		ref, ok := ParseRef(row.link, NewOrigins(server))
+		if !ok || ref.Kind != "artifact" || TargetID(ref) != row.target {
+			t.Errorf("ParseRef(%q) = %+v, %t; want artifact target %s", row.link, ref, ok, row.target)
+		}
+		version, valid := ref.ArtifactVersion(row.link)
+		if version != row.version || valid != row.valid {
+			t.Errorf("ArtifactVersion(%q) = %d, %t; want %d, %t", row.link, version, valid, row.version, row.valid)
+		}
+	}
+}
+
 func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
 	got := Extract("[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
 	want := []Ref{{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}}
