@@ -3,6 +3,7 @@ import { stepCharacters } from "@legion/contracts/text-cut";
 import { queryOptions } from "@tanstack/react-query";
 
 import { ApiError, api, isNoIdentity } from "../../api/client";
+import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 
 const labelModule = "/push-label.js";
 export const permissionRefused = "Notification permission was refused.";
@@ -111,7 +112,7 @@ async function storeSubscription({ label, login }: PushEnrollment, subscription:
       keys: { p256dh: keys.p256dh, auth: keys.auth },
       device_label: label,
     },
-    { key: crypto.randomUUID(), login }
+    { key: crypto.randomUUID(), login, deadlineMs: KEYED_SEND_ATTEMPT_MS }
   );
 }
 
@@ -172,15 +173,14 @@ export const pushDeviceQuery = (login: string) =>
     },
   });
 
-export function enablePush(
+export async function enablePush(
   registration: ServiceWorkerRegistration,
   publicKey: string,
   login: string
 ): Promise<PushDevice> {
   // Ask in the click handler, not after waiting for the cross-tab lock.
-  const permission = Notification.requestPermission();
+  if ((await Notification.requestPermission()) !== "granted") throw new Error(permissionRefused);
   return withPushLock(async () => {
-    if ((await permission) !== "granted") throw new Error(permissionRefused);
     const existing = await registration.pushManager.getSubscription();
     const storage = await enrollmentStorage();
     const previous = existing ? await storage.read() : null;
@@ -288,7 +288,7 @@ async function removePushEndpoint(endpoint: string, login: string): Promise<void
     .replaceAll("/", "_")
     .replace(/=+$/u, "");
   try {
-    await api.deletePushSubscription(id, { key: "", login });
+    await api.deletePushSubscription(id, { key: "", login, deadlineMs: KEYED_SEND_ATTEMPT_MS });
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 404)) throw error;
   }

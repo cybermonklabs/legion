@@ -687,13 +687,26 @@ pushTest(
     const context = await signInAt(browser, rig.origin);
     try {
       await context.addInitScript(() => {
-        Notification.requestPermission = async () => "denied";
+        Notification.requestPermission = () => {
+          const answer = Promise.withResolvers<NotificationPermission>();
+          window.addEventListener("test-refuse-notifications", () => answer.resolve("denied"), {
+            once: true,
+          });
+          sessionStorage.setItem("test-push-permission-requested", "yes");
+          return answer.promise;
+        };
       });
       const page = await context.newPage();
       await page.goto(`${rig.origin}${settings}`);
       const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
       await expect(toggle).toBeEnabled();
       await toggle.click();
+      await expect
+        .poll(() => page.evaluate(() => sessionStorage.getItem("test-push-permission-requested")))
+        .toBe("yes");
+      const locks = await page.evaluate(() => navigator.locks.query());
+      expect(locks.held?.map(({ name }) => name)).not.toContain("dispatch-push");
+      await page.evaluate(() => window.dispatchEvent(new Event("test-refuse-notifications")));
       await expect(page.getByText(/notification permission was refused/i)).toBeVisible();
       await expect(toggle).not.toBeChecked();
       expect(await subscriptionCount(rig)).toBe("0");

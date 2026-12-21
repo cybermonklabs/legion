@@ -30,7 +30,8 @@ Tap the notification to open the ask in Dispatch.
 To stop notifications on this device, clear the checkbox in Settings.
 Signing out on this device turns notifications off here.
 If the session expires or is ended from another device, signing back in to the same account restores notifications.
-Signing in to a different account on this device turns them off until that person opts in.
+If someone signs in to a different account on this device, notifications turn off.
+Each person must opt in again, including the first person if they sign back in.
 
 ## The two columns
 
