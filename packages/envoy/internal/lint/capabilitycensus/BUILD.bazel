@@ -18,6 +18,7 @@ go_library(
         "matrix.go",
         "read.go",
         "readfirst.go",
+        "rowreads.go",
         "sameread.go",
         "served.go",
         "sink.go",

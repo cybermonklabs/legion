@@ -36,6 +36,37 @@ func TestACallThroughAnEmbeddingInterfaceReachesItsImplementationsAlone(t *testi
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/embedded")
 }
 
+// A call of a method selected on a call's result, chained or through a local the body sets once,
+// keeps that call's place (Call.From); one on a parameter or on a local set twice keeps none.
+func TestACallKeepsTheCallItsReceiverComesFrom(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), origins, "github.com/sjawhar/envoy/internal/origins")
+}
+
+// origins reports, at each call the summary of the pass's package keeps with a Call.From, the
+// line of the call its receiver comes from.
+var origins = &analysis.Analyzer{
+	Name:     "origins",
+	Doc:      "reports the call each kept call's receiver comes from",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Functions {
+				for _, call := range fn.Calls {
+					if call.Reads {
+						report.Reportf(pass, positionOf(pass, pkg, call.At), "from line %d", call.From.Line)
+					}
+				}
+			}
+		}
+		return nil, nil
+	},
+}
+
 // A function stored in another package's variable, and a literal stored in its struct field,
 // are reached by the calls through them wherever a summary holds both the call and the store. A
 // variable that holds what sync.OnceValue makes of a literal holds the literal, which it runs. A

@@ -53,6 +53,9 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
+	if _, err := database.Pool.BeginCurrent(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Fatalf("second transaction on current state: %v, want ErrNestedAcquire", err)
+	}
 	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
 	// cycle the guard prevents and must answer even for a caller holding a connection.
 	if _, err := database.Pool.Healthy(ctx); err != nil {

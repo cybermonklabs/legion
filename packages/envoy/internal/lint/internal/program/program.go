@@ -570,6 +570,13 @@ type Call struct {
 	// Kept is how the calling function keeps each result of the call that can hold a refusal, for
 	// the capability census's carry rule (kept.go); none where no result can.
 	Kept []Kept
+	// From is, where Reads is set, the place of the call of the same body whose result is the
+	// receiver of this call of a method (resultOrigin): selected on that call itself
+	// (q.QueryRow(…).Scan(…)), or on a local the body sets once, to that call's result, and
+	// never takes the address of. The capability census reads which statement a row's Scan or a
+	// batch's Close reads by it.
+	From  Pos
+	Reads bool
 }
 
 // ArgFrom is an argument of a call, by its index, and where it comes from.
@@ -744,11 +751,13 @@ type Type struct {
 // Method is one method of a method set, by its Id (its name, qualified by its package's path
 // where it is not exported) and its signature, Strings[Sig]. Func is the declared function that
 // implements it on a Type, a Value's Func; 0 for a method of an Interface, and for one no
-// summary keeps.
+// summary keeps. Promoted is, for a method of a Type that an embedded interface answers, that
+// interface as types.TypeString writes it: the value of the embedded field runs it.
 type Method struct {
-	ID   string
-	Sig  int
-	Func int
+	ID       string
+	Sig      int
+	Func     int
+	Promoted string
 }
 
 // Interface is one interface whose methods a Value names.

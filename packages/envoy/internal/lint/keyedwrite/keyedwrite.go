@@ -477,7 +477,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			}
 			what := statement.Receiver + "." + statement.Method
 			switch statement.Method {
-			case "Begin", "BeginTx", "BeginFunc":
+			case "Begin", "BeginCurrent", "BeginTx", "BeginFunc":
 				if statement.Receiver != SharedPool && !statement.ReadOnly {
 					refuse(fn, statement.At, "a transaction on %s, which the commit step never joins", statement.Receiver)
 				}

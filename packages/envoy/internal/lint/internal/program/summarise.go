@@ -74,7 +74,7 @@ var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.Form
 
 // poolStatementMethods are the methods of a pool or a connection that run a statement or begin a
 // transaction.
-var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
+var poolStatementMethods = []string{"Begin", "BeginCurrent", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
 
 // storeWriters are graphstore's writers, which a write of graph_nodes and graph_tuples from
 // outside graphstore goes through.
@@ -786,7 +786,7 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 	}
 	pool := Pool{At: b.pos(c.Pos()), Receiver: named.Obj().Pkg().Path() + "." + named.Obj().Name(), Method: method.Name()}
 	switch method.Name() {
-	case "Begin", "BeginTx", "BeginFunc":
+	case "Begin", "BeginCurrent", "BeginTx", "BeginFunc":
 		pool.ReadOnly = readOnly(c)
 	case "Exec", "Query", "QueryRow":
 		if len(c.Args) >= 2 {
@@ -1071,6 +1071,9 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 			record.Flags |= Unordered
 		}
 		record.Names, _ = b.value(c.names)
+		if origin := ResultOrigin(b.pass.TypesInfo, n.body, c.expr); origin != nil {
+			record.From, record.Reads = b.pos(origin.Pos()), true
+		}
 		if c.variable != nil {
 			record.Var = b.str(b.varKey(c.variable)) + 1
 		}
@@ -1375,6 +1378,9 @@ func (b *builder) recordTypes() {
 				continue
 			}
 			entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
+			if recv := method.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) {
+				entry.Promoted = types.TypeString(recv.Type(), nil)
+			}
 			if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
 				if value, ok := b.value(t); ok {
 					entry.Func = value.Func

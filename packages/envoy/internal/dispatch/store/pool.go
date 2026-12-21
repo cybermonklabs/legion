@@ -1271,6 +1271,17 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.begin(ctx, options)
 }
 
+// BeginCurrent opens a transaction with options on the database as it is now and marks the
+// request as holding one, as BeginTx does, but binds no cut, whatever ctx carries: for a read of
+// current state alone, such as the capability check's, whose route never carries a cut. It hands
+// on pgx's own transaction, or the hold mark around it (beginCurrent), never a cutTx.
+func (p *Pool) BeginCurrent(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.beginCurrent(ctx, options)
+}
+
 // begin is the guarded body both transaction entry points share: guard runs in the exported
 // method, as it does in every exported method that hands out one of this pool's connections,
 // so a refusal records the caller that asked for the transaction rather than one of this
@@ -1288,6 +1299,19 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		}
 		options.AccessMode = pgx.ReadOnly
 	}
+	tx, err := p.beginCurrent(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	if atCut {
+		tx = &cutTx{Tx: tx, cut: cut}
+	}
+	return tx, nil
+}
+
+// beginCurrent is the transaction begin hands on without a cut: pgx's own, with a trackedTx
+// around it where ctx asks for a hold mark or a BeforeCommit step.
+func (p *Pool) beginCurrent(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := p.pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
@@ -1295,9 +1319,6 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	if poolguard.Tracked(ctx) || beforeCommit != nil {
 		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
-	}
-	if atCut {
-		tx = &cutTx{Tx: tx, cut: cut}
 	}
 	return tx, nil
 }
