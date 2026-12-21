@@ -115,7 +115,9 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	if _, own, err := r.StoredByWriter(context.Background(), sessionID); err != nil || own {
 		t.Fatalf("precondition: StoredByWriter(%s) over the RePublish = %t, %v; want false", sessionID, own, err)
 	}
-	prior, own, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true, []string{"PRIV"})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s) over the record republished at %d: %v", sessionID, stored, err)
 	}
