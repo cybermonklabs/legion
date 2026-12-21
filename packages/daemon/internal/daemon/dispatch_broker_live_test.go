@@ -161,16 +161,29 @@ func (k rigToken) expiry() time.Time {
 // newDispatchBrokerRig starts the broker with access tokens that live lifetime, Dispatch behind
 // the proxy, and the projects and issues. A prerequisite that is missing fails the test, never
 // skips it: ciphertest.NewRig skips without BROKER_TEST_DATABASE_URL and testdb without
-// LEGION_TEST_PG_DSN, and a skip reads as a pass.
+// LEGION_TEST_PG_DSN, and a skip reads as a pass. bun and the checkout's node_modules are a
+// prerequisite too, since the dispatch command and the clients' driver run under them.
 func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerRig {
+	t.Helper()
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Fatalf("bun is not on PATH, and the dispatch command and the clients' driver run under it: %v", err)
+	}
+	r := startDispatchBrokerRig(t, lifetime)
+	if info, err := os.Stat(filepath.Join(r.root, "node_modules")); err != nil || !info.IsDir() {
+		t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(r.root, "node_modules"))
+	}
+	return r
+}
+
+// startDispatchBrokerRig is newDispatchBrokerRig for a test that runs no client under bun, only
+// the daemon's own Go client and the rig's direct calls: the broker, Dispatch behind the proxy,
+// and the projects and issues, with the same refusal of a missing database.
+func startDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is unset: the rig fails rather than skips without it (scripts/e2e/dispatch-broker.sh sets BROKER_TEST_DATABASE_URL to LEGION_TEST_PG_DSN)", name)
 		}
-	}
-	if _, err := exec.LookPath("bun"); err != nil {
-		t.Fatalf("bun is not on PATH, and the dispatch command and the clients' driver run under it: %v", err)
 	}
 	// testbuild.RootEnv names another checkout to build Dispatch from and run the clients out of,
 	// as the handoff records proof reads it; unset, the checkout is four directories up.
@@ -181,9 +194,6 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	root, err := filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
-		t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
 	}
 	r := &dispatchBrokerRig{
 		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
