@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -26,6 +27,12 @@ type readTarget struct {
 	Tool    string
 	Issue   string
 	Project string
+}
+
+type readSelection struct {
+	target     readTarget
+	evidence   []byte
+	sourceStep int
 }
 
 func (r readTarget) arguments() json.RawMessage {
@@ -51,9 +58,9 @@ func issueIn(words string) string {
 
 // The decision service classifies intent, not authority, arguments, or read bindings.
 // All targets come from the person's words or a conversation already scoped by Dispatch.
-func (w *worker) selectRead(ctx context.Context, number int) (readTarget, error) {
+func (w *worker) selectRead(ctx context.Context, number int) (readSelection, error) {
 	if w.run.Kind != "" || w.run.Line == agentwire.LineDo || w.run.Line == agentwire.LineFile {
-		return readTarget{}, nil
+		return readSelection{}, nil
 	}
 	words := strings.TrimSpace(w.run.Words)
 	issue := issueIn(words)
@@ -62,16 +69,24 @@ func (w *worker) selectRead(ctx context.Context, number int) (readTarget, error)
 		project = strings.ToUpper(match[1])
 	}
 	if issue != "" && issueQuestion.MatchString(words) {
-		return readTarget{Tool: going.ReadProgress, Issue: issue}, nil
+		return w.reuseRead(readTarget{Tool: going.ReadProgress, Issue: issue}), nil
 	}
 	if project != "" && going.Drawn(going.BlockChart, words) && (issueQuestion.MatchString(words) || strings.HasPrefix(strings.ToLower(words), "chart ")) {
-		return readTarget{Tool: going.ReadProgress, Project: project}, nil
-	}
-	if !w.run.Decider {
-		return readTarget{}, nil
+		return w.reuseRead(readTarget{Tool: going.ReadProgress, Project: project}), nil
 	}
 	if issue == "" && len(w.run.Turns) != 0 {
 		issue = w.run.Turns[len(w.run.Turns)-1].Issue
+	}
+	issueTarget := readTarget{Tool: going.ReadProgress, Issue: issue}
+	projectTarget := readTarget{Tool: going.ReadProgress, Project: project}
+	architectureTarget := readTarget{Tool: going.ReadArchitecture, Project: project}
+	// A claim has already reauthorized its saved sources. Resume a complete
+	// read of an eligible target before spending another decision call.
+	if saved := w.savedRead(issueTarget, projectTarget, architectureTarget); saved.sourceStep != 0 {
+		return saved, nil
+	}
+	if !w.run.Decider {
+		return readSelection{}, nil
 	}
 	choices := map[string]string{"none": "No supported read answers this question, or it asks for a change."}
 	if issue != "" {
@@ -82,7 +97,7 @@ func (w *worker) selectRead(ctx context.Context, number int) (readTarget, error)
 		choices["architecture"] = "Read the named project's component progress."
 	}
 	if len(choices) == 1 {
-		return readTarget{}, nil
+		return readSelection{}, nil
 	}
 	answer, err := w.call(ctx, agentwire.CallRequest{Kind: agentwire.KindDecision, Step: number, Call: 1,
 		Decision: &agentwire.DecisionRequest{
@@ -91,66 +106,88 @@ func (w *worker) selectRead(ctx context.Context, number int) (readTarget, error)
 		},
 	})
 	if err != nil {
-		return readTarget{}, err
+		return readSelection{}, err
 	}
 	if answer.Decision == nil {
-		return readTarget{}, nil
+		return readSelection{}, nil
 	}
 	w.used.Calls = answer.Decision.CallsUsed + w.turn.Calls
 	decision := answer.Decision.Answers["read_intent"]
 	if answer.Decision.Fault != "" || decision.Type != "choice" || choices[decision.Choice] == "" {
-		return readTarget{}, nil
+		return readSelection{}, nil
 	}
 	switch decision.Choice {
 	case "issue":
-		return readTarget{Tool: going.ReadProgress, Issue: issue}, nil
+		return w.reuseRead(issueTarget), nil
 	case "project":
-		return readTarget{Tool: going.ReadProgress, Project: project}, nil
+		return w.reuseRead(projectTarget), nil
 	case "architecture":
-		return readTarget{Tool: going.ReadArchitecture, Project: project}, nil
+		return w.reuseRead(architectureTarget), nil
 	}
-	return readTarget{}, nil
+	return readSelection{}, nil
 }
 
-func (w *worker) selectedEvidence(ctx context.Context, target readTarget, step int) ([]byte, int, error) {
-	args := target.arguments()
+func (w *worker) reuseRead(target readTarget) readSelection {
+	if saved := w.savedRead(target); saved.sourceStep != 0 {
+		return saved
+	}
+	return readSelection{target: target}
+}
+
+func (w *worker) savedRead(targets ...readTarget) readSelection {
 	// Protected claims can provide a note without a body. It is never used as evidence,
 	// nor used to infer a tool call. A fresh code-selected read is the only alternative.
+	var selection readSelection
 	for _, saved := range w.run.History {
 		if saved.Kind != agentwire.StepTool || len(saved.Body) == 0 {
 			continue
 		}
 		result, err := agentwire.ReadSavedResult(saved.Body)
-		if err != nil || result.Tool != target.Tool {
+		if err != nil || result.Call != 1 {
 			continue
 		}
 		var named struct{ Issue, Project string }
-		if json.Unmarshal(result.Arguments, &named) != nil || named.Issue != target.Issue || named.Project != target.Project {
+		if json.Unmarshal(result.Arguments, &named) != nil || (named.Issue == "" && named.Project == "") {
+			continue
+		}
+		target := readTarget{Tool: result.Tool, Issue: named.Issue, Project: named.Project}
+		if (selection.sourceStep != 0 && selection.target == target) || !slices.Contains(targets, target) {
 			continue
 		}
 		if evidence := readEvidence(target, result.Status, result.Cut || result.Shortened, result.Body); evidence != nil {
-			return evidence, saved.Step, nil
+			if selection.sourceStep != 0 {
+				return readSelection{} // More than one eligible read: select normally.
+			}
+			selection = readSelection{target: target, evidence: evidence, sourceStep: saved.Step}
+			if len(targets) == 1 {
+				return selection
+			}
 		}
 	}
+	return selection
+}
+
+func (w *worker) readSelected(ctx context.Context, target readTarget, step int) ([]byte, error) {
+	args := target.arguments()
 	if err := w.frames(ctx, "call", map[string]any{"step": step, "tool": target.Tool, "kind": "tool", "label": "Read Dispatch evidence"}); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	answer, err := w.call(ctx, agentwire.CallRequest{Kind: agentwire.KindRoute, Tool: target.Tool, Arguments: args, Step: step, Call: 1})
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	evidence := readEvidence(target, answer.Status, answer.Cut, answer.Body)
 	if evidence == nil {
-		return nil, 0, nil
+		return nil, nil
 	}
 	body := map[string]any{"call": map[string]any{"tool": target.Tool, "arguments": args},
 		"result": fmt.Sprintf("step %d, call 1: status 200\n%s", step, evidence)}
 	if err := w.save(ctx, step, agentwire.StepTool, body, "Read Dispatch evidence", agentwire.Frame{
 		Name: "tool", Data: encode(map[string]any{"step": step, "tool": target.Tool, "kind": "tool", "label": "Read Dispatch evidence", "items": []string{}}),
 	}); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return evidence, step, nil
+	return evidence, nil
 }
 
 // maybeChart sends a fixed transform over the authorized saved project page.

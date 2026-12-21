@@ -129,24 +129,29 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 			}
 		}
 	}
-	target, err := w.selectRead(ctx, step)
+	selected, err := w.selectRead(ctx, step)
 	if err != nil {
 		return "", "", nil, err
 	}
+	target := selected.target
 	if target.Tool == "" {
 		return agentwire.StateFailed, "NO_READ: this question does not name a supported read", nil, nil
 	}
 	if reason := level.spent(w.run.Level, w.used); reason != "" {
 		return agentwire.StateStopped, reason, []string{agentwire.OfferContinue}, nil
 	}
-	evidence, sourceStep, err := w.selectedEvidence(ctx, target, step)
-	if err != nil {
-		return "", "", nil, err
+	evidence, sourceStep := selected.evidence, selected.sourceStep
+	if sourceStep == 0 {
+		evidence, err = w.readSelected(ctx, target, step)
+		if err != nil {
+			return "", "", nil, err
+		}
+		sourceStep = step
+		step++
 	}
 	if evidence == nil {
 		return agentwire.StateFailed, "NO_EVIDENCE: Dispatch did not return readable evidence for that question", nil, nil
 	}
-	step++
 	if err := w.maybeChart(ctx, target, evidence, sourceStep, step); err != nil {
 		return "", "", nil, err
 	}

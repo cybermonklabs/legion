@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -200,7 +201,14 @@ func (a *AgentListener) answer(conn net.Conn, call string, body any, refusal *ag
 	_ = agentwire.WriteFrame(conn, frame, limit)
 }
 
-func (a *AgentListener) dispatch(ctx context.Context, r agentwire.Request) (any, *agentwire.Error) {
+func (a *AgentListener) dispatch(ctx context.Context, r agentwire.Request) (body any, refusal *agentwire.Error) {
+	defer func() {
+		if recover() != nil {
+			a.s.log().Error("dispatch: command-bar socket request panicked", "call", r.Call, "stack", string(debug.Stack()))
+			body = nil
+			refusal = goingAgentRefusal(agentwire.CodeCallPanicked, "the server recovered a panic while running the call")
+		}
+	}()
 	switch r.Call {
 	case agentwire.CallHello:
 		return goingAgentDecoded(ctx, r.Body, a.hello)
@@ -257,11 +265,17 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 	}
 	wait := time.NewTimer(goingClaimWait)
 	defer wait.Stop()
+	var done func()
+	defer func() {
+		if done != nil {
+			done()
+		}
+	}()
 	for {
-		woken, done := a.s.goingRunEvents.wait("")
+		var woken <-chan struct{}
+		woken, done = a.s.goingRunEvents.wait("")
 		run, err := a.claimOne(ctx, request.Instance)
 		if run != nil || err != nil {
-			done()
 			if err != nil {
 				var refusal *agentwire.Error
 				if errors.As(err, &refusal) {
@@ -274,11 +288,10 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 		select {
 		case <-woken:
 			done()
+			done = nil
 		case <-wait.C:
-			done()
 			return agentwire.ClaimAnswer{}, nil
 		case <-ctx.Done():
-			done()
 			return agentwire.ClaimAnswer{}, nil
 		}
 	}
