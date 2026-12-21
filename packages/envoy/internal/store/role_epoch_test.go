@@ -556,7 +556,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		ledger.recordRaised(t, "initial grant", initial)
 
 		clk.Advance(10 * time.Second)
-		if _, err := reg.Remove(context.Background(), holderA, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+		if _, err := reg.Remove(context.Background(), holderA, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 			t.Fatalf("hand-back mark: %v", err)
 		}
 		marked := storedRoleClaim(t, reg, role)
@@ -772,7 +772,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		e1 := c1.HolderEpoch()
 		ledger.recordRaised(t, "grant before release", c1)
 
-		if _, err := reg1.Remove(context.Background(), holderA, []string{lane}, releasedByItsProcess); err != nil {
+		if _, err := reg1.Remove(context.Background(), holderA, []string{lane}, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("release %s: %v", role, err)
 		}
 		assertClaimFreed(t, reg1, role)
@@ -942,7 +942,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 						}
 						racedClaim = cOther
 						racedEpoch.Store(cOther.HolderEpoch())
-						if _, err := reg2.Remove(context.Background(), holderB, []string{lane}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+						if _, err := reg2.Remove(context.Background(), holderB, []string{lane}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 							t.Errorf("raced listener release: %v", err)
 						}
 						// Arm after try 1's hook so calls #2..#4 prove try 2 entered the clock wait
@@ -1881,7 +1881,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 
 		// This build's release of holderB's claim must leave Envoy-Holder-Epoch == E on the marker.
-		if _, err := reg.Remove(context.Background(), holderB, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+		if _, err := reg.Remove(context.Background(), holderB, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 			t.Fatalf("release holderB's claim: %v", err)
 		}
 		marker, err := reg.roles().ReadFromLeader(context.Background(), role)
