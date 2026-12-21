@@ -95,7 +95,9 @@ theorem holdsOpen_refuted : ¬ Settles (settleWith holdsOpen) := by
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, h3, -⟩ := h1
-  obtain ⟨⟨f, hf, hk, ht, -⟩, -⟩ := h3 (by decide +kernel) (Or.inr (by decide +kernel))
+  have hs := h3 (by decide +kernel) (Or.inr (by decide +kernel))
+  rw [ite_eq_right (show ¬ (settleAt gateOpenCase 0).group.isSome = true by decide +kernel)] at hs
+  obtain ⟨⟨f, hf, hk, ht, -⟩, -⟩ := hs
   have hn : (settleWith holdsOpen gateOpenCase).effects.any
       (fun f => f.kind == EffectEndStep && f.step.task == "m") = false := by decide +kernel
   rw [hm, show gateOpenCase.effects = [] from rfl, List.nil_append] at hn
@@ -111,7 +113,9 @@ theorem ignoresGate_refuted : ¬ Settles (settleWith ignoresGate) := by
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, -, h4, -⟩ := h1
-  have hw := (h4 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+  have hs := h4 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  rw [ite_eq_right (show ¬ (settleAt gateCase 0).group.isSome = true by decide +kernel)] at hs
+  have hw := hs.1
   have hn : ((settleWith ignoresGate gateCase).s.tasks.getD 0 default).wait ≠ WaitAttestation := by decide +kernel
   exact hn hw
 
@@ -123,7 +127,9 @@ theorem endsInPlace_refuted : ¬ Settles (settleWith endsInPlace) := by
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, h3, -⟩ := h1
-  obtain ⟨-, hmv⟩ := h3 (by decide +kernel) (Or.inl (by decide +kernel))
+  have hs := h3 (by decide +kernel) (Or.inl (by decide +kernel))
+  rw [ite_eq_right (show ¬ (settleAt soloCase 0).group.isSome = true by decide +kernel)] at hs
+  obtain ⟨-, hmv⟩ := hs
   have hw := movedOn_last_wait hmv (by decide +kernel)
   have hn : ((settleWith endsInPlace soloCase).s.tasks.getD 0 default).wait = WaitAttestation := by decide +kernel
   rw [hn] at hw
