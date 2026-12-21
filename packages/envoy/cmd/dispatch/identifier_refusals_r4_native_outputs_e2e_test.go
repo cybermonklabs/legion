@@ -2411,7 +2411,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		cfg := r4ComparisonConfig{IDBinder: binder, Permitted: perms}
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
 		r4BindWindows(&cfg, l.obs, r.obs)
-		r4OutputsBindSetupValues(&cfg, l.obs, r.obs)
+		r4OutputsBindAnswerValues(&cfg, l.obs, r.obs)
 		return cfg
 	}
 
@@ -2623,7 +2623,7 @@ func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHe
 		}
 	}
 	r4BindWindows(&cfg, left.obs, right.obs)
-	r4OutputsBindSetupValues(&cfg, left.obs, right.obs)
+	r4OutputsBindAnswerValues(&cfg, left.obs, right.obs)
 	keys := []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"}
 	if !toHead {
 		keys = append(keys, "db_calls")
@@ -2686,6 +2686,14 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/artifacts", Body: string(body),
 					Credential: credPersonalPerson, UserAgent: "r4-d13-upload-" + form.name,
 				})
+				var uploaded struct {
+					Artifact struct {
+						ID string `json:"id"`
+					} `json:"artifact"`
+				}
+				if json.Unmarshal(upload.body, &uploaded) != nil || uploaded.Artifact.ID == "" {
+					t.Fatalf("%s setup accesslog seed upload answered no artifact id", role)
+				}
 				name := form.value + ".md"
 				if _, err := s.Pool.Exec(context.Background(),
 					`UPDATE artifacts SET name = $1, slug = $1 WHERE issue_key = $2 AND name = 'd13-seed-clean.md'`, name, issue); err != nil {
@@ -2696,7 +2704,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					windows:  map[string]identifierTimeWindow{},
 					expected: map[string]map[string]string{},
 					issue:    issue,
-					artifact: r4OutputsSetupID(t, role, "accesslog seed upload", upload),
+					artifact: uploaded.Artifact.ID,
 				}
 				for _, route := range []struct{ label, path, pattern string }{
 					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name), "/api/v1/issues/{key}/artifacts/{slug}"},
@@ -3082,7 +3090,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 	r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
 	r4BindWindows(&bh, left.obs, hOut.obs)
-	r4OutputsBindSetupValues(&bh, left.obs, hOut.obs)
+	r4OutputsBindAnswerValues(&bh, left.obs, hOut.obs)
 	if complete {
 		r4NativeAssertHead(t, raw, "r4/outputs/key-paths", nil, &left.obs, hOut.obs, r4ComparisonConfig{}, bh)
 	} else {
@@ -3230,7 +3238,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 					_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 					r4OutputsRequestLogConfig(&wb, wOut.logs, bOut.logs, false)
 					r4BindWindows(&wb, wOut.obs, bOut.obs)
-					r4OutputsBindSetupValues(&wb, wOut.obs, bOut.obs)
+					r4OutputsBindAnswerValues(&wb, wOut.obs, bOut.obs)
 				}
 				bObs = &bOut.obs
 			} else {
@@ -3244,7 +3252,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 			r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
 			r4BindWindows(&bh, left.obs, hOut.obs)
-			r4OutputsBindSetupValues(&bh, left.obs, hOut.obs)
+			r4OutputsBindAnswerValues(&bh, left.obs, hOut.obs)
 			r4NativeAssertHead(t, raw, "r4/outputs/key-paths/control/"+ctrl.name, wObs, bObs, hOut.obs, wb, bh)
 			r4OutputsLogControls(t, "r4/outputs/key-paths/control/"+ctrl.name, left.logs, hOut.logs, bh.IDBinder)
 		})
@@ -3491,13 +3499,27 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 // pattern, inside an R4 window of its own (r4NativeSendRouted, so the list reads the request the
 // answer came from), and fails t, naming the step, where the answer's status is not want: the case
 // goes on only from the state it set up. The case compares the answer whole beside its others, as
-// setup:<name>, its ids and times bound to each side's own window (r4OutputsBindSetupValues).
+// setup:<name>, its ids and times bound to each side's own window (r4OutputsBindAnswerValues).
 func r4OutputsSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, pattern string, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
 	t.Helper()
 	ans, observed, _ := r4NativeSendRouted(t, s, req, pattern)
 	if err := r4OutputsSetupStatus(s.Role, name, ans.status, want); err != nil {
 		t.Fatal(err)
 	}
+	return ans, observed
+}
+
+// r4OutputsSetupAlone is r4OutputsSetupSend for a step whose effects no window can hold, as a
+// write the case keeps waiting on purpose: sent outside every window, its answer is compared alone,
+// its ids and times bound to its own side's (r4OutputsBindAnswerValues).
+func r4OutputsSetupAlone(t *testing.T, s *identifierRoleStack, name string, want int, pattern string, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	ans, win, _ := s.sendBuilt(t, req)
+	if err := r4OutputsSetupStatus(s.Role, name, ans.status, want); err != nil {
+		t.Fatal(err)
+	}
+	observed := r4NativeObservedFromAnswer(req.Method, ans, nil, win, s.Health.Commit)
+	observed.BuiltCommit, observed.Sent = s.Input.DispatchCommit, s.sentRequest(req, pattern)
 	return ans, observed
 }
 
@@ -3547,16 +3569,17 @@ func TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName(t *testing.T) {
 	}
 }
 
-// r4OutputsBindSetupValues adds to cfg, which compares left with right, a binding at each path of
-// each setup answer (setup:<name>) both sides hold where the two values differ: the pair's own
+// r4OutputsBindAnswerValues adds to cfg, which compares left with right, a binding at each path of
+// each answer both sides hold under one name where the two values differ: the pair's own
 // source where cfg's binder already pairs the two values, or where each is an id of one column of
 // a row its own answer's window wrote (r4OutputsWindowValueSources); the window binding where both
 // are times inside their own answers' windows, so written by the requests that answered them; and
 // the source binding where both are the two sides' times at one path of an answer whose windows
-// hold them so, a time an earlier step wrote that this step reads back. Each such pair of times is
-// also a source the setup answer's window effects bind by, where a row or notification of the
-// window copies it. Any other pair stays a difference.
-func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation) {
+// hold them so, a time an earlier step wrote that this step reads back, or the two sides' stored
+// values of one source cfg holds (r4OutputsBindSources). Each such pair of times is also a source
+// the answer's window effects bind by, where a row or notification of the window copies it.
+// Any other pair stays a difference.
+func r4OutputsBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
 	}
@@ -3571,6 +3594,11 @@ func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation
 		return lBody, rBody, len(l.Body) > 0 && len(r.Body) > 0 && lErr == nil && rErr == nil
 	}
 	var stored []identifierTimestampBinding
+	for _, key := range slices.Sorted(maps.Keys(cfg.TableTimestamps)) {
+		if bind := cfg.TableTimestamps[key]; strings.HasPrefix(key, "source:") && !bind.LeftExpected.IsZero() && !bind.RightExpected.IsZero() {
+			stored = append(stored, bind)
+		}
+	}
 	for _, name := range sortedMapKeys(left.Answers, nil) {
 		l, r := left.Answers[name], right.Answers[name]
 		if lBody, rBody, ok := bodies(name); ok {
@@ -3586,7 +3614,7 @@ func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation
 	for _, name := range sortedMapKeys(left.Answers, nil) {
 		l, r := left.Answers[name], right.Answers[name]
 		lBody, rBody, ok := bodies(name)
-		if !strings.HasPrefix(name, "setup:") || !ok {
+		if !ok {
 			continue
 		}
 		answer := cfg.AnswerConfigs[name]
@@ -3691,12 +3719,12 @@ func r4OutputsWindowValueSources(delta *identifierRequestEffectDelta, value stri
 	return slices.Compact(sources)
 }
 
-// TestIdentifierR4OutputsSetupValuesBindEachSidesOwn holds two sides' setup answers to their
-// bindings (r4OutputsBindSetupValues): an id each side's window wrote, a time inside each side's
+// TestIdentifierR4OutputsAnswerValuesBindEachSidesOwn holds two sides' answers to their
+// bindings (r4OutputsBindAnswerValues): an id each side's window wrote, a time inside each side's
 // own window, and a later read's time that is the earlier step's on each side compare equal; a
 // member that differs otherwise, a time outside its window, and a read's time that is not its own
 // side's earlier step's each fail by path.
-func TestIdentifierR4OutputsSetupValuesBindEachSidesOwn(t *testing.T) {
+func TestIdentifierR4OutputsAnswerValuesBindEachSidesOwn(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	type step struct {
@@ -3724,7 +3752,7 @@ func TestIdentifierR4OutputsSetupValuesBindEachSidesOwn(t *testing.T) {
 	compare := func(right r4Observation) identifierComparisonResult {
 		left := side("B", "a-1", 0, step{at: time.Second, question: "Q?"})
 		var cfg r4ComparisonConfig
-		r4OutputsBindSetupValues(&cfg, left, right)
+		r4OutputsBindAnswerValues(&cfg, left, right)
 		answers := func(o r4Observation) r4Observation {
 			out := o
 			out.Answers = map[string]identifierObservedAnswer{}
@@ -3761,11 +3789,70 @@ func TestIdentifierR4OutputsSetupValuesBindEachSidesOwn(t *testing.T) {
 
 // r4OutputsBackground is one side of a case whose outputs a background pass writes: its
 // observation, whose lines keep every attribute their producer wrote (r4OutputsLine) and whose
-// rows keep every column (r4OutputsRows), and the generated IDs those lines and rows name, by
-// source, listed in the same order on each side.
+// rows keep every column (r4OutputsRows), the generated IDs those lines and rows name, by source,
+// listed in the same order on each side, and the times of the side's fixtures made outside every
+// window, by column (r4OutputsIssueRow).
 type r4OutputsBackground struct {
-	obs r4Observation
-	ids map[string][]string
+	obs     r4Observation
+	ids     map[string][]string
+	sources map[string]time.Time
+}
+
+// r4OutputsIssueRow is what an issue a case made outside every window holds that the case's
+// answers and windows print, read on its side's database: the document its creation made, the
+// first of its artifacts, and its times and its document's and that document's first version's,
+// by column.
+type r4OutputsIssueRow struct {
+	key, document string
+	times         map[string]time.Time
+}
+
+// r4OutputsReadIssue is the issue key of s's database as r4OutputsIssueRow holds it.
+func r4OutputsReadIssue(t *testing.T, s *identifierRoleStack, key string) r4OutputsIssueRow {
+	t.Helper()
+	row := r4OutputsIssueRow{key: key, times: map[string]time.Time{}}
+	var created, documentCreated time.Time
+	var claimed, versionCreated *time.Time
+	if err := s.Pool.QueryRow(context.Background(), `
+		SELECT a.id::text, a.created_at, (SELECT min(v.created_at) FROM artifact_versions v WHERE v.artifact_id = a.id), i.created_at, i.claimed_at
+		FROM issues i, LATERAL (SELECT id, created_at FROM artifacts WHERE issue_key = i.key ORDER BY created_at, id LIMIT 1) a
+		WHERE i.key = $1`, key).Scan(&row.document, &documentCreated, &versionCreated, &created, &claimed); err != nil {
+		t.Fatalf("%s read issue %s: %v", s.Role, key, err)
+	}
+	row.times["issues.created_at"] = created
+	row.times["artifacts.created_at"] = documentCreated
+	if versionCreated != nil {
+		row.times["artifact_versions.created_at"] = *versionCreated
+	}
+	if claimed != nil {
+		row.times["issues.claimed_at"] = *claimed
+	}
+	return row
+}
+
+// r4OutputsBindSources adds to cfg each time left and right hold under one column as a source the
+// answers and their windows' effects bind by (r4OutputsBindAnswerValues): each side's own stored
+// value, as the request found it.
+func r4OutputsBindSources(cfg *r4ComparisonConfig, left, right map[string]time.Time) {
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	for column, lt := range left {
+		if rt, ok := right[column]; ok {
+			cfg.TableTimestamps["source:"+column] = identifierTimestampBinding{SourceColumn: column, LeftExpected: lt, RightExpected: rt, Preexisting: true}
+		}
+	}
+}
+
+// r4OutputsBindIssue binds, in cfg, the issue left's case made to right's: its key and document
+// through the binder, and its times as sources (r4OutputsBindSources).
+func r4OutputsBindIssue(cfg *r4ComparisonConfig, left, right r4OutputsIssueRow) {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	_ = cfg.IDBinder.BindPair(left.key, right.key, "issues.key")
+	_ = cfg.IDBinder.BindPair(left.document, right.document, "artifacts.id")
+	r4OutputsBindSources(cfg, left.times, right.times)
 }
 
 // r4OutputsLine is line as its producer wrote it, every attribute kept, bound to win.
@@ -3891,9 +3978,10 @@ func r4OutputsRowTime(cfg *r4ComparisonConfig, left, right r4Observation, table,
 // side's window; each attribute logIDs names, and each column tableIDs names (<table>.<column>),
 // holds one of those IDs, by its source; every other column binds as a window's rows bind
 // (r4OutputsRowsBind); each held_for lies within its side's window (r4OutputsHeldFor); each
-// window both sides' answers of one name hold takes its own bindings (r4BindWindows); and the
-// metrics entry's timings bind to each side's run (r4OutputsMetricsConfig). Every other attribute
-// and column is exact.
+// window both sides' answers of one name hold takes its own bindings (r4BindWindows), and each
+// answer its ids and times (r4OutputsBindAnswerValues), the fixtures' times as sources
+// (r4OutputsBindSources); and the metrics entry's timings bind to each side's run
+// (r4OutputsMetricsConfig). Every other attribute and column is exact.
 func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, right r4OutputsBackground, logIDs, tableIDs map[string]string) {
 	t.Helper()
 	if cfg.IDBinder == nil {
@@ -3935,9 +4023,10 @@ func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, righ
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	}
 	maps.Copy(cfg.TableIDPaths, tableIDs)
+	r4OutputsBindSources(cfg, left.sources, right.sources)
 	r4OutputsRowsBind(cfg, left.obs, right.obs)
 	r4BindWindows(cfg, left.obs, right.obs)
-	r4OutputsBindSetupValues(cfg, left.obs, right.obs)
+	r4OutputsBindAnswerValues(cfg, left.obs, right.obs)
 	r4OutputsMetricsConfig(cfg, left.obs, right.obs)
 }
 
@@ -5035,10 +5124,9 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		beforeLen := len(eph.Stack.Process.Output.String())
-		// Each comment's event and mention send wait behind its issue's staged event on purpose, so
-		// no setup window waits for their publication or delivery. Every copy is seeded once the
-		// comments are made, so no comment's window holds a fallback pass over an earlier copy.
-		release := r4HoldEffects(eph.Stack.Pool, r4HeldPublication|r4HeldDeliveries)
+		// Each comment's event and mention send wait behind its issue's staged event from its commit
+		// on, as the case means them to, which a window's settle and opening read as work owed, so
+		// each comment is a setup step compared alone (r4OutputsSetupAlone).
 		setups := map[string]identifierObservedAnswer{}
 		for _, tc := range controls {
 			ikey := issueByCtrl[tc.name]
@@ -5048,7 +5136,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				"mentions": []map[string]any{{"target": "session:" + sid}},
 			})
 			name := "D36 create comment " + tc.name
-			cAns, observed := r4OutputsSetupSend(t, eph.Stack, name, http.StatusCreated, "/api/v1/issues/{key}/comments", identifierBuiltRequest{
+			cAns, observed := r4OutputsSetupAlone(t, eph.Stack, name, http.StatusCreated, "/api/v1/issues/{key}/comments", identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + ikey + "/comments", Body: string(cmtBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d36-cmt-" + role + "-" + tc.name),
 			})
@@ -5060,9 +5148,6 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				t.Fatalf("%s find D36 comment event %s: %v", role, tc.name, err)
 			}
 			commentEventByCtrl[tc.name] = cmtEventID
-		}
-		release()
-		for _, tc := range controls {
 			fbDest := contracts.AgentTopicPrefix + "r4-d36-fb-" + tc.name
 			if tc.destLoneCR {
 				fbDest = badDest
@@ -5070,7 +5155,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			if _, err := eph.Stack.Pool.Exec(context.Background(), `
 				INSERT INTO comment_fallback_copies (comment_id, destination, event_id, session_id, next_attempt_at)
 				VALUES ($1, $2, $3, $4, now())
-			`, commentByCtrl[tc.name], fbDest, commentEventByCtrl[tc.name], "r4-d36-fb-"+tc.name); err != nil {
+			`, commentByCtrl[tc.name], fbDest, cmtEventID, "r4-d36-fb-"+tc.name); err != nil {
 				t.Fatalf("%s seed D36 fallback copy %s: %v", role, tc.name, err)
 			}
 		}
@@ -5310,6 +5395,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 				`SELECT published_at IS NOT NULL FROM events WHERE issue_key = $1 AND type = 'issue.updated' ORDER BY id DESC LIMIT 1`,
 				issueKey).Scan(&pub) == nil && pub
 		})
+		issue := r4OutputsReadIssue(t, s, issueKey)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 			"holder_session_id":   holderID,
 			"claimed_at":          time.Now().UnixMilli(),
@@ -5318,20 +5404,14 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
 		// The outbox retries the comment's event from its commit on, at times of its own, so a
-		// window around the comment would end holding one of those retries or another: the answer
-		// is compared alone, its creation time bound to its own request (r4OutputsBindSetupValues).
+		// window around the comment would end holding one of those retries or another: it is a
+		// setup step compared alone (r4OutputsSetupAlone).
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D32 outbox event on role-routed issue"})
-		cReq := identifierBuiltRequest{
+		cAns, commentObs := r4OutputsSetupAlone(t, s, "D32 create comment", http.StatusCreated, "/api/v1/issues/{key}/comments", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-cmt-" + s.Role),
-		}
-		cAns, cWin, _ := s.sendBuilt(t, cReq)
-		if err := r4OutputsSetupStatus(s.Role, "D32 create comment", cAns.status, http.StatusCreated); err != nil {
-			t.Fatal(err)
-		}
+		})
 		commentID := r4OutputsSetupID(t, s.Role, "D32 create comment", cAns)
-		commentObs := r4NativeObservedFromAnswer(http.MethodPost, cAns, nil, cWin, s.Health.Commit)
-		commentObs.BuiltCommit, commentObs.Sent = s.Input.DispatchCommit, s.sentRequest(cReq, "/api/v1/issues/{key}/comments")
 
 		waitsFor := func(line string, eventID int64) bool {
 			f := parseSlogTextLine(line)
@@ -5396,7 +5476,11 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 					Tables:  map[string][]r4TableRow{"events": event, r4OutputsEnvelopesTable: envelopes},
 					Window:  win,
 				},
-				ids: map[string][]string{"events.id": {strconv.FormatInt(eventID, 10)}, "issues.key": {issueKey}, "comments.id": {commentID}},
+				ids: map[string][]string{
+					"events.id": {strconv.FormatInt(eventID, 10)}, "issues.key": {issueKey}, "comments.id": {commentID},
+					"artifacts.id": {issue.document},
+				},
+				sources: issue.times,
 			},
 			publishErr: publishErr,
 			lapsedLine: lapsedLine,
@@ -5469,8 +5553,8 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 const r4OutputsEnvelopesTable = "stored_envelopes"
 
 // r4NativeOutputStoredEvents is each Dispatch envelope of event eventID that s's notification
-// stream stores past sequence after, whole as a window records a notification it sent (its
-// subject, headers and data), keyed by its place among them.
+// stream stores past sequence after, whole: its subject, its headers as a window records a
+// notification's, and its data decoded, keyed by its place among them.
 func r4NativeOutputStoredEvents(t *testing.T, s *identifierRoleStack, eventID int64, after uint64) []r4TableRow {
 	t.Helper()
 	info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
@@ -5491,8 +5575,12 @@ func r4NativeOutputStoredEvents(t *testing.T, s *identifierRoleStack, eventID in
 			t.Fatalf("%s decode native stored envelope: %v", s.Role, err)
 		}
 		if envelope.Source == "dispatch" && envelope.SourceEventID == strconv.FormatInt(eventID, 10) {
+			data, err := decodeStrictJSON(msg.Data)
+			if err != nil {
+				t.Fatalf("%s decode native stored envelope: %v", s.Role, err)
+			}
 			out = append(out, r4TableRow{Key: fmt.Sprintf("envelope=%d", len(out)), Columns: map[string]any{
-				"subject": msg.Subject, "headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data),
+				"subject": msg.Subject, "headers": identifierEffectHeaders(msg.Header), "data": data,
 			}})
 		}
 	}
@@ -5756,6 +5844,8 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		// code and replay mark, and whether its changed issue's claim is the caller's read of the
 		// stored claim, holder spelled as stored.
 		facts map[string]map[string]any
+		// issueRow is the claimed issue as the case left it before its first window.
+		issueRow r4OutputsIssueRow
 		// replaySent is the replay as sent, statusEvents the events the first status change
 		// appended and subjects each one's dispatch subjects: the stored audience the replay
 		// answers from, which its window does not hold.
@@ -5773,6 +5863,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			`UPDATE issues SET claimed_by = $1::jsonb, claimed_at = now() WHERE key = $2`, string(holder), issue); err != nil {
 			t.Fatalf("%s seed lone-CR claim holder: %v", role, err)
 		}
+		issueRow := r4OutputsReadIssue(t, s, issue)
 		change := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/status-change", Body: `{"status":"in_progress"}`,
 			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
@@ -5780,7 +5871,9 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		eventsBefore := r4NativeEventsHighWater(t, s)
 		_, firstObs := r4OutputsSetupSend(t, s, "keyed status change", http.StatusOK, "/api/v1/issues/{key}/status-change", change)
 		eventsWritten := r4NativeEventsHighWater(t, s)
-		readAns, readObs := r4OutputsSetupSend(t, s, "caller read of the claimed issue", http.StatusOK, "/api/v1/issues/{key}", identifierBuiltRequest{
+		// The read records the issue route's listener answer in route_roster for the TTL of its
+		// process's settings, which no R4 window records, so it is compared alone.
+		readAns, readObs := r4OutputsSetupAlone(t, s, "caller read of the claimed issue", http.StatusOK, "/api/v1/issues/{key}", identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issue, Credential: credPersonalPerson, UserAgent: "r4-d38-read-" + role,
 		})
 		var read struct {
@@ -5802,10 +5895,11 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		change.UserAgent = "r4-d38-status-change-in-flight-" + role
 		inFlight, inFlightObs, inFlightLogs := r4NativeSendRouted(t, s, change, "/api/v1/issues/{key}/status-change")
 		out := changedOut{
-			answers: map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
-			logs:    append(replayLogs, inFlightLogs...),
-			issue:   issue,
-			reqLogs: map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightObs.Window, inFlightLogs)},
+			answers:  map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
+			logs:     append(replayLogs, inFlightLogs...),
+			issue:    issue,
+			issueRow: issueRow,
+			reqLogs:  map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightObs.Window, inFlightLogs)},
 			obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{
 				"window:replay": replayObs, "window:in_flight": inFlightObs,
 				"setup:status-change": firstObs, "setup:caller-read": readObs,
@@ -5900,10 +5994,10 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 	if bOut != nil {
 		if wOut != nil {
 			wb.IDBinder = newIdentifierIDBinder()
-			_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
+			r4OutputsBindIssue(&wb, wOut.issueRow, bOut.issueRow)
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bOut.reqLogs, false)
 			r4BindWindows(&wb, wOut.obs, bOut.obs)
-			r4OutputsBindSetupValues(&wb, wOut.obs, bOut.obs)
+			r4OutputsBindAnswerValues(&wb, wOut.obs, bOut.obs)
 		}
 		bObs = &bOut.obs
 	} else {
@@ -5912,10 +6006,10 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		}
 	}
 	bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
-	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
+	r4OutputsBindIssue(&bh, left.issueRow, hOut.issueRow)
 	r4OutputsRequestLogConfig(&bh, left.reqLogs, hOut.reqLogs, true)
 	r4BindWindows(&bh, left.obs, hOut.obs)
-	r4OutputsBindSetupValues(&bh, left.obs, hOut.obs)
+	r4OutputsBindAnswerValues(&bh, left.obs, hOut.obs)
 	r4NativeAssertHead(t, raw, "r4/refusal/structured-exceptions/status-change", wObs, bObs, hOut.obs, wb, bh)
 	r4OutputsLogControls(t, "r4/refusal/structured-exceptions/status-change", left.reqLogs, hOut.reqLogs, bh.IDBinder)
 	for _, label := range []string{"replay", "in_flight"} {
