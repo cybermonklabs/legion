@@ -7376,10 +7376,13 @@ theorem owes_entry_same {s s' : State} {r : Report} {c : String} (hs : SameBut s
     (h : owes s'.owed c (Case.entry s r) = true) : owes s'.owed c (Case.entry s' r) = true := by
   rw [Case.entry_same hs]; exact h
 
+/-- Two states alike but for the allocator and the owes read one run free alike: `runsFreeAt` reads the tasks and the
+held starts, whose validity (`invalidAgentWait`) reads the generation, the tasks and the issue's architect. -/
 theorem runsFreeAt_same {s s' : State} {r : Report} (hs : SameBut s s') :
     runsFreeAt s' (Case.entry s' r).task (Case.entry s' r).place =
       runsFreeAt s (Case.entry s r).task (Case.entry s r).place := by
   rw [Case.entry_same hs, hs]
+  rfl
 
 /-- Two states of one task list and one run list read one member of a report: `reportMember` reads the tasks the
 report scopes to (`scopeTask`), their state, their group and the role's place. -/
