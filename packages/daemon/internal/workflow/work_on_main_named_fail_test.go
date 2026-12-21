@@ -15,13 +15,15 @@ import (
 // attesterReport is the report of C's reviewer an attesterReported fixture seeds: its verdict, the
 // inputs it failed (each a fail of C's run's entry and join attempt), the inputs it read (a read at
 // the joined head), the inputs whose passed head the base holds (on main), whether C's own pull
-// request merged, and the head C's pull request stands at (headOne, its joined head, where empty).
+// request merged, the head C's pull request stands at (headOne, its joined head, where empty), and
+// the GitHub decision the reviewer's row holds (none where nil).
 type attesterReport struct {
 	verdict      string
 	failed, read []string
 	onMain       []string
 	ownMerged    bool
 	head         string
+	decision     *record.ReviewDecision
 }
 
 // attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
@@ -72,7 +74,7 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 	})
 	reviewed := reviewerRowOf(t, f.pool, f.issue.Key, "c")
 	reviewed.HandoffCommit, reviewed.HandoffRecord, reviewed.HandoffVersion, reviewed.Verdict, reviewed.Summary = headOne, "c-review", 1, r.verdict, "a breaks"
-	reviewed.CompletedAt = stepClock
+	reviewed.CompletedAt, reviewed.Decision = stepClock, r.decision
 	seedPhase(t, f.pool, reviewed)
 	for _, id := range r.onMain {
 		seedPassedHeadOnBase(t, f, id, "head-"+id)
@@ -92,29 +94,46 @@ func aNoteOn(pr record.PullRequest) intake.PullRequestReview {
 		Author: "maintainer", AuthorCanWrite: true, Body: "a note"}
 }
 
-// C reviews A alone and implements nothing. Its reviewer completed with no verdict, its report
-// naming A failed (a fail of C's run's entry and join attempt), while A was off main and GitHub
-// decided C's step, its round undecided. Then the base holds A's passed head: every input C attests
-// is on main, and the report alone decides C's step (githubDecides). A report that names a failed
-// task and is not itself a pass is a fail, as the workflow core reads it (reportFails,
-// core/workflow/attest.go:278-280): a maintainer's comment settles the round, and the fail of work
-// on main stands, recording one defect of the issue for A in the core's words, and C goes on. The
-// control keeps A off main: GitHub decides C's step, its round stays undecided, and nothing is
-// recorded.
+// C reviews A alone and implements nothing. Its reviewer completed with no verdict, with fail
+// evidence of A at C's run's entry and join attempt, while A was off main and GitHub decided C's
+// step, its round undecided. Then the base holds A's passed head: every input C attests is on main,
+// and the report alone decides C's step (githubDecides). A maintainer's comment settles the round.
 //
-// The fault it catches is a report-decided review read as a pass by its empty verdict alone, which
-// drops the fail its report named and records no defect.
+//   - With no request for changes on GitHub, the evidence is the report's own names: a report that
+//     names a failed task and is not itself a pass is a fail (reportFails,
+//     core/workflow/attest.go:278-280), and the fail of work on main stands, recording one defect of
+//     the issue for A in the core's words, and C goes on.
+//   - Beside a request for changes, the evidence may be GitHub's alone (the core writes it where the
+//     request made the report fail, attest.go:757-794), and the core's settle reads that state as a
+//     rejection that joins C again (attest.go:1225-1227): no defect, and C waits for a new join, its
+//     attempt raised, whose fresh review on main decides. Two arms: the report beside a request at
+//     its own head, and the control of the finding, a report at headOne beside GitHub's request at
+//     headTwo, whose evidence is GitHub's alone.
+//   - The control keeps A off main: GitHub decides C's step, its round stays undecided, and
+//     nothing is recorded.
+//
+// The fault it catches is fail evidence read as the report's whatever wrote it: an empty verdict
+// read as a pass drops a named fail, and evidence GitHub's request wrote read as named records a
+// defect the report never gave.
 func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 	t.Parallel()
-	for _, onMain := range []bool{true, false} {
-		name := "a's passed head on the base"
-		if !onMain {
-			name = "control: a off main"
-		}
-		t.Run(name, func(t *testing.T) {
+	request := func(head string) *record.ReviewDecision {
+		return &record.ReviewDecision{State: "changes_requested", Head: head, Body: "a is wrong", Person: true}
+	}
+	for _, tc := range []struct {
+		name     string
+		onMain   bool
+		decision *record.ReviewDecision
+	}{
+		{name: "a's passed head on the base", onMain: true},
+		{name: "beside a request for changes", onMain: true, decision: request(headOne)},
+		{name: "control: github-only evidence beside a request at another head", onMain: true, decision: request(headTwo)},
+		{name: "control: a off main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := attesterReport{failed: []string{"a"}}
-			if onMain {
+			r := attesterReport{failed: []string{"a"}, decision: tc.decision}
+			if tc.onMain {
 				r.onMain = []string{"a"}
 			}
 			f, pr := attesterReported(t, r, "a")
@@ -122,12 +141,20 @@ func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 			run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
 			mustTake(t, "a maintainer's comment", applyFactsRaw(t, f.pool, f.engine)("note", aNoteOn(pr)))
 			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			if !onMain {
+			if !tc.onMain {
 				if c.State != before.State || c.Place != before.Place || c.StepWait != before.StepWait {
 					t.Fatalf("with A off main, after the comment C = state %s, place %+v, wait %q; want it as it was: GitHub decides, and its round is undecided",
 						c.State, c.Place, c.StepWait)
 				}
 				wantDefects(t, f.pool, f.issue.Key)
+				return
+			}
+			if tc.decision != nil {
+				wantDefects(t, f.pool, f.issue.Key)
+				if c.StepWait != record.StepWaitJoin || c.JoinAttempt != before.JoinAttempt+1 {
+					t.Fatalf("beside a request for changes, after the comment C = place %+v, wait %q, attempt %d (was %d); want it joined again "+
+						"for a fresh review on main, as the core's settle reads it", c.Place, c.StepWait, c.JoinAttempt, before.JoinAttempt)
+				}
 				return
 			}
 			source := "record c-review"

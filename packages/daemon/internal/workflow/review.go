@@ -1931,6 +1931,16 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	if step.named, err = e.reportNamed(ctx, tx, s, task, step.place, run); err != nil {
 		return false, err
 	}
+	// Fail evidence of this attempt beside a request for changes on GitHub may be GitHub's alone: the
+	// core wrote it at the completion where GitHub's request made the report fail
+	// (core/workflow/attest.go:757-794), and the report's own names are not kept. The workflow core's
+	// settle reads that state as a rejection that joins the task again
+	// (core/workflow/attest.go:1225-1227: requested, rejected, rejoinAttester), so the step waits for
+	// attestation here and the core's settle of this fact joins it again; the fresh review on main
+	// reports, and that report decides. Evidence beside no request is the report's own.
+	if len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
+		return true, e.waitAttestation(ctx, tx, s, TriggerReviewRejected, row)
+	}
 	var fails []joinedFailure
 	goesOn := false
 	if !step.passed() {
