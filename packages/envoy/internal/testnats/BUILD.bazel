@@ -153,6 +153,7 @@ go_test(
     name = "testnats_test",
     srcs = [
         "callout_image_test.go",
+        "callout_memory_linux_test.go",
         "callout_test.go",
         "closed_address_test.go",
         "cluster_test.go",
@@ -182,6 +183,7 @@ go_test(
         "start_wait_test.go",
         "statistics_test.go",
         "statistics_window_test.go",
+        "stop_test.go",
         "stream_calls_test.go",
         "stream_create_test.go",
         "stream_delete_cleanup_test.go",
@@ -221,6 +223,7 @@ go_test(
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
@@ -275,6 +278,7 @@ go_test(
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",
