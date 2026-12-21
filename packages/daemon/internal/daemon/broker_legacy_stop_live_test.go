@@ -539,11 +539,22 @@ func TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop(t *testing.T) {
 	}
 
 	l := g.supervise(w)
+	// The boot's starts have settled once both resumed claims launched and the lost role's failure
+	// was applied as a workflow fact (terminalEventID). What that fact wrote is the assertions' to
+	// read below, so a fact that writes no notice fails there and not here.
+	failureApplied := func(c supervise.Claim) bool {
+		var applied bool
+		if err := g.pool.QueryRow(g.ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			terminalSource, terminalEventID(c, supervise.StateFailed)).Scan(&applied); err != nil {
+			t.Fatalf("read whether the failure of %s was applied: %v", c.Token, err)
+		}
+		return applied
+	}
 	settled := func() bool {
 		l.drain()
 		lost, ok := l.claimOf(lostRole.token)
 		return len(l.launches(failed.token, "")) > 0 && len(l.launches(notDue.token, "")) > 0 &&
-			ok && lost.State == supervise.StateFailed && g.workerDied(lostRole.key) > 0
+			ok && lost.State == supervise.StateFailed && failureApplied(lost)
 	}
 	if !testwait.Holds(2*time.Minute, 200*time.Millisecond, settled) {
 		lost, _ := l.claimOf(lostRole.token)
