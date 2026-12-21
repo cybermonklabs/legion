@@ -46,7 +46,12 @@ describe("front-door backend", () => {
   test("refuses a front door URL that is not https before it trades for a token", async () => {
     const broker = stubBroker(3600);
     const createStorage = await loadProvider();
-    for (const url of ["http://sessions.internal.example", "ftp://sessions.internal.example"]) {
+    for (const url of [
+      "http://sessions.internal.example",
+      "ftp://sessions.internal.example",
+      // A name that only starts like a loopback address is resolved by DNS, so it may be anywhere.
+      "http://127.example.com",
+    ]) {
       await expect(
         createStorage(testHost({ ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: url }))
       ).rejects.toThrow(/https/);
