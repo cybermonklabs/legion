@@ -4,4 +4,4 @@ body: |-
   `notifications.` names. `envoy_unsubscribe` accepts either spelling.
 time: 2026-12-21T00:20:11Z
 custom:
-    Issue: topic-prefix
+    Issue: INFRA-3663
