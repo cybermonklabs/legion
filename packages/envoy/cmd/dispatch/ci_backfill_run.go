@@ -283,7 +283,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
 		return read
 	}
-	cold := activation > 0 && !r.statusesOnly
+	cold := activation > 0
 	var components []string
 	fail := func(what string, err error) backfillRead {
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
