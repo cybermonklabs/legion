@@ -232,6 +232,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	// placed by a lead of heldElsewhereFor: the row's own steps since the first renewal can stretch
 	// past intakeHoldTTL, and a renewal renews no row that has lapsed (duty.Hold.renew). The lead
 	// needs only to leave the row live.
+	time.Sleep(16 * time.Second) // CONTROL ONLY: a loaded machine's 16 s stall before the holder's second renewal
 	renewals.leadNext(heldElsewhereFor)
 	again := renewals.next(t, beforeRenewal, taken.Add((beforeRenewal.Sub(taken)/intakeHoldRenew+1)*intakeHoldRenew),
 		"the holder's renewal on the way to the loss deadline it had before the first")
