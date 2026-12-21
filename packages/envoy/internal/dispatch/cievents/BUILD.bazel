@@ -53,6 +53,7 @@ go_test(
         "record_suites_test.go",
         "record_test.go",
         "repair_needs_test.go",
+        "repair_plan_test.go",
         "repair_readers_test.go",
         "repair_seed_test.go",
         "runs_order_test.go",
