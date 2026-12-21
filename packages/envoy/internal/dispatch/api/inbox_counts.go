@@ -1,12 +1,12 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -96,13 +96,14 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 
 // inboxCountRowsStatement shares the Inbox's filters, joins and turn/person expressions so the
 // counts cannot drift from the listed asks. $1 is the project key, or empty for all projects;
-// $2 is the caller's canonical login for the snooze join.
+// $2 is the caller's canonical login for the snooze join, and $3 is the caller's project access.
 var inboxCountRowsStatement = `
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
 		       ` + waitingOnExpression + `, ` + askedOfPersonExpression + `, sn.snoozed_until
 		` + askReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where ` + inboxListedAsks
+		where ` + inboxListedAsks + `
+		  and ` + access.ProjectClause(inboxAskProject, "$3")
 
 var (
 	// inboxCountRowsOfCaller keeps the asks whose person is the caller, the ?assignee=me clause of
@@ -114,9 +115,13 @@ var (
 )
 
 // readInboxCountRows accepts a count-specific statement over the shared Inbox projection.
-// An empty project includes every project; login must already be canonical.
-func (s *server) readInboxCountRows(ctx context.Context, statement, project, login string) ([]inboxCountRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, project, login)
+// An empty project includes every project the caller reads; login must already be canonical.
+func (s *server) readInboxCountRows(r *http.Request, statement, project, login string) ([]inboxCountRow, error) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, project, login, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +173,7 @@ func (s *server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Reque
 
 func (s *server) answerAsksWaitingCount(w http.ResponseWriter, r *http.Request, caller model.Actor, project string) {
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.readInboxCountRows(r.Context(), inboxCountRowsOfCaller, project, login)
+	asks, err := s.readInboxCountRows(r, inboxCountRowsOfCaller, project, login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -182,7 +187,7 @@ func (s *server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.readInboxCountRows(r.Context(), inboxCountRowsOfSessions, "", login)
+	asks, err := s.readInboxCountRows(r, inboxCountRowsOfSessions, "", login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

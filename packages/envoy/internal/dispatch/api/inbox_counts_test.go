@@ -118,7 +118,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
 	// bob files his own issue first, which signs him in, so an ask can be handed to him.
 	bobsIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": countsPrivateProject, "title": "Bob's key rotation"}, "bob")).Key
+		map[string]any{"project": countsPrivateProject, "title": "Bob's key rotation", "assignee": "bob"}, "bob")).Key
 	nobodysIssue := requireCreatedIssue(t, agentRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": countsPrivateProject, "title": "The vault's audit", "actor": sessionActor()}, "agent-token")).Key
 	alicesIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -169,8 +169,16 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	if count := dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+dismissed); count != 1 {
 		t.Fatalf("alice's dismissal of %s changed %d threads, want 1", dismissed, count)
 	}
-	openAskAs(t, handler, bobsIssue, privateAsker, "Which key goes first?")
-	openAskAs(t, handler, nobodysIssue, privateAsker, "Which vault first?")
+	bobsPrivateAsk := openAskAs(t, handler, bobsIssue, privateAsker, "Which key goes first?")
+	alicesPrivateAsk := openAskAs(t, handler, nobodysIssue, privateAsker, "Which vault first?")
+	privateDocument := createProjectDocument(t, handler, countsPrivateProject, "Vault handbook", "# Vault handbook\n")
+	asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+privateDocument.ID+"/asks", map[string]any{
+		"question": "Does the handbook still apply?", "actor": map[string]any{"kind": "session", "id": privateAsker},
+	})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("ask on the private project's document: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	privateAskIDs := []string{bobsPrivateAsk, alicesPrivateAsk, decodeBody[model.Ask](t, asked).ID}
 	awaitSettledDocuments(t, database)
 
 	tx, err := database.Pool.Begin(ctx)
@@ -194,12 +202,11 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 		t.Fatalf("commit the access writes: %v", err)
 	}
 
-	// The rules' counts over each person's Inbox the seed gives, where it pins one: alice's three
-	// asks of the public project (the one waiting on her, the document's and bob's) and the private
-	// project's one through its default; bob's one of the public project, handed to him.
+	// For alice, three public asks and two private asks wait on her. Only bob's public ask is
+	// in his count, even though an ask in the private project also names him as its recipient.
 	seeded := map[string]map[string]int{
-		"alice": {"": 4, countsPublicProject: 3, countsPrivateProject: 1},
-		"bob":   {countsPublicProject: 1},
+		"alice": {"": 5, countsPublicProject: 3, countsPrivateProject: 2},
+		"bob":   {"": 1, countsPublicProject: 1},
 	}
 	leftOut := map[string]string{answered: "the answered ask", closed: "the closed issue's ask", dismissed: "the dismissed thread"}
 	for _, login := range []string{"alice", "bob"} {
@@ -214,12 +221,21 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 			inboxOf := func(target string) []inboxCountRow {
 				t.Helper()
-				var decoded []struct {
+				type inboxRow struct {
 					inboxCountRow
 					ID string `json:"id"`
 				}
+				var decoded []inboxRow
 				if err := json.Unmarshal(read(target), &decoded); err != nil {
 					t.Fatalf("decode GET %s as %s: %v", target, login, err)
+				}
+				if target == "/api/v1/inbox" {
+					for _, id := range privateAskIDs {
+						listed := slices.ContainsFunc(decoded, func(row inboxRow) bool { return row.ID == id })
+						if listed != (login == "alice") {
+							t.Errorf("GET %s as %s lists private ask %s: %t, want %t", target, login, id, listed, login == "alice")
+						}
+					}
 				}
 				rows := make([]inboxCountRow, len(decoded))
 				for index, row := range decoded {
@@ -237,7 +253,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 					t.Errorf("GET %s as %s answered %s, want %s: asksWaitingOn over the rows the Inbox lists %s", target, login, got, answer, login)
 				}
 				if pinned, held := seeded[login][scope]; held && want != pinned {
-					t.Errorf("asksWaitingOn over %s's Inbox rows of %q is %d, want the %d the seed gives", login, scope, want, pinned)
+					t.Errorf("GET %s as %s answered %s; the Inbox counts %d, want both %d", target, login, body, want, pinned)
 				}
 			}
 
@@ -268,6 +284,12 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			if string(got) != string(want) {
 				t.Errorf("GET /api/v1/me/asks/by-session as %s answered %s, want %s: sessionAskCounts over the rows the Inbox lists %s",
 					login, got, want, login)
+			}
+			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry sessionAskCount) bool {
+				return entry.SessionID == privateAsker
+			})
+			if hasPrivateSession != (login == "alice") {
+				t.Errorf("GET /api/v1/me/asks/by-session as %s lists the private project's session: %t, want %t", login, hasPrivateSession, login == "alice")
 			}
 			for _, entry := range bySession.Sessions {
 				if entry.SessionID == answeredAsker || entry.SessionID == closedAsker {
