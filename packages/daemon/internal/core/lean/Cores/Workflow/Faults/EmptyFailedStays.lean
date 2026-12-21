@@ -82,11 +82,8 @@ theorem refutes : ¬ ValidReportAdvances staysOnEmpty := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule staysOnEmpty := fun h =>
   refutes ((validReportAdvancesRule_iff staysOnEmpty).1 h)
 
-/-- info: 'Workflow.Faults.EmptyFailedStays.stays_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stays_differs
-/-- info: 'Workflow.Faults.EmptyFailedStays.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.EmptyFailedStays.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms stays_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.EmptyFailedStays

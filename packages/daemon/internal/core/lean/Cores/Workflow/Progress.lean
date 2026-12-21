@@ -1,5 +1,6 @@
 import Cores.Workflow.Fact
 import Cores.Workflow.Rows.Inputs
+set_option maxErrors 100000
 
 /-!
 # Progress: after every fact, every open task of an issue that wants agents has a next move
@@ -568,6 +569,58 @@ def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoHo
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
   ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → InvAt P s → EventOK s e →
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
+/-- Every task in the state has a line with no joins. -/
+def NoJoinedLines (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ lineStep ∈ t.line, lineStep.together = false
+
+/-- `EventKeeps` on states whose tasks have no joined steps. -/
+def EventKeepsNoJoins (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → NoJoinedLines s →
+    InvAt P s → EventOK s e → IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
+theorem NoJoinedLines.getD {s : State} (h : NoJoinedLines s) (i : Nat) :
+    ∀ lineStep ∈ (s.tasks.getD i default).line, lineStep.together = false := by
+  by_cases hi : i < s.tasks.length
+  · exact h _ (Rows.getD_mem hi)
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    intro lineStep hm
+    exact False.elim (List.not_mem_nil hm)
+
+theorem NoJoinedLines.of_getD {a b : State} (h : NoJoinedLines a)
+    (hl : ∀ i, (b.tasks.getD i default).line = (a.tasks.getD i default).line) : NoJoinedLines b := by
+  intro t ht
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ht
+  have hj := h.getD i
+  rw [← hl i] at hj
+  simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] using hj
+
+theorem NoJoinedLines.of_map {a b : State} (h : NoJoinedLines a)
+    (hl : b.tasks.map Task.line = a.tasks.map Task.line) : NoJoinedLines b := by
+  intro t ht
+  have hm : t.line ∈ b.tasks.map Task.line := List.mem_map_of_mem ht
+  rw [hl] at hm
+  obtain ⟨u, hu, he⟩ := List.mem_map.mp hm
+  rw [← he]
+  exact h u hu
+
+/-- The group hand-off branch needs a join in the task's line. -/
+theorem grouped_has_join {t : Task} (hg : grouped t = true) :
+    ∃ lineStep ∈ t.line, lineStep.together = true := by
+  apply Classical.byContradiction
+  intro hn
+  have hz : ∀ lineStep ∈ t.line, lineStep.together = false := fun lineStep hm =>
+    Bool.eq_false_iff.mpr fun he => hn ⟨lineStep, hm, he⟩
+  rw [grouped_no_joins t hz] at hg
+  cases hg
+
+#print axioms NoJoinedLines.getD
+
+#print axioms NoJoinedLines.of_getD
+
+#print axioms NoJoinedLines.of_map
+
+#print axioms grouped_has_join
 
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/

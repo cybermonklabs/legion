@@ -7,6 +7,7 @@ import Cores.Workflow.RoundRules
 import Cores.Workflow.GateRules
 import Cores.Workflow.CaseRules
 import Cores.Workflow.ReportTaken
+set_option maxErrors 100000
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -1490,9 +1491,50 @@ theorem clause4a {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.ta
 /-- Clause 3a: rule 9a refuses a report that does not serve the task's own current step. -/
 theorem clause3a {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
     (h : StalePlace s r) : Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) := by
-  obtain ⟨w, hw⟩ := report_stalePlace (t := t) hG h
-  rw [hw]
-  exact refused_refuse s t _ _ _
+  have atRead (hL : ¬ C5Frames.LateMember s r) (hP : StalePlace (C5Frames.ReadState s r) r) :
+      Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) := by
+    rcases C5Frames.report_branches s t r with ⟨h0, e⟩ | ⟨ti, m, hm, h0, hs, e⟩ | ⟨ti, m, hm, h0, hs, _⟩
+    · rw [C5Frames.readState_zero h0] at hP
+      obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) hP
+      rw [e, hw]
+      exact refused_refuse s t _ _ _
+    · rw [C5Frames.readState_member (t := t) hm h0 hs] at hP
+      obtain ⟨w, hw⟩ := reportOn_stalePlace_fin (t := t) (g := some { place := m }) hP
+      rw [e]
+      change Refused s 409 "HANDOFF_NOT_CURRENT_STEP"
+        (afterMemberReport (reportOn { s := (memberStart s t ti m).s, effects := [], «at» := t,
+          group := some { place := m } } r) ti (s.tasks.getD ti default).«at»).out
+      rw [hw, afterMember_refuse]
+      exact refused_refuse s t _ _ _
+    · exact (hL (by unfold C5Frames.LateMember; rw [hm]; exact ⟨h0, hs⟩)).elim
+  have h0 := C5Frames.reportMember_zero_of_serial hG
+  exact atRead (fun hl => hl.1 h0) (by rw [C5Frames.readState_zero h0]; exact h)
+
+section
+
+private def earlierRole (join : Bool) : State :=
+  { (default : State) with issue := "EXAMPLE-1", generation := 3,
+    tasks := [{ (default : Task) with id := "a", «at» := 2, state := TaskRunning, line := [
+      { (default : LineStep) with role := "next", claim := "next-worker", phase := StepPhase },
+      { (default : LineStep) with role := "other", phase := StepPhase },
+      { (default : LineStep) with role := "next", claim := "next-worker", phase := StepPhase, together := join }] }],
+    runs := [{ (default : Run) with task := "a", place := 3, role := "next", claim := "next-worker",
+      entry := 1, given := true }] }
+
+private def laterReport : Report :=
+  { (default : Report) with key := "next-pass", task := "a", role := "next", claim := "next-worker",
+    generation := 3, serving := 3, entry := 1, verdict := VerdictPass }
+
+example : StalePlace (earlierRole true) laterReport ∧
+    (report (earlierRole true) 200 laterReport).1.applied ≠ (earlierRole true).applied := by
+  decide +kernel
+
+example : StalePlace (earlierRole false) laterReport ∧
+    ((report (earlierRole false) 200 laterReport).2.map (·.kind) = [EffectRefuse]) ∧
+    ((report (earlierRole false) 200 laterReport).1.applied = (earlierRole false).applied) := by
+  decide +kernel
+
+end
 
 theorem clause5a {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
     (h : StaleEntryAhead s r) : ∃ code, Refused s 409 code (report s t r) := by

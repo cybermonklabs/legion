@@ -1,6 +1,7 @@
 import Cores.Workflow.MergeDoneWalk
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.DoneKeptStep
+set_option maxErrors 100000
 
 /-!
 # 7a(2) over every step and every run: a task that merges is made verifying or done only once its work is on main
@@ -161,6 +162,159 @@ theorem KeepsMain.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : Keeps
   unfold Workflow.handGroup
   dsimp only
   exact KeepsMain.mk (key _ _) rfl
+
+private theorem KeepsMain.ofMemberFrame {a x y : Stepping} (h : KeepsMain a x)
+    (hf : y.s.tasks.map withoutMemberWrite = x.s.tasks.map withoutMemberWrite) : KeepsMain a y := by
+  have hl : y.s.tasks.length = x.s.tasks.length := by simpa only [List.length_map] using congrArg List.length hf
+  refine ⟨h.1, h.2.1, hl.trans h.2.2.1, fun i => ?_⟩
+  have ht : TaskMain a.s i (withoutMemberWrite (x.s.tasks.getD i default)) := h.task i
+  rw [← withoutMemberWrite_getD hf i] at ht
+  exact ht
+
+private theorem KeepsMain.enterGroupAgain {a x : Stepping} {ti : Nat} {p : Int64} (h : KeepsMain a x)
+    (hti : ti < x.s.tasks.length) (hw : (x.s.tasks.getD ti default).wait ≠ WaitAttestation) :
+    KeepsMain a (enterGroupAgain x ti p) := by
+  unfold Workflow.enterGroupAgain
+  have ht := TaskMain.waitOff (T' := { x.s.tasks.getD ti default with «at» := p })
+    (h.task ti) rfl rfl rfl rfl hw
+  exact KeepsMain.enter (KeepsMain.put (KeepsMain.mootOwed h) rfl ht) (h.enter_at hti rfl ht)
+
+private theorem KeepsMain.returnGroupAttested {a x : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : KeepsMain a x) (hti : ti < x.s.tasks.length)
+    (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
+    KeepsMain a (returnGroupAttested x ti reports).2 := by
+  let K := fun z : Stepping => KeepsMain a z ∧
+    (stepAt (z.s.tasks.getD ti default) (z.s.tasks.getD ti default).«at»).1.phase ≠ Merging
+  have hhold : ∀ (rs : List MemberReport) (acc : Stepping × Bool × List GroupFailure), K acc.1 →
+      K (holdMembersAttested ti rs acc).1 := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih =>
+      rintro ⟨z, held, fs⟩ hz
+      simp only [holdMembersAttested]
+      split
+      · apply ih
+        unfold holdAttestedAt
+        simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind]
+        split
+        · exact hz
+        · split
+          · exact hz
+          · refine forIn_inv K ⟨KeepsMain.waitAttestation hz.1 hz.2, ?_⟩ fun _ _ p hp => ?_
+            · have hi : ti < z.s.tasks.length := by rw [hz.1.2.2.1, ← h.2.2.1]; exact hti
+              rw [(waitAttestation_getD z ti).2, Rows.stepAt_congr (waitAttestation_line z ti hi)]
+              exact hz.2
+            · exact ⟨KeepsMain.tellInputHead hp.1, by rw [tellInputHead_tasks]; exact hp.2⟩
+      · exact ih _ hz
+  have hret : ∀ (task : String) (c : Handoff) (fs : List GroupFailure) (z : Stepping), KeepsMain a z →
+      KeepsMain a (fs.foldl (fun y f => returnFailedInput y task f c) z) := by
+    intro task c fs
+    induction fs with
+    | nil => exact fun _ hz => hz
+    | cons f fs ih =>
+      intro z hz
+      apply ih
+      rw [returnFailedInput_eq]
+      exact KeepsMain.returnInputStep hz
+  have hend : ∀ (T : Task) (rs : List MemberReport) (z : Stepping), KeepsMain a z → KeepsMain a (endMembersHeld T rs z) := by
+    intro T rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih => exact fun z hz => ih _ (KeepsMain.emit hz)
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · let R := holdMembersAttested ti reports (x, false, [])
+      let task := (x.s.tasks.getD ti default).id
+      let c := carriedReport (carriedOf reports true)
+      have hh : KeepsMain a R.1 := (hhold reports (x, false, []) ⟨h, hph⟩).1
+      have hq := hret task c R.2.2 { R.1 with carry := groupReportsOf reports } (KeepsMain.mk hh rfl)
+      exact hend _ _ _ (KeepsMain.put (KeepsMain.mk hq rfl) rfl (hq.task ti))
+
+private theorem KeepsMain.returnGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport} (h : KeepsMain a x)
+    (hti : ti < x.s.tasks.length) (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
+    KeepsMain a (returnGroup x ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · exact KeepsMain.returnGroupAttested h hti hph
+  · let T := x.s.tasks.getD ti default
+    let carried := failedOwn reports (carriedOf reports true)
+    let target := groupReturnTarget T (returnPlace (memberView T T.«at») 0) reports
+    let E := (endGroupRuns x T reports carried target).1
+    have hf := endGroupRuns_tasks x T reports carried target
+    have he : KeepsMain a E := h.same hf
+    apply KeepsMain.mk (KeepsMain.returnWork (KeepsMain.put he rfl (h.task ti)) ?_) rfl
+    simp only [putTask, List.length_set, hf]
+    exact hti
+
+private theorem KeepsMain.passGroup {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
+    (hti : ti < x.s.tasks.length) (hw : (x.s.tasks.getD ti default).wait ≠ WaitAttestation)
+    (hg : grouped (x.s.tasks.getD ti default) = true) :
+    let T := x.s.tasks.getD ti default
+    KeepsMain a (passGroup x ti ((groupOf T).map (readMember x T))) := by
+  let T := x.s.tasks.getD ti default
+  let reports := (groupOf T).map (readMember x T)
+  have hmem : (groupOf T).getLastD T.«at» ∈ groupOf T := by
+    have hlast : ∀ (ps : List Int64) (p : Int64), ps.getLastD p ∈ p :: ps := by
+      intro ps
+      induction ps with
+      | nil => intro p; exact List.mem_cons_self
+      | cons q qs ih =>
+        intro p
+        rw [List.getLastD_cons]
+        exact List.mem_cons_of_mem _ (ih q)
+    obtain ⟨ps, hp⟩ := groupOf_head T
+    rw [hp, List.getLastD_cons]
+    exact hlast _ _
+  have hsp := isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hmem)
+  have hp : reports.getLastD default |>.place = (groupOf T).getLastD T.«at» := passGroup_last x T
+  let E := (endGroupRuns x T reports (carriedOf reports false) 0).1
+  let U := { T with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place }
+  have he : KeepsMain a E := h.same (endGroupRuns_tasks _ _ _ _ _)
+  have hu : TaskMain a.s ti U := TaskMain.waitOff (h.task ti) rfl rfl rfl rfl hw
+  let Y := { E with s.tasks := putTask E.s.tasks ti U, carry := groupReportsOf reports }
+  have hy : KeepsMain a Y := KeepsMain.put he rfl hu
+  have ht : Y.s.tasks.getD ti default = U := by
+    have hi : ti < E.s.tasks.length := by rw [he.2.2.1, ← h.2.2.1]; exact hti
+    simp only [Y, putTask, List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+  have hstep : stepAt (Y.s.tasks.getD ti default) (Y.s.tasks.getD ti default).«at» =
+      stepAt T ((groupOf T).getLastD T.«at») := by
+    rw [ht]
+    exact (Rows.stepAt_congr rfl _).trans (congrArg (stepAt T) hp)
+  unfold Workflow.passGroup
+  exact KeepsMain.mk (KeepsMain.moveOn hy (by rw [hstep]; exact hsp.1) (by rw [hstep]; exact hsp.2.2)) rfl
+
+theorem KeepsMain.settleGroup {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
+    KeepsMain a (settleGroup x ti) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_run, id_bind, id_pure]
+  split
+  · exact h
+  · rename_i hguard
+    have hw : (x.s.tasks.getD ti default).wait = "" :=
+      Classical.byContradiction fun hn => hguard (by simp [hn])
+    have hg : grouped (x.s.tasks.getD ti default) = true :=
+      Classical.byContradiction fun hn => hguard (by simp [Bool.eq_false_iff.mpr hn])
+    have hti : ti < x.s.tasks.length := by
+      by_cases hi : ti < x.s.tasks.length
+      · exact hi
+      · rw [DoneOnly.getD_default_of_le (Nat.le_of_not_gt hi)] at hg
+        exact absurd hg (by decide)
+    have hwait : (x.s.tasks.getD ti default).wait ≠ WaitAttestation := by rw [hw]; decide
+    have hs := startWaitingMembers_same x ti hg
+    repeat' first
+      | exact h
+      | exact h.same hs.1
+      | exact h.ofMemberFrame (rerunMembers_same x ti _ _ hg).1
+      | exact KeepsMain.enterGroupAgain h hti hwait
+      | exact KeepsMain.returnGroup h hti (isStepPlace_eq_true (isStepPlace_of_grouped hg)).2.2
+      | exact KeepsMain.passGroup h hti hwait hg
+      | split
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=

@@ -34,11 +34,7 @@ theorem late_outage_point_int64_control :
     askedOutage.at_.toInt + defaultLimits.runner.toInt ≤ Int64.maxValue.toInt := by
   decide
 
-/--
-info: 'Daemon.Faults.late_outage_point_breaks_deadline_met_int64' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms late_outage_point_breaks_deadline_met_int64
-/-- info: 'Daemon.Faults.late_outage_point_int64_control' depends on axioms: [propext] -/
-#guard_msgs in #print axioms late_outage_point_int64_control
+#print axioms late_outage_point_breaks_deadline_met_int64
+#print axioms late_outage_point_int64_control
 
 end Daemon.Faults

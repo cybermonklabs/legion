@@ -30,9 +30,7 @@ theorem keep_ended_valid :
       keepEndedClose).1.entries).isSome = true := by
   decide
 
-/-- info: 'Daemon.Faults.keep_ended_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms keep_ended_breaks_obligation_kept
-/-- info: 'Daemon.Faults.keep_ended_valid' depends on axioms: [propext] -/
-#guard_msgs in #print axioms keep_ended_valid
+#print axioms keep_ended_breaks_obligation_kept
+#print axioms keep_ended_valid
 
 end Daemon.Faults

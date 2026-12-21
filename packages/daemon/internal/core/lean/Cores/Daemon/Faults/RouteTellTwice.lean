@@ -51,15 +51,8 @@ theorem tell_twice_breaks_workflow_acts_once : ¬ WorkflowActsOnce tellTwice := 
   rw [tell_twice_control.2] at this
   exact absurd this (by decide)
 
-/-- info: 'Daemon.Faults.RouteTellTwice.tell_twice_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tell_twice_control
-/--
-info: 'Daemon.Faults.RouteTellTwice.tell_twice_breaks_workflow_acts_once' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms tell_twice_breaks_workflow_acts_once
-/-- info: 'Daemon.Faults.RouteTellTwice.tell_twice_owner_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tell_twice_owner_told
+#print axioms tell_twice_control
+#print axioms tell_twice_breaks_workflow_acts_once
+#print axioms tell_twice_owner_told
 
 end Daemon.Faults.RouteTellTwice

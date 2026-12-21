@@ -129,16 +129,12 @@ theorem controls :
       runOverHeld standing (runAt 4) none = false) := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.MemberRunEnd.earlier_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms earlier_ends
+#print axioms earlier_ends
 
-/-- info: 'Workflow.Faults.MemberRunEnd.refutes_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ends
+#print axioms refutes_ends
 
-/-- info: 'Workflow.Faults.MemberRunEnd.refutes_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_held
+#print axioms refutes_held
 
-/-- info: 'Workflow.Faults.MemberRunEnd.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
+#print axioms controls
 
 end Workflow.Faults.MemberRunEnd

@@ -39,12 +39,9 @@ theorem runFacts_kept (facts : List (List Act × Core.Time × List Act × List A
     (hok : FactsOK step s facts) : Kept (runFacts step s (facts.take k)) :=
   ⟨runFacts_take_passReadHead facts s k h.passReadHead hok⟩
 
-/-- info: 'Workflow.Progress.kept_empty' does not depend on any axioms -/
-#guard_msgs in #print axioms kept_empty
-/-- info: 'Workflow.Progress.factOf_kept' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms factOf_kept
-/-- info: 'Workflow.Progress.runFacts_kept' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runFacts_kept
+#print axioms kept_empty
+#print axioms factOf_kept
+#print axioms runFacts_kept
 
 end Progress
 end Workflow

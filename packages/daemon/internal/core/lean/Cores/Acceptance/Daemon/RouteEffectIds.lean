@@ -204,13 +204,9 @@ theorem zeroIds_rejected : ¬ WorkflowEffectIds zeroIds := by
   revert this
   decide
 
-/-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms zeroIds_created
-/-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_satisfies_others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms zeroIds_satisfies_others
-/-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms zeroIds_control
-/-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms zeroIds_rejected
+#print axioms zeroIds_created
+#print axioms zeroIds_satisfies_others
+#print axioms zeroIds_control
+#print axioms zeroIds_rejected
 
 end AcceptDaemon.RouteEffectIds

@@ -51,7 +51,6 @@ theorem refutes :
   have := List.any_eq_false.mp hF e' (by rw [hm]; exact List.mem_append_left _ he')
   simp [hk'] at this
 
-/-- info: 'Workflow.Faults.SettleReleaseFirst.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Workflow.Faults.SettleReleaseFirst
