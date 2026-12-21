@@ -22,11 +22,15 @@ func acceptancePlan(t *testing.T, pool *store.Pool, issue string, generation int
 
 func daemonAcceptance(t *testing.T, pool *store.Pool, issue, task string, number int, generation int64, start int, head string) Step {
 	t.Helper()
+	return put(t, pool, daemonAcceptanceWrite(issue, task, number, generation, start, head), minute(start+1))
+}
+
+func daemonAcceptanceWrite(issue, task string, number int, generation int64, start int, head string) StepWrite {
 	write := acceptanceOf(uuid.NewString())
 	write.Issue, write.Task, write.Place, write.Generation = issue, &task, new(2), &generation
 	write.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: number}
 	write.StartedAt, write.EndedAt, write.Result, write.EndCommit = new(minute(start)), new(minute(start+1)), new(ResultPassed), &head
-	return put(t, pool, write, minute(start+1))
+	return write
 }
 
 func assigneeAcceptance(t *testing.T, pool *store.Pool, number, end int, head string) Step {
@@ -119,10 +123,14 @@ func TestAWrongKindAcceptanceCountsForNothing(t *testing.T) {
 func TestAcceptanceForPRCountsADaemonAcceptanceRunInTheNewestPlan(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	acceptancePlan(t, pool, "LEG-1", 2)
-	architect := daemonAcceptance(t, pool, "LEG-1", "default", 12, 2, 1, commitOf("a"))
-	subOwner := daemonAcceptance(t, pool, "LEG-1", "child", 13, 2, 2, commitOf("b"))
-	requirePRAcceptance(t, pool, 12, architect)
-	requirePRAcceptance(t, pool, 13, subOwner)
+	architect := daemonAcceptanceWrite("LEG-1", "default", 12, 2, 1, commitOf("a"))
+	architect.Agent, architect.Session = new("legion-leg-leg-1-architect"), new(uuid.NewString())
+	subOwner := daemonAcceptanceWrite("LEG-1", "child", 13, 2, 2, commitOf("b"))
+	subOwner.Agent, subOwner.Session = new("legion-leg-leg-1-child-owner"), new(uuid.NewString())
+	architectRun := put(t, pool, architect, minute(2))
+	subOwnerRun := put(t, pool, subOwner, minute(3))
+	requirePRAcceptance(t, pool, 12, architectRun)
+	requirePRAcceptance(t, pool, 13, subOwnerRun)
 }
 
 func TestAcceptanceForPRIgnoresADaemonAcceptanceRunOfAnOlderGeneration(t *testing.T) {
