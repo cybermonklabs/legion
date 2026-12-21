@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -123,6 +125,7 @@ type sharedReviewProof struct {
 	t                       *testing.T
 	r                       *rig
 	fixture, evidence       string
+	python                  string
 	source, git, base, head string
 	ws                      workspace.Workspace
 	f                       fixturegit.Runner
@@ -139,21 +142,30 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
 		})
 	}
-	// The reviewer-git-filter control puts the old reviewer's git filter where an operator puts a
-	// directory of their own on every pane's PATH: the `runtime.tmux.pane_env` PATH, right behind
+	// proof.sh starts python3 by name under the rig's HOME.
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		t.Fatalf("the reviewer's observations and the shared evidence verifier run python3: %v", err)
+	}
+	hostPython := t.TempDir()
+	if err := os.Symlink(python, filepath.Join(hostPython, "python3")); err != nil {
+		t.Fatal(err)
+	}
+	paneDirs := []string{hostPython, rigPathMarker}
+	// The reviewer-git-filter control puts the old reviewer's git filter there too, right behind
 	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
 	// after itself.
 	filter := ""
 	if control == "reviewer-git-filter" {
 		filter = filepath.Join(evidence, "fixture-reviewer-filter")
-		adjust = append(adjust, func(opts *Options) {
-			opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, filter, rigPathMarker)}
-		})
+		paneDirs = slices.Insert(paneDirs, 0, filter)
 	}
+	adjust = append(adjust, func(opts *Options) {
+		opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, paneDirs...)}
+	})
 	r := newRig(t, adjust...)
-	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, source: source,
+	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, python: python, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
-	var err error
 	p.ws, err = workspace.Location(r.stateDir, ghrepo.MustParse("acme/widgets"), "LEGION-15")
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +278,7 @@ func (p *sharedReviewProof) observe(stage string, launch sharedReviewLaunch, ses
 
 func (p *sharedReviewProof) verify(mode, stage string, args ...string) {
 	p.t.Helper()
-	argv := append([]string{"python3", filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
+	argv := append([]string{p.python, filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
 	result := sharedReviewCommand(p.t, p.ws.Dir, p.f.Env, argv...)
 	if err := os.WriteFile(filepath.Join(p.evidence, stage+"-verifier.log"), []byte(result.stdout+result.stderr), 0o644); err != nil {
 		p.t.Fatal(err)
