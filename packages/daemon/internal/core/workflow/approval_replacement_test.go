@@ -25,6 +25,7 @@ func rpAtMerge(head string, change func(*State)) State {
 	replacement.Number = 8
 	return with(abAtMerge(replacement), func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber, s.Tasks[0].MergePull = PullRequestOpen, "o/r", 8, 7
+		s.Tasks[0].MergePullState, s.Tasks[0].MergePullHead = PullRequestClosed, head
 		if change != nil {
 			change(s)
 		}
@@ -54,15 +55,26 @@ func rpMerger(effects []Effect) []string {
 }
 
 // A task approved at its merge on o/r#7 whose own pull request is now o/r#8, opened on its branch
-// after #7 closed unmerged, at a head no review read (deep review of #11469, finding 3): #8 holds no
-// approval and no reason, so the merger's legacy exemption (tellMerger) told it nothing and nothing
-// owed a review. The replacement is a reset of its own (resetForReplacement): its approval reads
-// no, told why, the reviewer's step is owed in place, the merger is told to hold, and the task's
-// merge is bound to #8. The controls: the same pull request with no recorded reason, bound to it or
-// bound to none as before the upgrade, keeps the legacy exemption (no word to the merger, no
-// review owed), and a recorded reason on the same pull request tells the merger to hold.
+// after #7 closed unmerged (deep review of #11469, finding 3): #8 holds no approval and no reason, so
+// the merger's legacy exemption (tellMerger) told it nothing and nothing owed a review. The
+// replacement is a reset of its own (resetForReplacement): its approval reads no, told why, the
+// merger is told to hold, and the task's merge is bound to #8. At #7's last head it owes its review
+// round alone; at another head, or where the record holds no row of #7, it owes what a new commit
+// owes, the tester's step first (quality review at 33b5d587). The controls: the same pull request
+// with no recorded reason, bound to it or bound to none as before the upgrade, keeps the legacy
+// exemption (no word to the merger, no review owed); a recorded reason on the same pull request tells
+// the merger to hold; #7 still open while the ranking names #8 is no replacement (the state keeps #7,
+// as the loader's run selection does); and a state that holds #7, not the replacement, changes
+// nothing, binding included, so the rule applies again once #8's row is loaded.
 func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 	t.Parallel()
+	another := []int64{3, 4}
+	stateOn7 := func(state string) func(*State) {
+		return func(s *State) {
+			s.PullRequest = abGitHub("h3")
+			s.PullRequest.State = state
+		}
+	}
 	for _, c := range []struct {
 		name      string
 		change    func(*State)
@@ -71,13 +83,23 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 		reruns    []int64
 		mergePull int64
 	}{
-		{name: "a replacement with no reset reason", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: []int64{4}, mergePull: 8},
+		{name: "a replacement at the replaced one's head", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: []int64{4}, mergePull: 8},
+		{name: "a replacement at another head", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: another, mergePull: 8,
+			change: func(s *State) { s.Tasks[0].MergePullHead = "h2" }},
+		{name: "a replacement of a pull request the record holds no row of", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: another, mergePull: 8,
+			change: func(s *State) { s.Tasks[0].MergePullState, s.Tasks[0].MergePullHead = "", "" }},
 		{name: "control: the same pull request, bound to it, with no reset reason", mergePull: 8,
 			change: func(s *State) { s.Tasks[0].MergePull = 8 }},
 		{name: "control: the same pull request, bound to none as before the upgrade",
 			change: func(s *State) { s.Tasks[0].MergePull = 0 }},
 		{name: "control: a recorded reset reason on the same pull request", told: []string{rpHold("x")}, why: "x", mergePull: 8,
 			change: func(s *State) { s.Tasks[0].MergePull, s.PullRequest.ResetWhy = 8, "x" }},
+		{name: "control: the merge's pull request still open while the ranking names another", mergePull: 7,
+			change: func(s *State) {
+				stateOn7(PullRequestOpen)(s)
+				s.Tasks[0].MergePullState = PullRequestOpen
+			}},
+		{name: "control: the state holds the replaced pull request, not the replacement", mergePull: 7, change: stateOn7(PullRequestClosed)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -89,10 +111,48 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 				t.Fatalf("the merger was told %q; approval yes %v, reason %q, reruns %v, merge on #%d; want told %q, approval no, reason %q, reruns %v, merge on #%d: %v",
 					told, got.PullRequest.Approval.Yes, got.PullRequest.ResetWhy, a.Reruns, a.MergePull, c.told, c.why, c.reruns, c.mergePull, effectKinds(effects))
 			}
-			owe, owed := rpStart(effects, Reviewer, 4)
-			if owed != (len(c.reruns) > 0) || owed && (!strings.Contains(owe.Reason, rpWhy) || a.RerunWhy != rpWhy) {
-				t.Fatalf("the reviewer's start at place 4 owed %v told %q, the reruns owed for %q; want owed %v told %q", owed, owe.Reason, a.RerunWhy,
-					len(c.reruns) > 0, rpWhy)
+			if len(c.reruns) == 0 {
+				return
+			}
+			first := c.reruns[0]
+			step := Reviewer
+			if first == 3 {
+				step = Tester
+			}
+			if owe, owed := rpStart(effects, step, first); !owed || !strings.Contains(owe.Reason, rpWhy) || a.RerunWhy != rpWhy {
+				t.Fatalf("the %s's start at place %d owed %v told %q, the reruns owed for %q; want it owed told %q", step, first, owed, owe.Reason,
+					a.RerunWhy, rpWhy)
+			}
+		})
+	}
+}
+
+// A replacement at another head than the one its replaced pull request last stood at supersedes a
+// delivered start of the first stale step, which read the old head (quality review at 33b5d587):
+// task a at its merge owes the tester's step again (Reruns [3]) and the tester's rerun of entry 2 was
+// delivered. At another head the tester's start is owed again; the control, a replacement at the same
+// head, keeps the delivered run and owes no second start.
+func TestAReplacementAtAnotherHeadSupersedesADeliveredRerun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, replacedHead string
+		owes               bool
+	}{
+		{name: "at another head", replacedHead: "h2", owes: true},
+		{name: "control: at the same head", replacedHead: "h3"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h3", func(s *State) {
+				s.Tasks[0].Reruns, s.Tasks[0].RerunWhy, s.Tasks[0].MergePullHead = []int64{3}, abWhyNewWork, c.replacedHead
+				s.Runs = append(s.Runs, run(3, Tester, cTester, 2))
+				s.LastEffect = 3
+			})
+			got, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+			_, owed := rpStart(effects, Tester, 3)
+			if a := got.Tasks[0]; owed != c.owes || !slices.Equal(a.Reruns, []int64{3, 4}) {
+				t.Fatalf("the replacement owed the tester's start again %v with reruns %v; want owed %v with reruns [3 4]: %v", owed, a.Reruns, c.owes,
+					effectKinds(effects))
 			}
 		})
 	}

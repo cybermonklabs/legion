@@ -319,11 +319,12 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, its stale steps that run again at its merge with why they are owed (Task.Reruns,
-// RerunWhy) and the pull request its merge stands on (Task.MergePull), whether a running task's join
-// wait has no task_branch row of the issue's generation and the task's attempt to make it
-// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request, and
-// whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase, which the
-// engine decides when it records the merge).
+// RerunWhy), the pull request its merge stands on with that row's state and head (Task.MergePull,
+// MergePullState, MergePullHead; mergePullOf), whether a running task's join wait has no
+// task_branch row of the issue's generation and the task's attempt to make it (JoinUnqueued,
+// record.Store.TaskBranchQueued), and the state and head of its own pull request, and whether it
+// merged into another issue's branch (record.PullRequest.MergedIntoIssueBase, which the engine
+// decides when it records the merge).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -365,6 +366,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		if err := c.mergePullOf(ctx, tx, *pr, &t); err != nil {
+			return workflow.Task{}, err
+		}
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
@@ -427,12 +431,12 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return told, nil
 }
 
-// subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer. Only a review round
-// can take its observed, non-linked pull request when no own row was read for the task. The
-// completion and implementing gate need the run's explicit absence, not a substitute row.
+// subjectOf reads what the core reads of task, the task the event names: its pull request
+// (subjectRow), the issue's linked pull requests beside it, and the claim of its implementer. Only a
+// review round can take its observed, non-linked pull request when no own row was read for the task.
+// The completion and implementing gate need the run's explicit absence, not a substitute row.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, reviewFallback *record.PullRequest, s *workflow.State) error {
-	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
+	pr, err := c.subjectRow(ctx, tx, issue.Key, stored, task, s.Tasks)
 	if err != nil {
 		return err
 	}
@@ -801,6 +805,41 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
 	}
 	return pr, err
+}
+
+// subjectRow is the pull request the state loads for task (State.PullRequest): pullRequestRow's,
+// but for a task whose merge a replacement took (workflow.ReplacedAtMerge, read on tasks, the
+// state's loaded tasks) the task's own row, the replacement, whatever an earlier run of its merge
+// names: an ended run keeps the pull request it named (record's nameRunsPullRequest names only open
+// runs), and the core resets the task for the replacement only with that replacement's row loaded
+// (the core's resetForReplacement). Every other task keeps pullRequestRow's selection.
+func (c Core) subjectRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string, tasks []workflow.Task) (*record.PullRequest, error) {
+	if row, ok := stored.TaskOf(task); ok && slices.ContainsFunc(tasks, func(t workflow.Task) bool {
+		return t.ID == task && workflow.ReplacedAtMerge(t)
+	}) {
+		return c.store.PullRequestRowOfTask(ctx, tx, row.ID)
+	}
+	return c.pullRequestRow(ctx, tx, issue, stored, task)
+}
+
+// mergePullOf reads into t, whose own pull request is own, the state and head of the pull request
+// its merge stands on (Task.MergePull, MergePullState, MergePullHead) as the record holds that row,
+// in own's repository: own's where it is own; none where the record holds no such row.
+func (c Core) mergePullOf(ctx context.Context, tx pgx.Tx, own record.PullRequest, t *workflow.Task) error {
+	if t.MergePull == 0 {
+		return nil
+	}
+	bound := &own
+	if t.MergePull != int64(own.Number) {
+		var err error
+		if bound, err = c.store.PullRequestRowByNumber(ctx, tx, own.Repo, int(t.MergePull)); err != nil {
+			return err
+		}
+	}
+	if bound != nil {
+		t.MergePullState, t.MergePullHead = string(bound.State), bound.HeadSHA
+	}
+	return nil
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
