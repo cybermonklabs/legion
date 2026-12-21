@@ -29,6 +29,7 @@ type projectControllerRecord struct {
 type projectControllerState struct {
 	projectControllerRecord
 	publishedSession *string
+	p0Enabled       bool
 }
 
 type projectControllerInput struct {
@@ -46,10 +47,10 @@ type projectControllerChange struct {
 func readProjectController(ctx context.Context, q queryer, key string) (projectControllerState, error) {
 	var state projectControllerState
 	err := q.QueryRow(ctx, `
-		select c.session, c.written_at, c.publication_revision, c.published_session
+		select c.session, c.written_at, c.publication_revision, c.published_session, coalesce(c.p0_enabled, false)
 		from projects p left join project_controllers c on c.project_key = p.key
 		where p.key = $1
-	`, key).Scan(&state.Session, &state.WrittenAt, &state.Revision, &state.publishedSession)
+	`, key).Scan(&state.Session, &state.WrittenAt, &state.Revision, &state.publishedSession, &state.p0Enabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return projectControllerState{}, errProjectNotFound()
 	}
@@ -104,11 +105,21 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 
 	var session *string
 	decoded := len(input.Session) > 0 && json.Unmarshal(input.Session, &session) == nil
+	p0Enabled := decoded && session != nil
+	if !decoded {
+		var binding struct {
+			ID        *string `json:"id"`
+			P0Enabled *bool   `json:"p0_enabled"`
+		}
+		if json.Unmarshal(input.Session, &binding) == nil && binding.ID != nil && binding.P0Enabled != nil {
+			session, p0Enabled, decoded = binding.ID, *binding.P0Enabled, true
+		}
+	}
 	if decoded && session != nil {
 		warnOfALoneCR(r, "session", *session)
 	}
 	if !decoded || (session != nil && (strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session)) {
-		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
+		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID, an object with id and p0_enabled, or null")
 		return
 	}
 
@@ -141,7 +152,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	stored, err := s.storeProjectController(ctx, key, writer, session, revision)
+	stored, err := s.storeProjectController(ctx, key, writer, session, revision, p0Enabled)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -149,7 +160,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, stored)
 }
 
-func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, revision *int64) (projectControllerRecord, error) {
+func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, revision *int64, p0Enabled bool) (projectControllerRecord, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return projectControllerRecord{}, err
@@ -165,7 +176,7 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if revision != nil && before.Revision != nil {
 		// At the same revision only the same daemon intent is valid, including after a manual clear.
 		if *revision < *before.Revision ||
-			(*revision == *before.Revision && !stringPointersEqual(before.publishedSession, session)) {
+			(*revision == *before.Revision && (!stringPointersEqual(before.publishedSession, session) || before.p0Enabled != p0Enabled)) {
 			return before.projectControllerRecord, nil
 		}
 	}
@@ -176,17 +187,18 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	}
 	var stored projectControllerRecord
 	if err := tx.QueryRow(ctx, `
-		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+		insert into project_controllers (project_key, session, written_at, publication_revision, published_session, p0_enabled)
 		values ($1, $2::text, case when $3 then clock_timestamp() end,
-			$4::bigint, case when $4::bigint is not null then $2::text end)
+			$4::bigint, case when $4::bigint is not null then $2::text end, $5)
 		on conflict (project_key) do update set
 			session = excluded.session,
 			written_at = coalesce(excluded.written_at, project_controllers.written_at),
 			publication_revision = coalesce(excluded.publication_revision, project_controllers.publication_revision),
+			p0_enabled = case when excluded.publication_revision is not null then excluded.p0_enabled else project_controllers.p0_enabled end,
 			published_session = case when excluded.publication_revision is not null
 				then excluded.published_session else project_controllers.published_session end
 		returning session, written_at, publication_revision
-	`, key, session, changed, revision).Scan(&stored.Session, &stored.WrittenAt, &stored.Revision); err != nil {
+	`, key, session, changed, revision, p0Enabled).Scan(&stored.Session, &stored.WrittenAt, &stored.Revision); err != nil {
 		return projectControllerRecord{}, fmt.Errorf("store the controller of %s: %w", key, err)
 	}
 	if !changed {

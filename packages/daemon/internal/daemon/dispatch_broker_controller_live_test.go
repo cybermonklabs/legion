@@ -23,9 +23,8 @@ import (
 )
 
 // TestBrokerDaemonPublishesProjectController uses the real workflow boot, registration store and
-// outbox runner against scratch Dispatch. Every P0 attempt comes from a broker-proven role. The
-// daemon runs with controller_p0 on, but for one boot with it off, whose publication clears the
-// session, so Dispatch refuses the registered controller's P0 write (dispatch://INFRA-7563).
+// outbox runner against scratch Dispatch. A controller stays the stop writer without gaining P0
+// when it boots with controller_p0 off.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -203,49 +202,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	requireRevision(requireSession(first.session).Revision, 2)
 	tryP0(first, r.pIssue, true)
 
-	t.Run("only the controller removes the inner child's label", func(t *testing.T) {
-		parent := r.createIssue(rigP, "Keep the parent running", "")
-		child := r.createIssue(rigP, "Stop only this subtree", "")
-		grandchild := r.createIssue(rigP, "Keep the descendant's status", "")
-		for _, key := range []string{parent, child, grandchild} {
-			r.call(http.MethodPatch, "/api/v1/issues/"+key, true,
-				map[string]any{"status": "todo", "labels": []string{"legion", "stop-test"}}, http.StatusOK, nil)
-			r.call(http.MethodPatch, "/api/v1/issues/"+key, true, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
-		}
-		r.call(http.MethodPatch, "/api/v1/issues/"+child, true, map[string]any{"parent": parent}, http.StatusOK, nil)
-		r.call(http.MethodPatch, "/api/v1/issues/"+grandchild, true, map[string]any{"parent": child}, http.StatusOK, nil)
-		remove := func(role *rigRole, want int) {
-			t.Helper()
-			write := r.commandWrite(role, r.environment(role, ""), "remove legion label", "issue-update", "--issue", child, "--label", "stop-test")
-			mutations := write.mutations()
-			if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v1/issues/"+child ||
-				mutations[0].Scheme != "DPoP" || mutations[0].Status != want || r.introspect(mutations[0].Token).Session != role.session {
-				t.Fatalf("remove as %s: %s, requests %+v, want one PATCH proven as this session and HTTP %d", role.session, write.outcome, mutations, want)
-			}
-			if want == http.StatusForbidden && (mutations[0].Code != "LEGION_STOP_WRITER" ||
-				!strings.Contains(write.outcome, "only a person or the project's controller")) {
-				t.Fatalf("refusal did not name the permitted writers: %s", write.outcome)
-			}
-		}
-		for _, role := range []string{"architect", "implementer"} {
-			remove(r.registeredRole(role), http.StatusForbidden)
-			issue, err := client.IssueRow(ctx, child)
-			if err != nil || issue.Status != "in_progress" || !slices.Contains(issue.Labels, "legion") {
-				t.Fatalf("a forbidden writer changed %s: %+v, %v", child, issue, err)
-			}
-		}
-		remove(first, http.StatusOK)
-		for _, item := range []struct {
-			issue, status string
-			stopped       bool
-		}{{parent, "in_progress", false}, {child, "backlog", false}, {grandchild, "in_progress", true}} {
-			issue, err := client.IssueRow(ctx, item.issue)
-			if err != nil || issue.Status != item.status || issue.AncestorInBacklog == nil || *issue.AncestorInBacklog != item.stopped ||
-				slices.Contains(issue.Labels, "legion") != (item.issue != child) {
-				t.Fatalf("controller removal: got %+v, %v; want %s at %s and ancestor-in-backlog=%t", issue, err, item.issue, item.status, item.stopped)
-			}
-		}
-	})
 
 	type publication struct {
 		session  *string
@@ -396,8 +352,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	requireRevision(requireSession(rollback.session).Revision, rollbackRevision+1)
 
-	// With controller_p0 off, the boot's publication sends null for the session that stays
-	// registered, so Dispatch refuses that controller a P0 write as it refuses every other role.
+	// The stop-only binding preserves the session without granting the optional P0 action.
 	off := cfg
 	off.ControllerP0 = false
 	w.stop()
@@ -408,11 +363,51 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	if got, _, err := st.Controller(ctx, project); err != nil || got.Session != rollback.session {
 		t.Fatalf("the controller_p0 boot left registration %q, read error=%v, want %s still registered", got.Session, err, rollback.session)
 	}
-	requireSession("")
-	// The title shares no word with "Retired controller cannot set P0" above: Dispatch refuses a
-	// create whose words another open issue of the project holds as a near copy (409
-	// POSSIBLE_DUPLICATE).
-	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding stays cleared", ""), false)
+	requireSession(rollback.session)
+	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding may stop but not make P0", ""), false)
+	t.Run("only the controller removes the inner child's label", func(t *testing.T) {
+		parent := r.createIssue(rigP, "Keep the parent running", "")
+		child := r.createIssue(rigP, "Stop only this subtree", "")
+		grandchild := r.createIssue(rigP, "Keep the descendant's status", "")
+		for _, key := range []string{parent, child, grandchild} {
+			r.call(http.MethodPatch, "/api/v1/issues/"+key, true,
+				map[string]any{"status": "todo", "labels": []string{"legion", "stop-test"}}, http.StatusOK, nil)
+			r.call(http.MethodPatch, "/api/v1/issues/"+key, true, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+		}
+		r.call(http.MethodPatch, "/api/v1/issues/"+child, true, map[string]any{"parent": parent}, http.StatusOK, nil)
+		r.call(http.MethodPatch, "/api/v1/issues/"+grandchild, true, map[string]any{"parent": child}, http.StatusOK, nil)
+		remove := func(role *rigRole, want int) {
+			t.Helper()
+			write := r.commandWrite(role, r.environment(role, ""), "remove legion label", "issue-update", "--issue", child, "--label", "stop-test")
+			mutations := write.mutations()
+			if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v1/issues/"+child ||
+				mutations[0].Scheme != "DPoP" || mutations[0].Status != want || r.introspect(mutations[0].Token).Session != role.session {
+				t.Fatalf("remove as %s: %s, requests %+v, want one PATCH proven as this session and HTTP %d", role.session, write.outcome, mutations, want)
+			}
+			if want == http.StatusForbidden && (mutations[0].Code != "LEGION_STOP_WRITER" ||
+				!strings.Contains(write.outcome, "only a person or the project's controller")) {
+				t.Fatalf("refusal did not name the permitted writers: %s", write.outcome)
+			}
+		}
+		for _, role := range []string{"architect", "implementer"} {
+			remove(r.registeredRole(role), http.StatusForbidden)
+			issue, err := client.IssueRow(ctx, child)
+			if err != nil || issue.Status != "in_progress" || !slices.Contains(issue.Labels, "legion") {
+				t.Fatalf("a forbidden writer changed %s: %+v, %v", child, issue, err)
+			}
+		}
+		remove(rollback, http.StatusOK)
+		for _, item := range []struct {
+			issue, status string
+			stopped       bool
+		}{{parent, "in_progress", false}, {child, "backlog", false}, {grandchild, "in_progress", true}} {
+			issue, err := client.IssueRow(ctx, item.issue)
+			if err != nil || issue.Status != item.status || issue.AncestorInBacklog == nil || *issue.AncestorInBacklog != item.stopped ||
+				slices.Contains(issue.Labels, "legion") != (item.issue != child) {
+				t.Fatalf("controller removal: got %+v, %v; want %s at %s and ancestor-in-backlog=%t", issue, err, item.issue, item.status, item.stopped)
+			}
+		}
+	})
 
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false

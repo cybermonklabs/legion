@@ -494,7 +494,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// an issue's links takes, so two such writes of one issue merge one after the other and each
 	// keeps the change of the other.
 	mayRemoveLegion := input.Labels != nil && !hasLegionLabel(*input.Labels)
-	mayMoveBacklog := input.Status != nil || mayRemoveLegion || parentProvided
+	mayMoveBacklog := status == "backlog" || mayRemoveLegion || parentProvided
+	if input.Status != nil && !mayMoveBacklog {
+		if err := tx.QueryRow(ctx, `select status = 'backlog' from issues where key = $1`, key).Scan(&mayMoveBacklog); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	dependencyWrite := waitsProvided || changesBlockers || priorityProvided || input.RefuseOpenForeignChildren || mayMoveBacklog
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
@@ -591,7 +596,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		named = append(named, below.Key)
 	}
 	lock := lockPatchOwners
-	if mayMoveBacklog {
+	if input.Status != nil || mayMoveBacklog {
 		lock = lockPatchOwnersAndParent
 	}
 	if err := lock(ctx, tx, key, named...); err != nil {
@@ -620,6 +625,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	if input.Status != nil && before.Status == "backlog" && !mayMoveBacklog {
+		// The issue entered backlog between the first read and its owner lock. No ordinary
+		// status write may bypass the descendant invalidation of this edge.
+		return issueWriteResult{}, errIssueChanged()
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
 		if call.step == nil {
@@ -709,16 +719,25 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	removeLegion := input.Labels != nil && hasLegionLabel(before.Labels) && !hasLegionLabel(labels)
 	enterBacklog := status == "backlog" && before.Status != "backlog"
-	if removeLegion || enterBacklog {
-		if actor := call.writer.actor; actor.Kind == "session" {
-			role, err := controllerP0Role(ctx, tx, call.writer, before.Project)
+	changeAncestorBacklog := false
+	if parentProvided && !stringPointersEqual(before.Parent, parent) {
+		var backlogged bool
+		if parent != nil {
+			if err := tx.QueryRow(ctx, `select `+refs.AncestorInBacklogTerm("$1::text"), *parent).Scan(&backlogged); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+		changeAncestorBacklog = backlogged != (before.AncestorInBacklog != nil && *before.AncestorInBacklog)
+	}
+	if removeLegion || enterBacklog || changeAncestorBacklog {
+		if !call.writer.credential.Holds(model.ScopePerson) {
+			role, err := controllerStopRole(ctx, tx, call.writer, before.Project)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			// A proven daemon can carry a historical owner stop into the issue's status.
-			conversion := !removeLegion && provesIssueDaemon(call.writer.credential, key)
+			conversion := enterBacklog && !removeLegion && !changeAncestorBacklog && call.writeID != "" && provesIssueDaemon(call.writer.credential, key)
 			if role == "" && !conversion {
-				return issueWriteResult{}, errorf(apicode.LegionStopWriter, "only a person or the project's controller moves %s to backlog or removes its legion label", key)
+				return issueWriteResult{}, errorf(apicode.LegionStopWriter, "only a person or the project's controller moves %s to backlog, removes its legion label, or changes whether it stands under backlog", key)
 			}
 		}
 	}
