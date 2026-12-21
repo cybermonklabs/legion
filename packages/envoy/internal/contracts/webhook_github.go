@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -220,6 +221,27 @@ func mentionCopies(d githubDelivery, r GithubRepository, parent, number, text st
 // GithubTopicKinds also retains ci, an existing subscription token although CI publishes through
 // checks settlements. declareMapper adds the tokens declared by each event, sorted and unique.
 var GithubTopicKinds = []string{"ci", "mention"}
+
+// retiredGithubTopicKinds are kinds no mapper publishes any more whose messages an earlier
+// listener may have left in the stream: the retention durable's filters keep covering them, as
+// they did when the stream's generation was pinned.
+var retiredGithubTopicKinds = []string{"sub_issue"}
+
+// GithubFiltersWithoutCI is a consumer's filters for every GitHub kind except ci, a retired kind
+// included: each kind and the subtree under it, after prefix, the subject up to the kind token
+// without its trailing dot (GithubTopicPrefix+"*.*" for every repository).
+func GithubFiltersWithoutCI(prefix string) []string {
+	kinds := slices.Concat(GithubTopicKinds, retiredGithubTopicKinds)
+	slices.Sort(kinds)
+	kinds = slices.Compact(kinds)
+	filters := make([]string, 0, 2*len(kinds))
+	for _, kind := range kinds {
+		if kind != "ci" {
+			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		}
+	}
+	return filters
+}
 
 const githubJobKind = "job"
 const githubMentionKind = "mention"
