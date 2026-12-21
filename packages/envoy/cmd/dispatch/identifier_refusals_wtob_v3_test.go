@@ -1111,7 +1111,8 @@ func wtobWB36PRAnswers(tables map[string][]r4TableRow) []r4TableRow {
 // GitHub answered, whose text shows the body as githubapp.StatusText does (githubapp/deliveries.go:648
 // at B, the same code at H; WB-36's rule test holds its cut to B's). The body is the one answer
 // that answers, B's own recorded GitHub answers, hold for GET of that pull request at that status;
-// none, or two that differ, fails, as does any other B text.
+// none, or two that differ, fails, as does any other B text. A W text in other words, such as
+// another row's error at the same place, passes on unchanged, so the comparison judges it as before.
 func wtobWB36PRGone(answers []r4TableRow) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(string)
@@ -1121,7 +1122,7 @@ func wtobWB36PRGone(answers []r4TableRow) func(left, right any) (any, any, bool,
 		}
 		m := wtobWB36PRGoneW.FindStringSubmatch(l)
 		if m == nil {
-			return nil, nil, false, errors.New("W's text is not W's words for a pull request GitHub answered gone")
+			return left, right, false, nil
 		}
 		repo, number, status := m[1], m[2], m[3]
 		target := "/repos/" + repo + "/pulls/" + number
