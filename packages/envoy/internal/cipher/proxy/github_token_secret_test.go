@@ -398,11 +398,12 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //     repository id, so the chooser reads upstream/u) is refused naming beta/b;
 //   - a fork or a repository generated from upstream/u whose body names no account lands in the
 //     token owner's own account, upstream: it goes out where the token serves upstream/*, and is
-//     refused naming upstream where it serves upstream/u alone, with a body and with none.
+//     refused naming upstream where it serves upstream/u alone, with a body and with none, and
+//     by a path naming forks or generate in any letter case, as GitHub matches a path.
 //
 // Nothing of a refused write reaches GitHub but the lookups. The named reverts:
-// proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-input-ids-unread and
-// proxy-token-secret-own-account-unchecked.
+// proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-input-ids-unread,
+// proxy-token-secret-own-account-unchecked and proxy-token-secret-own-account-case.
 func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 	options := routedStand()
 	options.PublicRepositories = append(options.PublicRepositories, "beta/b")
@@ -443,6 +444,8 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{one, "a fork of upstream/u into its token owner's own account, which it does not serve whole", "/repos/upstream/u/forks", `{}`, "upstream"},
 		{one, "a fork of upstream/u of no body", "/repos/upstream/u/forks", "", "upstream"},
 		{one, "a repository generated from upstream/u under its token owner's own account", "/repos/upstream/u/generate", `{"name":"x"}`, "upstream"},
+		{one, "a fork of upstream/u by a path in another letter case, which GitHub routes alike", "/repos/upstream/u/Forks", `{}`, "upstream"},
+		{one, "a repository generated from upstream/u by a path in capitals", "/repos/upstream/u/GENERATE", `{"name":"x"}`, "upstream"},
 	} {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
 		answer, body := row.rig.call(http.MethodPost, row.path, row.body, row.rig.holder(routedPublic, ""))
