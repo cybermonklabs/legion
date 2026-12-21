@@ -368,27 +368,15 @@ private theorem readAsked_startFields (t : Core.Time) (p : PullRequestEvent) (ou
 
 private theorem technicalAfter_startFields (s : State) (e : Event) (out : State × List Effect) :
     startFields (PullRequestRules.technicalAfter s e out).1 = startFields out.1 := by
-  rcases out with ⟨next, fs⟩
-  unfold PullRequestRules.technicalAfter
-  split
-  · rfl
-  · change startFields (reconcileTechnicalReads { s := next, effects := fs, «at» := e.«at» } s e).s = _
-    unfold reconcileTechnicalReads
-    rw [fold_keeps (reconcileTechnicalReadOrphan s) (fun st => startFields st.s) (by
-      intro st ref
-      unfold reconcileTechnicalReadOrphan
-      split <;> rfl)]
-    apply fold_keeps _ (fun st => startFields st.s)
-    intro st row
-    unfold reconcileTechnicalReadRow finishTechnicalReadReconciliation
-    repeat' split <;> rfl
+  have frame := congrArg startFields (PullRequestRules.technicalAfter_state_frame s e out)
+  exact frame
 
 private theorem technicalAfter_suffix (s : State) (e : Event) (out : State × List Effect) :
     ∃ suffix, (PullRequestRules.technicalAfter s e out).2 = out.2 ++ suffix ∧
       ∀ f ∈ suffix, (∃ old ∈ s.rows, TechnicalReadMootOf f (technicalReadRef s.issue old)) ∨
         ∃ ref ∈ s.technicalReads, TechnicalReadMootOf f ref := by
   rcases out with ⟨next, fs⟩
-  unfold PullRequestRules.technicalAfter
+  simp only [PullRequestRules.technicalAfter]
   split
   · exact ⟨[], by simp, by simp⟩
   · exact reconcile_technical_reads_suffix _ _ _
@@ -941,7 +929,7 @@ private theorem readAsked_implRow (t : Core.Time) (p : PullRequestEvent) (out : 
 private theorem technicalAfter_implRow (s : State) (e : Event) (out : State × List Effect) (T : Task) :
     implRow (PullRequestRules.technicalAfter s e out).1.rows T = implRow out.1.rows T := by
   rcases out with ⟨next, fs⟩
-  unfold PullRequestRules.technicalAfter
+  simp only [PullRequestRules.technicalAfter]
   split
   · rfl
   · change implRow (reconcileTechnicalReads { s := next, effects := fs, «at» := e.«at» } s e).s.rows T = _
