@@ -841,4 +841,32 @@ for fault in repeated-key aliased-merge-key; do
     "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
 done
 
+echo "case: an on: list that holds a mapping is read without a Python traceback, and the faults of the files before and after it are reported"
+# build.yaml's on: list holds a mapping. broken.yaml sorts before it and deploy.yaml after it, each
+# with a fault of its own, so a run that stops at the list, or at its first fault, fails a row.
+root=$(fixture on-list-mapping)
+printf 'name: Build\non: [push, {pull_request: {branches: [main]}}]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n' \
+  > "$root/.github/workflows/build.yaml"
+printf 'name: Broken\nname: Again\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n' \
+  > "$root/.github/workflows/broken.yaml"
+cat > "$root/.github/workflows/deploy.yaml" <<'YAML'
+name: Deploy
+on: push
+env:
+  http_proxy: http://proxy.invalid:3128
+  HTTP_PROXY: http://proxy.invalid:3128
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo deploy
+YAML
+run_check "$root"
+check "the run prints no traceback" "$(is "$(has_text "$out" "Traceback")" false)"
+check "  reports broken.yaml's repeated key, before the list" \
+  "$(contains "$out" "^::error file=.github/workflows/broken.yaml,line=2::.github/workflows/broken.yaml:2: the mapping key 'name' is the key 'name' of line 1 again after upper-casing")"
+check "  reports deploy.yaml's env key repeated after upper-casing, after the list" \
+  "$(contains "$out" "^::error file=.github/workflows/deploy.yaml,line=5::.github/workflows/deploy.yaml:5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again after upper-casing")"
+check "  and exits 1" "$(is "$status" 1)"
+
 summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"
