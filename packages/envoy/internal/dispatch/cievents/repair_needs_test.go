@@ -182,58 +182,72 @@ func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T
 
 // A give-up is a change of the head's record that no message writes: the repair_gave_up gap
 // appears once 24 hours pass. The step's first pass after a need gave up owes the check states of
-// every pull request whose head or former head that is, once; a pass before it owes nothing, and
-// a later pass owes it no more. Mutant: the give-up only logged (no mark; fails).
+// the pull request whose head that is, once; a pass before it owes nothing, and a later pass owes
+// it no more. Mutant: the give-up only logged (no mark; fails).
 func TestAGiveUpOwesItsHeadsCheckStatesOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	sha := headSHA(31)
-	w.exec(`insert into projects (key, name, default_assignee) values ('GVUP', 'GVUP', 'alice') on conflict do nothing`)
-	for i, key := range []string{"GVUP-1", "GVUP-2"} {
-		w.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
-			values ($1, 'GVUP', $2, $1, 'todo', '{"kind":"system","id":"test"}', $1)`, key, i+1)
-	}
+	w.issue("GVUP-1")
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 31, $2, 'open', 'GVUP-1')`, testRepo, sha)
-	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 32, $2, 'open', 'GVUP-2')`, testRepo, headSHA(32))
-	w.formerHead(testRepo, 32, sha)
 	w.openRun(31, 531, sha, otherApp, mins(0))
 	for _, at := range []int{12, 24, 48, 96, 192, 384, 744, 1104} {
 		w.readRun(31, mins(at), 200)
 	}
-	owed := func() map[string]int {
-		rows, err := w.pool.Query(w.t.Context(), `select issue_key, count(*) from check_states_owed where issue_key like 'GVUP-%' group by issue_key`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		counts := map[string]int{}
-		for rows.Next() {
-			var key string
-			var n int
-			if err := rows.Scan(&key, &n); err != nil {
-				t.Fatal(err)
-			}
-			counts[key] = n
-		}
-		return counts
-	}
 	step := w.step()
-	before := owed()
+	before := w.owed("GVUP-1")
 	for _, pass := range []struct {
 		at   int
-		want int // marks each issue gains
+		want int // marks the issue gains
 	}{{60, 0}, {1500, 1}, {1600, 0}} {
 		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
-		after := owed()
-		for _, key := range []string{"GVUP-1", "GVUP-2"} {
-			if got := after[key] - before[key]; got != pass.want {
-				t.Errorf("the pass at %d minutes owed %s %d times, want %d", pass.at, key, got, pass.want)
-			}
+		after := w.owed("GVUP-1")
+		if got := after - before; got != pass.want {
+			t.Errorf("the pass at %d minutes owed GVUP-1 %d times, want %d", pass.at, got, pass.want)
 		}
 		before = after
 	}
+}
+
+// oweHead owes the check states of the open pull request whose head the sha is and of the open
+// pull request whose former head it is: a gap at a former head changes that pull request's states
+// too. Mutant: the former heads left out (GVUP-4 gains nothing; fails).
+func TestOweHeadOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(41)
+	w.issue("GVUP-3")
+	w.issue("GVUP-4")
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 41, $2, 'open', 'GVUP-3')`, testRepo, sha)
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 42, $2, 'open', 'GVUP-4')`, testRepo, headSHA(42))
+	w.formerHead(testRepo, 42, sha)
+	three, four := w.owed("GVUP-3"), w.owed("GVUP-4")
+	if err := oweHead(t.Context(), w.pool, testRepo, sha); err != nil {
+		t.Fatal(err)
+	}
+	if got3, got4 := w.owed("GVUP-3")-three, w.owed("GVUP-4")-four; got3 != 1 || got4 != 1 {
+		t.Fatalf("oweHead owed GVUP-3 %d and GVUP-4 %d times, want 1 and 1", got3, got4)
+	}
+}
+
+// issue makes the issue key in the project GVUP.
+func (w *world) issue(key string) {
+	w.t.Helper()
+	w.exec(`insert into projects (key, name, default_assignee) values ('GVUP', 'GVUP', 'alice') on conflict do nothing`)
+	w.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ($1, 'GVUP', split_part($1, '-', 2)::integer, $1, 'todo', '{"kind":"system","id":"test"}', $1)`, key)
+}
+
+// owed is how many check-state marks the issue key holds.
+func (w *world) owed(key string) int {
+	w.t.Helper()
+	var n int
+	if err := w.pool.QueryRow(w.t.Context(), `select count(*) from check_states_owed where issue_key = $1`, key).Scan(&n); err != nil {
+		w.t.Fatal(err)
+	}
+	return n
 }
 
 // Fifty queued runs at one quiet head give one need-9 read a pass, those never read first, so each
