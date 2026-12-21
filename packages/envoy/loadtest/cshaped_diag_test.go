@@ -64,23 +64,28 @@ func TestCshapedProcTicks(t *testing.T) {
 
 // TestCshapedCommentLags holds each comment's lag to the first count of its issue committed at or
 // after its write, an earlier commit of the issue left out, and -1 where none followed it; and a
-// start's sweeps, a held sweep counted apart from one that began.
+// start's sweeps, a held sweep counted apart from one that began, and the fill passes it logged.
 func TestCshapedCommentLags(t *testing.T) {
 	t.Parallel()
 	log := strings.Join([]string{
 		`time=2026-12-21T01:00:01.000Z level=INFO msg="dispatch: backlink count stored" issue=A generation=2 committed_at=2026-12-21T01:00:01.000Z`,
+		`time=2026-12-21T01:00:00.100Z level=INFO msg="dispatch: backlink count fill passes" passes=1 setting=DISPATCH_BACKLINK_COUNT_PASSES value=1 shared_pool=64`,
 		`time=2026-12-21T01:00:00.500Z level=INFO msg="dispatch: backlink count sweep held: the fill has not ended" process=p definition=d`,
 		`time=2026-12-21T01:00:02.500Z level=INFO msg="dispatch: backlink count sweep started" process=p definition=d`,
 		`time=2026-12-21T01:00:03.400Z level=INFO msg="dispatch: backlink count unchanged" issue=A generation=2 committed_at=2026-12-21T01:00:03.400Z`,
 		`time=2026-12-21T01:00:04.000Z level=INFO msg="dispatch: backlink count stored" issue=A generation=3 committed_at=2026-12-21T01:00:04.000Z`,
 		`time=2026-12-21T01:00:05.000Z level=INFO msg="dispatch: backlink count stored" issue=B generation=3 committed_at=2026-12-21T01:00:05.000Z`,
 	}, "\n") + "\n"
-	commits, sweeps, held, err := cshapedDiagStart(strings.NewReader(log))
+	d, err := cshapedDiagStart(strings.NewReader(log))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sweeps != 1 || held != 1 || len(commits["A"]) != 3 || len(commits["B"]) != 1 {
-		t.Fatalf("sweeps %d, held %d, commits %v: want 1 sweep, 1 held, A thrice and B once", sweeps, held, commits)
+	commits := d.Commits
+	if d.Sweeps != 1 || d.Held != 1 || d.Passes != "1" || len(commits["A"]) != 3 || len(commits["B"]) != 1 {
+		t.Fatalf("%+v: want 1 sweep, 1 held, 1 fill pass, A thrice and B once", d)
+	}
+	if none, err := cshapedDiagStart(strings.NewReader("")); err != nil || none.Passes != "" {
+		t.Errorf("an empty log: %+v (%v), want no passes", none, err)
 	}
 	healthz := int64(1797800000000)
 	start := cshapedStartRecord{Name: "h-comment-0", Side: "head", Kind: cshapedComment, HealthzMs: healthz,

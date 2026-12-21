@@ -23,7 +23,15 @@ case $DIAG_HEAD_WORKER in
   off) [ "$ROLE" = diagnostic ] || fail "DIAG_HEAD_WORKER=off is the diagnostic role's" ;;
   *) fail "DIAG_HEAD_WORKER $DIAG_HEAD_WORKER is neither on nor off" ;;
 esac
-[ "$ROLE" != diagnostic ] || say "DIAG head_worker=$DIAG_HEAD_WORKER kinds=$LIVE_KINDS (not a reading)"
+# DIAG_HEAD_FILL_PASSES=<n> (the diagnostic role alone) starts every start of the head, the timed
+# fill start's too, with DISPATCH_BACKLINK_COUNT_PASSES=<n>; empty leaves the build's default.
+HEAD_PASSES_ENV=()
+if [ -n "${DIAG_HEAD_FILL_PASSES:-}" ]; then
+  [ "$ROLE" = diagnostic ] || fail "DIAG_HEAD_FILL_PASSES is the diagnostic role's"
+  [[ $DIAG_HEAD_FILL_PASSES =~ ^[1-9][0-9]*$ ]] || fail "DIAG_HEAD_FILL_PASSES $DIAG_HEAD_FILL_PASSES is no positive whole number"
+  HEAD_PASSES_ENV=(DISPATCH_BACKLINK_COUNT_PASSES="$DIAG_HEAD_FILL_PASSES")
+fi
+[ "$ROLE" != diagnostic ] || say "DIAG head_worker=$DIAG_HEAD_WORKER head_fill_passes=${DIAG_HEAD_FILL_PASSES:-default} kinds=$LIVE_KINDS (not a reading)"
 DRY_RUN=${DRY_RUN:-0}
 FILL_SECONDS=${FILL_SECONDS:-3600}
 SWEEP_STOP_AFTER=${SWEEP_STOP_AFTER:-100}
@@ -403,7 +411,7 @@ live_warmup() {
   local side=$1 name binary db port before hz k f n
   local -a env=()
   if [ "$side" = head ]; then
-    name=h-warmup binary=$HEAD_BIN db=$LIVE_HEAD_DB port=8875 env=(DISPATCH_TEST_BACKLINK_WORKER=0)
+    name=h-warmup binary=$HEAD_BIN db=$LIVE_HEAD_DB port=8875 env=(DISPATCH_TEST_BACKLINK_WORKER=0 "${HEAD_PASSES_ENV[@]}")
   else
     name=b-warmup binary=$BASE_BIN db=$LIVE_BASE_DB port=8876
   fi
@@ -474,7 +482,8 @@ live_side_start() {
   cuts_from=$(live_cuts_from "$side" "$kind")
   if [ "$side" = head ]; then
     name="h-$kind-$pair" binary=$HEAD_BIN db=$LIVE_HEAD_DB port=8871
-    [ "$DIAG_HEAD_WORKER" = on ] || env=(DISPATCH_TEST_BACKLINK_WORKER=0)
+    env=("${HEAD_PASSES_ENV[@]}")
+    [ "$DIAG_HEAD_WORKER" = on ] || env+=(DISPATCH_TEST_BACKLINK_WORKER=0)
   else
     name="b-$kind-$pair" binary=$BASE_BIN db=$LIVE_BASE_DB port=8872
   fi
@@ -651,14 +660,14 @@ done
 [ "${PIPESTATUS[0]}" = 0 ] || fail "the judgement of the live sets"
 }
 
-# fill_run <name> <binary> <db> <port>: the server started, the slot samples in
-# /work/locks-<name>.txt, until the fill's end (or FILL_SECONDS).
+# fill_run <name> <binary> <db> <port> [VAR=value...]: the server started (with the settings given),
+# the slot samples in /work/locks-<name>.txt, until the fill's end (or FILL_SECONDS).
 fill_run() {
   local name=$1 binary=$2 db=$3 port=$4 t0 sampler ended=0
   printf '%s\n' "select (extract(epoch from clock_timestamp()) * 1000)::bigint, count(*) from pg_catalog.pg_locks where locktype = 'advisory' and classid = $FILL_CLASSID and objsubid = 2 and granted" '\watch 0.1' |
     psql -X -q -tA -F ' ' -h 127.0.0.1 -p 5432 -U postgres -d postgres > "/work/locks-$name.txt" 2>&1 &
   sampler=$!
-  start_server "$name" "$binary" "$db" "$port"
+  start_server "$name" "$binary" "$db" "$port" "${@:5}"
   t0=$SECONDS
   while [ $((SECONDS - t0)) -lt "$FILL_SECONDS" ]; do
     ended=$(q "$db" "select count(*) from public.issue_backlink_count_definitions where fill_ended_at is not null" 2> /dev/null)
@@ -1163,7 +1172,8 @@ if [ "$ROLE" = diagnostic ]; then
   [ "${PIPESTATUS[0]}" = 0 ] || fail "the diagnostic's sweeps and comment lags"
   if [ "$DIAG_HEAD_WORKER" = on ]; then
     live_reset diag-fill
-    fill_run diag-fill "$HEAD_BIN" "$LIVE_HEAD_DB" 8830
+    fill_run diag-fill "$HEAD_BIN" "$LIVE_HEAD_DB" 8830 "${HEAD_PASSES_ENV[@]}"
+    say "DIAG-FILL-PASSES diag-fill $(grep -m1 'msg="dispatch: backlink count fill passes"' /work/server-diag-fill.log | grep -oE '(passes|setting|value)=[^ ]+' | paste -sd' ') slots_held_at_once_peak=$(grep -E '^[0-9]+ [0-9]+$' /work/locks-diag-fill.txt | awk 'BEGIN {m = 0} $2 > m {m = $2} END {print m}')"
     fill_times diag-fill "$LIVE_HEAD_DB"
     diag_fill_sweep diag-fill "$LIVE_HEAD_DB"
     stop_server diag-fill

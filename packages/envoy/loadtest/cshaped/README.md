@@ -37,6 +37,9 @@ over the counts stored.
   With `DIAG_HEAD_WORKER=off` every timed start of the head runs with its worker off
   (`DISPATCH_TEST_BACKLINK_WORKER=0`): no count commits, so no start has a cut, both sides end
   their first starts after the first reads, the until sets get no pair, and no fill start runs.
+  With `DIAG_HEAD_FILL_PASSES=<n>` every start of the head, the timed fill start's too, runs with
+  `DISPATCH_BACKLINK_COUNT_PASSES=<n>`; `DIAG-PASSES` names each side's starts by the passes their
+  server logged, and `DIAG-FILL-PASSES` the fill start's with the most slots it held at once.
 
 `SEED` fixes the order within each pair before the run. `DRY_RUN=1` runs every step of the
 schedule at small sizes over a small copy that the Job seeds, for a check of the script only; in
