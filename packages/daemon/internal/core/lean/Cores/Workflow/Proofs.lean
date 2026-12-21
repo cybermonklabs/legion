@@ -407,7 +407,10 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
       hlf]
-    done
+    first
+      | done
+      | (simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]; done)
+      | congr
 
 /-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_afterTaken
