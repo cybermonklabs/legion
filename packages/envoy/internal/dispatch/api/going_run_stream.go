@@ -287,14 +287,8 @@ func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id, login string) {
-	run, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case err != nil:
-		s.writeHandlerError(w, r, err)
-	default:
-		WriteJSON(w, http.StatusOK, run)
+	if answer, ok := s.readGoingRunWithPlan(w, r, id, login); ok {
+		WriteJSON(w, http.StatusOK, answer)
 	}
 }
 

@@ -244,6 +244,35 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	`, id, token).Scan(&held)
 }
 
+// WithLeasedFrames stores a worker record and its frames in the same transaction.
+// The callback runs under the run's lease lock and must not make external writes.
+func WithLeasedFrames(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) ([]Frame, error)) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	frames, err := keep(tx)
+	if err != nil {
+		return err
+	}
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if err := validateWorkerFrames(frames); err != nil {
+		return err
+	}
+	if len(frames) != 0 {
+		if _, err := appendFrames(ctx, tx, id, frames); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // NewStep is a worker's persisted model or tool step and the frames it produced. Whole, when
 // supplied, is the original tool result as text rather than a JSONB re-encoding of those bytes.
 type NewStep struct {
@@ -333,9 +362,9 @@ type ActiveLease struct {
 
 // ReadLease verifies a lease without holding a database lock during an external call.
 // The caller must check again before it consumes the answer.
-func ReadLease(ctx context.Context, pool *store.Pool, id, token string) (ActiveLease, error) {
+func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLease, error) {
 	var lease ActiveLease
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select author_login, statement_timestamp() + make_interval(secs =>
 		  greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
 		from going_runs r where id = $1::uuid and lease_token = $2::uuid

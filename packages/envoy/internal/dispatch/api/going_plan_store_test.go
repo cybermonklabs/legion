@@ -73,6 +73,7 @@ type e4PlanView struct {
 	Plan    int    `json:"plan"`
 	State   string `json:"state"`
 	Summary string `json:"summary"`
+	Version string `json:"version"`
 	Rows    []struct {
 		Row   int    `json:"row"`
 		Tool  string `json:"tool"`
@@ -137,6 +138,10 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 			t.Fatalf("same leased step did not return the original plan: first=%+v replay=%+v", initial, answer)
 		}
 	}
+	different := request
+	different.Proposal = &agentwire.PlanProposal{Summary: "A different proposal for the same step", Changes: request.Proposal.Changes}
+	_, err := client.Call(t.Context(), different)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
 	var plans, frames int
 	if err := db.Pool.QueryRow(t.Context(), `select
 		(select count(*) from going_plans where run_id = $1),
@@ -163,6 +168,9 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 		view.Rows[0].Row != 0 || view.Rows[1].Row != 1 || len(view.Rows[0].Needs) != 0 || !slices.Equal(view.Rows[1].Needs, []int{0}) {
 		t.Fatalf("owner plan GET lost the plan, its order, or its dependency: %s", res.Body)
 	}
+	if view.Version == "" {
+		t.Errorf("owner plan GET has no version: %s", res.Body)
+	}
 	for _, row := range view.Rows {
 		if row.Tool != "dispatch_issue_update" || row.State != "waiting" {
 			t.Errorf("owner plan GET returned wrong tool or non-pending row: %s", res.Body)
@@ -171,6 +179,9 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 	var embedded e4PlanView
 	if raw := e4RunView(t, mux, id, "alice"); json.Unmarshal(raw, &embedded) != nil || embedded.Plan != 1 || embedded.State != "waiting" {
 		t.Errorf("owner run GET missed the pending plan: %s", raw)
+	}
+	if embedded.Version != view.Version {
+		t.Errorf("the run and plan GET returned different versions: %q and %q", embedded.Version, view.Version)
 	}
 	for _, route := range []string{path, path + "/plan"} {
 		res := dispatchRequest(t, mux, http.MethodGet, route, nil, "bob")
@@ -199,6 +210,11 @@ func TestE4OwnerReadsRunWithoutPlanOrRawContext(t *testing.T) {
 		t.Errorf("owner plan GET on a run with no proposal: %d %s; want GOING_PLAN_NOT_FOUND", res.Code, res.Body)
 	}
 	e4NoRawContext(t, res.Body.String())
+	stopped := dispatchRequest(t, mux, http.MethodPut, commandBarRuns+"/"+id+"/state", map[string]string{"state": "stopped"}, "alice")
+	if stopped.Code != http.StatusOK {
+		t.Fatalf("stop run: %d %s", stopped.Code, stopped.Body)
+	}
+	e4NoRawContext(t, stopped.Body.String())
 }
 
 func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {

@@ -115,12 +115,22 @@ func errRunNeedsPersonCredential() *apiError {
 // Recheck the grant when the agent calls Dispatch, not just when a person creates
 // the run. The stored grant contains no credential that can outlive revocation.
 func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
+	return s.goingGrantCallerOn(ctx, s.deps.Store.Pool, run, budgetEnds, false)
+}
+
+// A storing call holds the grant and token rows until its proposal commits.
+// Ordinary calls use the same resolver without row locks.
+func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
+	lock := ""
+	if hold {
+		lock = " for share"
+	}
 	var grant goingGrant
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select kind, login, generation, expires_at, token_id::text
 		from going_run_grants
 		where run_id = $1::uuid
-	`, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.kind {
@@ -136,7 +146,7 @@ func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds ti
 			return resolvedCaller{}, err
 		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, grant, run)
+		return s.goingTokenCaller(ctx, q, grant, run, lock)
 	case goingGrantHeader:
 	default:
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
@@ -192,18 +202,18 @@ func (s *server) goingMembershipStands(ctx context.Context, login string) error 
 // each change of the run is the person's own, as every route records a person, and its history
 // names the token and the command bar; a route the token's scopes do not open refuses the call as
 // it refuses the token's own request.
-func (s *server) goingTokenCaller(ctx context.Context, grant goingGrant, run string) (resolvedCaller, error) {
+func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	var owner, name string
 	var scopes []string
 	var revokedAt *time.Time
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select owner, name, scopes, revoked_at
 		from agent_tokens
 		where id = $1::uuid
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt)
+	`+lock, *grant.token).Scan(&owner, &name, &scopes, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The grant goes with its token's row, so this is a row deleted since the grant was read.
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}

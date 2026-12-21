@@ -39,8 +39,8 @@ type Observation struct {
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class"`
-	State     string                `json:"state"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain"`
+	State     string                `json:"state" enum:"waiting"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
 	Observation
@@ -49,8 +49,9 @@ type Row struct {
 // Plan is an in-memory review of one proposal, not an approval or execution grant.
 type Plan struct {
 	Run     string `json:"run"`
-	Mode    string `json:"mode"`
-	State   string `json:"state"`
+	Number  int    `json:"plan"`
+	Mode    string `json:"mode" enum:"ask,auto_review"`
+	State   string `json:"state" enum:"waiting"`
 	Summary string `json:"summary"`
 	Rows    []Row  `json:"rows"`
 	Version string `json:"version"`
