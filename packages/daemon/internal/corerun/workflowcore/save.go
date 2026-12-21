@@ -103,8 +103,12 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // saveRows writes each row of next that is not in was as it stands onto its phases row: the
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
-// as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other.
+// as they stand. A row's rating is no column's: the rate_retro carrier writes it. The tasks a
+// row's report named failed go with the report (record.PhaseRow.FailedTasks): a report the core
+// accepted in this fact, one whose record, version, commit, session or time is not the row's,
+// writes its list, the empty one for a report that named none; a row whose report stands keeps the
+// list the store holds, no record of it among them for a row the release before wrote; and a row
+// with no completion keeps none.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
@@ -141,6 +145,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 			written = phases[own]
 		case noStep >= 0:
 			written = phases[noStep]
+		}
+		sameReport := written.HandoffRecord == row.Record && written.HandoffVersion == int(row.Version) && written.HandoffCommit == row.Commit &&
+			written.HandoffSession == row.Session && TimeOf(written.CompletedAt) == row.Completed
+		switch {
+		case row.Completed == 0:
+			written.FailedTasks = nil
+		case !sameReport:
+			written.FailedTasks = append([]string{}, row.FailedTasks...)
 		}
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)

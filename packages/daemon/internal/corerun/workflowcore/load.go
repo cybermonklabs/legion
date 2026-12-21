@@ -535,6 +535,12 @@ func rowAt(l line, place int64, row record.PhaseRow, generation uint64) (workflo
 		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
 		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews),
 		ReportKey: row.HandoffKey}
+	// The tasks the row's report named failed, the core's nil for a report that named none and for a
+	// row that keeps no record of them (record.PhaseRow.FailedTasks): the core tells neither apart,
+	// and its save keeps the store's list for a report that stands.
+	if len(row.FailedTasks) > 0 {
+		read.FailedTasks = slices.Clone(row.FailedTasks)
+	}
 	if row.MainFailureDefectID != 0 && row.MainFailureGeneration == int64(generation) &&
 		row.MainFailureTask == l.task.Task && row.MainFailurePlace == place && row.HandoffKey != "" {
 		read.MainFailureRecorded = true
