@@ -893,13 +893,17 @@ pw_run() {
   return "$status"
 }
 
+# The collection the file store's filer writes its own files into, which is no bucket's.
+dgv_filer_collection=dispatch-e2e-objects
+
 # A step's function reads these from the environment of its own shell (step's `bash -c`), so they
 # are exported, and only they: each is named dgv_ (dispatch-github-verified), a prefix no script
 # under packages/dispatch/e2e or packages/envoy uses, and unexported keeps all of them, and these
 # functions, from every process a step starts. The worktrees' paths reach a step as its directory
 # or its arguments.
 export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv_verified_dir
-export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log dgv_pg_socket_dir dgv_pw_root
+export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_filer_collection dgv_step_log
+export dgv_pg_socket_dir dgv_pw_root
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build

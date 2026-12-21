@@ -1,9 +1,10 @@
-# shellcheck shell=bash disable=SC2154,SC2034 # dgv_root, dgv_work and dgv_store_dir are the caller's; dgv_store_ports is the caller's to read
+# shellcheck shell=bash disable=SC2154,SC2034 # dgv_root, dgv_work, dgv_store_dir and dgv_filer_collection are the caller's; dgv_store_ports is the caller's to read
 # The S3 file store of dispatch-github-verified.sh: its ports, its start and its readiness, as the
 # CI browser image's shard job runs them (.github/scripts/dispatch-browser-shard-suite.sh). Sourced
-# by that driver alone, once it sets dgv_root; the functions read dgv_work and dgv_store_dir, which
-# the driver sets later, only when its steps run them. It defines the store's ports and
-# file_store_start, file_store_ready and file_store_endpoint, which the driver exports to its steps.
+# by that driver alone, once it sets dgv_root; the functions read dgv_work, dgv_store_dir and
+# dgv_filer_collection, which the driver sets later, only when its steps run them. It defines the
+# store's ports and file_store_start, file_store_ready and file_store_endpoint, which the driver
+# exports to its steps.
 #
 # `weed server` can neither serve on a socket the run holds nor report a port 0 bind, so its ports
 # are fixed, held by no other proof, and below a gVisor pod's ephemeral range (16000-65535; the
@@ -29,7 +30,8 @@ file_store_endpoint() {
   echo "http://127.0.0.1:$dgv_s3_port"
 }
 
-# file_store_start starts the store with the shard job's command on the eight ports, its log where
+# file_store_start starts the store with the shard job's command on the eight ports and with the
+# filer's own collection (dgv_filer_collection), its log where
 # .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log), and keeps
 # its pid for file_store_ready.
 file_store_start() {
@@ -41,26 +43,29 @@ file_store_start() {
     -filer.port="$dgv_filer_port" -filer.port.grpc="$dgv_filer_grpc_port" \
     -volume.port="$dgv_volume_port" -volume.port.grpc="$dgv_volume_grpc_port" \
     -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-    -master.raftHashicorp -master.raftBootstrap >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
+    -master.raftHashicorp -master.raftBootstrap -filer.collection="$dgv_filer_collection" \
+    >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
   echo "$!" >"$dgv_work/weed.pid"
   echo "weed server pid $!, its log $dgv_store_dir/weed.log"
 }
 
 # file_store_ready runs, from the driver's checkout, the shard job's readiness for the store
 # file_store_start started, as dispatch-browser-shard-suite.sh calls it: under bash, the store's pid
-# as its one argument, the checkout as GITHUB_WORKSPACE (it sources scripts/e2e/lib/process-tree.sh
-# from there), the store's endpoint and bucket, and the master and filer ports
-# packages/envoy/internal/tests3/one-collection.sh reaches. Since #9454 the script takes these, and
-# a call under sh with none of them fails at once. The driver's own copy is the one that matches its
+# and its collections as its two arguments (the filer's own, then the bucket, which the ordinary
+# profile's one worker's one stack writes into: packages/dispatch/e2e/harness-pool.ts's
+# stackBucket), the checkout as GITHUB_WORKSPACE (it sources scripts/e2e/lib/process-tree.sh from
+# there), the store's endpoint and bucket, and the master and filer ports
+# packages/envoy/internal/tests3/one-collection.sh reaches. The script needs all of these, and a
+# call under sh with none of them fails at once. The driver's own copy is the one that matches its
 # own store, whatever the Dispatch commit's copy expects.
 file_store_ready() {
   set -euo pipefail
-  local pid
+  local pid bucket=dispatch-e2e-files
   pid=$(cat "$dgv_work/weed.pid")
   env RUNNER_TEMP="$dgv_store_dir" GITHUB_WORKSPACE="$dgv_root" \
     DISPATCH_E2E_FILE_STORE_ENDPOINT="$(file_store_endpoint)" \
-    DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files \
+    DISPATCH_E2E_FILE_STORE_BUCKET="$bucket" \
     SEAWEED_MASTER_PORT="$dgv_master_port" SEAWEED_MASTER_GRPC_PORT="$dgv_master_grpc_port" \
     SEAWEED_FILER_PORT="$dgv_filer_port" SEAWEED_FILER_GRPC_PORT="$dgv_filer_grpc_port" \
-    bash .github/scripts/dispatch-browser-wait-for-store.sh "$pid"
+    bash .github/scripts/dispatch-browser-wait-for-store.sh "$pid" "$dgv_filer_collection,$bucket"
 }
