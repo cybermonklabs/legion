@@ -1,0 +1,6 @@
+# One allowed endpoint a line: IP:PORT (a bracketed IPv6 one as [IP]:PORT), its kind and its label.
+# job-service LABEL MIGRATION: a recorded job-service endpoint of a drilled label, which
+#   service-migrations must list with that migration, owned by INFRA-8065.
+# outside LABEL: the outside endpoint a drilled state-(5) target's reason names.
+# None of the five targets of INFRA-8855 reads either.
+10.9.8.7:5432 job-service //.github/scripts:check_go_work_sum INFRA-8065-unlisted
