@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── two rate windows of one installation across the processes ───────────
@@ -236,10 +237,13 @@ func windowResetAt(windows []readingWindow, reset time.Time) (readingWindow, boo
 
 // lastMinuteLine is the first line of installation 77 p wrote with before_reset true in the last
 // minute before reset, by the line's own time. It fails the test once reset is lastMinuteLate past
-// with no such line, naming who (A or B).
+// with no such line, naming who (A or B). It waits with Until, not Eventually: the line can come
+// minutes after the call (X's last minute begins three minutes into the row, Y's four and a half
+// minutes after X's reset), past Eventually's one minute.
 func lastMinuteLine(t *testing.T, p *dispatchProcess, who string, reset time.Time) map[string]any {
 	t.Helper()
-	for {
+	what := fmt.Sprintf("%s's before_reset line of installation 77 in the last minute before %s", who, reset.UTC().Format(time.RFC3339))
+	return testwait.Until(t, what, func() (map[string]any, bool) {
 		for line := range strings.Lines(p.Output.String()) {
 			// A line still being written has no newline yet; the next look reads it whole.
 			if !strings.HasSuffix(line, "\n") || !strings.HasPrefix(line, "{") || !strings.Contains(line, `"msg":"`+githubrate.Msg+`"`) {
@@ -250,15 +254,15 @@ func lastMinuteLine(t *testing.T, p *dispatchProcess, who string, reset time.Tim
 			at, err := time.Parse(time.RFC3339Nano, stamp)
 			if err == nil && decoded["installation_id"] == twoWindowInstallation && decoded["before_reset"] == true &&
 				!at.Before(reset.Add(-githubrate.LastMinute)) && at.Before(reset) {
-				return decoded
+				return decoded, true
 			}
 		}
 		if time.Now().After(reset.Add(lastMinuteLate)) {
 			t.Fatalf("%s wrote no before_reset line of installation 77 in the last minute before %s:\n%s",
 				who, reset.UTC().Format(time.RFC3339), p.Output.String())
 		}
-		time.Sleep(time.Second)
-	}
+		return nil, false
+	})
 }
 
 // proxyAnswer is one read through a process's GitHub proxy, and when the row sent it.
@@ -433,8 +437,14 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 	}
 
 	// Step 6. After X's reset the stand-in starts X again, and the hold ends at the window's own
-	// reset though A's memory of the issue route still names the old window. Y still holds B.
-	time.Sleep(time.Until(xReset.Add(2 * time.Second)))
+	// reset though A's memory of the issue route still names the old window. Y still holds B. The
+	// row waits until 2 s past X's reset, a grace for X's ledger row, whose end the database stamps a
+	// few milliseconds past the reset (requireLimited). It sends nothing while it waits, and it waits
+	// with Until, since step 5's lines can come a minute or more before that moment.
+	testwait.Until(t, "2 s past X's reset, "+xReset.UTC().Format(time.RFC3339), func() (time.Time, bool) {
+		now := time.Now()
+		return now, !now.Before(xReset.Add(2 * time.Second))
+	})
 	requireRead(t, "step 6: A reads issues/10 after X's reset", readThrough(t, pair.a, "issues/10"))
 	if !slices.Contains(github.proxiedReads(), "GET /repos/acme/web/issues/10") {
 		t.Errorf("step 6: GitHub was not sent A's issues/10, which answered 200: %v", github.proxiedReads())
