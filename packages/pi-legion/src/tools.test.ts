@@ -3396,7 +3396,7 @@ async function summaryLinesOf(daemon: () => LegionDaemonClient): Promise<string[
   return (block !== undefined && block.type === "text" ? block.text : "").split("\n");
 }
 
-test("the controller reads the state without a grant and sets an issue's status with its own", async () => {
+test("the controller reads the state without a grant and recovers a claim with its own grant", async () => {
   const state = legionState({
     admission: { cap: 2, active: ["LEGION-208"], waiting: [], blocked: [] },
     issues: {
@@ -3509,7 +3509,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     isError: true,
   });
   expect(calls).toHaveLength(before);
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller"]);
 });
 
 // The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
