@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Worker images and continuous integration use Oh My Pi `v18.18.6-sami.20261221-131505`
+  (`295ac44a`) in place of `v18.18.6-sami.20261219-064046` (`e0e4177f`).
+  The intermediate release `v18.18.6-sami.20261221-014547` adds an optional session storage
+  provider loaded before extensions. The existing file and SQL storage selectors are unchanged.
+
+  The built-in SQL stores reuse database connections between session lease heartbeats.
+  Busy PostgreSQL lease claims retry without queuing, and a lease-derived timeout ends stalled
+  idle writes. The held lease fence remains compatible with older workers during a rollout.
+
+  The build also adds two opt-in capabilities: an extension can explicitly replace the system
+  policy and start a fresh OpenAI Responses chain without carrying old hidden state, and an
+  operator can capture provider request bodies. This pin enables neither the policy trial nor
+  request capture.
+time: 2026-12-21T14:11:56Z
+custom:
+  Issue: INFRA-9400
