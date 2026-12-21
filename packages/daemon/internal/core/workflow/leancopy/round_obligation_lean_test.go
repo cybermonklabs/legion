@@ -358,7 +358,9 @@ var technicalRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses
 	"Workflow.Witnesses.TechnicalRead.after_write_snapshot_plant",
 	"Workflow.Witnesses.TechnicalRead.missing_join_flag_plant",
 	"Workflow.Witnesses.TechnicalRead.cause_empty_reconciliation_plant",
-	"Workflow.Witnesses.TechnicalRead.read_before_open_plant")
+	"Workflow.Witnesses.TechnicalRead.read_before_open_plant",
+	"Workflow.Witnesses.TechnicalRead.ordinary_round_close_is_last_plant",
+	"Workflow.Witnesses.TechnicalRead.passed_review_read_plant")
 
 func TestLean_TechnicalReadWorkflow(t *testing.T) {
 	for _, name := range technicalRead.Names {
