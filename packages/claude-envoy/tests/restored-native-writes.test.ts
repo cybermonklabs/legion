@@ -209,7 +209,9 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
  * given that read and the Claude Code config directory the transcript is under. Its router
  * answers on `replies`, records each take in `takes`, hands Sends to the bridge's inbox (`lines`),
  * and asks a Dispatch that answers each recovery accepted and unwritten, settled once a reply to
- * it was posted, and records each request in `requests`; `cards` hears each card its channel
+ * it was posted, here or before the restart where the file holds its attempt confirmed, and for
+ * each message of `settled`, which an answer before the restart settled; it records each request
+ * in `requests`; `cards` hears each card its channel
  * shows. `replying` runs each reply's post (`post`), as the test orders it, given the pane's
  * routing, also for the pass the restore starts before the pane is returned; `rowSync` makes a
  * Send's row durable before its write is saved, where given.
@@ -226,6 +228,7 @@ async function restartedPane(input: {
     routing: () => { readonly state: UserTurnState; readonly router: UserTurnRouter } | undefined,
   ) => Promise<void>
   readonly rowSync?: NativeRowSync
+  readonly settled?: readonly string[]
 }) {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -241,7 +244,17 @@ async function restartedPane(input: {
   const lines: string[] = []
   const cards: string[] = []
   const takes: TakenMessage[] = []
-  const answered = new Set<string>()
+  // Dispatch answers an attempt settled once a reply's reason is stored, as it is for each attempt
+  // the file holds confirmed.
+  const { receipt_states: receipts = [] } = input.restored as {
+    readonly receipt_states?: readonly (readonly [string, string])[]
+  }
+  const answered = new Set<string>([
+    ...receipts
+      .filter(([, receipt]) => receipt === "confirmed")
+      .map(([key]) => key.slice(0, key.lastIndexOf("#"))),
+    ...(input.settled ?? []),
+  ])
   let routing: { state: UserTurnState; router: UserTurnRouter } | undefined
   const client = {
     recoverMessageDelivery: async (id: string) => {
@@ -426,8 +439,8 @@ const ownRow = () => liveRow(inboxAttemptUUID({ messageId: SEND, attempt: 7 }))
 // (`restOnOwnRow`). The record step saves the answer posted, the cannot-tell answer posted on that
 // row, not a receipt confirmed, and starts at once the sync that supersedes it: one cannot-tell
 // reply, then one write receipt at the next pass, and one take, which the row's count recorded.
-// Control: the record step at 51329c49, which confirmed whatever record stood then
-// (`posted-record-confirms-standing`).
+// Control: a record step that saves whatever record stands as answered, confirming a record that
+// rests on the attempt's own row (`posted-record-confirms-standing`).
 test.each([
   ["while that reply posts", "while"],
   ["after that reply posted and before its record", "after"],
@@ -467,8 +480,8 @@ test.each([
 // The same Send, whose own row lands while its cannot-tell reply posts, and whose superseding sync
 // then waits for that row's fsync. That sync is an action on the attempt, so a frame of A that
 // comes meanwhile waits for it, then reads A written and takes its write: one write receipt in all,
-// and no second at the next pass. Control: the record step at 51329c49
-// (`posted-record-confirms-standing`).
+// and no second at the next pass. Control: a record step that saves whatever record stands as
+// answered (`posted-record-confirms-standing`).
 test("a frame of a restored Send that comes while the sync superseding its cannot-tell answer runs waits for that sync, and one write receipt posts in all", async () => {
   const fsync = Promise.withResolvers<void>()
   let syncs = 0
@@ -513,26 +526,229 @@ test("a frame of a restored Send that comes while the sync superseding its canno
   }
 })
 
-// A pane whose bridge took receipts watched the Send of attempt 7, answered transcript_unread, and
-// the bridge's settled line came, so the watch holds its take; its cannot-tell reply confirmed the
-// receipt. The pane comes back beside a bridge that takes no receipts, whose session keeps records
-// and no watches: the restore rests the attempt on the watch's row, its own, by identity, and the
-// pass takes it as it takes any such record, so one sync makes the row durable and one write
-// receipt posts, from the decision and not from the watch. Control: the restore at 51329c49,
-// which kept the watch and posted its receipt with no sync (`record-session-keeps-watches`).
+/** A turn file a pane whose bridge took receipts saved for the Send of attempt 7: the bridge
+ *  answered its line transcript_unread, the cannot-tell reply confirmed its receipt, and the
+ *  bridge's settled line came on the attempt's own row, so the watch holds its take. `withdrawn`
+ *  adds a Stop's withdrawal, `after-write` one that owes its answer apart from the receipt. */
+function takenWatchFile(withdrawn?: "withdrawn" | "after-write"): Record<string, unknown> {
+  return {
+    handled: [SEND_KEY],
+    receipt_states: [[SEND_KEY, "confirmed"]],
+    late_writes: [
+      {
+        key: SEND_KEY,
+        uuid: inboxAttemptUUID({ messageId: SEND, attempt: 7 }),
+        row: true,
+        take: true,
+      },
+    ],
+    ...(withdrawn === undefined
+      ? {}
+      : { withdrawn: [[SEND_KEY, "stopped"]], withdrawn_recorded_at: [[SEND_KEY, 1]] }),
+    ...(withdrawn === "after-write" ? { withdrawn_after_write: [SEND_KEY] } : {}),
+  }
+}
+
+/** A sync of the restored pane's rows that counts each sync in `syncs`. */
+function countedSync(syncs: { count: number }): NativeRowSync {
+  return {
+    sync: async () => {
+      syncs.count += 1
+      return "synced"
+    },
+    held: async () => false,
+    close: async () => undefined,
+  }
+}
+
+// The pane of `takenWatchFile` comes back beside a bridge that takes no receipts, whose session
+// keeps records and no watches, and Dispatch answers the attempt settled, since its reply's reason
+// is stored. The restore rests the attempt on the watch's row, its own, by identity, and counts the
+// take as native evidence of its write, so the pass alone, with no frame, syncs the row once and
+// posts one write receipt. Controls: a restore that keeps the watch and posts its receipt with no
+// sync (`record-session-keeps-watches`); one that counts no native evidence for the take, so the
+// pass only confirms the record Dispatch answers settled (`taken-watch-unproven`).
 test("a watch whose take came, restored by a session that keeps records, gets one sync and one write receipt from its record, and nothing more", async () => {
+  const syncs = { count: 0 }
+  const pane = await restartedPane({
+    restored: takenWatchFile(),
+    rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+    rowSync: countedSync(syncs),
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+    expect((await readUserTurnState(pane.file)).late_writes).toBeUndefined()
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+// The same pane, where the Send's frame comes back as well: the frame and the passes reach the
+// attempt one at a time, so one sync and one write receipt in all. Control:
+// `taken-watch-unproven`.
+test("a frame of a watched Send whose take came, restored by a session that keeps records, gets one sync and one write receipt in all", async () => {
+  const syncs = { count: 0 }
+  const pane = await restartedPane({
+    restored: takenWatchFile(),
+    rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+    rowSync: countedSync(syncs),
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await pane.channel.enqueue(personSend(SEND, 7), openDelivery)
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+// A second restart over the file the first one saved once the write receipt posted: the record is
+// confirmed, so that restart syncs nothing and posts nothing. Control: `taken-watch-unproven`.
+test("a second restart after a restored watch's write receipt posted syncs and posts nothing", async () => {
   const own = inboxAttemptUUID({ messageId: SEND, attempt: 7 })
-  let syncs = 0
+  const first = { count: 0 }
+  const pane = await restartedPane({
+    restored: takenWatchFile(),
+    rows: [own],
+    rowSync: countedSync(first),
+  })
+  let saved: Record<string, unknown>
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    saved = { ...(await readUserTurnState(pane.file)) }
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+  const second = { count: 0 }
+  const again = await restartedPane({ restored: saved, rows: [own], rowSync: countedSync(second) })
+  try {
+    const routing = again.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(second.count).toBe(0)
+    expect(again.requests.filter((request) => request.startsWith("written "))).toEqual([])
+    expect(again.replies).toEqual([])
+    expect(again.lines).toEqual([])
+  } finally {
+    await settled()
+    await again.session.shutdown()
+  }
+})
+
+// The same watched Send, which a Stop withdrew and named Not run: the file holds the withdrawal,
+// which the restore keeps, so the take is no evidence and no receipt posts, while a withdrawal
+// that owes its answer apart from the receipt (`withdrawn_after_write`), whose receipt the
+// receipt bridge's session posted at the settled line, gets that one receipt. Controls: a
+// restore that counts every take, withdrawn or not (`taken-watch-over-withdrawal`), for the
+// first; `taken-watch-unproven` for the second.
+test.each([
+  ["withdrawn keeps its withdrawal and gets no write receipt", "withdrawn", 0],
+  ["withdrawn after its write gets its one write receipt", "after-write", 1],
+] as const)(
+  "a restored watch whose take came and whose Send a Stop %s",
+  async (_name, withdrawn, receipts) => {
+    const pane = await restartedPane({
+      restored: takenWatchFile(withdrawn),
+      rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+      rowSync: countedSync({ count: 0 }),
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await routing.router.recover()
+      await routing.router.idle()
+      await routing.router.recover()
+      await routing.router.idle()
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(
+        receipts,
+      )
+      expect(routing.state.withdrawal(SEND_KEY)).toBe("stopped")
+      expect(pane.lines).toEqual([])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
+
+// A pane whose bridge took receipts recorded the write of the Send of attempt 7 and saved it
+// written, its receipt waiting for the bridge's take, and the agent's own reply then settled the
+// attempt in Dispatch. The pane comes back beside a bridge that takes no receipts: the restore
+// rests the attempt on its own row and counts the recorded write, so the pass syncs that row once
+// and posts one write receipt, though Dispatch answers the attempt settled. Control: a restore
+// that counts no native evidence for such a write, so the pass only confirms the record
+// (`take-pending-unproven`).
+test("a Send saved written while its receipt awaited the bridge's take, which Dispatch answers settled, gets one sync and one write receipt after a restart that keeps records", async () => {
+  const syncs = { count: 0 }
   const pane = await restartedPane({
     restored: {
       handled: [SEND_KEY],
-      receipt_states: [[SEND_KEY, "confirmed"]],
-      late_writes: [{ key: SEND_KEY, uuid: own, row: true, take: true }],
+      receipt_states: [[SEND_KEY, "written"]],
+      take_pending: [SEND_KEY],
     },
-    rows: [own],
+    rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+    rowSync: countedSync(syncs),
+    settled: [SEND],
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+// The Send of the rows above whose own row lands while its cannot-tell reply posts, where the
+// first sync superseding that answer rejects: the answer stays as it was, and the next pass syncs
+// the row again and posts one write receipt. Control: a supersede sync that runs once
+// (`supersede-runs-once`).
+test("a restored Send whose first sync superseding its posted cannot-tell answer rejects gets one write receipt from the next pass", async () => {
+  let syncs = 0
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+    replying: async (post, routing) => {
+      routing()?.router.observe(ownRow())
+      post()
+    },
     rowSync: {
       sync: async () => {
         syncs += 1
+        if (syncs === 1) throw new Error("the transcript could not be opened")
         return "synced"
       },
       held: async () => false,
@@ -544,13 +760,15 @@ test("a watch whose take came, restored by a session that keeps records, gets on
     if (routing === undefined) throw new Error("the restored router is absent")
     await routing.router.recover()
     await routing.router.idle()
-    await routing.router.recover()
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
     expect(syncs).toBe(1)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    await routing.router.recover()
+    await routing.router.idle()
+    expect(syncs).toBe(2)
     expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
     expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
-    expect(pane.replies).toEqual([])
-    expect(pane.lines).toEqual([])
-    expect((await readUserTurnState(pane.file)).late_writes).toBeUndefined()
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
   } finally {
     await settled()
     await pane.session.shutdown()

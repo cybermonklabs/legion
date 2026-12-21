@@ -441,8 +441,8 @@ async function whileUnwritable(file: string, act: () => Promise<unknown>): Promi
 // back: an owed answer of the posted state is posted on its row and cause; a record a row of the
 // attempt's own landing during the post moved off its owed answer becomes the posted answer on that
 // row, which a sync of the row then supersedes; and a record the sync of its own row already moved
-// to written or confirmed stays as it is, its receipt to post or posted. Control: the record step
-// at 51329c49, which saved whatever record stood as answered (`posted-record-confirms-standing`).
+// to written or confirmed stays as it is, its receipt to post or posted. Control: a record step
+// that saves whatever record stands as answered (`posted-record-confirms-standing`).
 const POSTED: readonly (readonly [
   string,
   (state: RecordTurnState) => Promise<void>,

@@ -3895,8 +3895,8 @@ test("a Send whose write's sync was still reading when its pane's file was saved
 // no row under the attempt's own id, and a line of it handed to that bridge again would stay owed
 // for good (the bridge answers it undecided). The file confirms the take beside the written record
 // (`take_confirmed`), since this plugin's own sync made the row durable, so the restored session
-// posts the write receipt once and hands the bridge nothing. Control: the save at 51329c49, which
-// confirmed no take (`written-take-unconfirmed`).
+// posts the write receipt once and hands the bridge nothing. Control: a save that confirms no take
+// beside a record projected written (`written-take-unconfirmed`).
 test("a Send saved written on a row of its words, whose receipt had not posted when its pane's process ended, gets its write receipt once after an upgrade to a bridge that takes receipts", async () => {
   const directory = scratch()
   const synced: NativeRowSync = {

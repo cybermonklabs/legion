@@ -273,8 +273,9 @@ export function decide(input: DecideInput): Decision {
  *  an owed answer the row overturns: a give-up, a Stop's unknown mark (`owedUnknownMark`), and the
  *  cannot-tell answer of cause `missing` on no row that a file of receipt states alone restores
  *  (`restoredRecords` in `./user-turn-state`). Any other answer stays the attempt's whatever the
- *  row is. `decide` waits for the restore's pending read where this holds, `standing` places the
- *  row read over the record, and the turn state moves an owed answer onto the row it finds
+ *  row is. `decide` waits for the restore's pending read where this holds, and `standing` places
+ *  the row read over the record, an owed give-up's included; the turn state moves only a
+ *  cannot-tell answer, of cause `missing` or a Stop's unknown mark, onto the row it finds
  *  (`restOnOwnRow`). */
 export function ownRowDecides(record: AttemptRecord): boolean {
   if (READ_STATES[record.state] === true || owedUnknownMark(record)) return true

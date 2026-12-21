@@ -1193,8 +1193,8 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 // unwritten, still writing. A Stop withdraws Z/1 while it writes, as the server records a line the
 // bridge's answer names: the bridge never wrote that line, so no row of it comes, and Y/1 is the
 // one Send of their words in flight. The row of those words that comes then goes to Y/1 at once,
-// and its receipt posts, with no wait for Z/1's line to end. Control: the count of writers at
-// 51329c49, which counted the withdrawn Send, so the row stayed held until its write ended
+// and its receipt posts, with no wait for Z/1's line to end. Control: a count of writers that
+// counts the withdrawn Send, so the row stays held until its write ends
 // (`withdrawn-writer-holds`).
 test("in a pane whose released bridge writes each row under an id of its own, a row of a Send's words that comes after a Stop withdrew the other Send of those words while it wrote goes to the Send at once", async () => {
   const fake = dispatchFake({ body: "ship it" })

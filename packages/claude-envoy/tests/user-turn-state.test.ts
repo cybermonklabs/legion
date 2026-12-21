@@ -2071,8 +2071,8 @@ const PROJECTED_OWN_ROW = inboxAttemptUUID({
 // for good. The record answers as in a pane on a released bridge, where a Send handed over before
 // the restart cannot be told (361); a pane on a bridge that writes under the attempt's own id
 // saves the same (decision B). Controls: the save of this release before the projection read each
-// record's saved receipt (`projection-by-lifecycle`); the save at 51329c49, which confirmed no take
-// (`written-take-unconfirmed`).
+// record's saved receipt (`projection-by-lifecycle`); a save that confirms no take beside a record
+// projected written (`written-take-unconfirmed`).
 /** A saved record of the attempt `PROJECTED`, as `attempts` holds it. */
 type SavedAttempt = Readonly<Record<string, unknown>> & { readonly row?: string }
 const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
@@ -2297,4 +2297,36 @@ test("a turn file of an unreleased commit restores, its row named by the message
     posted: true,
   })
   expect(state.deliveredRowLink("tagged")).toBe("words")
+})
+
+// A restored reservation that a Stop left unknown gets that mark's cannot-tell reply, and its own
+// row lands only once the reply posted: the posted mark, a cannot-tell answer, rests on that row as
+// a posted cannot-tell of cause `missing` does, and a sync that finds the row durable supersedes it
+// with a written record. Control: a posted mark that its own row leaves on no row
+// (`posted-mark-unrested`).
+test("a Stop's posted unknown mark of a restored reservation rests on its own row when that row lands later, and the row's sync moves it to written", async () => {
+  const file = userTurnStateFile(commandState(), "posted-mark")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: [PROJECTED],
+      commands: [],
+      rows: [],
+      attempts: [{ key: PROJECTED, state: "handed" }],
+    }),
+  )
+  const state = userTurnState(file, await readUserTurnState(file), undefined, new Set<string>())
+  await state.stopLeftUnknown(PROJECTED)
+  expect(state.record(PROJECTED)).toMatchObject({
+    state: "cannot-tell",
+    cause: "unknown",
+    posted: false,
+  })
+  await state.answerPosted(PROJECTED, { state: "cannot-tell", cause: "unknown" })
+  state.nativeRow(PROJECTED_OWN_ROW)
+  expect(state.cannotTellRow(PROJECTED_OWN_ROW)).toBe(PROJECTED)
+  expect(state.supersedable()).toEqual([PROJECTED])
+  await state.recordNativeWrite(PROJECTED)
+  expect(state.record(PROJECTED)).toMatchObject({ state: "written", row: PROJECTED_OWN_ROW })
 })

@@ -3215,6 +3215,97 @@ for (const first of ["posted", "refused"] as const) {
   })
 }
 
+// A Stop that comes while a terminal Send's record saves `handed`, before anything holds the Send,
+// may withdraw it (`canWithdraw`) and name it Not run. The frame reads the withdrawal again once
+// that save is done and hands nothing over, and the file holds the withdrawal over the handed save,
+// so a restart right after reads the Send withdrawn and hands nothing over either. Control: a
+// frame that hands the Send over after that save, whatever a Stop did meanwhile
+// (`handed-save-hands-withdrawn`).
+test("a Stop that withdraws a terminal Send while its record saves handed leaves it withdrawn, with nothing handed over, also after a restart", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const prompt = (): ModCallResults["session.message"] => ({ as: "prompt" })
+  const accept = () => ({ ...accepted("ship it"), write_receipt: "pending" })
+  const mod = fakeMod({ "session.message": prompt })
+  const session = await harness({ directory, link: mod.link, accept })
+  const saving = Promise.withResolvers<void>()
+  const saved = Promise.withResolvers<void>()
+  const handOver = session.state.handOver
+  session.state.handOver = async (handed) => {
+    const save = handOver(handed)
+    saving.resolve()
+    await saved.promise
+    return save
+  }
+  try {
+    const sending = session.router.route(frame(personSends("ship it")))
+    await saving.promise
+    expect(session.nativeRouter.canWithdraw(key)).toBe(true)
+    await session.state.withdraw(key, "")
+    saved.resolve()
+    expect(await sending).toBe("withdrawn")
+    expect(mod.madeOf("session.message")).toEqual([])
+  } finally {
+    saved.resolve()
+    await session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restartedMod = fakeMod({ "session.message": prompt })
+  // The restored attempt's frame goes through Dispatch's recovery, which holds it accepted.
+  const restarted = await harness({
+    directory,
+    link: restartedMod.link,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async (id: string) => ({ ...accept(), message_id: id }),
+      }) as unknown as DispatchClient,
+  })
+  try {
+    expect(restarted.state.withdrawal(key)).toBe("")
+    expect(restarted.state.record(key)?.state).toBe("withdrawn")
+    expect(await restarted.router.route(frame(personSends("ship it")))).toBe("withdrawn")
+    expect(restartedMod.madeOf("session.message")).toEqual([])
+  } finally {
+    await restarted.close()
+  }
+})
+
+// A terminal Send a Stop withdrew while its write ran, whose write the composer then refuses: the
+// Stop's withdrawal answers the attempt, so its refusal posts no reply. Control: a refusal that
+// posts its reply whatever a Stop did (`refusal-posts-on-withdrawn`).
+test("a terminal Send's composer refusal after a Stop withdrew it posts no refusal reply", async () => {
+  const key = `${MESSAGE}#1`
+  let session: Harness | undefined
+  const mod = fakeMod({
+    "session.message": async () => {
+      await session?.state.withdraw(key, "")
+      return { as: "prompt", deny: HOST_STOPPED }
+    },
+  })
+  session = await harness({
+    link: mod.link,
+    accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+    pane: {
+      verify: async () => {
+        throw new Error("the pane went into copy mode")
+      },
+      key: async () => {
+        throw new Error("no key may be sent")
+      },
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("ship it")))).toBe("refused")
+    await session.close()
+    expect(session.replies).toEqual([])
+    expect(session.logs).toContain(
+      `a Stop withdrew attempt ${key}, so this session posts no answer to it`,
+    )
+  } finally {
+    await session.close()
+  }
+})
+
 test("a disconnected Claude Code session refuses the slash Send without running it", async () => {
   const mod = fakeMod()
   const session = await harness({

@@ -620,8 +620,8 @@ test("a second Stop of a Send a first Stop withdrew while its answer is owed rec
 // pane comes back beside a bridge that takes no receipts, whose session keeps records and no
 // watches, and a Stop whose bridge answer withdrew a line of that message finds no candidate of it:
 // the restore made the confirmed attempt no Stop's to withdraw, and dropped the watch, so the Stop
-// names nothing, and attempt 1, which may have run, never reads Not run. Control: the restore at
-// 51329c49, which kept the watch, so the Stop took it as the message's one candidate
+// names nothing, and attempt 1, which may have run, never reads Not run. Control: a record session
+// that restores the watch, so the Stop takes it as the message's one candidate
 // (`record-session-keeps-watches`).
 test("a Stop of a message whose attempt a restored file of receipt states watched with neither row nor take, in a session that keeps records, names nothing", async () => {
   const id = messageId(1)

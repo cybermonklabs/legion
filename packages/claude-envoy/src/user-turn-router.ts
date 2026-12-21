@@ -1311,11 +1311,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  count its write (`UserTurnState.rowUnsynced`), no receipt posts there, so `confirm` posts the
    *  write receipt at the settled line, which proves the write whether or not the row has come,
    *  but for a row a failed fsync may have dropped (`postLateWrite`), and a refused line posts its
-   *  error reply (`lateRefusal`). The turn state saves each with what has come
-   *  (`UserTurnState.lateWrites`), so a restarted server keeps watching and posts once the settled
-   *  line is in; `restored` marks one a restart read back. None is dropped unanswered: the watches
-   *  are as many as the Sends whose owed mark the bridge holds, each of which its settled or
-   *  refused line ends. */
+   *  error reply (`lateRefusal`). The turn state of a session whose Legion bridge takes receipts
+   *  saves each with what has come (`ReceiptTurnState.lateWrites`), so a restarted server keeps
+   *  watching and posts once the settled line is in; `restored` marks one a restart read back.
+   *  None is dropped unanswered: the watches are as many as the Sends whose owed mark the bridge
+   *  holds, each of which its settled or refused line ends. */
   interface LateWatch {
     readonly key: string
     readonly messageId: string
@@ -2276,6 +2276,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  a row or answer under its message's id alone or by a guarded bridge's hold of its line, is
      *  not written: the frame returns to the listener. The record is saved `handed` before the
      *  Send is (`RecordTurnState.handOver`), and a save that fails rejects with nothing handed over.
+     *  A Stop may withdraw the Send while that save runs, since nothing holds it yet: the
+     *  withdrawal, read again once the save is done, then stands, and nothing is handed over.
      *  The write's answer is awaited once the attempt is free again, since the session takes the
      *  message in its own time and nothing may wait on the attempt for that. */
     const beginByRecords = async <T>(
@@ -2296,6 +2298,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
         }
         await records.handOver(key)
+        const withdrawnMeanwhile = state.withdrawal(key)
+        if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs. In a
@@ -2410,14 +2414,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             throw error
           }
           // The refusal is saved owed before its reply posts, so a frame or a pass of the attempt
-          // that comes back posts it where this post did not land, and never writes the Send.
+          // that comes back posts it where this post did not land, and never writes the Send. An
+          // attempt a Stop withdrew is answered by that Stop, so its refusal posts nothing.
           await state.oweRefusal(key)
           const message = error.message
-          await actOnAttempt(key, () =>
-            errorReplyRecorded(delivery, message, (refused) =>
+          await actOnAttempt(key, async () => {
+            if (state.withdrawal(key) !== undefined) {
+              options.log?.(`a Stop withdrew attempt ${key}, so this session posts no answer to it`)
+              return
+            }
+            await errorReplyRecorded(delivery, message, (refused) =>
               recordAnswerPosted(state, refused, { state: "refused" }),
-            ),
-          )
+            )
+          })
           return "refused"
         }
         // The mod named the Send's row, so the Send waits for no row of its words any more.
@@ -2654,33 +2663,49 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   ): Promise<void> => {
     if (records.command(key) === "started") return records.confirmCommand(key)
     await records.answerPosted(key, posted)
-    supersedeCannotTell(records, key, false)
+    void supersedeCannotTell(records, key, false)
   }
+
+  /** The syncs superseding a posted cannot-tell answer that run (`supersedeCannotTell`), by
+   *  attempt key. */
+  const superseding = new Map<string, Promise<void>>()
 
   /** Starts, as an action on the attempt `key` names, after any its caller holds, the sync that
    *  supersedes its posted cannot-tell answer resting on its own row (`supersedesCannotTell`): one
    *  that finds the row durable moves the record to written, which proves Claude Code has the
    *  Send, and the next frame or pass posts its receipt once. `recordTake` records the take of its
    *  message then, which the row's own count records where it came before the answer posted
-   *  (`takeWrittenEvidence`). */
+   *  (`takeWrittenEvidence`). A sync that rejects, or that the end of the process cut off, leaves
+   *  the answer as it was, and each recovery pass starts it again (`RecordTurnState.supersedable`).
+   *  One that runs already answers a second call. */
   const supersedeCannotTell = (
     records: RecordTurnState,
     key: string,
     recordTake: boolean,
-  ): void => {
-    const record = records.record(key)
-    if (record?.row === undefined || !supersedesCannotTell(record, record.row)) return
+  ): Promise<void> => {
+    const running = superseding.get(key)
+    if (running !== undefined) return running
+    const supersedes = (): boolean => {
+      const record = records.record(key)
+      return record?.row !== undefined && supersedesCannotTell(record, record.row)
+    }
+    if (!supersedes()) return Promise.resolve()
     const messageId = parseAttemptKey(key)?.messageId
-    void writes.track(
+    const sync = writes.track(
       actOnAttempt(key, async () => {
+        if (!supersedes()) return
         await records.recordNativeWrite(key)
         if (recordTake && messageId !== undefined && records.nativeWritten(key)) {
           void writes.take({ sessionId: rowRecipient, messageId })
         }
-      }).catch((error: unknown) => {
-        warn(`could not record the write of attempt ${key}: ${messageFor(error)}`)
-      }),
+      })
+        .catch((error: unknown) => {
+          warn(`could not record the write of attempt ${key}: ${messageFor(error)}`)
+        })
+        .finally(() => superseding.delete(key)),
     )
+    superseding.set(key, sync)
+    return sync
   }
 
   /** Saves the Stop's posted error without confirming a native write observed during its post.
@@ -3917,6 +3942,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await recoverGivenUpReplies(actorId)
           await recoverCardReplies(actorId)
           if (options.sessionId() !== actorId) return
+          // A sync superseding a posted cannot-tell answer on its own row that rejected, or that a
+          // process end cut off, runs again, so the walk below posts the receipt it gives.
+          if (state.kind === "record") {
+            await Promise.all(
+              state.supersedable().map((key) => supersedeCannotTell(state, key, false)),
+            )
+          }
           // Beside a bridge that takes receipts, an owed give-up reply has a pass of its own
           // (`recoverGivenUpReplies`); a record posts it in this walk.
           const asked = reconciled
@@ -4100,7 +4132,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // write: the bridge's settled line does (`settledWatch`).
       if (state.kind === "record") {
         const superseded = state.cannotTellRow(event.uuid)
-        if (superseded !== undefined) supersedeCannotTell(state, superseded, true)
+        if (superseded !== undefined) void supersedeCannotTell(state, superseded, true)
       }
       // A row its writer names as a Dispatch message is that message: the prompt the composer
       // took for a person's Send, and the card a person's Send arrived as, which the mod stamps
