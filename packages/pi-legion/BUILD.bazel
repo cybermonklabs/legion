@@ -627,6 +627,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The agent-secrets client's inventory of its environment reads, which
+# //packages/envoy/internal/textcheck:textcheck_cipher_deps_test holds to the client's sources.
+# keep
+exports_files(
+    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
+)
+
 # Job test-arm64: the gofmt check of the skill-scenario rig's standalone Go files, which belong to
 # no module (daemon-pane.go and its testdata test run through an overlay in packages/daemon,
 # dispatch-blocks*.go through one in packages/envoy, and label-features.go with go run): gofmt -l
