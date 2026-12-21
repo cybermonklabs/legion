@@ -3518,6 +3518,13 @@ var (
 	// wtobFxIssuePlaces are where an answer holds issue and project objects: a write's own object,
 	// a status change's issue and changed issues, and the rows of a list and of a bare array.
 	wtobFxIssuePlaces = []string{"$", "$.issue", "$.changed[*].issue", "$.items[*]", "$[*]"}
+	// wtobFxStoredIssues are the rows a keyed status change stores its answer's issue in: the key's
+	// recovery point (markStatusChangeFinished, api/status_change_recovery.go:164,168-171 at B) and
+	// its step's entry (queueStatusChangeStep, :200,223).
+	wtobFxStoredIssues = []struct{ table, place string }{
+		{"request_keys", "$.recovery.issue"},
+		{"request_key_steps", "$.entry.issue"},
+	}
 )
 
 func (s wtobFxStamped) invalid(v any) error {
@@ -3696,6 +3703,16 @@ func (s wtobFxStamped) answer(c *identifierWToBCase, out *identifierWToBRules) e
 	}) {
 		out.Paths = append(out.Paths, wtobFxPath(s.entry, "table:request_keys[*].after.response", s.cutStored))
 	}
+	for _, row := range wtobFxStoredIssues {
+		wRows := wtobFxAdded(w, row.table)
+		if slices.ContainsFunc(wtobFxAdded(b, row.table), func(bRow r4TableRow) bool {
+			return slices.ContainsFunc(wRows, func(wRow r4TableRow) bool {
+				return s.differsAt(wtobFxImage(wRow, "after"), wtobFxImage(bRow, "after"), row.place)
+			})
+		}) {
+			out.Paths = append(out.Paths, wtobFxPath(s.entry, "table:"+row.table+"[*].after"+strings.TrimPrefix(row.place, "$"), s.cutObject))
+		}
+	}
 	eventTypes := func(d *identifierRequestEffectDelta, stamped bool) map[string]bool {
 		types := map[string]bool{}
 		for _, row := range wtobFxAdded(d, "events") {
@@ -3749,7 +3766,8 @@ func (s wtobFxStamped) observation(c *identifierWToBObservationCase, out *identi
 }
 
 // wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:1025,1146 at
-// B), at each surface the entry lists; a value other than [] fails.
+// B), at each surface the entry lists, among them the issue a keyed status change stores in its
+// recovery point and its step's entry (wtobFxStoredIssues); a value other than [] fails.
 func wtobWB16Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return wtobFxNeeds.answer(c, out)
 }
@@ -3760,8 +3778,9 @@ func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:574,1066,1173
 // at B), in the payload of issue.* and project.* events its broker stamps (events/broker.go:253-261
-// at B) and in each issue or project object of an answer: 0, or 1 bound to the project's
-// delivery_rank_project_revisions row (wtobFxRankRevisionJudge). Any other value fails.
+// at B), in each issue or project object of an answer and in the issue a keyed status change
+// stores (wtobFxStoredIssues): 0, or 1 bound to the project's delivery_rank_project_revisions row
+// (wtobFxRankRevisionJudge). Any other value fails.
 func wtobWB17Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, _ := wtobFxObserved(c)
 	s := wtobFxRankRevision
