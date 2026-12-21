@@ -274,12 +274,14 @@ type sessionRegistryOpts struct {
 	// requestWait is the JetStream MaxWait OpenSessionRegistry gives its handle,
 	// sessionBucketRequestWait unless a test sets it (WithSessionRequestWait).
 	requestWait time.Duration
-	// scanIdle is how long a read of the bucket may deliver nothing before it ends as timed out
-	// and is read again: kvwatch.ScanIdleTimeout unless a test build sets it
-	// (WithSessionScanIdleTimeout).
-	scanIdle time.Duration
-	log      *slog.Logger
-	now      func() time.Time
+	// scanIdle is how long a read of the bucket may deliver nothing before it ends as timed out,
+	// and rereadDelay how long the watcher then waits before it reads the bucket again:
+	// kvwatch's defaults unless a test build sets them (WithSessionScanIdleTimeout,
+	// WithSessionRereadDelay).
+	scanIdle    time.Duration
+	rereadDelay time.Duration
+	log         *slog.Logger
+	now         func() time.Time
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
@@ -384,15 +386,27 @@ func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
 }
 
 // WithSessionScanIdleTimeout sets how long a read of the session bucket may deliver nothing before
-// it ends as timed out and is read again (kvwatch.WithScanIdleTimeout), in place of
-// kvwatch.ScanIdleTimeout (10 s). A d of zero or less keeps that default. No deployment sets it:
-// the listener's test build for e2e-refill.sh's interrupt(stop) phase does
-// (cmd/listener, sessionScanIdleBuild), so the phase waits 2 s, not 10 s, for its stopped read to
-// time out.
+// it ends as timed out (kvwatch.WithScanIdleTimeout), in place of kvwatch.ScanIdleTimeout (10 s).
+// A d of zero or less keeps that default. No deployment sets it: the listener's test build for
+// e2e-refill.sh's interrupt(stop) phase does (cmd/listener, sessionScanIdleBuild), so the read that
+// phase stops ends after 2 s.
 func WithSessionScanIdleTimeout(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
 		if d > 0 {
 			o.scanIdle = d
+		}
+	}
+}
+
+// WithSessionRereadDelay sets how long the session registry's watcher waits before it reads the
+// bucket again after a read that timed out (kvwatch.WithRereadDelay), in place of kvwatch's 5 s. A
+// d of zero or less keeps that default. No deployment sets it: the listener's test build for
+// e2e-refill.sh's interrupt(stop) phase does (cmd/listener, sessionRereadDelayBuild), so the read
+// again after the stopped one begins 500 ms after it timed out.
+func WithSessionRereadDelay(d time.Duration) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {
+		if d > 0 {
+			o.rereadDelay = d
 		}
 	}
 }
@@ -729,6 +743,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	watchOptions := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
 	if opts.scanIdle > 0 {
 		watchOptions = append(watchOptions, kvwatch.WithScanIdleTimeout(opts.scanIdle))
+	}
+	if opts.rereadDelay > 0 {
+		watchOptions = append(watchOptions, kvwatch.WithRereadDelay(opts.rereadDelay))
 	}
 	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, watchOptions...)
 	// The watcher populates the cache asynchronously. A synchronous Keys()+per-key Get() loop

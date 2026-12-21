@@ -1362,16 +1362,25 @@ var selfHealthIntervalBuild string
 
 var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild", selfHealthIntervalBuild, 30*time.Second)
 
-// sessionScanIdleBuild is a test build's scan idle timeout of the session registry's reads, as
-// time.ParseDuration reads it, set with -ldflags "-X main.sessionScanIdleBuild=2s" by the
-// listener that e2e-refill.sh's interrupt(stop) phase starts (listener_test_short_scan_idle), so
-// the read that phase stops ends as timed out after 2 s rather than 10 s. It is empty in every
-// other build, which keeps kvwatch.ScanIdleTimeout.
-var sessionScanIdleBuild string
+// sessionScanIdleBuild and sessionRereadDelayBuild are a test build's scan idle timeout of the
+// session registry's reads, and its wait before it reads the bucket again after a read that timed
+// out, as time.ParseDuration reads them. The listener that e2e-refill.sh's interrupt(stop) phase
+// starts (listener_test_quick_reread) sets them with -ldflags "-X main.sessionScanIdleBuild=2s
+// -X main.sessionRereadDelayBuild=500ms", so the read that phase stops ends as timed out after 2 s
+// rather than 10 s, and the read again begins 500 ms later rather than 5 s. Both are empty in every
+// other build, which keeps kvwatch's defaults.
+var (
+	sessionScanIdleBuild    string
+	sessionRereadDelayBuild string
+)
 
-// listenerSessionScanIdle is sessionScanIdleBuild when a build set it, and zero otherwise, which
-// keeps the session registry's default (session.WithSessionScanIdleTimeout).
-var listenerSessionScanIdle = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
+// listenerSessionScanIdle and listenerSessionRereadDelay are those build variables when a build set
+// them, and zero otherwise, which keeps the session registry's defaults
+// (session.WithSessionScanIdleTimeout, session.WithSessionRereadDelay).
+var (
+	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
+	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
+)
 
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
@@ -2062,6 +2071,7 @@ func main() {
 			session.WithSessionGoneHorizon(sessionGoneHorizon),
 			session.WithSessionRequestWait(storeRequestWait()),
 			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
+			session.WithSessionRereadDelay(listenerSessionRereadDelay),
 		)
 	})
 	if err != nil {

@@ -1382,6 +1382,34 @@ func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
 	})
 }
 
+// WithRereadDelay replaces the 5 s a timed-out read waits before the watcher reads the bucket again.
+func TestWithRereadDelaySetsTheWaitBeforeATimedOutReadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	if _, err := kv.Put("one", []byte("1")); err != nil {
+		t.Fatalf("put one: %v", err)
+	}
+	into := newSeen()
+	arm := &armed{}
+	now := newClock()
+	handle := scripted(kv, stallsAfter(1))
+	w := kvwatch.New("test cache", handle.handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(arm.afterFunc()),
+		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithRereadDelay(500*time.Millisecond))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the scan's one record", func() bool { return into.has("one") })
+	now.advance(kvwatch.ScanIdleTimeout)
+	arm.fireIdle(t)
+	testwait.Until(t, "the re-read to be armed", func() (int, bool) {
+		waits := arm.waits()
+		return waits, waits == 1
+	})
+	if got := arm.asked(); got != 500*time.Millisecond {
+		t.Fatalf("the re-read waits %v, want the 500ms WithRereadDelay set", got)
+	}
+}
+
 // A read whose watcher ends before its scan's nil -- the subscription ended under it -- removes
 // nothing either: the copy keeps every key until a read completes.
 func TestAReadThatEndsEarlyCompletesNothing(t *testing.T) {
