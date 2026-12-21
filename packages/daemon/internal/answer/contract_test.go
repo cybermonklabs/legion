@@ -38,6 +38,7 @@ var (
 // process has ended. A new Oh My Pi process then reads the session through RPC, which holds the
 // question, the gh call with its result, and the reply.
 func TestAnswerContractOnEachAPI(t *testing.T) {
+	t.Parallel()
 	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
 		t.Run(api.api, func(t *testing.T) {
 			r := newRig(t, api)
