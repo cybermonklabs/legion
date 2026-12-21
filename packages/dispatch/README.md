@@ -893,7 +893,10 @@ to its result. The 15 s bound counts from the original press, and a retry does n
 The mark's request fields depend on how the run ends:
 
 1. An Inbox open whose read answers on its first attempt names that request's `request_id`,
-   `request_route` and `request_ms`.
+   `request_route` and `request_ms`. A decision question, whose facts come in its row, times its
+   block's readiness read (`GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`): its mark
+   names that read where its early form is drawn from the answer, and at the bound names it as
+   case 3 names a read, with `request_pending: true` while it is still out.
 2. An Inbox open whose read fails and whose retry answers and draws the result names the
    answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
    number of attempts the read took. Its whole step runs from the original press; its browser

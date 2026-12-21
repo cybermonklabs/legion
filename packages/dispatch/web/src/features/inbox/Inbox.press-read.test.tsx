@@ -4,6 +4,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, type QueryObserverOptions } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -33,7 +34,7 @@ import * as timings from "../../lib/browser-timings";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
 import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { getAskThread } from "../ask-body/ask-writes";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether, useFirstWaveMounted } from "../refs/reference-reads-together";
 import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -791,6 +792,94 @@ test("a pressed decision question sends its document's issue and readiness reads
     await screen.findByRole("status", { name: "Opening the document" });
     expect(issueReads).toEqual([true]);
     expect(readinessReads).toEqual([["artifact-7", "ship_it", true]]);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+/** The decision block `ship_it` as its document holds it. */
+const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
+
+// A decision question comes with its facts in its row, so the read its result waits on is its
+// block's readiness: the press times that read, and the mark names it, which joins the open to the
+// server's line for that read.
+test("a pressed decision question's mark names its block's readiness read, timed for its press", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const asked = issueAsk({
+    block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+    block_id: "ship_it",
+    id: "pressed-decision-ask",
+    issue: { assignee: "alice", key: "CORE-7", title: "Ship it" },
+    issue_key: "CORE-7",
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    question: "Ship behind a flag?",
+  });
+  serve(replyRow("unrelated"), [asked]);
+  (api.getIssue as Mock<typeof api.getIssue>).mockResolvedValue({
+    closed_at: null,
+  } as unknown as IssueDetails);
+  const node = loadedEngine()?.parse(SHIP_IT_BLOCK)?.firstChild;
+  if (node?.type.name !== "ask") throw new Error("the engine parsed no decision block");
+  const readiness: BlockReadiness = {
+    admission: { state: "writable" },
+    ask: null,
+    document: `sha256:${"a".repeat(64)}`,
+    node: node.toJSON(),
+  };
+  const response = Promise.withResolvers<Response>();
+  const sent: Headers[] = [];
+  const transport = createApiClient(async (_url, init) => {
+    sent.push(new Headers(init?.headers));
+    return response.promise;
+  });
+  const held = [
+    spyOn(api, "blockReadiness").mockImplementation((...args) => transport.blockReadiness(...args)),
+    spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+  ];
+  restores.push(...held.map((mock) => () => mock.mockRestore()));
+  const visit = timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(asked.id));
+    press(shortRow(asked.id));
+    await waitFor(() => expect(selectedIds()).toEqual([asked.id]));
+    expect(sent.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual(["1"]);
+    await act(async () =>
+      response.resolve(
+        Response.json(readiness, {
+          headers: { [DISPATCH_TIMING_ID_HEADER]: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57" },
+        })
+      )
+    );
+    const tagged = `[elementtiming^="inbox-open:"][elementtiming*=":${asked.id}:"]`;
+    const targets = await waitFor(() => {
+      const early = document.querySelector(`[data-inbox-pane-early] [data-inbox-decision]`);
+      const drawn = early === null ? [] : [...early.querySelectorAll<HTMLElement>(tagged)];
+      expect(drawn.length).toBeGreaterThan(0);
+      return drawn;
+    });
+    screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+      new DOMRect(0, 0, 400, 600);
+    for (const element of [
+      ...targets,
+      ...document.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+    ]) {
+      element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+    }
+    const paintedAt = performance.now();
+    act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
+    expect(visit.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({
+        render_source: "element",
+        request_id: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57",
+        request_route: "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
+      })
+    );
   } finally {
     unmount();
     client.clear();

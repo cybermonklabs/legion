@@ -1116,7 +1116,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   }
   // The question's result is drawn once its early form is, or once the column is on the path
   // with no early form: the form ended, the block placed with its readiness still out, or the
-  // card fallen back.
+  // card fallen back. An early form is drawn from its readiness answer, a read its press can time.
   useInboxOpenResult(
     decision?.open,
     decision !== undefined &&
@@ -1125,7 +1125,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       ? decision.ask
       : undefined,
     item,
-    "ask"
+    "ask",
+    earlyForm?.kind === "ready" ? readinessAnswer : undefined
   );
   // A failed document builds nothing, though a decision's fall-back waits for its readiness.
   const builds =

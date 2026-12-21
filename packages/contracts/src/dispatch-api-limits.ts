@@ -85,6 +85,7 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
   live: "/api/v1/agents/{session_id}/messages",
+  readiness: "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
 } as const;
 
 /** POST route patterns the dashboard can time. */
