@@ -215,10 +215,15 @@ func (r *rig) session(spec sessionlog.SessionSpec) uuid.UUID {
 // send appends a user message that wakes the session, as the gateway does.
 func (r *rig) send(sid uuid.UUID, delivery, text string) int64 {
 	r.t.Helper()
+	return r.sendAs(sid, testOwner, delivery, text)
+}
+
+func (r *rig) sendAs(sid uuid.UUID, actor event.Actor, delivery, text string) int64 {
+	r.t.Helper()
 	ev := mustEvent(r.t, event.KindInput, event.AuthorGateway, event.Input{
 		DeliveryID: delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{event.Text(event.RoleUser, text)},
 	})
-	seq, _, err := r.log.AppendInput(testwait.Context(r.t), sid, testOwner, ev, sessionlog.AppendOpts{})
+	seq, _, err := r.log.AppendInput(testwait.Context(r.t), sid, actor, ev, sessionlog.AppendOpts{})
 	if err != nil {
 		r.t.Fatal(err)
 	}

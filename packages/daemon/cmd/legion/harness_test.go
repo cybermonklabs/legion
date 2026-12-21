@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// The serving commands refuse bad transport and actor settings before opening the log.
+// Control: without the loopback check, a non-loopback address reaches the DSN read and fails
+// with the wrong error.
 func TestHarnessServesOnStdioOrALoopbackListenerWithCallers(t *testing.T) {
 	t.Parallel()
 	token := writeFile(t, "token", "secret\n")

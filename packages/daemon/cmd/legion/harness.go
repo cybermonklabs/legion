@@ -75,6 +75,8 @@ type gatewayEndpoint struct {
 	callers    []access.Caller
 }
 
+// check validates the transport and its callers before opening the log: stdio needs its own
+// actor, and a loopback listener needs a token file for each caller.
 func (f harnessFlags) check() (gatewayEndpoint, error) {
 	hasCallers := len(f.callerFlags) != 0 || len(f.callers) != 0
 	switch {
@@ -258,6 +260,7 @@ func listenGateway(ctx context.Context, g *gateway.Gateway, endpoint gatewayEndp
 	return g.Serve(ctx, ln, endpoint.callers)
 }
 
+// loopbackAddr confines the listener to clients on this machine; it does not provide TLS.
 func loopbackAddr(listen string) (string, error) {
 	ap, err := netip.ParseAddrPort(listen)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// harnessConfigFile wraps the settings in the top-level harness key of a --config file.
 type harnessConfigFile struct {
 	Harness harnessConfig `yaml:"harness"`
 }
@@ -49,6 +50,7 @@ type harnessConfig struct {
 		Callers    []harnessCaller `yaml:"callers"`
 		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
+	// Extensions preserves the YAML for commands that consume extension settings.
 	Extensions yaml.Node `yaml:"extensions"`
 }
 
@@ -93,6 +95,8 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 	return file.Harness, nil
 }
 
+// applyHarnessConfig fills values left unset on the command line. The executor and run
+// commands prefer the executor's own ID when set; the gateway uses the gateway's executor ID.
 func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessFlags) error {
 	if gateway != nil && !cmd.Flags().Changed("caller") {
 		// A YAML actor and token path need no split on "=".

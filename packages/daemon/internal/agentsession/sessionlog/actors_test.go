@@ -297,7 +297,14 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	createAs(t, l, b, SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/sibling"}})
 	same := createAs(t, l, a, SessionSpec{Workspace: e1s})
 	operator := createAs(t, l, op, SessionSpec{Workspace: e1s})
+	sub := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/s/sub"}
+	if _, err := l.Create(ctx, event.SessionActor(s), SessionSpec{Parent: &s, Workspace: sub}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), operator.String()) {
+		t.Fatalf("the child naming a different directory in the shared workspace: %v; want ErrForbidden naming %s", err, operator)
+	}
 	mustEnd(t, l, operator)
+	if _, err := l.Create(ctx, event.SessionActor(operator), SessionSpec{Parent: &operator, Workspace: e1s}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("the child of an ended parent claiming its former directory: %v; want ErrForbidden", err)
+	}
 	fork := createAs(t, l, event.SessionActor(s), SessionSpec{Workspace: e1s})
 	if h := actorHead(t, l, fork); h.Owner.String() != "session:"+s.String() {
 		t.Fatalf("fork owner: %s; want session:%s", h.Owner, s)

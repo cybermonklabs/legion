@@ -261,11 +261,17 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 		if root == uuid.Nil {
 			root = id
 		}
+		inheritedWorkspace := false
 		if s.Parent != nil {
 			var parentRoot uuid.UUID
-			var parentOwner string
-			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors from sessions where id = $1 for key share`, *s.Parent)).
-				Scan(&parentRoot, &parentOwner, &ancestors)
+			var parentOwner, parentExecutor, parentDir string
+			var parentHoldsWorkspace bool
+			// Keep the parent's claim in place until the child is visible, even if
+			// the parent is closing or changing workspaces in another transaction.
+			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open' and workspace is not null,
+				coalesce(workspace ->> 'executor_id', ''), coalesce(workspace ->> 'dir', '')
+				from sessions where id = $1 for share`, *s.Parent)).
+				Scan(&parentRoot, &parentOwner, &ancestors, &parentHoldsWorkspace, &parentExecutor, &parentDir)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNoSession
 			}
@@ -280,12 +286,14 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 			if !access.Permits(relation, access.StartChild) {
 				return forbidden(*s.Parent, creator, relation, access.StartChild)
 			}
+			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
+				(s.Workspace.Dir == parentDir || path.Clean(s.Workspace.Dir) == path.Clean(parentDir))
 			ancestors = append(ancestors, *s.Parent)
 			if s.Root == uuid.Nil {
 				root = parentRoot
 			}
 		}
-		if s.Workspace != nil {
+		if s.Workspace != nil && !inheritedWorkspace {
 			operator := creator.Kind == event.ActorPerson && slices.Contains(l.operators, creator.ID)
 			if err := claimDirectory(ctx, tx, *s.Workspace, owner, root, operator, uuid.Nil); err != nil {
 				return err

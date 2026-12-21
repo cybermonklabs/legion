@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// The commands read the DSN file from --config unless a flag names another one.
+// Control: if loading the configuration overwrites explicit flags, the second run names the
+// file's DSN path instead of the flag's.
 func TestAHarnessFlagWinsOverTheConfigFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
