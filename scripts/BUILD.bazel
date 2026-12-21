@@ -159,8 +159,8 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the guides' semantic line breaks (`bun test
-# --timeout=60000 scripts/semantic-line-breaks.guides.test.ts` from the root).
+# Job test-arm64: checks the guides' semantic line breaks.
+# To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
