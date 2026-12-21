@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The worker image's test database offers pgvector 0.8.7 again, the one version CI's Postgres
+  offers, so Dispatch's vector migration tests find the pgvector they need in an issue pod, as in
+  CI; those that need a superuser login still skip there, since the pod's login is none. The image
+  had installed apt.postgresql.org's newest pgvector, 1.0.0, which offers no 0.8.7. It now
+  installs the package file of 0.8.7 from apt-archive.postgresql.org, checked against a pinned
+  SHA-256, and its build fails unless a database made from template1 holds vector at 0.8.7.
+time: 2026-12-20T22:34:46Z
+custom:
+    Issue: pr11344
