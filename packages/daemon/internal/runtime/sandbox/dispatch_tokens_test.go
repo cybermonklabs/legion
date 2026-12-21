@@ -347,17 +347,35 @@ func TestARestartedCountIsCompleteOnlyOnceEachAdoptedClaimIsRead(t *testing.T) {
 
 // An adopted claim whose generation an observation cannot read running, here because its launcher
 // has not reconnected to the restarted daemon, keeps the count incomplete. The count is complete
-// once that claim is read running, or once it leaves the watch because its generation ended while
-// no daemon ran.
+// once that claim is read running, once it leaves the watch because its generation ended while no
+// daemon ran, or once the claim is released with no locator.
 func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		ended bool
-		want  int
+		name string
+		act  func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator)
+		want int
 	}{
-		{name: "the implementer's launcher reconnects running its generation", want: 2},
-		{name: "the implementer's launcher reconnects with no child", ended: true, want: 1},
+		{
+			name: "the implementer's launcher reconnects running its generation", want: 2,
+			act: func(_ *testing.T, g *rig, _ *Runtime, implementer runtime.Locator) {
+				g.connectRunning(implementer.Claim, implementer.Sandbox.Generation)
+			},
+		},
+		{
+			name: "the implementer's launcher reconnects with no child", want: 1,
+			act: func(_ *testing.T, g *rig, _ *Runtime, implementer runtime.Locator) {
+				g.connectRunning(implementer.Claim, 0)
+			},
+		},
+		{
+			name: "the implementer's claim is released with no locator", want: 1,
+			act: func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator) {
+				if err := r.Release(g.ctx, runtime.Known{Claim: implementer.Claim}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -384,11 +402,7 @@ func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
 				t.Fatalf("with the implementer's generation read Uncertain the count is %+v, want 1 and not complete", got)
 			}
 			drained(observations)
-			running := implementer.Sandbox.Generation
-			if tc.ended {
-				running = 0
-			}
-			g.connectRunning(implementer.Claim, running)
+			tc.act(t, g, r2, implementer)
 			liveLaunchesComplete(t, r2, tc.want, tc.name)
 		})
 	}
