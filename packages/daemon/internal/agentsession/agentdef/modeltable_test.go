@@ -37,12 +37,12 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 		t.Errorf("openai-codex's provider %+v", p)
 	}
 	want := ModelEntry{Price: agentloop.Price{Input: 1.25, Output: 10, CacheWrite: 1.5, CacheRead: 0.125},
-		Vision: true, ImageLimit: 50, RemoteCompaction: true, ContextWindow: 922000}
+		Vision: true, ImageLimit: 50, RemoteCompaction: true, ContextWindow: 922000, OutputLimit: 32000}
 	if got := d.Entry(Route{Provider: "openai-codex", Model: "gpt-6.1-sol"}); got != want {
 		t.Errorf("gpt-6.1-sol's entry %+v; want every key the table writes, and no tool changes: %+v", got, want)
 	}
-	if opus := d.Entry(Route{Provider: "anthropic", Model: "claude-opus-5"}); opus.ContextWindow != 0 || opus.RemoteCompaction || !opus.ToolChanges || !opus.Vision {
-		t.Errorf("claude-opus-5's entry %+v; want vision, tool changes, an unknown window and no remote compaction", opus)
+	if opus := d.Entry(Route{Provider: "anthropic", Model: "claude-opus-5"}); opus.ContextWindow != 0 || opus.OutputLimit != 0 || opus.RemoteCompaction || !opus.ToolChanges || !opus.Vision {
+		t.Errorf("claude-opus-5's entry %+v; want vision, tool changes, unknown token limits and no remote compaction", opus)
 	}
 	for model, takes := range map[Route]bool{{Provider: "anthropic", Model: "claude-opus-5"}: true, {Provider: "openai-codex", Model: "gpt-6.1-sol"}: false} {
 		if m, err := d.Model(model); err != nil || m.ToolChanges != takes {
@@ -75,6 +75,7 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 		inConfig                bool
 	}{
 		{"a misspelled key", "context_window: 922000", "context_windw: 922000", "context_windw", false},
+		{"a negative output limit", "output_limit: 32000", "output_limit: -1", "output_limit", true},
 		{"an api agentloop does not call", "api: openai-responses", "api: openai-respones", "openai-respones", true},
 		{"a provider with no api", "    api: openai-responses\n", "", "openai-codex names no api", true},
 	} {
