@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -123,6 +124,7 @@ type Runtime struct {
 	bootTimeout             time.Duration
 	registrationIntervals   int
 	busyBackoff             time.Duration
+	markRowBound            time.Duration
 	provisionBound          time.Duration
 	launchBound             time.Duration
 	terminationGrace        time.Duration
@@ -208,6 +210,13 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
+	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
+	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// launchAfterTemplate and launchBeforeRunning are Options.LaunchAfterTemplate and
+	// LaunchBeforeRunning: the live proof's holds of a launch at either side of its mark's
+	// passes, nil in production.
+	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// podShapes is the configuration each kind of pod is built from now in each sandbox it can
 	// run in (podShape), by kind and sandbox (podShapeKey), encoded once here (podShapes). Every
 	// input of a shape — the image, the kind's reservation, the operator's volumes and mounts, the
@@ -303,6 +312,10 @@ type Runtime struct {
 	// its record would read the same before a strand and after its unstrand; a write for another
 	// issue's name costs a read of this one an Uncertain, answered again a tick later.
 	strandedGen uint64
+	// lostCreates names each Sandbox a read by its name found after a create whose answer was lost
+	// (foundCreated), until the launch's try takes it (takeLostCreate). Written and read under mu,
+	// under the pod's launch turn.
+	lostCreates map[string]bool
 	// intendedEnds is, by pod uid, the act of the daemon's own that is about to end that pod
 	// (meanToEndPod), written before the Sandbox patch or delete that carries it out. endReadings
 	// is, by pod uid, what the daemon read about the cause of a pod's end (captureEndReading),
@@ -337,6 +350,16 @@ type Runtime struct {
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
 	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
 	cacheBearers map[string]string
+	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
+	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
+	// It is the fencing counter every write of the project controller pod's gateway-class mark
+	// carries (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any
+	// earlier boot. Zero means unset; a controller launch, and a write of the controller's mark,
+	// fails until a positive id is set.
+	gatewayClassBoot atomic.Int64
+	// marks is the REST client of the gateway-class mark's requests (Options.MarkClient, or the
+	// one New builds, markClient): each sent once, its answer returned to the writer.
+	marks rest.Interface
 }
 
 // New builds the runtime from opts, starts its Sandbox and pod informers for ctx's lifetime, and
@@ -350,6 +373,9 @@ func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
 	c, err := clients(rc)
 	if err != nil {
 		return nil, err
+	}
+	if r.marks == nil {
+		r.marks = c.marks
 	}
 	if err := r.start(ctx, c); err != nil {
 		return nil, err
@@ -572,15 +598,16 @@ func configureProber(opts Options) (*Runtime, error) {
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
-		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
+		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
+		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},

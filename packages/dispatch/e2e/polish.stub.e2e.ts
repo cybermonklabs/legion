@@ -27,7 +27,7 @@ const test = stubbed(async () => {
   return { ask: ask.id, issue: issue.key };
 });
 
-test("project filters stay collapsed until needed and margin asks use the compact composer @pr", async ({
+test("project filters stay collapsed until needed and margin asks use the compact composer", async ({
   page,
   scene,
 }, testInfo) => {

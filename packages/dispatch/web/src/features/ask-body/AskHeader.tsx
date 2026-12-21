@@ -4,6 +4,7 @@ import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import {
   askBlockPill,
   badgeHigh,
@@ -667,6 +668,7 @@ function CardAskHeader({
   tooltips,
 }: PlaceProps): ReactNode {
   const agentText = useAgentText(ask?.author);
+  const firstScreen = useTurnFirstScreen();
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);
@@ -824,10 +826,21 @@ function CardAskHeader({
                   className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
                 >
                   <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
+                  {/* A flex item, so the box that holds the time's text: in the Conversation
+                      tab's first card, the tab's first screen. */}
                   {tooltips ? (
-                    <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
+                    <Timestamp
+                      at={ask.created_at}
+                      className="shrink-0"
+                      elementTiming={firstScreen.elementtiming}
+                      shortUnder="ask-body"
+                    />
                   ) : (
-                    <Timestamp at={ask.created_at} className={LINE_WORDS} />
+                    <Timestamp
+                      at={ask.created_at}
+                      className={LINE_WORDS}
+                      elementTiming={firstScreen.elementtiming}
+                    />
                   )}
                   {badge == null ? null : tooltips ? (
                     // A box of the copy control's height whatever the badge's state, its badge

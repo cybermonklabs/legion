@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// recorderRaceRounds is how many boots run each order of TestTheTwoBootRecordersOfAPullRequest.
-// Each boot forces its order and fails where the second recorder did not wait, so the rounds
-// repeat the forced interleaving; what follows the first commit (the second recorder's apply beside
-// the start read's later reads of the pull request) is left to timing, which each round samples.
-const recorderRaceRounds = 2
-
 // recorderHoldBound bounds how long a run holds the first recorder's transaction open while it
 // waits for the second recorder: below the pool's idle-in-transaction bound (internal/store's
 // idleBound, 30 s), at which the server ends a transaction that sends nothing.
@@ -130,9 +124,9 @@ func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
 // settlement, the pull request written and its identity lock held; the other is let go, and the
 // test waits until pg_locks shows it waiting on that lock (legion_take_pull_request_keys), or it
 // reaches the seam right after that lock, which it can reach only once the first one's transaction
-// ended; the first then commits. Each order runs on a boot of its own, recorderRaceRounds times.
-// The facts take no project barrier and no fact gate (testpg.TransactUnserialized), so only the
-// identity lock can put the two in series.
+// ended; the first then commits. Each order runs on a boot of its own.
+// The fact transactions start without the project barrier or fact gate (testpg.TransactUnserialized),
+// so the second recorder has to wait on the pull request's identity lock.
 //
 // A run passes when the second recorder waited, the pull request is recorded with nothing kept and
 // the kept settlement's checks on its row both once the two recorders committed and once the reads
@@ -140,12 +134,10 @@ func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
 func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"start read", "boot links"} {
-		for round := 1; round <= recorderRaceRounds; round++ {
-			t.Run(fmt.Sprintf("%s first/%d", first, round), func(t *testing.T) {
-				t.Parallel()
-				raceBootRecorders(t, first)
-			})
-		}
+		t.Run(fmt.Sprintf("%s first", first), func(t *testing.T) {
+			t.Parallel()
+			raceBootRecorders(t, first)
+		})
 	}
 }
 

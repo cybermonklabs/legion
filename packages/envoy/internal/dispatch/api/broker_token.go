@@ -351,6 +351,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			Session:       caller.Session,
 			ReadOnly:      caller.ReadOnly,
 			ApproveOnly:   caller.ApproveOnly,
+			Delegated:     caller.Delegated,
+			ActingSession: caller.ActingSession,
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
@@ -361,6 +363,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			PersonPod:     caller.PersonPod,
 		},
 		Proven: true,
+	}
+	if caller.Delegated {
+		actor.Act = &model.ActorAct{Session: caller.ActingSession, SessionProven: true}
 	}
 	// A caller names a person or a service, never both and never neither (ciphertoken.Caller),
 	// and the two fields are set from the token alone, never from a body. whoami reports both.

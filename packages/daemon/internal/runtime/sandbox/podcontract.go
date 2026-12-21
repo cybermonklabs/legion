@@ -36,8 +36,13 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // and tells LEGION_REVIEW_GIT, for every role the runtime tells LEGION_REVIEW_HEAD, not for the
 // built-in reviewer alone (api.DaemonAPIReviewRoles, ReviewRolesGap); it gates only each role of
 // type review that the deployment or the issue's plan defines (the plan's type decides for a name
-// both define), not the project's general floor.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD, ReviewRoles int }
+// both define), not the project's general floor. GitHubNarrowed and GitHubInstallationWide bound
+// the window of contracts whose issue pods were made with gh directories for their task's owners
+// alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub, NarrowedGitHub).
+type Contracts struct {
+	Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD, ReviewRoles int
+	GitHubNarrowed, GitHubInstallationWide                                       int
+}
 
 // PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
 // the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
@@ -97,6 +102,22 @@ func (c Contracts) BelowTaskBranch(pod PodContract) bool {
 // (belowCapability). A zero MergedHeads holds no pod below it.
 func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 	return c.belowCapability(pod, c.MergedHeads)
+}
+
+// NarrowedGitHub is whether pod, whose template records its maker's contract, was made from c's
+// GitHubNarrowed up to c's GitHubInstallationWide: by a daemon whose role bundles held a gh
+// directory only for each owner of the claim's repositories. Such a pod's gh volumes project those
+// owners alone for its life, so a slot lacking an owner its App reaches now drifts on a kind that
+// breaks (runtime.DriftGhNarrowedOwner, Runtime.narrowedGhOwners) rather than on the owner kind,
+// which drains. A pod with no record, or one that cannot be read, is not read as narrowed: both
+// count below the floor (Below), which already stands above GitHubNarrowed. A zero bound holds no
+// pod in the window.
+func (c Contracts) NarrowedGitHub(pod PodContract) bool {
+	if c.GitHubNarrowed == 0 || c.GitHubInstallationWide == 0 || !pod.Present {
+		return false
+	}
+	made, err := strconv.Atoi(pod.Recorded)
+	return err == nil && made >= c.GitHubNarrowed && made < c.GitHubInstallationWide
 }
 
 // BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's

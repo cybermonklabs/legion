@@ -55,7 +55,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
 - reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the temporary `daemon: live records refresh timing (temporary)` where the arm's tree writes it, each boot's `opened the runs a start of an earlier release began` and cutover merger repair line, and each `intake: a Dispatch event that Dispatch does not store was dropped`), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
   It reads the log from where its last read ended, and the live records read's counter by its `queryid`, found once, so its own reads add little to the database it measures.
 
-The readers of those lines and reads carry no build tag (`admission_load_readers_test.go`), and their unit tests hold them to the lines under `packages/daemon/internal/daemon/testdata/admission-load/`, each captured from a real run.
+The readers of those lines and reads are in `admission_load_readers_test.go`, which carries `//go:build e2e` as the driver does.
 
 A run whose daemon logs `delivery rank fallback: Dispatch serves no delivery-rank route`, and a run whose publisher reached less than 95% of a stated rate, is `not-run`.
 An arm whose daemon's log in a mode holds any `intake: a Dispatch event that Dispatch does not store was dropped` line ran less load than the mode states, so that arm's result for the mode is `not-run`, naming how many such lines the log holds, whatever the check's rule read.
@@ -89,10 +89,13 @@ Every later run takes the chosen X as `LOAD_PASS_READ_SLEEP`, with Y as `LOAD_LI
 ## The turn patch
 
 `scripts/e2e/admission-pass-load-turn-holder.patch` is a temporary rig-only patch, never in the default build or the daemon's sources, applied after the sleeps to the arms `LOAD_TURN_PATCH_ARMS` names (`base head` by default; `head` or `none`).
-Each arm applies the patch of its own commit, because the patch instruments the tree it lives in, and two commits can differ in what it instruments: main's patch hooks `intake.SerializeFacts`, and INFRA-9065's barrier deletes that function and hooks the fact gate and `store.TransactScoped` instead.
+Each arm applies the patch from the commit it runs, so that patch can instrument the lock implementation in that commit.
+The patch in this tree measures the project barrier and the pool's fact gate.
 `LOAD_TURN_PATCH` names one patch file that both arms apply in place of their own.
 An arm whose patch does not apply is refused by name, with the files of the patch's diff that the arm's tree does not hold, such as "the turn patch does not apply to the base tree: the base tree has no packages/daemon/internal/store/fact_gate.go, packages/daemon/internal/store/scoped.go".
-Each fact that held its pool's fact turn longer than 5 s (50 ms in a smoke, so its short run writes the line too; `LEGION_RIG_TURN_HOLD_LONG`) logs `intake: a fact held the fact turn (temporary)` once it hands the turn on, with the fact's type, its source and event id, how long it held the turn, its wait for the fact lock, each handler's time, named by the handler's Go type, and its settle's time.
+The patch logs `intake: a fact held the fact turn (temporary)` when a fact releases the gate after holding it longer than 5 s.
+The smoke uses 50 ms, and `LEGION_RIG_TURN_HOLD_LONG` sets the bound.
+The log gives the fact's type, source and event ID, how long it held the gate, the wait for the project barrier, and the time of each handler and the settle.
 Each report counts those lines and keeps the ten longest, and the judge prints them as `TURNS` lines.
 Each arm's `ARM` line and every result name the sha256 of the patch that arm applied, or `none` for an arm that ran without it, so the two arms' lines can name different patches.
 

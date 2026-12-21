@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stagedServer is one server of a stagedHub: a nats-server named as a hub pod, on ports of its
@@ -489,6 +491,72 @@ func startRoutePeer(t *testing.T, name, routeHost string, command func(route int
 		return []*cmdtest.Process{p}, err
 	})
 	return p
+}
+
+// poolPeer is a peer startPoolPeer started: its process, its monitoring endpoint (host:port), its
+// route port, and reload, which reloads it onto a route pool of the size given.
+type poolPeer struct {
+	proc    *cmdtest.Process
+	monitor string
+	route   int
+	reload  func(t *testing.T, poolSize int)
+}
+
+// startPoolPeer starts a peer as startPeer does, from a config file, through startFirstTime as
+// startRoutePeer does. Its reload onto a route pool of another size waits until the peer applied
+// the change (its own "Reloaded: cluster" and "Reloaded server configuration" lines). A reload that
+// changes a server's pool size closes every pooled route it holds (nats-server 2.15.4
+// server/reload.go:3544-3549, :3567-3569), those the hub's servers dialed to it among them, and a
+// server whose implicit route it dialed closes dials that route again after a random delay under
+// 100 ms (client.go:6731-6735, :6786-6790; route.go:2921-2937): so the hub dials the peer anew at a
+// moment the test chooses. Servers of different pool sizes route to each other (route.go:2193-2196).
+func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) poolPeer {
+	t.Helper()
+	host := testport.LoopbackIP().String()
+	var urls []string
+	for _, port := range routeTo {
+		urls = append(urls, strconv.Quote(fmt.Sprintf("nats://127.0.0.1:%d", port)))
+	}
+	conf := filepath.Join(t.TempDir(), name+".conf")
+	var (
+		drawn []int
+		route int
+		p     *cmdtest.Process
+	)
+	// Every option is in the file, the name too: a reload applies the flags over the file again,
+	// but not a name given as a flag (opts.go, MergeOptions), so such a name would read as a change
+	// of the server's name, which nats-server refuses to reload. It writes the ports the attempt
+	// that started the peer drew.
+	write := func(t *testing.T, poolSize int) {
+		t.Helper()
+		listen := net.JoinHostPort(routeHost, strconv.Itoa(route))
+		body := fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\ncluster {\n  name: envoy-nats\n  listen: %q\n  advertise: %q\n  routes: [%s]\n  pool_size: %d\n}\n",
+			name, net.JoinHostPort(host, strconv.Itoa(drawn[0])), net.JoinHostPort(host, strconv.Itoa(drawn[1])),
+			listen, listen, strings.Join(urls, ", "), poolSize)
+		require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
+	}
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		drawn = reservePortsOn(t, host, 2)
+		route = reservePorts(t, 1)[0]
+		write(t, 3)
+		var err error
+		p, err = startReady(t, name, exec.Command(natsServer, "-c", conf), listeningForRoutesOn(routeHost, route))
+		return []*cmdtest.Process{p}, err
+	})
+	reload := func(t *testing.T, poolSize int) {
+		t.Helper()
+		seen := p.Output.Len()
+		write(t, poolSize)
+		require.NoError(t, p.Cmd.Process.Signal(syscall.SIGHUP))
+		testwait.Until(t, name+" applying the route pool size "+strconv.Itoa(poolSize), func() (string, bool) {
+			since := p.Output.String()[seen:]
+			if strings.Contains(since, "Failed to reload server configuration") {
+				t.Fatalf("%s refused its reload onto the route pool size %d:\n%s", name, poolSize, since)
+			}
+			return since, strings.Contains(since, "Reloaded: cluster") && strings.Contains(since, "Reloaded server configuration")
+		})
+	}
+	return poolPeer{proc: p, monitor: net.JoinHostPort(host, strconv.Itoa(drawn[1])), route: route, reload: reload}
 }
 
 // peerID is the server id of the peer whose monitoring endpoint is monitor, a host:port.

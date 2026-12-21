@@ -157,13 +157,14 @@ follows, reading again on a later pass if the read fails. A resumed daemon-launc
 which unregisters every Slack topic an earlier session registered, keeps the role's by the same
 rule.
 
-A role name is read as the listener reads a claim's. Each topic must be one the notification
-stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
-with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
-listener's own; a value that is not such an object, two keys the listener reads as one role (the
-same key twice included) or a topic refused this way refuses the whole variable: no role follows
-any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
-it names: <why>`, and each session start says the same. Unset, no role follows anything.
+A role name is read as the listener reads a claim's. If both spellings of a role are configured,
+their topics are combined. Each topic must be one the notification stream stores and no subject
+private to one session, no longer than the listener's 4,032 bytes, with a wildcard only as a whole
+token and `>` only as the last one, a rule stricter than the listener's own. A value that is not
+such an object, a repeated role name after trimming whitespace, or a topic refused this way refuses
+the whole variable: no role follows any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is
+refused, so no role follows a topic it names: <why>`, and each session start says the same. Unset,
+no role follows anything.
 
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
@@ -523,18 +524,25 @@ message sent.
 When a compaction summarizes the message an answers message followed, or the branch moves away
 from it, that answers message leaves the request and is no longer compared. When none is left,
 the next read with a list or the failure line adds its text after the last message. While Oh My
-Pi compacts the session, a request carries none of the answers messages sent: its read's list or
-failure line goes after its last message and is not recorded. So a request made while a
+Pi compacts the session, a main-loop request carries none of the answers messages sent: its read's
+list or failure line goes after its last message and is not recorded. So a request made while a
 speculative compaction runs in the background changes bytes from the first answers message sent
 on, which is a known limit. On Anthropic, Oh My Pi puts no cache anchor on a message the
 extension adds, so every byte before the answers message that a change adds, the answers
 messages sent before it included, is in the cached prefix of the request before it.
 
-Oh My Pi also builds requests that are not turns of the conversation from it; those carry the
-skill but no answers message, and record none: a side turn (a Dispatch BTW, the stop-time
-self-check, `/btw`), whose last message stays its question and which waits on no read; the
-handoff, whose last message stays the handoff prompt and which waits on no read either; and a
-remote compaction's request, which ends where the compaction cuts the conversation. Two others
+Oh My Pi also builds requests that are not turns of the conversation from it. A side turn (a
+Dispatch BTW, the stop-time self-check, `/btw`, the subagent progress probe) and the handoff go out
+over the conversation the main loop sent, so each repeats the answers messages of the main loop's
+last request, as that request sent them, and the provider reads those bytes from its cache. The
+extension keeps each session's last main-loop decision in memory for this, whichever copy of it
+made the decision, and leaves out a list that holds a message a later Stop withdrew. Neither
+request reads, adds an answers message or records one: a side turn's last message stays its
+question, and the handoff's stays the handoff prompt. A side turn or handoff that comes before
+any main-loop request of the process, as right after a restart, carries no answers message: the
+session file alone cannot prove what a main-loop request held back from a list. A remote
+compaction's request carries the skill but no answers message, records none, and ends where the
+compaction cuts the conversation. Two others
 that the extension cannot tell from a turn, Oh My Pi's LLM-request dump and Codex live steering,
 can add and record a list after their own last message, and so can a request the host never
 sends (a stop or an abort after the extension ran). The next request then carries that list
@@ -651,8 +659,9 @@ LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_T
 `bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
 needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
 and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. The `omp` tool is built for
-x86_64 alone, so Bazel skips both lanes on another machine.
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
+for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
+lanes on another machine.
 
 ## Published package
 
@@ -670,11 +679,13 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+`spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
+approval request.
 The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
 one copy of each rubric reaches both harnesses.
 The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
