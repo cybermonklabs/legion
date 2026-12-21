@@ -3009,10 +3009,10 @@ PLUGIN_PACK = [
 ]
 
 # The real-server grant rows (daemon_nats_grant_servers_test), which no group holds and the race
-# legs skip (daemon_test's -test.skip): they start nats-server containers of the two hub releases
-# through the image helper, which reaches the host's Docker socket, so they run outside the sandbox
-# with a Postgres service of their own and none of the NATS services daemon_test and its race
-# groups take.
+# legs skip (daemon_test's -test.skip): they start nats-server containers of testnats.Release
+# through the image helper, so they run in a requires-docker part of their own, which loads that
+# release's image, with a Postgres service of their own and none of the NATS services daemon_test
+# and its race groups take.
 NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
     "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
