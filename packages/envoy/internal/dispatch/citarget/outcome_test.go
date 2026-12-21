@@ -92,6 +92,37 @@ func TestTargetOutcomes(t *testing.T) {
 	})
 }
 
+// TestAnEmptyReachedIsACompleteSelection: a run whose selection step ran and selected no test
+// sends one snapshot whose reached is empty and whose not_selected is the whole universe. That is
+// a complete selection, so each of its targets reads not_selected at that commit (not due on the
+// pull request), unlike a commit with no snapshot at all, whose target gives no result. A snapshot
+// whose reached and not_selected leave a target of its universe out is no selection, and is
+// refused. The rows are the snapshot's targets, each selected only where reached names it, as the
+// report writer stores them.
+func TestAnEmptyReachedIsACompleteSelection(t *testing.T) {
+	t.Parallel()
+	const other = "//example:other_test"
+	universe := []SelectionTargetInput{{Label: target, Tags: []string{}}, {Label: other, Tags: []string{}}}
+	reached, notSelected := []string{}, []string{target, other}
+	if err := ValidateSelection(universe, reached, notSelected); err != nil {
+		t.Fatalf("a snapshot with an empty reached and the whole universe not selected was refused: %v", err)
+	}
+	var rows []SelectedTarget
+	for _, member := range universe {
+		rows = append(rows, SelectedTarget{Label: member.Label, Selected: slices.Contains(reached, member.Label), Tags: member.Tags})
+	}
+	snapshot := []Selection{{Repository: "example/repository", Commit: "head", Targets: rows}}
+	if answer := derive(t, nil, snapshot, "head", "", ""); answer.State != StateNotSelected || !strings.Contains(answer.Detail, "did not select") {
+		t.Fatalf("with a snapshot that reached nothing: %+v, want not_selected: the run did not select the target", answer)
+	}
+	if answer := derive(t, nil, nil, "head", "", ""); answer.State != StateNoResult || !strings.Contains(answer.Detail, "sent no selection report") {
+		t.Fatalf("with no snapshot: %+v, want no_result: the run sent no selection report", answer)
+	}
+	if err := ValidateSelection(universe, []string{}, []string{}); err == nil {
+		t.Fatal("a snapshot whose reached and not_selected are both empty, over a universe of two targets, was accepted as a selection")
+	}
+}
+
 func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
 	t.Parallel()
 	t.Run("D7 cross job failure dominates", func(t *testing.T) {

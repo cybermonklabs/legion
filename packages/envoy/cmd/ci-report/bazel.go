@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
@@ -684,8 +685,8 @@ func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, er
 			return nil, fmt.Errorf("selection snapshot %d names another head than the verified check-run head", index+1)
 		}
 		input.Commit = commit
-		if !commitSHA.MatchString(input.TestedTree) || !commitSHA.MatchString(input.Base) {
-			return nil, fmt.Errorf("selection snapshot %d needs tested_tree and exact base", index+1)
+		if !commitid.Valid(input.TestedTree) || !commitid.Valid(input.Base) {
+			return nil, fmt.Errorf("selection snapshot %d needs tested_tree and exact base (each "+commitid.Words+")", index+1)
 		}
 		if input.Universe == nil || input.Reached == nil || input.NotSelected == nil {
 			return nil, fmt.Errorf("selection snapshot %d needs explicit universe, reached and not_selected arrays", index+1)

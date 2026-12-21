@@ -6,7 +6,7 @@ import {
   passFromWords,
   subjectPlace,
   subjectStateWords,
-} from "@legion/contracts";
+} from "@legion/contracts/check-results-words";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 

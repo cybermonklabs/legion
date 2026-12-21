@@ -430,3 +430,65 @@ func TestCIReportRefusesContradictoryGitHubIdentityPermanently(t *testing.T) {
 		})
 	}
 }
+
+func TestCIReportRoutesAcceptSHA256Commits(t *testing.T) {
+	t.Parallel()
+	head, tested, base, comparison := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
+	t.Run("target write", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		rig.github.workflows[tested] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow}
+		rig.github.checkRuns[actionsOwnCheckRun] = specCheckRunAnswer{name: "go-checks", headSHA: head}
+		rig.github.reportAttemptHead = head
+		token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
+			claims["sha"], claims["workflow_sha"], claims["job_workflow_sha"] = tested, tested, tested
+		})
+		id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(head), token))
+		var storedHead, storedTree string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select commit_sha,header->>'tested_tree' from ci_target_reports where id=$1`, id).Scan(&storedHead, &storedTree); err != nil {
+			t.Fatal(err)
+		}
+		if storedHead != head || storedTree != tested {
+			t.Fatalf("stored head and tested tree: %q %q, want %q %q", storedHead, storedTree, head, tested)
+		}
+	})
+	t.Run("selection write", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		rig.github.workflows[head] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow + reportRelayJobs}
+		rig.github.checkRuns[reportRelayCheckRun] = specCheckRunAnswer{name: "selection-report", headSHA: head}
+		rig.github.reportJobs = map[int64]reportJobFixture{reportTargetsCheckRun: {
+			runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: head,
+		}}
+		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("merge_group", actionsQueueRef, head, reportRelayCheckRun))
+		body := selectionReportBody(head, head, comparison)
+		body["base"] = base
+		id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+		var storedHead, storedTree, storedBase, storedComparison string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select commit_sha,header->>'tested_tree',base_sha,header->>'comparison_head' from ci_selection_reports where id=$1`, id).
+			Scan(&storedHead, &storedTree, &storedBase, &storedComparison); err != nil {
+			t.Fatal(err)
+		}
+		if storedHead != head || storedTree != head || storedBase != base || storedComparison != comparison {
+			t.Fatalf("stored SHA-256 selection: head=%q tree=%q base=%q comparison=%q", storedHead, storedTree, storedBase, storedComparison)
+		}
+	})
+	t.Run("target read", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		rig.github.workflows[head] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow}
+		rig.github.checkRuns[actionsScheduleCheckRun] = specCheckRunAnswer{name: "go-checks", headSHA: head}
+		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("schedule", "refs/heads/main", head, actionsScheduleCheckRun))
+		assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(head), token))
+		query := url.Values{"commit": {head}, "target": {reportedTarget}}
+		res := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+query.Encode(), nil)
+		if res.Code != http.StatusOK {
+			t.Fatalf("read SHA-256 report: %d %s", res.Code, res.Body.String())
+		}
+		answer := decodeBody[struct {
+			Reports []struct {
+				CheckRunID int64 `json:"check_run_id"`
+			} `json:"reports"`
+		}](t, res)
+		if len(answer.Reports) != 1 || answer.Reports[0].CheckRunID != actionsScheduleCheckRun {
+			t.Fatalf("read SHA-256 report: %s", res.Body.String())
+		}
+	})
+}

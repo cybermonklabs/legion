@@ -12,7 +12,7 @@ var tool_dispatch_ci_targets = dispatchToolEntry{
 		Description: "Read the stored CI reports for one Bazel target at a commit of a project's default repository. Prints JSON with the newest reports first.",
 		Arguments: []ToolField{
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "The project key, such as ACME."},
-			{Name: "commit", Kind: ToolFieldString, Required: true, Description: "The tested commit, 40 lowercase hexadecimal characters."},
+			{Name: "commit", Kind: ToolFieldString, Required: true, Description: "The tested commit: 40 lowercase hex characters, or 64 for a SHA-256 repository."},
 			{Name: "target", Kind: ToolFieldString, Required: true, Description: "The Bazel target label, such as //example:checks_test."},
 		},
 		Example: json.RawMessage("{\"project\":\"ACME\",\"commit\":\"4086481cc79380029ef5fc9c399356917316a22e\",\"target\":\"//example:checks_test\"}"),

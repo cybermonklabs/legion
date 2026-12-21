@@ -78,11 +78,21 @@ test("dispatch ci-targets reads the exact commit and target and prints the store
   expect(JSON.parse(result.output)).toEqual(report);
 });
 
+test("dispatch ci-targets sends the whole 64-digit commit ID", async () => {
+  const head = "b".repeat(64);
+  const result = await cli(head);
+  expect(result.code, result.output).toBe(0);
+  expect(result.requests).toHaveLength(1);
+  expect(new URL(result.requests[0].url).searchParams.get("commit")).toBe(head);
+});
+
 test("dispatch ci-targets refuses a short commit without making an HTTP request", async () => {
   const result = await cli("4086481c");
   expect(result.code).toBe(1);
   expect(result.requests).toHaveLength(0);
-  expect(result.output).toContain("commit must be 40 lowercase hexadecimal characters");
+  expect(result.output).toContain(
+    "commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"
+  );
 });
 
 test("dispatch ci-targets exits 1 on Dispatch's refusal", async () => {

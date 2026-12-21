@@ -1,3 +1,7 @@
+import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
 import type { DispatchToolResult, SessionContext } from "./context";
 import { stringArg } from "./context";
 import { refusalWithCode } from "./failures";
@@ -7,8 +11,8 @@ export async function ciTargetsCommand(context: SessionContext): Promise<Dispatc
   const project = stringArg(args, "project");
   const commit = stringArg(args, "commit");
   const target = stringArg(args, "target");
-  if (!/^[0-9a-f]{40}$/.test(commit)) {
-    throw new Error("commit must be 40 lowercase hexadecimal characters");
+  if (!COMMIT_ID_PATTERN.test(commit)) {
+    throw new Error(`commit must be ${COMMIT_ID_RULE_WORDS}`);
   }
   try {
     const report = await newClient().ciTargetReports(project, commit, target);

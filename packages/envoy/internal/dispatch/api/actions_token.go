@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -94,7 +95,7 @@ func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, 
 // refuses them naming the claim that is not in its form, as "<claim> claim is not <form>": the
 // repository, the workflow_ref, the job_workflow_ref, the ref, the event and the runner
 // environment set; the commit, the commit of the run's workflow file and the commit of the job's
-// workflow file each 40 lowercase hex digits; and the run, the attempt, the check run, the
+// workflow file each a whole commit ID; and the run, the attempt, the check run, the
 // repository's id and its owner's id each a positive decimal number a signed 64-bit integer holds,
 // with no sign and no leading zero, as GitHub writes them. These are the forms oauthwire.ParseCIRun
 // holds a broker's run to, but for the job_workflow_ref, which it takes only at a branch
@@ -113,8 +114,8 @@ func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 		}
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", claims.SHA}, {"workflow_sha", claims.WorkflowSHA}, {"job_workflow_sha", claims.JobWorkflowSHA}} {
-		if !resultCommitSHA.MatchString(field.value) {
-			return model.ActionsRun{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
+		if !commitid.Valid(field.value) {
+			return model.ActionsRun{}, fmt.Errorf("%s claim is not "+commitid.Words, field.claim)
 		}
 	}
 	run := model.ActionsRun{

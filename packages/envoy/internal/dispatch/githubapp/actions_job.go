@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // ActionsJob is one job of a GitHub Actions run as GitHub records it: the run and the attempt it
@@ -75,7 +77,7 @@ func (c *Client) ActionsJobOfCheckRun(ctx context.Context, token, owner, repo st
 	if !namesCheckRun(answer.CheckRunURL, checkRun) {
 		return ActionsJob{}, &CheckRunNotTheJobsError{CheckRun: checkRun, URL: answer.CheckRunURL}
 	}
-	if answer.ID != checkRun || answer.RunID <= 0 || answer.RunAttempt <= 0 || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
+	if answer.ID != checkRun || answer.RunID <= 0 || answer.RunAttempt <= 0 || answer.Name == "" || !commitid.Valid(answer.HeadSHA) {
 		return ActionsJob{}, fmt.Errorf("%w: the job of check run %d of %s was job %d of run %d attempt %d named %q at %q",
 			ErrActionsIdentityMismatch, checkRun, repoFull, answer.ID, answer.RunID, answer.RunAttempt, answer.Name, answer.HeadSHA)
 	}
@@ -128,8 +130,8 @@ func (c *Client) ActionsRunPullRequestHead(ctx context.Context, token, owner, re
 	case workflow != expectedWorkflow:
 		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has workflow %q, want %q",
 			ErrActionsWorkflowMismatch, run, attempt, workflow, expectedWorkflow)
-	case !commitSHA.MatchString(answer.HeadSHA):
-		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has invalid head %q",
+	case !commitid.Valid(answer.HeadSHA):
+		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has invalid head %q; want "+commitid.Words,
 			ErrActionsIdentityMismatch, run, attempt, answer.HeadSHA)
 	case answer.HeadRepo.ID <= 0:
 		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has repository id %d",

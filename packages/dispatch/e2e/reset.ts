@@ -19,8 +19,8 @@ import { sqlLiteral } from "./seed";
 // report tables, which refuse the delete that empties the others (`appendOnlyTables`); it deletes
 // the rows a scenario wrote from the store's own two tables (`storeDeletes`); it writes back the
 // rows of `rewrites`; and it leaves each table of `kept`, for the reason written beside the
-// table's name. A table in none of the six, a partition of a table the reset empties aside, is one
-// whose rows a scenario would leave to the next, whether or not it holds any now:
+// table's name. A table in none of the six, a partition of a table the reset empties or keeps
+// aside, is one whose rows a scenario would leave to the next, whether or not it holds any now:
 // e2e/reset.e2e.ts reads the schema the server migrated and fails naming each such table
 // (`tablesTheResetMisses`).
 const tables = [
@@ -410,7 +410,7 @@ const storeDeletes = [
 // holding it waits for the reset rather than meeting it in a cycle.
 const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
 
-// The append-only CI report tables (migration 20261221021155): a target report's header and its
+// The append-only CI report tables (migration 20261221121746): a target report's header and its
 // rows, a selection report's header and its rows, and the overflow marks a report refused at a
 // stored bound leaves. A row trigger on each (`ci_report_is_immutable`) refuses the UPDATE or
 // DELETE of any row, so the delete that empties the closure would fail on them; and left, a report
@@ -461,6 +461,8 @@ const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
+const keptAskCounts =
+  "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
@@ -478,7 +480,7 @@ const kept: Readonly<Record<string, string>> = {
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
-    "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
+    "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
@@ -518,6 +520,11 @@ const kept: Readonly<Record<string, string>> = {
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
   comment_list_marks:
     "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
+  backlink_counts: keptAskCounts,
+  backlink_marks: keptAskCounts,
+  backlink_pending: keptAskCounts,
+  backlink_count_epochs:
+    "the kept ask counts' one epoch row, which its migration inserts and the storage identity hashes (migration 20261221015400_backlink_counts): emptied, the identity would be empty and every ask read would count live from then on, and its guard refuses any write but the worker's rise",
   question_document_revisions: keptQuestionRevisions,
   question_owner_revisions: keptQuestionRevisions,
   question_project_revisions: keptQuestionRevisions,
@@ -921,25 +928,28 @@ export async function resetDatabase(): Promise<void> {
  * EXCLUSIVE (`rowLocked`), not an append-only report table it truncates (`appendOnlyTables`), not
  * a store table it deletes a scenario's rows from (`storeDeletes`), not written back (`rewrites`),
  * not kept with its reason (`kept`), and not a partition of a table the reset empties, the
- * closure's or rowLocked's: a DELETE of a partitioned table empties each of its partitions, which
- * the server attaches under names it makes at run time (meaning_vectors_p_<project>), so no list
- * can name them. Whether a table holds rows now does not matter: an empty table is one the next
- * scenario can write. Direct store and write-back targets stay mandatory even on an older server,
- * since the reset touches them without a migration guard.
+ * closure's or rowLocked's, or keeps: a DELETE of a partitioned table empties each of its
+ * partitions, and a kept table's reason holds for each of its partitions, which the server
+ * attaches under names it makes at run time (meaning_vectors_p_<project>,
+ * text_trees_v<version>), so no list can name them. Whether a table holds rows now does not
+ * matter: an empty table is one the next scenario can write. Direct store and write-back targets
+ * stay mandatory even on an older server, since the reset touches them without a migration guard.
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
+  const keptTables = recordedTables(Object.keys(kept));
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
             AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${recordedTables(appendOnlyTables)} || ${recordedTables(Object.keys(kept))})::oid[])
+              || ${emptiedParents} || ${recordedTables(appendOnlyTables)} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
-                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})))
+                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})
+                  OR ancestor.relid = ANY (${keptTables})))
           ORDER BY c.relname`
   );
   return missed === "" ? [] : missed.split("\n");

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
@@ -94,8 +95,8 @@ func validCITargetReport(input ciTargetReportBody, members map[string]json.RawMe
 	if hasUndeclaredReportMember[ciTargetReportBody](members) {
 		return errorf(apicode.ResultInput, "target reports take observations only, not caller-selected identity")
 	}
-	if !resultCommitSHA.MatchString(input.Commit) || strings.TrimSpace(input.Unit) == "" || input.Configuration == nil || strings.TrimSpace(input.Invocation) == "" {
-		return errorf(apicode.ResultInput, "a target report names commit, unit, configuration and invocation")
+	if !commitid.Valid(input.Commit) || strings.TrimSpace(input.Unit) == "" || input.Configuration == nil || strings.TrimSpace(input.Invocation) == "" {
+		return errorf(apicode.ResultInput, "a target report names commit ("+commitid.Words+"), unit, configuration and invocation")
 	}
 	if invalid := citarget.ValidateReport(input.Records, input.Summaries); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
@@ -128,13 +129,13 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "merge_group":
-		if !resultCommitSHA.MatchString(input.ComparisonHead) {
-			writeError(w, r, apicode.ResultInput, "a merge group selection names a 40-hex comparison_head")
+		if !commitid.Valid(input.ComparisonHead) {
+			writeError(w, r, apicode.ResultInput, "a merge group selection names comparison_head ("+commitid.Words+")")
 			return
 		}
 	default:
-		if input.ComparisonHead != "" && !resultCommitSHA.MatchString(input.ComparisonHead) {
-			writeError(w, r, apicode.ResultInput, "comparison_head must be a 40-hex commit when supplied")
+		if input.ComparisonHead != "" && !commitid.Valid(input.ComparisonHead) {
+			writeError(w, r, apicode.ResultInput, "comparison_head must be "+commitid.Words+" when supplied")
 			return
 		}
 	}
@@ -162,8 +163,8 @@ func validCISelectionReport(input ciSelectionReportBody, members map[string]json
 	if hasUndeclaredReportMember[ciSelectionReportBody](members) {
 		return errorf(apicode.ResultInput, "selection reports take observations only, not caller-selected identity")
 	}
-	if !resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree) || input.Configuration == nil {
-		return errorf(apicode.ResultInput, "a selection names commit, tested_tree, base and configuration")
+	if !commitid.Valid(input.Commit) || !commitid.Valid(input.Base) || !commitid.Valid(input.TestedTree) || input.Configuration == nil {
+		return errorf(apicode.ResultInput, "a selection names commit, tested_tree and base (each "+commitid.Words+"), and configuration")
 	}
 	// An empty array is an explicit empty set; omitted and null arrays prove nothing.
 	if input.Universe == nil || input.Reached == nil || input.NotSelected == nil {
@@ -209,8 +210,8 @@ func (s *server) getCITargetReports(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[ciTargetReportsQuery](r)
 	commit, label := query.Commit, citarget.NormalizeLabel(query.Target)
-	if !resultCommitSHA.MatchString(commit) || label == "" {
-		writeError(w, r, apicode.ResultInput, "name a 40-hex commit and a Bazel target label")
+	if !commitid.Valid(commit) || label == "" {
+		writeError(w, r, apicode.ResultInput, "name a commit ("+commitid.Words+") and a Bazel target label")
 		return
 	}
 	ctx := r.Context()
