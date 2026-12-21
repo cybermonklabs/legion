@@ -8410,9 +8410,13 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
 	h.UpgradedDB = storetest.Empty(owner)
 	h.seedWarningOnce(t, owner, h.UpgradedDB)
-	// B-own's copy is taken here, the one point where W has stopped and H has not yet booted on it.
+	// B-own's copy, and legacy B's, are taken here, the one point where W has stopped and H has not
+	// yet booted on it.
 	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famMiscMixedBuildFamily, h.Inventory) {
-		h.upgradedReference = famMiscReference(owner, h.UpgradedDB)
+		h.upgradedReference = famMiscReference(owner, h.UpgradedDB, "_ref")
+	}
+	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famLegacyFamily, h.Inventory) {
+		famLegacyKeepReference(h, famMiscReference(owner, h.UpgradedDB, "_legacy_ref"))
 	}
 	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
 	return h.Upgraded
