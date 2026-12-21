@@ -2632,7 +2632,7 @@ type Machine struct {
 	// it is in no prompt, or the turn's own frames, end it. The turn's agent_start clears it and is
 	// decided then as any start is (turnStartedWhileBusy); turnEnded clears it with the turn, and
 	// letGo with the process. It is memory only: a daemon restarted inside such a turn restores
-	// the claim working, which arms askFirst instead (NewMachine), and that asks the same question.
+	// the claim working, which arms askFirst for its first answered check (NewMachine).
 	busyTurn bool
 	// turnsDelivery is the delivery the turn now running is the turn of, as that turn's own start
 	// line named it, and "" for a turn that is no task's. It is set where the machine learns a
