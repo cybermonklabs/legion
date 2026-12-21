@@ -28,13 +28,13 @@ Need 9 is of the open pull requests' heads, the merged ones' final heads, and th
 
 A need never read is due at its origin plus a grace of 2 minutes (need 6 after a completed job, needs 1 to 3, 7, 8 and 10 after the proof), at once for needs 4 and 5, and for need 9 at the object's own last delivery plus 12 minutes.
 After a read, the need is due again at the read plus the larger of 10 minutes and the time from its origin to the read, at most 6 hours.
-24 hours after its origin, with a read since, the need gives up: no more reads, and the record's reader names the object's `repair_gave_up` gap.
-A completion's proof time is its newest delivery or newest read GitHub answered 200 (`ok_read_at`); a failed read moves only the read time the next wait counts from, so it never moves an origin back.
+24 hours after its origin, with a read since, the need gives up: no more reads, the record's reader names the object's `repair_gave_up` gap, and the step's first pass after the give-up owes the check states of each pull request whose head or former head that is, so their settles read it.
+A completion's proof time is its newest delivery or newest read that held the object, 200 with a whole body (`ok_read_at`); a failed read moves only the read time the next wait counts from, so it never moves an origin back.
 
 A pass reads only needs due by the intake's cutoff: the oldest message the intake has not committed, or now when it holds none.
 It reads nothing while `dispatch-ci` holds messages and the intake has committed nothing for 2 minutes.
 A pass reads each object once, under its earliest due need, and at most one need-9 object a head, an object that can hold the listener's settlement (GitHub Actions' or of no App) first.
-It spends at most 100 GitHub requests, one an object and one a listing page, never-read needs first.
+It spends at most 100 GitHub requests, one an object and one a listing page, never-read needs first; the GitHub client counts every request it sends, a token mint and a redirect included, and refuses each past the budget, so a read it cuts waits for the next pass.
 
 Every request carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rate counter counts each under the caller kind `ci_repair`.
 
