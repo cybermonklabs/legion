@@ -1531,6 +1531,7 @@ MODULES = {
         "Cores.Workflow.SettleRules",
     ],
     "Cores.Workflow.SettlePasses": [
+        "Cores.Workflow.LackingRules",
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleFixpoint",
         "Cores.Workflow.SettleKeeps",

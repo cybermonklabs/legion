@@ -8229,6 +8229,12 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "go-attester-agent-cycle-release",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_AttesterAgentCycle",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "open-on-resend-open-once",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.OpenOnResend",

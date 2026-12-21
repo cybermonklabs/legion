@@ -6,7 +6,7 @@ import Cores.Workflow.C5
 import Cores.Workflow.SettleAttest
 
 /-!
-# What the close's `AgentAvailable` and the settle's last pass write (INFRA-6532)
+# What the close's `AgentAvailable` and the settle's passes write (INFRA-6532)
 
 `closeFact` (`Progress.lean`) ends with `agentAvailable` at the issue's generation (`Step.lean:769-808`), no work point.
 Over a state with no tree holds (`beneath`, `resting`, `openChildren` empty), `agentAvailable_frame` says what it writes
@@ -27,10 +27,11 @@ Controls, on `C5Witness.freed`: the release is reached (`frame_released_witness`
 request leaves the task verifying (`frame_merge_witness`), and with an open child, which the frame's hypotheses exclude,
 the start is held for the children and the task at the index is neither kept nor released (`frame_held_control`).
 
-`returnLacking_keeps` says what the settle's last pass (`returnLacking`, `Step.lean:999-1010`) leaves of the state's
-fields and runs. Both rest on `Fields`, proved through every function the parts call, one lemma per function chosen by
-the head of the term (`fields_step`, after `SettleKeeps.kept_step`): no part writes the fields, and the runs change only
-by `putRun` and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place.
+`returnLacking_keeps` says what the settle's return pass leaves of the state's fields and runs. `Fields` also covers
+the release of blocking attesters: each is rejoined without changing those fields. Both rest on `Fields`, proved through
+every function the parts call, one lemma per function chosen by the head of the term (`fields_step`, after
+`SettleKeeps.kept_step`): the runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark, which keep a run
+of every task and place.
 -/
 
 namespace Workflow
@@ -400,6 +401,16 @@ theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fie
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 
+theorem Fields.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity}
+    (h : Fields a st) : Fields a (rejoinBlockingAttesters st input identity) := by
+  fields_unfold [Workflow.rejoinBlockingAttesters]
+  repeat' fields_step
+
+theorem Fields.releaseBlockingAttesters {st : Stepping} (h : Fields a st) :
+    Fields a (releaseBlockingAttesters st) := by
+  fields_unfold [Workflow.releaseBlockingAttesters]
+  repeat' fields_step
+
 theorem Fields.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Fields a st) : Fields a (takeMerge st t line claim n) := by
   fields_unfold [Workflow.takeMerge]
@@ -430,9 +441,9 @@ theorem Fields.returnLacking {st : Stepping} (h : Fields a st) : Fields a (retur
   rw [returnLacking_eq]
   repeat' fields_step
 
-/-! ## `returnLacking`, the settle's last pass -/
+/-! ## `returnLacking`, the settle's return pass -/
 
-/-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath, Resting,
+/-- **What the settle's return pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath, Resting,
 OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by `returnInput`
 (an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by `rejoinAttester`. -/
 theorem returnLacking_keeps (st : Stepping) :

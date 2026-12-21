@@ -428,12 +428,13 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
     exact mout_keepsR hr hk
 
 /-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the runs over end, each
-retro held for children is released or held again, the carried joins are asked, and the last pass returns. -/
+retro held for children is released or held again, the carried joins are asked, the return pass returns, the attesters
+holding an agent a returned input waits for are rejoined (none on main), and the runs that made over end. -/
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
   unfold settle
   obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
-  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
-    (KeepsMerged.endOverRuns hk))))
+  exact mout_keepsR hr (KeepsMerged.endOverRuns (KeepsMerged.releaseBlockingAttesters (KeepsMerged.returnLacking
+    (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro (KeepsMerged.endOverRuns hk))))))
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by

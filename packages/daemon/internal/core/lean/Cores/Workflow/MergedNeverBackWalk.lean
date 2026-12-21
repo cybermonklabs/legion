@@ -1074,6 +1074,48 @@ theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged 
   repeat' km_step
   all_goals exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
 
+/-- The release's rejoin of the attesters holding an agent a returned input waits for (INFRA-6532): it rejoins only a
+task not on main (`rejoinBlockingAttesters` passes over one on main), each a rejoin of a task not on main. -/
+theorem KeepsMerged.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
+    (h : KeepsMerged a x) : KeepsMerged a (rejoinBlockingAttesters x input identity) := by
+  unfold Workflow.rejoinBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  refine forIn_range_inv (KeepsMerged a) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
+  obtain ⟨step, ok⟩ := q
+  dsimp only
+  split
+  · exact hb
+  · rename_i hc
+    have hm : onMain (b.s.tasks.getD ti default) = false := by
+      revert hc
+      cases onMain (b.s.tasks.getD ti default) <;> simp
+    exact KeepsMerged.rejoinAttester hb hm
+
+/-- The release pass of a `Settle` (INFRA-6532): each attester it frees is a rejoin of a task not on main. -/
+theorem KeepsMerged.releaseBlockingAttesters {a x : Stepping} (h : KeepsMerged a x) :
+    KeepsMerged a (releaseBlockingAttesters x) := by
+  unfold Workflow.releaseBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · refine forIn_inv (KeepsMerged a) h fun w _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    · generalize taskIndex b.s.tasks w.task = q
+      obtain ⟨ui, ok⟩ := q
+      dsimp only
+      split
+      · exact hb
+      · generalize stepAt (b.s.tasks.getD ui default) (b.s.tasks.getD ui default).«at» = q
+        obtain ⟨step, ok'⟩ := q
+        dsimp only
+        split
+        · exact hb
+        · exact KeepsMerged.rejoinBlockingAttesters hb
+
 /-- A task of the list, read back at its own id's index. -/
 theorem MergedNeverBack.getD_index_of_mem {l : List Task} (hN : (l.map (·.id)).Nodup) {t : Task} (ht : t ∈ l) :
     l.getD (taskIndex l t.id).1 default = t := by

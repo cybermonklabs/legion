@@ -21,6 +21,8 @@ An input's own pass does not attest its merge.
 A dependent tester or reviewer must attest the current input commit.
 If a joined test fails, only the inputs named by that failure return.
 The dependent task rejoins their fixes before its tester continues.
+If a tester or reviewer of a returned input holds the agent that input's repair needs, Legion ends that tester's or reviewer's run and queues its join, which waits until the input passes again.
+A tester or reviewer on another agent, or of another input, keeps its run.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
 A passed task, or the task that merges at its gate, whose step has no run in the issue's current generation cannot be read: one with an implementation step goes back to its last one the same way, and one with none is joined again, so its own step runs again.

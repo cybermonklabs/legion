@@ -782,8 +782,10 @@
 //     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
 //     step is the task's merge and MergeCannotLand is false; and never where RetroOpen. A task
 //     stands in a step at At where it is running, or held for a cause other than its children, its
-//     Wait is "" and At is a place of its line. A run a move of the same step already
-//     ended (an end_step of its Task and Place) is not ended again. For every other run that is
+//     Wait is "" and At is a place of its line. A run of Generation a move of the same step
+//     already ended (a move's end_step of its Task and Place, which is never stopped) is not ended
+//     again; a stopped end_step an earlier run end of the same step wrote ends no other run.
+//     For every other run that is
 //     over, each task Owed still holds for it (its Task, Role and Entry, where Entry is above 0) is
 //     mooted as run end, then end_step names the run (its Task, Place, Role, Claim, Entry and
 //     Generation) with Result stopped. Every run that is over leaves OpenRuns. The end of the runs
@@ -821,6 +823,22 @@
 //     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
 //     gate lets it through.
+//   - Where Attests and Lingers is false, each start the core holds waiting for its agent (its
+//     Episode not 0, of Generation, still a valid wait, not held by the issue's children) whose
+//     task runs at its last implementation step, not AgentHeldByChildren, frees that agent from the
+//     task's stale attesters (INFRA-6532; LEGION's ruling (ii), by R24 on stale passes): each other
+//     task, in the state's order, that runs at a step of its line with Wait "", not
+//     AgentHeldByChildren, implements nothing, whose step there is no owner's and no merge and
+//     attests the waiting task, that runs as the agent the waiting start runs under (either name
+//     matching, as the agent wait reads it), and of which OpenRuns holds a run of Generation at its
+//     At and that step's Role, is rejoined as the attestation settle rejoins a task, whether or not
+//     its work is on main: its step waits for its join, so the record's running steps, which the
+//     next event's load reads, hold it no more. Its join waits for the waiting task's next pass. An
+//     attester of another task, or on another agent, keeps its run.
+//   - Each run of OpenRuns that is over ends, as the second pass ends one (a run a move of this
+//     settle already ended is dropped and not ended again; the second pass's stopped ends end no
+//     other run): an attester the release rejoined stands in no step, so its run is over and ends
+//     here, also where the second pass ended an older generation's run of the same task and place.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

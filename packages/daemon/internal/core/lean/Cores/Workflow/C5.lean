@@ -3786,8 +3786,56 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
+/-- The release's rejoin of the attesters of `input` holding `identity` (INFRA-6532): each a rejoin as the attestation
+settle rejoins a task. -/
+theorem Ok.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity} (h : Ok s e A st)
+    (he : e.kind = EventSettle) (ha : s.attests = true) (hl : s.lingers = false) :
+    Ok s e A (rejoinBlockingAttesters st input identity) := by
+  unfold Workflow.rejoinBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  refine forIn_range_inv (Ok s e A) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
+  obtain ⟨step, ok⟩ := q
+  dsimp only
+  split
+  · exact hb
+  · exact Ok.rejoinAttester hb (Or.inr he) ha hl
+
+/-- A `Settle`'s release of the agents its returned inputs wait for (INFRA-6532): each attester it frees is rejoined
+(`Ok.rejoinBlockingAttesters`). -/
+theorem Ok.releaseBlockingAttesters {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
+    Ok s e A (releaseBlockingAttesters st) := by
+  unfold Workflow.releaseBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · rename_i hc
+    have hst : st.s.attests = true := by
+      revert hc; cases st.s.attests <;> simp
+    have hstl : st.s.lingers = false := by
+      revert hc; cases st.s.lingers <;> simp
+    have hat : s.attests = true := h.settings.1.symm.trans hst
+    have hal : s.lingers = false := h.settings.2.symm.trans hstl
+    refine forIn_inv (Ok s e A) h fun w _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    · generalize taskIndex b.s.tasks w.task = q
+      obtain ⟨ui, ok⟩ := q
+      dsimp only
+      split
+      · exact hb
+      · generalize stepAt (b.s.tasks.getD ui default) (b.s.tasks.getD ui default).«at» = q
+        obtain ⟨step, ok'⟩ := q
+        dsimp only
+        split
+        · exact hb
+        · exact Ok.rejoinBlockingAttesters hb he hat hal
+
 /-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
+made again, the tasks whose own head's read lacks an input return, the attesters holding the agents returned inputs
+wait for are rejoined, and the runs that made over end (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
@@ -3796,7 +3844,8 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
+  have h4 := Ok.releaseBlockingAttesters (Ok.returnLacking (Ok.joinCarried h3) he) he
+  exact (Ok.endOverRuns (starting := none) h4 (Or.inl he)).good
 
 /-! ### A run's end, on the pass -/
 

@@ -519,6 +519,19 @@ theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (j
   ok_unfold [Workflow.joinCarried]
   repeat' adds_step
 
+/-- The release's rejoin of the attesters holding an agent a returned input waits for emits no run-end effect and owes
+no task: each is a rejoin. -/
+theorem AddsOwes.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
+    (h : AddsOwes a x) : AddsOwes a (rejoinBlockingAttesters x input identity) := by
+  ok_unfold [Workflow.rejoinBlockingAttesters]
+  repeat' adds_step
+
+/-- The release pass of a `Settle` (INFRA-6532) emits no run-end effect and owes no task. -/
+theorem AddsOwes.releaseBlockingAttesters {a x : Stepping} (h : AddsOwes a x) :
+    AddsOwes a (releaseBlockingAttesters x) := by
+  ok_unfold [Workflow.releaseBlockingAttesters]
+  repeat' adds_step
+
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
 rewritten effect is of the same kind and owes the same run. -/
 theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
@@ -623,8 +636,9 @@ theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : ste
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+`stopped` `end_step` is one of the two run-end passes' (`endOverRuns_pass`), each of which leaves no task owed for its
+run; the release, join and return passes between them owe a task only by an owe effect of theirs, and the release of
+the agents emits no run-end effect and owes none (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
@@ -633,14 +647,25 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
+  have hF := AddsOwes.releaseBlockingAttesters
+    (AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))))
+  generalize releaseBlockingAttesters (returnLacking (joinCarried (releaseHeldRetro mid))) = fin at hF hg ho ⊢
+  have hR2 := endOverRuns_pass fin none
+  generalize endOverRuns fin none = last at hR2 hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF
-  have heff : fin.effects = l0 ++ m ++ l2 := by rw [e2, em, e0, List.nil_append]
+  obtain ⟨m2, em2, -, os2, mc2⟩ := hR2
+  have heff : last.effects = (l0 ++ m ++ l2) ++ m2 := by rw [em2, e2, em, e0, List.nil_append]
   rw [heff] at hg
   have hre : RunEndEffect g := Or.inr ⟨hk, hr⟩
+  have hofin : o ∈ fin.s.owed := os2 o ho
+  by_cases hi4 : (l0 ++ m ++ l2).length ≤ i
+  · exfalso
+    rw [List.getElem?_append_right hi4] at hg
+    exact mc2 g (List.mem_of_getElem? hg) hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o ho hfor
+  have hi3 : i < (l0 ++ m ++ l2).length := Nat.lt_of_not_le hi4
+  rw [List.getElem?_append_left hi3] at hg
   by_cases hi0 : i < l0.length
   · exfalso
     rw [List.append_assoc, List.getElem?_append_left hi0] at hg
@@ -649,12 +674,14 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   · rw [List.getElem?_append_left (by rw [List.length_append]; exact hi1),
       List.getElem?_append_right (Nat.le_of_not_gt hi0)] at hg
     have hgm : g ∈ m := List.mem_of_getElem? hg
-    rcases o2 o ho with hmid | hby
+    rcases o2 o hofin with hmid | hby
     · exact absurd hfor (mc g hgm hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o hmid)
     · obtain ⟨h, hh, rest⟩ := hby
       obtain ⟨k, hkk⟩ := List.mem_iff_getElem?.mp hh
+      obtain ⟨hk2, -⟩ := List.getElem?_eq_some_iff.mp hkk
       refine ⟨l0.length + m.length + k, h, by omega, ?_, ⟨h, List.mem_singleton_self _, rest⟩⟩
-      rw [heff, List.getElem?_append_right (by rw [List.length_append]; omega), List.length_append]
+      rw [heff, List.getElem?_append_left (by simp only [List.length_append]; omega),
+        List.getElem?_append_right (by rw [List.length_append]; omega), List.length_append]
       simpa using hkk
   · exfalso
     rw [List.getElem?_append_right (by rw [List.length_append]; omega)] at hg
