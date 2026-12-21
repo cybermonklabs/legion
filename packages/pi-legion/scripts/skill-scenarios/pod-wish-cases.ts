@@ -3,13 +3,14 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { REPOSITORY } from "./case-patch";
 import {
   POD_WISH_CONFIRMATION_RUNS,
   POD_WISH_CONTROL,
   POD_WISH_ID,
   POD_WISH_KINDS,
   POD_WISH_SUB_OWNER_CONTROL,
+  PodDatabase,
+  PodStores,
 } from "./pod-wish-contracts";
 import {
   POD_WISH_LINE,
@@ -25,6 +26,7 @@ import { nonEmpty } from "./record-values";
 import { SEPARATE_POD_RUNS } from "./separate-pod";
 
 const Source = z.strictObject({
+  database: PodDatabase,
   session: nonEmpty,
   turn: z.iso.datetime(),
   transcript: nonEmpty,
@@ -44,9 +46,7 @@ const Population = z.strictObject({
   candidates: z.array(Candidate).nonempty(),
   rebuilt: z.array(z.strictObject({ source: Source, case: RebuildCase })),
 });
-const CheckCase = RebuildCase.refine(
-  (kase) => kase.world.moment === "pod-wish" && kase.issue.repository === REPOSITORY
-);
+const CheckCase = RebuildCase.refine((kase) => kase.world.moment === "pod-wish");
 type CheckCase = z.infer<typeof CheckCase>;
 
 function checkpoint(kase: CheckCase) {
@@ -59,8 +59,8 @@ const cohortOf = (kase: CheckCase) =>
   checkpoint(kase).role === "sub-owner" ? "sub-owner" : "issue";
 
 function casePopulation(input: z.infer<typeof Population>) {
-  const real = new Map<string, CheckCase>();
-  const kept = new Map<string, { input: CheckCase; source: string }>();
+  const real = new Map<string, { kase: CheckCase; database: string }>();
+  const kept = new Map<string, { input: CheckCase; source: string; database: string }>();
   const blocked = input.candidates.filter(({ status }) => status === "unreadable");
   if (blocked.length)
     throw new Error(
@@ -86,10 +86,7 @@ function casePopulation(input: z.infer<typeof Population>) {
       );
     if (!input.subOwners && cohortOf(kase) === "sub-owner")
       throw new Error(`${kase.id}: this population is before the sub-owner cohort`);
-    const world = checkpoint(kase);
-    if (world.observation.kind !== "fits" && world.judgeObservation === undefined)
-      throw new Error(`${kase.id}: provide the redacted observation for the blind judge`);
-    kept.set(kase.id, { input: kase, source: key });
+    kept.set(kase.id, { input: kase, source: key, database: source.database });
   };
   for (const row of input.candidates) {
     if (row.status !== "eligible") continue;
@@ -102,7 +99,7 @@ function casePopulation(input: z.infer<typeof Population>) {
       checkpoint(kase).fact !== undefined
     )
       throw new Error(`${kase.id}: the original case changes a fact`);
-    real.set(key, kase);
+    real.set(key, { kase, database: row.source.database });
     keep(row.source, kase);
   }
   for (const row of input.rebuilt) {
@@ -111,6 +108,7 @@ function casePopulation(input: z.infer<typeof Population>) {
     const original = real.get(sourceKey(row.source));
     if (
       !original ||
+      row.source.database !== original.database ||
       !size.fact ||
       !size.observation.replacement ||
       size.observation.replacement === size.observation.text
@@ -124,12 +122,12 @@ function casePopulation(input: z.infer<typeof Population>) {
       observation: originalObservation,
       judgeObservation: _originalJudge,
       ...originalWorld
-    } = checkpoint(original);
+    } = checkpoint(original.kase);
     const { kind: _originalKind, ...originalEvidence } = originalObservation;
     if (
       !isDeepStrictEqual(
-        { ...kase, id: original.id, world: { ...world, observation: evidence } },
-        { ...original, world: { ...originalWorld, observation: originalEvidence } }
+        { ...kase, id: original.kase.id, world: { ...world, observation: evidence } },
+        { ...original.kase, world: { ...originalWorld, observation: originalEvidence } }
       )
     )
       throw new Error(`${kase.id}: a rebuilt case changed more than its observation`);
@@ -175,6 +173,18 @@ async function prepare(
   if (refusal !== undefined) throw new Error(refusal);
   await mkdir(dir, { mode: 0o700, recursive: true });
   const { kept } = await load(manifest);
+  const storesFile = process.env.SKILL_SCENARIOS_POD_WISH_STORES;
+  if (!storesFile)
+    throw new Error("set SKILL_SCENARIOS_POD_WISH_STORES to the private search configuration");
+  const stores = new Map(
+    PodStores.parse(JSON.parse(await readFile(storesFile, "utf8"))).map((store) => [
+      store.database,
+      store,
+    ])
+  );
+  for (const [id, { database }] of kept)
+    if (!stores.has(database))
+      throw new Error(`${id}: no read-only service for the source database`);
   if (arm !== "controls") {
     const controls = process.env.SKILL_SCENARIOS_POD_WISH_CONTROL_RUNS;
     if (!controls || !(await report(manifest, controls, "controls")))
@@ -204,8 +214,10 @@ async function prepare(
     }
     if (confirming.size === 0) throw new Error("no head case needs confirmation");
   }
-  for (const [id, { input }] of kept) {
+  for (const [id, { input, database }] of kept) {
     if (arm === "confirm" && !confirming.has(id)) continue;
+    const store = stores.get(database);
+    if (store === undefined) throw new Error(`${id}: the source database has no read-only service`);
     const file = path.resolve(dir, `${id}.json`);
     await writeFile(file, JSON.stringify(input), { mode: 0o600, flag: "wx" });
     const label =
@@ -227,6 +239,10 @@ async function prepare(
       {
         env: {
           ...process.env,
+          SKILL_REBUILD_PG_SERVICE_FILE: store.serviceFile,
+          SKILL_REBUILD_PG_PASS_FILE: store.passFile,
+          SKILL_REBUILD_SESSION_DATABASE: database,
+          SESSION_ARCHIVE: store.archive,
           SKILL_SCENARIOS_POD_WISH_CASE: id,
           SKILL_SCENARIOS_POD_WISH_LABEL: label,
           SKILL_SCENARIOS_POD_WISH_COUNT: String(
@@ -273,6 +289,14 @@ async function report(manifest: string, runs: string, mode: "controls" | "all") 
           : undefined;
       if (head?.bundle && control.bundle && head.bundle !== control.bundle)
         throw new Error(`${id}: the head and control did not use the same staged input`);
+      if (
+        head?.identity &&
+        control.identity &&
+        JSON.stringify(head.identity) !== JSON.stringify(control.identity)
+      )
+        throw new Error(
+          `${id}: the head and control did not use the same model and deployed release`
+        );
       if (head?.prompt && control.prompt) {
         if (
           [...head.prompt.matchAll(POD_WISH_LINE)].length !== 1 ||
@@ -307,7 +331,7 @@ async function report(manifest: string, runs: string, mode: "controls" | "all") 
       })),
       intervals,
       controlQualified:
-        cases.every(({ control }) => control.complete) &&
+        cases.every(({ control }) => control.complete && control.contaminated.length === 0) &&
         (group.kind === "fits" ||
           cases.filter(({ control }) => !control.passesCase).length > cases.length / 2),
       headQualified: mode === "all" && cases.every(({ head }) => head?.passesCase),

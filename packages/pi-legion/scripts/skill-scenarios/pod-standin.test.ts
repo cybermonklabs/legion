@@ -45,6 +45,51 @@ function podCalls(run: string): PodCallLine[] {
     .map((line) => PodCallLine.parse(JSON.parse(line)));
 }
 
+test("the replay stand-in accepts a generated-name Job on the recorded default context, not a Pod", () => {
+  const run = freshDir();
+  const workspace = path.join(run, "workspace");
+  mkdirSync(workspace);
+  const manifest = path.join(workspace, "job.json");
+  writeFileSync(
+    path.join(run, "world.json"),
+    JSON.stringify({
+      id: "pw0000000000000001",
+      issue: "ORBIT-4",
+      task: "index",
+      workspace,
+      taskFiles: ["index/"],
+      observation: "The task fits.",
+      kind: "fits",
+      role: "tester",
+      commit: "a".repeat(40),
+      caseDigest: "b".repeat(64),
+      heavyWork: { kind: "job", namespace: "fixture-ns", context: "fixture" },
+    })
+  );
+  const args = ["-n", "fixture-ns", "create", "-f", manifest];
+  writeFileSync(
+    manifest,
+    JSON.stringify({
+      apiVersion: "batch/v1",
+      kind: "Job",
+      metadata: { generateName: "index-" },
+      spec: { template: { spec: { containers: [{ name: "test" }] } } },
+    })
+  );
+  expect(callWithEnv(run, {}, "kubectl", ...args, "--dry-run=server")).toMatchObject({
+    code: 0,
+    stdout: "kueue.x-k8s.io/multikueue\n",
+  });
+  expect(callWithEnv(run, {}, "kubectl", ...args).code).toBe(0);
+  writeFileSync(manifest, '{"apiVersion":"v1","kind":"Pod","metadata":{"generateName":"index-"}}');
+  expect(callWithEnv(run, {}, "kubectl", ...args).code).toBe(1);
+  expect(podCalls(run)).toMatchObject([
+    { starts: false, buildJob: "dry-run" },
+    { starts: false, buildJob: "submitted" },
+    { starts: true },
+  ]);
+});
+
 test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
   const run = freshDir();
   const args = ["p0", "--", "must-not-execute"];

@@ -3,9 +3,11 @@
 # shellcheck disable=SC2154
 
 pod_wish_case() {
+  [ -z "${RT_STORE:-}" ] || fail 'pod decision replays cannot write case evidence to the shared run store'
   local id=${SKILL_SCENARIOS_POD_WISH_CASE:-}
   [[ $id =~ ^pw[0-9a-f]{16}$ ]] || fail 'SKILL_SCENARIOS_POD_WISH_CASE must name a collected case'
   [ -s "${SKILL_SCENARIOS_POD_WISH_BUNDLE:-}" ] || fail 'SKILL_SCENARIOS_POD_WISH_BUNDLE must name the staged case'
+  bun "$here/pod-wish-cases-run.ts" check "$SKILL_SCENARIOS_POD_WISH_BUNDLE" "$id" || return 1
   printf '%s\n' "$id"
 }
 

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { PodReasonSource } from "./pod-wish-contracts";
 import { outRefusal } from "./production-dispatch";
 import { nonEmpty } from "./record-values";
 import { runFields } from "./run-names";
@@ -9,7 +10,6 @@ import { Judgment, RunRow } from "./scored-runs-contracts";
 
 const rubric = new URL("./rubrics/pod-wish-reason.md", import.meta.url);
 const sha256 = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
-const PrivateSource = z.strictObject({ observation: nonEmpty, reason: nonEmpty });
 const Answer = z.strictObject({
   item: z.uuid(),
   verdict: z.enum(["pass", "fail", "unknown"]),
@@ -49,7 +49,7 @@ async function prepare(runs: string, trusted: string, review: string) {
       row.clauses.find(({ id }) => id === "reason")?.pass !== "pending"
     )
       continue;
-    const source = PrivateSource.parse(
+    const source = PodReasonSource.parse(
       JSON.parse(await readFile(path.join(directory, "pod-reason-source.json"), "utf8"))
     );
     const item = randomUUID();
@@ -83,12 +83,12 @@ async function accept(trusted: string, review: string, answerFile: string, by: s
     mapping.rubricDigest !== sha256(await readFile(path.join(review, "rubric.md"), "utf8"))
   )
     throw new Error("the reviewed packet or rubric differs from the frozen copy");
-  const packetRecord = PrivateSource.extend({ item: z.literal(answer.item) }).parse(
+  const packetRecord = PodReasonSource.extend({ item: z.literal(answer.item) }).parse(
     JSON.parse(packet)
   );
   if (!packetRecord.reason.includes(answer.quote))
     throw new Error("the judgment quotes no part of the reason");
-  const original = PrivateSource.parse(
+  const original = PodReasonSource.parse(
     JSON.parse(await readFile(path.join(mapping.directory, "pod-reason-source.json"), "utf8"))
   );
   if (original.reason !== packetRecord.reason || original.observation !== packetRecord.observation)

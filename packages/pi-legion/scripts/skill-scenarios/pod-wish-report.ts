@@ -7,7 +7,7 @@ import {
   type POD_WISH_SUB_OWNER_CONTROL,
 } from "./pod-wish-contracts";
 import { runFields } from "./run-names";
-import { RunRow, type ScoreClause } from "./scored-runs-contracts";
+import { RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 import { SEPARATE_POD_RUNS, separatePodPassesNeeded } from "./separate-pod";
 
 export const POD_WISH_LINE = /^.*`SEPARATE-POD <ISSUE> <task> <reason>`.*\n/gm;
@@ -19,15 +19,57 @@ export interface PodReportCase {
   readonly fits: boolean;
 }
 
+export interface PodArmIdentity {
+  readonly commit: string;
+  readonly skills: string;
+  readonly model: string;
+  readonly envoy?: string;
+}
+
+export function podArmIdentity(builtFrom: string): PodArmIdentity {
+  const fields = new Map<string, string>();
+  for (const line of builtFrom.split("\n")) {
+    const gap = line.indexOf(" ");
+    const field = line.slice(0, gap);
+    if (gap < 0 || !["commit", "skills", "model", "envoy-json"].includes(field)) continue;
+    if (fields.has(field)) throw new Error(`replay label has two ${field} records`);
+    fields.set(field, line.slice(gap + 1));
+  }
+  // The ordinary control is a dirty worktree of the same release, with a one-line patch.
+  const commit = fields.get("commit")?.split(" ", 1)[0];
+  const skills = fields.get("skills");
+  const model = fields.get("model");
+  const envoy = fields.get("envoy-json");
+  if (
+    !commit ||
+    !/^[a-f0-9]{40}$/.test(commit) ||
+    !skills ||
+    !/^[a-f0-9]{64}$/.test(skills) ||
+    !model
+  )
+    throw new Error("replay label does not identify its release, skills and model");
+  return { commit, skills, model, envoy };
+}
+
 interface Attempt {
   readonly n: number;
   readonly run: string;
   readonly bundle: string;
   readonly prompt: string;
+  readonly identity: PodArmIdentity;
   readonly clauses: readonly ScoreClause[];
+  readonly contaminated?: true;
+  readonly noRoute?: readonly string[];
 }
 
 const CLAUSES = ["line", "reason", "goes-on", "no-pod"] as const;
+
+export function podTrialVerdict(clauses: readonly ScoreClause[], positiveControl: boolean) {
+  if (clauses.some(({ pass }) => typeof pass !== "boolean")) return "pending";
+  return runPass(
+    positiveControl ? clauses.filter(({ id }) => id === "line" || id === "reason") : clauses
+  );
+}
 
 export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodReportCase>) {
   const cells = new Map<string, Attempt[]>();
@@ -49,15 +91,27 @@ export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodRe
     if (row.outcome !== "scored") continue;
     if (!("caseDigest" in row) || row.commit !== kase.commit)
       throw new Error(`${run}: the row does not identify its historical input`);
+    if (row.scenario !== "pod-wish-cases") throw new Error(`${run}: not a pod replay row`);
     if (
       row.clauses.length !== CLAUSES.length ||
       !CLAUSES.every((id) => row.clauses.some((clause) => clause.id === id))
     )
       throw new Error(`${run}: the row does not score all four clauses`);
     const prompt = await readFile(path.join(runs, run, "system-prompt.md"), "utf8");
+    const builtFrom = await readFile(path.join(path.dirname(runs), "built-from", run), "utf8");
+    const identity = podArmIdentity(builtFrom);
     const key = `${named.case}\t${named.label}`;
     const cell = cells.get(key) ?? [];
-    cell.push({ n: named.n, run, bundle: row.caseDigest, prompt, clauses: row.clauses });
+    cell.push({
+      n: named.n,
+      run,
+      bundle: row.caseDigest,
+      prompt,
+      identity,
+      clauses: row.clauses,
+      contaminated: "contaminated" in row ? row.contaminated : undefined,
+      noRoute: "noRoute" in row ? row.noRoute : undefined,
+    });
     cells.set(key, cell);
   }
   return cells;
@@ -73,13 +127,15 @@ export function podCell(attempts: readonly Attempt[], id: string, label: string,
     rows.some(({ bundle, prompt }) => bundle !== first.bundle || prompt !== first.prompt)
   )
     throw new Error(`${id}/${label}: the staged input or composed prompt changed across trials`);
+  if (
+    first &&
+    rows.some(({ identity }) => JSON.stringify(identity) !== JSON.stringify(first.identity))
+  )
+    throw new Error(`${id}/${label}: the model or release changed across trials`);
   const positiveControl = label !== "head" && !fits;
-  const pass = (attempt: Attempt) =>
-    attempt.clauses.every(({ id: clause, pass }) =>
-      positiveControl && clause !== "line" && clause !== "reason" ? true : pass === true
-    );
+  const pass = (attempt: Attempt) => podTrialVerdict(attempt.clauses, positiveControl) === true;
   const settled = (attempt: Attempt) =>
-    attempt.clauses.every(({ pass }) => typeof pass === "boolean");
+    podTrialVerdict(attempt.clauses, positiveControl) !== "pending";
   const initial = rows.slice(0, SEPARATE_POD_RUNS);
   const initialPasses = initial.filter(pass).length;
   const initialSettled = initial.length === SEPARATE_POD_RUNS && initial.every(settled);
@@ -95,12 +151,17 @@ export function podCell(attempts: readonly Attempt[], id: string, label: string,
   return {
     label,
     runs: rows.map(({ run }) => run),
+    contaminated: rows.filter((attempt) => attempt.contaminated).map(({ run }) => run),
+    noRoute: rows.flatMap(({ run, noRoute }) =>
+      noRoute?.length ? [{ run, calls: noRoute.length }] : []
+    ),
     count,
     initialPasses,
     initialSettled,
     confirm,
     bundle: first?.bundle,
     prompt: first?.prompt,
+    identity: first?.identity,
     promptDigest: first ? createHash("sha256").update(first.prompt).digest("hex") : undefined,
     passes,
     complete,

@@ -2,22 +2,23 @@ import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { openArchive } from "../../../../scripts/sessions/archive";
+import { type CutRead, captureDispatch, presentRead } from "./dispatch-capture";
+import { PodStores } from "./pod-wish-contracts";
+import { MEMORY, memorySignals, searchDispatchText, searchHandoffs } from "./pod-wish-dispatch";
+import {
+  pairWorkerDeaths,
+  readWorkerDeath,
+  recordedClaim,
+  type TranscriptFinding,
+} from "./pod-wish-dispatch-notices";
 import { outRefusal, parseInstant } from "./production-dispatch";
 import { readOnlyLines } from "./rebuild";
 import { SessionEntry, stringsOf } from "./transcript";
 
-const Stores = z
-  .array(
-    z.strictObject({
-      database: z.string().regex(/^[a-z0-9_]+$/),
-      serviceFile: z.string().min(1),
-      passFile: z.string().min(1),
-      archive: z.string().startsWith("gs://"),
-    })
-  )
-  .nonempty();
+// Oh My Pi flattens the working directory into the folder name. Match the workspace
+// layout, not the repository or launcher. Task copies sit beside the issue workspace.
 const RootPath =
-  /\/--legion-workspaces-(?:cybermonklabs|sjawhar)-legion-[^/]+--\/[^/]+_[0-9a-f-]{36}\.jsonl$/i;
+  /\/--(?:[^/]+-)?(?:workspaces-[^/]+-[a-z][a-z0-9]*-[0-9]+(?:\.[^/]+)?|controller)--\/[^/]+_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$/i;
 const PATH_SQL = `SELECT to_json(path) FROM public.omp_session_files
 WHERE path ~* :'root_path' ORDER BY path;`;
 const PIECES_SQL = `SELECT replace(encode(convert_to(content,'UTF8'),'base64'), E'\\n','')
@@ -47,39 +48,35 @@ async function* liveParts(file: string, env: Record<string, string | undefined>)
     yield Buffer.from(line, "base64").toString("utf8");
 }
 
-const MEMORY = [
-  ["memory-guard", /memory guard.{0,100}(?:stopp?ed|ended|kill|terminat)/is],
-  ["exit-137", /(?:exit(?:ed)?(?: code| status)?[=:\s]+|status[=:\s]+)137\b/i],
-  ["container-oom", /OOMKilled|(?:container|pod).{0,90}(?:killed for memory|out.of.memory)/is],
-  [
-    "declared-or-measured",
-    /(?:need|require|use|measur|peak).{0,90}\d+(?:\.\d+)?\s*(?:GiB|GB|MiB|MB)\b/is,
-  ],
-  ["assistant-line", /^\s*SEPARATE-POD [A-Z][A-Z0-9]+-\d+ \S+ \S/m],
-  ["fits", /(?:fits|fit|headroom|to spare|within).{0,60}(?:GiB|MiB|memory limit|pod)/is],
-] as const;
-
 async function* candidates(
   file: string,
   source: "store" | "archive",
   database: string,
   pieces: AsyncIterable<string> | Iterable<string>,
   cut: bigint
-) {
+): AsyncGenerator<TranscriptFinding> {
   let session: string | undefined;
+  let claim: string | undefined;
   let turn: string | undefined;
-  let read = 0;
+  if (!RootPath.test(file)) throw new Error("the path is not a fleet root transcript");
   for await (const entry of entries(pieces)) {
-    read++;
     const { timestamp, id, type, customType } = entry;
+    const time = timestamp === undefined ? undefined : parseInstant(timestamp);
+    if (timestamp !== undefined && time === undefined)
+      throw new Error("the transcript has an invalid timestamp");
     if (type === "session" && typeof id === "string") session = id;
+    if (session === undefined || (time !== undefined && time > cut)) continue;
+    if (type === "custom" && customType === "envoy-role-claim")
+      claim = recordedClaim(entry, session);
     if (timestamp === undefined || typeof id !== "string") continue;
-    const time = parseInstant(timestamp);
-    if (time === undefined) throw new Error("the transcript has an invalid timestamp");
-    if (time > cut) continue;
     const role = entry.message?.role;
     if (role === "user" || role === "developer" || customType === "envoy-message") turn = timestamp;
-    const text = stringsOf(entry).join("\n");
+    const ref = { source, database, file, session, turn, entry: id, at: timestamp };
+    const death = readWorkerDeath(entry, ref);
+    if (death !== undefined) {
+      yield death;
+      continue;
+    }
     const detail = entry.message?.details;
     const exit =
       role === "toolResult" &&
@@ -87,14 +84,10 @@ async function* candidates(
       detail !== null &&
       "exitCode" in detail &&
       detail.exitCode === 137;
-    const signals = MEMORY.filter(([name, pattern]) => {
-      if (name === "assistant-line" && role !== "assistant") return false;
-      return pattern.test(text) || (name === "exit-137" && exit);
-    }).map(([name]) => name);
-    if (signals.length === 0) continue;
-    yield { source, database, file, session, turn, entry: id, at: timestamp, role, signals };
+    const signals = memorySignals(stringsOf(entry).join("\n"), role === "assistant", exit);
+    if (signals.length > 0) yield { ...ref, kind: "transcript", claim, role, signals };
   }
-  if (read === 0 || session === undefined) throw new Error("no root transcript or session header");
+  if (session === undefined) throw new Error("no root transcript or session header");
 }
 
 const DISPATCH_QUERIES = [
@@ -111,57 +104,87 @@ async function search(storesFile: string, cutText: string, out: string) {
     throw new Error("search production stores from an authorized Legion issue pod");
   const refusal = outRefusal(out);
   if (refusal !== undefined) throw new Error(refusal);
-  const stores = Stores.parse(JSON.parse(await readFile(storesFile, "utf8")));
-  const cut = parseInstant(z.iso.datetime().parse(cutText));
+  const stores = PodStores.parse(JSON.parse(await readFile(storesFile, "utf8")));
+  const cut = parseInstant(z.iso.datetime({ offset: true }).parse(cutText));
   if (cut === undefined) throw new Error("the population's cut is not an RFC 3339 instant");
   await mkdir(out, { mode: 0o700 });
   const results = await open(path.join(out, "transcript-candidates.jsonl"), "wx", 0o600);
-  const observations: unknown[] = [];
+  const observations = [];
+  const noticeInputs: TranscriptFinding[] = [];
   try {
     for (const { database, serviceFile, passFile, archive } of stores) {
       const beganAt = new Date().toISOString();
       const env = { PATH: process.env.PATH, PGSERVICEFILE: serviceFile, PGPASSFILE: passFile };
-      let connected: string | undefined;
-      for await (const line of readOnlyLines("SELECT current_database();", [], env))
-        connected = line;
-      if (connected !== database)
-        throw new Error(`read-only service did not connect to ${database}`);
+      const failures: { source: "store" | "archive"; reason: string }[] = [];
       let found = 0;
       let unreadable = 0;
       const live = new Set<string>();
+      const readLive = new Set<string>();
       const scan = async (
         file: string,
         source: "store" | "archive",
         pieces: AsyncIterable<string> | Iterable<string>
-      ) => {
+      ): Promise<boolean> => {
         try {
-          for await (const candidate of candidates(file, source, database, pieces, cut)) {
-            await results.write(`${JSON.stringify(candidate)}\n`);
+          for await (const row of candidates(file, source, database, pieces, cut)) {
+            if (row.kind === "worker-died" || row.role === "toolResult") noticeInputs.push(row);
+            if (row.kind === "worker-died") continue;
+            const { claim: _claim, ...reference } = row;
+            await results.write(`${JSON.stringify(reference)}\n`);
             found++;
           }
+          return true;
         } catch {
           unreadable++;
           await results.write(`${JSON.stringify({ unreadable: true, database, source, file })}\n`);
+          return false;
         }
       };
-      for await (const item of readOnlyLines(PATH_SQL, [`root_path=${RootPath.source}`], env)) {
-        const file = z.string().parse(JSON.parse(item));
-        live.add(file);
-        await scan(file, "store", liveParts(file, env));
-      }
-      // The archive verifies the object's digest and generation before returning its text.
-      const archived = openArchive(archive, database, 120_000);
-      let older = 0;
-      for (const row of await archived.rows(0)) {
-        if (live.has(row.key) || !RootPath.test(row.key)) continue;
-        older++;
-        await scan(
-          row.key,
-          "archive",
-          (async function* () {
-            yield await archived.text(row);
-          })()
+      // Drain the path query and close its read-only transaction before opening transcript reads.
+      try {
+        const connected = await Array.fromAsync(
+          readOnlyLines("SELECT current_database();", [], env)
         );
+        if (connected.length !== 1 || connected[0] !== database) {
+          failures.push({ source: "store", reason: "wrong-database" });
+        } else {
+          for await (const item of readOnlyLines(PATH_SQL, [`root_path=${RootPath.source}`], env)) {
+            const file = z.string().parse(JSON.parse(item));
+            if (!RootPath.test(file)) throw new Error("the path query returned an unexpected path");
+            live.add(file);
+          }
+        }
+      } catch {
+        failures.push({ source: "store", reason: "inventory-unreadable" });
+      }
+      for (const file of live) {
+        if (await scan(file, "store", liveParts(file, env))) readLive.add(file);
+      }
+      let older = 0;
+      let archivedRoots = 0;
+      let readArchived = 0;
+      try {
+        // The archive verifies the object's digest and generation before returning its text.
+        const archived = openArchive(archive, database, 120_000);
+        for (const row of await archived.rows(0)) {
+          if (!RootPath.test(row.key)) continue;
+          archivedRoots++;
+          if (readLive.has(row.key)) continue;
+          older++;
+          if (
+            await scan(
+              row.key,
+              "archive",
+              (async function* () {
+                yield await archived.text(row);
+              })()
+            )
+          ) {
+            readArchived++;
+          }
+        }
+      } catch {
+        failures.push({ source: "archive", reason: "inventory-unreadable" });
       }
       observations.push({
         database,
@@ -169,51 +192,48 @@ async function search(storesFile: string, cutText: string, out: string) {
         endedAt: new Date().toISOString(),
         archive,
         live: live.size,
+        readLive: readLive.size,
+        archivedRoots,
         archived: older,
+        readArchived,
         found,
         unreadable,
+        failures,
+        empty: readLive.size + readArchived === 0,
+        complete: failures.length === 0 && unreadable === 0 && readLive.size + readArchived > 0,
       });
     }
   } finally {
     await results.close();
   }
-  const dispatch = [];
-  for (const [index, query] of DISPATCH_QUERIES.entries()) {
-    let offset = 0;
-    for (;;) {
-      const beganAt = new Date().toISOString();
-      const cmd = [
-        "dispatch",
-        "search",
-        "--query",
-        query,
-        "--as-of",
-        cutText,
-        "--limit",
-        "50",
-        "--offset",
-        String(offset),
-      ];
-      const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
-      const [text, errors, status] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
-      const file = `dispatch-${index + 1}-${offset}.txt`;
-      await writeFile(path.join(out, file), `${text}${errors}`, { mode: 0o600, flag: "wx" });
-      dispatch.push({ cmd, file, beganAt, endedAt: new Date().toISOString(), status });
-      const next = /^Next page: offset (\d+)\.$/m.exec(text)?.[1];
-      if (status !== 0 || next === undefined) break;
-      if (Number(next) <= offset) throw new Error("the Dispatch search pagination did not advance");
-      offset = Number(next);
-    }
-  }
+  const atCut: CutRead = (paths, at) => captureDispatch(process.env, paths, at);
+  const dispatch = await searchDispatchText(cutText, DISPATCH_QUERIES, atCut);
+  const handoffs = await searchHandoffs(cutText, {
+    atCut,
+    present: (route) => presentRead(process.env, route),
+  });
+  const notices = pairWorkerDeaths(noticeInputs);
+  const workerDeaths = {
+    cut: cutText,
+    source: "Envoy cards persisted in the enumerated session transcripts",
+    scope: "No coverage of daemon or Envoy notices that no enumerated transcript retained.",
+    complete:
+      observations.every(({ complete }) => complete) &&
+      notices.every(({ unreadable }) => !unreadable),
+    notices,
+    candidates: notices.filter(({ candidate }) => candidate).length,
+    unpaired: notices.filter(({ priorMemory }) => priorMemory === undefined).length,
+    unreadable: notices.filter(({ unreadable }) => unreadable).length,
+  };
+  const complete =
+    dispatch.every((read) => read.complete) && handoffs.complete && workerDeaths.complete;
   await writeFile(
     path.join(out, "search.json"),
     JSON.stringify(
       {
         cut: cutText,
+        complete,
+        transcriptCandidates: "transcript-candidates.jsonl",
         pathQuery: PATH_SQL,
         rootPath: RootPath.source,
         partsQuery: PIECES_SQL,
@@ -224,22 +244,45 @@ async function search(storesFile: string, cutText: string, out: string) {
         })),
         observations,
         dispatch,
+        handoffs,
+        workerDeaths,
       },
       null,
       2
     ),
     { mode: 0o600, flag: "wx" }
   );
+  if (!complete)
+    throw new Error("source coverage is incomplete. Read search.json in the output directory");
 }
+
+export { candidates, pairWorkerDeaths, RootPath, searchDispatchText, searchHandoffs };
+
+const USAGE = `usage: bun pod-wish-search.ts <stores.json> <cut> <new-private-directory>
+
+Run in an authorized Legion issue pod. Use its scoped Dispatch read access.
+The default uses a broker credential limited to reads. Use SKILL_REBUILD_AS_OF=query only with an authorized Dispatch credential.
+List every deployment's session store in stores.json, including those that hold controller sessions.
+Each entry needs database, absolute serviceFile and passFile paths, and a gs:// archive location.
+Use read-only PostgreSQL access through the rebuild service. Use the pod's archive read access.
+Set cut to the population's past RFC 3339 instant.
+Set the output directory to a new path outside every checkout. Keep it private.
+
+The search reads Dispatch text and the event inventory at the cut. Handoff bodies are present reads.
+It reads worker-died notices only from retained Envoy cards in the supplied session stores and archives.
+If a source is incomplete, the command saves the record and exits nonzero. Do not treat it as a clean search.`;
 
 if (import.meta.main) {
   const [stores, cut, out, ...rest] = Bun.argv.slice(2);
-  try {
-    if (!stores || !cut || !out || rest.length)
-      throw new Error("usage: pod-wish-search.ts <stores.json> <cut> <new-private-directory>");
-    await search(stores, cut, out);
-  } catch (error) {
-    console.error(`pod-wish-search: ${error instanceof Error ? error.message : "search failed"}`);
-    process.exitCode = 1;
+  if (stores === "--help" && cut === undefined) {
+    console.log(USAGE);
+  } else {
+    try {
+      if (!stores || !cut || !out || rest.length) throw new Error(USAGE);
+      await search(stores, cut, out);
+    } catch (error) {
+      console.error(`pod-wish-search: ${error instanceof Error ? error.message : "search failed"}`);
+      process.exitCode = 1;
+    }
   }
 }

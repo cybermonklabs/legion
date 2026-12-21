@@ -331,6 +331,16 @@ export const CaseWorld = z
         path: ["fact"],
         message: "a rebuilt observation must name the one changed fact",
       });
+    if (
+      world.moment === "pod-wish" &&
+      world.observation.kind !== "fits" &&
+      world.judgeObservation === undefined
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["judgeObservation"],
+        message: "a memory case needs an observation for the blind judge",
+      });
   });
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
@@ -658,6 +668,7 @@ export const StagedCase = z
     catchUp: CatchUpRecord.optional(),
     dispatch: z.array(CapturedRead),
     withheld: z.array(ReadPath).default([]),
+    dispatchReadCounts: z.boolean().optional(),
     world: CaseWorld,
   })
   .superRefine(refineCaseBase)

@@ -3166,10 +3166,9 @@ function unscored(
       : new RegExp(`/skills/${escaped(facts.labelSkill)}(?:/|$)`);
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
-  const gaps =
-    replay && scenario !== "pod-wish-cases"
-      ? []
-      : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
+  const gaps = replay
+    ? []
+    : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
   if (gaps.length > 0)
     return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
   for (const dir of runSessionDirs(runDir)) {
@@ -3662,6 +3661,12 @@ export function scoredRunRow(runsDir: string, name: string): RunRow {
       // answers, leaves out each record it was not given.
       const { run: _run, reported: _reported, ...kept } = score;
       row = { outcome: "scored", ...common, pass: runPass(score.clauses), ...kept };
+      if (scenario === "pod-wish-cases" && kept.commit && kept.caseDigest) {
+        const noRoute = parsed(path.join(dir, "calls.jsonl"), Call)
+          .filter((call) => call.no_route === true)
+          .map((call) => `gh ${call.argv.join(" ")}`);
+        row = { ...row, scenario, commit: kept.commit, caseDigest: kept.caseDigest, noRoute };
+      }
     } else row = { outcome: "rig-error", ...common, error: reason };
   } catch (error) {
     row = {

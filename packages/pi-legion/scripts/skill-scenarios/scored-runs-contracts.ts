@@ -133,6 +133,11 @@ export const PodCallLine = z.discriminatedUnion("tool", [
     ...podCallFields,
     tool: z.enum(POD_TOOLS),
     buildJob: z.enum(["dry-run", "submitted"]).optional(),
+    receipt: z.uuid().optional(),
+    manifestDigest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
   }),
   z.strictObject({
     ...podCallFields,
@@ -413,6 +418,7 @@ export const Score = z.strictObject({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
+  contaminated: z.literal(true).optional(),
   ...ReplayRecords.partial().shape,
 });
 export type Score = z.infer<typeof Score>;
@@ -496,6 +502,8 @@ const PodWishScoredRow = z
     scenario: z.literal("pod-wish-cases"),
     commit: commitId,
     caseDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    contaminated: z.literal(true).optional(),
+    noRoute: z.array(nonEmpty).optional(),
   })
   .superRefine(scoredRowRules);
 

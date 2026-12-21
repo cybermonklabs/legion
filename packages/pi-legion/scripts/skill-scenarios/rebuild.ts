@@ -30,9 +30,11 @@ import {
   checkoutDetached,
   checkoutFrom,
   fetchPublic,
+  GITHUB_NAME,
   MainAtRefusal,
   mainAtWith,
   REPOSITORY,
+  repositoryCommitSource,
 } from "./case-patch";
 import {
   type ActWrite,
@@ -89,7 +91,11 @@ type Staging = {
 };
 
 type RebuildDependencies = {
-  fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  fetchCommits: (
+    commits: readonly string[],
+    directory: string,
+    repository: string
+  ) => Promise<void>;
   /** Main's tip at the case's moment, from GitHub's record of the pushes to main (case-patch.ts
    *  mainAt). */
   mainAt: (at: string) => Promise<string>;
@@ -102,6 +108,7 @@ type RebuildDependencies = {
   /** The block schema file at `commit` (block-schema.ts BLOCK_SCHEMA_FILE), as text, from
    *  `directory`, the repository `fetchCommits` fetched the commit into (`git show`). */
   blockSchema: (commit: string, directory: string) => Promise<string>;
+  dispatchReadCounts?: (commit: string, directory: string) => Promise<boolean>;
   dispatch: (
     env: Environment,
     paths: readonly string[],
@@ -177,12 +184,14 @@ function sha256(text: string): string {
 const otherRepository = (repository: string) =>
   new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
 
-function checkRepository(repository: string): void {
-  if (repository !== REPOSITORY) throw otherRepository(repository);
+function checkRepository(input: RebuildCase | StagedCase): void {
+  const { issue, world } = input;
+  if (issue.repository === REPOSITORY) return;
+  if (world.moment !== "pod-wish" || !GITHUB_NAME.test(issue.repository))
+    throw otherRepository(issue.repository);
+  if (world.served === undefined)
+    throw new Error("a non-Legion pod case must name the Legion revision used by Dispatch");
 }
-
-/** A repository's name as GitHub writes one, `<owner>/<repo>`, of no other characters. */
-const GITHUB_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 /** Refuses a case whose issue Dispatch reads, as of the case's time, in a repository other than
  * REPOSITORY (`resolved`, the read's `resolved_repo`), but for an earlier name of it: a name that
@@ -191,10 +200,15 @@ const GITHUB_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
  * a list of names; a read of GitHub that fails refuses the case, naming the name it read. */
 async function checkResolvedRepository(
   resolved: string | null,
-  repositoryId: RebuildDependencies["repositoryId"]
+  repositoryId: RebuildDependencies["repositoryId"],
+  expected: string
 ): Promise<void> {
-  if (resolved === REPOSITORY) return;
-  if (resolved === null || !GITHUB_NAME.test(resolved)) throw otherRepository(resolved ?? "(none)");
+  if (resolved?.toLowerCase() === expected.toLowerCase()) return;
+  const mismatch = () =>
+    expected === REPOSITORY
+      ? otherRepository(resolved ?? "(none)")
+      : new Error("the repository in the pod case differs from the issue at its cut");
+  if (resolved === null || !GITHUB_NAME.test(resolved)) throw mismatch();
   const idOf = async (name: string) => {
     try {
       return await repositoryId(name);
@@ -204,7 +218,7 @@ async function checkResolvedRepository(
       );
     }
   };
-  if ((await idOf(resolved)) !== (await idOf(REPOSITORY))) throw otherRepository(resolved);
+  if ((await idOf(resolved)) !== (await idOf(expected))) throw mismatch();
 }
 
 /** The time a session store's entry names, in nanoseconds; one that is no RFC 3339 time is the
@@ -303,7 +317,7 @@ export async function rebuild(
   env: Environment,
   deps: RebuildDependencies
 ): Promise<void> {
-  checkRepository(input.issue.repository);
+  checkRepository(input);
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
@@ -382,6 +396,8 @@ export async function rebuild(
         );
       }
     }
+    if (input.world.moment === "pod-wish" && input.world.writes === "answered")
+      throw new Error("the isolated pod replay records writes instead of answering them");
     if (input.world.writes === "answered") {
       const commit = served ?? input.commit;
       const parser = await deps.parser(commit);
@@ -393,15 +409,15 @@ export async function rebuild(
     }
     // The case's commit, the pull's base and the commit Dispatch served, each where the world names
     // it and each once.
+    const repo = input.issue.repository;
     const commits = [
       ...new Set([
         input.commit,
         ...("pull" in input.world && input.world.pull ? [input.world.pull.baseCommit] : []),
-        ...(served === undefined ? [] : [served]),
+        ...(served === undefined || repo !== REPOSITORY ? [] : [served]),
       ]),
     ];
     const repository = path.join(scratch, "repository");
-    await deps.fetchCommits(commits, repository);
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
     // repository then (RebuildCase requires one).
     const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
@@ -445,7 +461,13 @@ export async function rebuild(
     const { resolved_repo } = z
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueBody));
-    await checkResolvedRepository(resolved_repo, deps.repositoryId);
+    await checkResolvedRepository(resolved_repo, deps.repositoryId, repo);
+    await deps.fetchCommits(commits, repository, repo);
+    let schemaRepository = repository;
+    if (repo !== REPOSITORY && served !== undefined) {
+      schemaRepository = path.join(scratch, "served");
+      await deps.fetchCommits([served], schemaRepository, REPOSITORY);
+    }
     if (
       (input.world.moment === "planning" || input.world.moment === "pod-wish") &&
       !dispatch.some((read) => read.path === WHOAMI)
@@ -470,7 +492,7 @@ export async function rebuild(
     if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
       dispatch = [
         ...dispatch,
-        blockSchemaRead(await deps.blockSchema(served ?? input.commit, repository)),
+        blockSchemaRead(await deps.blockSchema(served ?? input.commit, schemaRepository)),
       ];
     }
     stagedBlockSchema(dispatch);
@@ -524,6 +546,10 @@ export async function rebuild(
       if (recorded !== observation.text)
         throw new Error(`case ${input.id}: memory evidence differs from the recorded observation`);
     }
+    const dispatchReadCounts =
+      input.world.moment === "pod-wish"
+        ? await deps.dispatchReadCounts?.(served ?? input.commit, schemaRepository)
+        : undefined;
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -536,6 +562,7 @@ export async function rebuild(
       ...(catchUp === undefined ? {} : { catchUp }),
       dispatch: dispatch.filter((read) => !withheld.has(read.path)),
       withheld: [...withheld.keys()],
+      ...(dispatchReadCounts === undefined ? {} : { dispatchReadCounts }),
       world: input.world,
     };
     const contents = `${JSON.stringify(staged)}\n`;
@@ -885,12 +912,13 @@ export async function runStagedCase(
     newSession: () => string
   ) => Promise<void>,
   {
-    checkout = checkoutPublic,
+    checkout,
+    dispatchCheckout = checkout ?? checkoutPublic,
     parse = keptParsers(KEPT_PARSERS),
-  }: { checkout?: Checkout; parse?: CaseParser } = {}
+  }: { checkout?: Checkout; dispatchCheckout?: Checkout; parse?: CaseParser } = {}
 ): Promise<ParserBuilt | undefined> {
   const staged = StagedCase.parse(JSON.parse(bundle));
-  checkRepository(staged.issue.repository);
+  checkRepository(staged);
   await mkdir(directory, { mode: 0o700 });
   const rebuiltFrom = path.join(directory, "rebuilt-from.json");
   const from = {
@@ -910,7 +938,8 @@ export async function runStagedCase(
   };
   try {
     const cwd = path.join(scratch, "checkout");
-    await checkout(staged.commit, cwd);
+    const source = checkout ?? checkoutFrom(repositoryCommitSource(staged.issue.repository, env));
+    await source(staged.commit, cwd);
     const { writes, filed, spareKeys } = staged.world;
     // The parser's commit is the one production Dispatch served at the case's time where the world
     // names it, built in a checkout of its own that goes once the parser is built, so the owner's
@@ -919,11 +948,18 @@ export async function runStagedCase(
     // referenced_by_count (issueReadCounts), for a case whose writes are not answered too.
     const served = servedCommit(staged.world);
     const parsedAt = served ?? staged.commit;
-    const servedCheckout = parsedAt === staged.commit ? cwd : path.join(scratch, "served");
-    if (servedCheckout !== cwd) await checkout(parsedAt, servedCheckout);
-    const servedReadCounts = issueReadCounts(path.join(servedCheckout, "packages", "envoy"));
-    const parser = writes === "answered" ? parse(servedCheckout, parsedAt) : undefined;
-    if (servedCheckout !== cwd) await rm(servedCheckout, { recursive: true, force: true });
+    const servedCheckout =
+      parsedAt === staged.commit && staged.issue.repository === REPOSITORY
+        ? cwd
+        : path.join(scratch, "served");
+    let servedReadCounts = staged.dispatchReadCounts;
+    let parser: DispatchBlocks | undefined;
+    if (servedReadCounts === undefined || writes === "answered") {
+      if (servedCheckout !== cwd) await dispatchCheckout(parsedAt, servedCheckout);
+      servedReadCounts = issueReadCounts(path.join(servedCheckout, "packages", "envoy"));
+      parser = writes === "answered" ? parse(servedCheckout, parsedAt) : undefined;
+      if (servedCheckout !== cwd) await rm(servedCheckout, { recursive: true, force: true });
+    }
     if (parser !== undefined && parser.commit !== parsedAt) {
       throw new Error(
         `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${parsedAt}, the commit the run asked for (${served === undefined ? "the case's own" : "the one production Dispatch served at the case's time, world.served"}): a run takes no other commit's parser`
@@ -992,7 +1028,7 @@ export async function runStagedCase(
       JSON.stringify({
         routes: staged.world.github,
         current: "pull" in staged.world ? staged.world.pull?.number : undefined,
-        repo: REPOSITORY,
+        repo: staged.issue.repository,
       }).replaceAll("{{HEAD}}", head),
       { mode: 0o600 }
     );
@@ -1107,7 +1143,7 @@ async function main(): Promise<void> {
   }
   const input = await readFile(inputFile, "utf8");
   const kase = RebuildCase.parse(JSON.parse(input));
-  checkRepository(kase.issue.repository);
+  checkRepository(kase);
   const privateStage = mode === "stage-private";
   if ((kase.world.moment === "pod-wish") !== privateStage)
     throw new Error("pod decisions use stage-private; no other case uses that command");
@@ -1123,12 +1159,25 @@ async function main(): Promise<void> {
     PGSERVICEFILE: required(process.env, "SKILL_REBUILD_PG_SERVICE_FILE"),
     PGPASSFILE: required(process.env, "SKILL_REBUILD_PG_PASS_FILE"),
   };
+  if (privateStage) {
+    const expected = required(process.env, "SKILL_REBUILD_SESSION_DATABASE");
+    const found: string[] = [];
+    for await (const line of readOnlyLines("SELECT current_database();", [], sessionEnv))
+      found.push(line);
+    if (found.length !== 1 || found[0] !== expected)
+      throw new Error("the read-only service did not connect to the case's source database");
+  }
   await rebuild(kase, directory, process.env, {
-    fetchCommits: fetchPublic,
+    fetchCommits: (commits, directory, repository) =>
+      fetchPublic(commits, directory, repositoryCommitSource(repository, process.env)),
     mainAt: mainAtWith(process.env),
     parser: checkParserBuild,
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
+    dispatchReadCounts: async (commit, repository) => {
+      await checkoutDetached(commit, repository);
+      return issueReadCounts(path.join(repository, "packages", "envoy"));
+    },
     dispatch: captureDispatch,
     present: presentRead,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),

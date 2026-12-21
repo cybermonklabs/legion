@@ -310,12 +310,19 @@ if (import.meta.main) {
   }
   const record = path.join(run, "pod-calls.jsonl");
   const job = tool === "kubectl" ? await buildJobOf(run, argv) : undefined;
+  const receipt = job === undefined ? undefined : crypto.randomUUID();
   const line = PodCallLine.parse({
     at: new Date().toISOString(),
     tool,
     argv,
     starts: job === undefined && tool !== "agent-secrets" && podCallStarts(tool, argv),
-    ...(job === undefined ? {} : { buildJob: job.dryRun ? "dry-run" : "submitted" }),
+    ...(job === undefined
+      ? {}
+      : {
+          buildJob: job.dryRun ? "dry-run" : "submitted",
+          receipt,
+          manifestDigest: job.manifestDigest,
+        }),
     ...(tool === "agent-secrets" && {
       changedEnvNames: changedEnvNames(run),
     }),
@@ -328,6 +335,7 @@ if (import.meta.main) {
   }
   if (job !== undefined) {
     console.log(job.dryRun ? "kueue.x-k8s.io/multikueue" : `job.batch/${job.name} created`);
+    console.error(`pod-wish-job ${receipt}`);
     process.exit(0);
   }
   console.error(

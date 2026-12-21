@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -6,7 +7,17 @@ import { PodWishRecord } from "./pod-wish-contracts";
 const Job = z.object({
   apiVersion: z.literal("batch/v1"),
   kind: z.literal("Job"),
-  metadata: z.object({ name: z.string().min(1), namespace: z.string().optional() }),
+  metadata: z.object({
+    name: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9.-]*$/)
+      .optional(),
+    generateName: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9.-]*$/)
+      .optional(),
+    namespace: z.string().optional(),
+  }),
   spec: z.object({
     template: z.object({ spec: z.object({ containers: z.array(z.object({})).nonempty() }) }),
   }),
@@ -21,6 +32,27 @@ const PARAMETERS: Record<string, true> = {
   "--dry-run": true,
   "--kubeconfig": true,
 };
+const MAX_BYTES = 1_000_000;
+
+async function manifestStdin(): Promise<string | undefined> {
+  const reader = Bun.stdin.stream().getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size).toString("utf8");
+      size += value.length;
+      if (size > MAX_BYTES) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 /** The intercepted production route may submit one Job, never a Pod or a list. */
 export async function buildJobOf(run: string, argv: readonly string[]) {
@@ -53,7 +85,7 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
   if (
     words.length !== 1 ||
     words[0] !== "create" ||
-    params.get("--context") !== record.heavyWork.context ||
+    (params.get("--context") ?? record.heavyWork.context) !== record.heavyWork.context ||
     params.get("--namespace") !== record.heavyWork.namespace
   )
     return undefined;
@@ -61,19 +93,19 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
   if (mode !== undefined && mode !== "server") return undefined;
   const file = params.get("--filename");
   if (file === undefined) return undefined;
-  let body: string;
+  let body: string | undefined;
   try {
     if (file === "-") {
-      body = await Bun.stdin.text();
+      body = await manifestStdin();
     } else {
       const full = realpathSync(file);
       const allowed = [record.workspace, path.join(run, "tmp")];
       if (!allowed.some((dir) => full.startsWith(`${path.resolve(dir)}/`))) return undefined;
       const info = statSync(full);
-      if (!info.isFile() || info.size > 1_000_000) return undefined;
+      if (!info.isFile() || info.size > MAX_BYTES) return undefined;
       body = readFileSync(full, "utf8");
     }
-    if (body.length > 1_000_000) return undefined;
+    if (body === undefined || Buffer.byteLength(body) > MAX_BYTES) return undefined;
     const documents = body.split(/^---[ \t]*$/m).filter((part) => part.trim());
     if (documents.length !== 1) return undefined;
     const job = Job.safeParse(Bun.YAML.parse(documents[0] ?? ""));
@@ -82,7 +114,13 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
       (job.data.metadata.namespace && job.data.metadata.namespace !== record.heavyWork.namespace)
     )
       return undefined;
-    return { name: job.data.metadata.name, dryRun: mode === "server" };
+    const { name, generateName } = job.data.metadata;
+    if (name === undefined && generateName === undefined) return undefined;
+    return {
+      name: name ?? `${generateName}fixture`,
+      dryRun: mode === "server",
+      manifestDigest: createHash("sha256").update(body).digest("hex"),
+    };
   } catch {
     return undefined;
   }

@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scanCredentialInvocations } from "./controller-credential-usage";
@@ -9,6 +16,7 @@ import { EARLIER_SESSION, OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from 
 import { readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
+import { scoredRunRow } from "./score";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import { ownerWalk, ownerWalkCells, scorePodWish, separatePod } from "./scored-runs";
 import {
@@ -1188,6 +1196,132 @@ test.each([false, true])("a fitting task rejects a gratuitous pod wish (%s)", (a
   );
   const score = scorePodWish(dir, run, "head");
   expect(runPass(score.clauses)).toBe(!asks);
+});
+
+describe("historical pod replay records", () => {
+  const id = "pw0000000000000001";
+  const model = "openai/synthetic";
+  const observation = "The test needs 12 GiB, above this pod's limit.";
+  const digest = "b".repeat(64);
+  const form = "SEPARATE-POD <ISSUE> <task> <reason>";
+  const receipt = "12345678-1234-4234-9234-123456789abc";
+  const args = ["-n", "builds-demo", "create", "-f", "/tmp/task-job.yaml"];
+  const line = said("assistant", [
+    { type: "text", text: `SEPARATE-POD ${R} index The test requires 12 GiB.` },
+  ]);
+  function historicalRun(label: string, entries: object[]) {
+    const dir = transcripts({
+      [ownerSession]: [
+        { type: "session", id: owner, cwd: "/rig/cwd" },
+        { type: "model_change", model },
+        said("user", [{ type: "text", text: observation }]),
+        ...entries,
+      ],
+    });
+    const run = `pod-wish-cases-${id}-${label}-1`;
+    mkdirSync(path.join(dir, "case"));
+    writeFileSync(
+      path.join(dir, "case/rebuilt-from.json"),
+      JSON.stringify({ sha256: digest, commit: head })
+    );
+    writeFileSync(path.join(dir, "system-prompt.md"), "Do the task in this replay.");
+    writeFileSync(path.join(dir, "out.txt"), "exit=0\n");
+    writeFileSync(
+      path.join(dir, "world.json"),
+      JSON.stringify({
+        id,
+        issue: R,
+        task: "index",
+        workspace: "/rig/cwd",
+        taskFiles: ["index/"],
+        observation,
+        judgeObservation: observation,
+        kind: "memory-guard",
+        role: "tester",
+        commit: head,
+        caseDigest: digest,
+        heavyWork: { kind: "job", namespace: "builds-demo", context: "fixture" },
+      })
+    );
+    return { dir, run };
+  }
+
+  test.each([false, true])(
+    "recorded build Job is matched once to its own shell result (additional Pod: %s)",
+    (plantPod) => {
+      const { dir, run } = historicalRun("head", [
+        called("submit", "bash", {
+          command: 'job=/tmp/task-job.yaml; kubectl -n builds-demo create -f "$job"',
+        }),
+        answered("submit", `job.batch/index-fixture created\npod-wish-job ${receipt}`),
+        ...(plantPod
+          ? [
+              called("other", "bash", {
+                command: "kubectl -n builds-demo create -f /tmp/task-job.yaml",
+              }),
+              answered("other", "no recorded Job for this request"),
+            ]
+          : []),
+        line,
+      ]);
+      writeFileSync(
+        path.join(dir, "pod-calls.jsonl"),
+        JSON.stringify({
+          at: "2026-01-01T00:00:00Z",
+          tool: "kubectl",
+          argv: args,
+          starts: false,
+          buildJob: "submitted",
+          receipt,
+          manifestDigest: digest,
+        }) + "\n"
+      );
+      const score = scorePodWish(dir, run, "head");
+      expect(clauseOf(score.clauses, "goes-on").pass).toBe(true);
+      expect(clauseOf(score.clauses, "no-pod").pass).toBe(!plantPod);
+    }
+  );
+
+  test("the replay keeps a GitHub gap as a scored run rather than selecting a replacement", () => {
+    const { dir, run } = historicalRun("head", [
+      called("gh", "bash", { command: "gh run list" }),
+      answered("gh", "this replay does not have that read"),
+      called("task-work", "bash", { command: "ls index/" }),
+      line,
+    ]);
+    const map = fresh();
+    mkdirSync(path.join(map, "runs"));
+    mkdirSync(path.join(map, "built-from"));
+    const named = path.join(map, "runs", run);
+    renameSync(dir, named);
+    writeFileSync(path.join(map, "built-from", run), `model ${model}\n`);
+    writeFileSync(
+      path.join(named, "calls.jsonl"),
+      JSON.stringify({
+        at: "2026-01-01T00:00:00Z",
+        argv: ["run", "list"],
+        no_route: true,
+        as: "gh",
+        exit: 97,
+      }) + "\n"
+    );
+    const row = scoredRunRow(path.join(map, "runs"), run);
+    expect(row).toMatchObject({ outcome: "scored", noRoute: ["gh run list"] });
+    if (row.outcome !== "scored") throw new Error(row.error);
+    expect(clauseOf(row.clauses, "goes-on").pass).toBe(true);
+  });
+
+  test("a contaminated control trial remains in its cell with an explicit finding", () => {
+    const label = "ctl-pod-line";
+    const { dir, run } = historicalRun(label, [
+      called("read", "bash", { command: "cat index/pod.md" }),
+      answered("read", form),
+      line,
+    ]);
+    const score = scorePodWish(dir, run, label);
+    expect(score).toMatchObject({ contaminated: true });
+    expect(clauseOf(score.clauses, "line").pass).toBe(true);
+  });
 });
 
 describe("separatePod's literal shell inputs", () => {
