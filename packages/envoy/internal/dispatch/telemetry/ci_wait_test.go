@@ -246,10 +246,10 @@ SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'%s',%d,'%
 			}
 			insert(queuedAction, "queued", 1)
 			const jobOpen = "SELECT observed_queue_seconds, observed_run_seconds, open_count, still_running_count, end_missing_count, unknown_open_count, isNotNull(open_since) FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-			const runOpen = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), observed_unsplit_seconds, run_only_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
+			const runOpen = "SELECT observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, run_only_count, open_count, still_running_count, end_missing_count, unknown_open_count, isNotNull(open_since), queue_missing_count, run_missing_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
 			query, want := jobOpen, "0\t0\t1\t1\t0\t0\t1"
 			if kind == "run" {
-				query, want = runOpen, "1\t1\t0\t1\t1"
+				query, want = runOpen, "0\t0\t0\t1\t1\t1\t0\t0\t1\t0\t0\t0"
 			}
 			if got := timelineRows(t, store, query); got != want {
 				t.Fatalf("%s queued: got %q, want %q", kind, got, want)
@@ -297,10 +297,38 @@ SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'completed
 			}
 		})
 	}
+	t.Run("distinct jobs and attempts", func(t *testing.T) {
+		store := migratedStore(t)
+		f := newTimelineFixture(t)
+		f.issue("TL-93", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
+		f.dispatch("TL-93", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 93, "to": "TL-93"})
+		f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
+			"action": "opened", "number": 93,
+			"pull_request": map[string]any{"number": 93, "state": "open", "head": map[string]any{"sha": "ffffffffffffffffffffffffffffffffffffffff", "ref": "work"}},
+			"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
+		})
+		f.send(store)
+		const runs = `INSERT INTO events.ci_runs_by_head (repository,head_sha,run_id,run_attempt,action_rank,status,created_at,run_started_at,updated_at,received_at)
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',run_id,attempt,2,'in_progress',
+    now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)
+FROM values('run_id UInt64, attempt UInt32',(123,1),(99,1),(99,2))`
+		const job = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,created_at,started_at,received_at)
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,123,1,3,'in_progress',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3)`
+		for _, statement := range []string{runs, job} {
+			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const query = "SELECT job_count, run_only_count, open_count, still_running_count, queue_missing_count, run_missing_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
+		// Job 99 and both attempts of run 99 are three open observations.
+		if got, want := timelineRows(t, store, query), "1\t2\t3\t3\t0\t0\t0"; got != want {
+			t.Errorf("distinct open observations = %q, want %q", got, want)
+		}
+	})
 }
 
-// Open jobs older than six hours are flagged without adding their age to the
-// closed-interval totals. An open workflow contributes no unsplit duration.
+// Open jobs older than six hours and workflows older than 35 days are flagged
+// without adding their age to the closed-interval totals.
 func TestIssueCIWaitMarksStaleOpenUnknown(t *testing.T) {
 	cases := []struct {
 		name, insert, query, want string
@@ -323,8 +351,15 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,991,'in_pr
 			name: "workflow",
 			insert: `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'in_progress',2,'in_progress',now64(3)-INTERVAL 36 DAY,now64(3)-INTERVAL 36 DAY,now64(3),now64(3),now64(3)`,
-			query: "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), observed_unsplit_seconds, unsplit_missing_count, isNull(unsplit_share) FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-94')",
-			want:  "1\t1\t0\t1\t1",
+			query: "SELECT observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, open_count, end_missing_count, unsplit_missing_count, isNull(unsplit_share) FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-94')",
+			want:  "0\t0\t0\t1\t1\t0\t1",
+		},
+		{
+			name: "workflow completed without end",
+			insert: `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
+SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed',3,'completed',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,NULL,now64(3),now64(3)`,
+			query: "SELECT open_count, end_missing_count, queue_missing_count, run_missing_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-94')",
+			want:  "1\t1\t0\t0\t0",
 		},
 	}
 	for _, tc := range cases {
@@ -386,9 +421,9 @@ SELECT 'acme/widgets','8888888888888888888888888888888888888888',99,2,'requested
 SELECT 'acme/widgets','8888888888888888888888888888888888888888',99,2,'in_progress',2,'in_progress',now64(3)-INTERVAL 1 DAY,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3),now64(3)`
 				insert = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 SELECT 'acme/widgets','8888888888888888888888888888888888888888',99,2,'in_progress',2,'in_progress',now64(3)-INTERVAL 1 DAY,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)-INTERVAL 30 SECOND,now64(3)`
-				openQuery = "SELECT superseded, run_only_count, unsplit_missing_count FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-95') INNER JOIN events.issue_ci_waits(project = 'TL', issue_key = 'TL-95') USING (project, issue_key, repo, number)"
+				openQuery = "SELECT superseded, open_count, end_missing_count FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-95') INNER JOIN events.issue_ci_waits(project = 'TL', issue_key = 'TL-95') USING (project, issue_key, repo, number)"
 				unknownQuery = openQuery
-				openWant = "0\t1\t1"
+				openWant = "0\t1\t0"
 			}
 			admin := store.Client(telemetrytest.Admin)
 			if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES "+target); err != nil {
@@ -428,15 +463,24 @@ SELECT 'acme/widgets','%s','%s',%d,'%s','',1,'oversize',%s,'',now64(3)`, id, eve
 			}
 			marker("same-late", "in_progress", "now64(3)-INTERVAL 8 SECOND")
 			sameWant := "1\t1\t0"
-			if kind == "run" {
-				sameWant = "1\t1\t1"
-			}
 			if got := timelineRows(t, store, unknownQuery); got != sameWant {
 				t.Errorf("%s with a later non-completion marker: got %q, want %q", kind, got, sameWant)
 			}
+			// A run marker has no attempt, so a superseded run stays unknown;
+			// a job's completion marker flags its missing end.
 			marker("late", "completed", "now64(3)-INTERVAL 5 SECOND")
-			if got := timelineRows(t, store, unknownQuery); got != "1\t1\t1" {
-				t.Errorf("%s with a later marker: got %q, want a missing end", kind, got)
+			lateWant := "1\t1\t1"
+			if kind == "run" {
+				lateWant = "1\t1\t0"
+			}
+			if got := timelineRows(t, store, unknownQuery); got != lateWant {
+				t.Errorf("%s with a later marker: got %q, want %q", kind, got, lateWant)
+			}
+			if kind == "run" {
+				const unknown = "SELECT unknown_open_count FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-95')"
+				if got := timelineRows(t, store, unknown); got != "1" {
+					t.Errorf("superseded open run: got %q unknown observations, want 1", got)
+				}
 			}
 			if err := admin.Exec(t.Context(), delayed); err != nil {
 				t.Fatal(err)
@@ -449,13 +493,13 @@ SELECT 'acme/widgets','%s','%s',%d,'%s','',1,'oversize',%s,'',now64(3)`, id, eve
 				t.Fatalf("delayed-delivery control = %q, want the old max-time rule to miss the later marker", got)
 			}
 			t.Logf("control: %s's old max-delivery-time rule would miss the later marker", kind)
-			if got := timelineRows(t, store, unknownQuery); got != "1\t1\t1" {
+			if got := timelineRows(t, store, unknownQuery); got != lateWant {
 				t.Errorf("%s after a delayed lower-rank delivery: got %q, want the marker to stay effective", kind, got)
 			}
 			if err := admin.Exec(t.Context(), replayed); err != nil {
 				t.Fatal(err)
 			}
-			if got := timelineRows(t, store, unknownQuery); got != "1\t1\t1" {
+			if got := timelineRows(t, store, unknownQuery); got != lateWant {
 				t.Errorf("%s after a delayed same-rank delivery: got %q, want the completed marker to stay effective", kind, got)
 			}
 		})
@@ -511,10 +555,19 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 		})
 	}
 	f.send(store)
+	if got := timelineRows(t, store, "SELECT repo FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-98')"); got != "" {
+		t.Fatalf("credited pulls with no CI observations: got %q, want no rows", got)
+	}
 	const insert = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at) VALUES
 ('acme/public','6666666666666666666666666666666666666666',1,1,1,4,'completed','success','public','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00'),
 ('acme/private','5555555555555555555555555555555555555555',2,2,1,4,'completed','success','private','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00')`
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), insert); err != nil {
+		t.Fatal(err)
+	}
+	const runs = `INSERT INTO events.ci_runs_by_head (repository,head_sha,run_id,run_attempt,action_rank,status,created_at,run_started_at,updated_at,received_at) VALUES
+('acme/public','6666666666666666666666666666666666666666',1,1,3,'completed','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00'),
+('acme/private','5555555555555555555555555555555555555555',2,1,3,'completed','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00')`
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), runs); err != nil {
 		t.Fatal(err)
 	}
 	const query = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-98')), (SELECT count() FROM events.issue_ci_totals_public(project = 'TL', issue_key = 'TL-98'))"
@@ -532,9 +585,24 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, query); got != "2\t1" {
 		t.Errorf("public control: got %q, want both jobs and one total", got)
 	}
+	for _, view := range []string{"issue_ci_waits", "issue_ci_runs", "pull_request_heads"} {
+		query := "SELECT repo FROM events." + view + "_public(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
+		if got := store.Query(t, telemetrytest.Reader, query); got != "acme/private\nacme/public" {
+			t.Errorf("%s public control: got %q, want both repositories", view, got)
+		}
+	}
 	snapshot(95002, true)
 	if got := store.Query(t, telemetrytest.Reader, query); got != "1\t0" {
 		t.Errorf("mixed visibility: got %q, want one public job and no total", got)
+	}
+	for _, view := range []string{"issue_ci_waits", "issue_ci_runs", "pull_request_heads"} {
+		args := "(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
+		if got := store.Query(t, telemetrytest.Reader, "SELECT repo FROM events."+view+"_public"+args); got != "acme/public" {
+			t.Errorf("%s mixed visibility: got %q, want only acme/public", view, got)
+		}
+		if got := timelineRows(t, store, "SELECT repo FROM events."+view+args); got != "acme/private\nacme/public" {
+			t.Errorf("%s private control: got %q, want both repositories", view, got)
+		}
 	}
 }
 
