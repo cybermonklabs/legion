@@ -503,9 +503,9 @@ func TestANativeRunRefusesAnotherNATSMemory(t *testing.T) {
 	}
 }
 
-// A replica's environment holds the run's resources, its arm, the measured context cap and the
-// decision trace of the phase it starts in alone: the run gives fan-out no soft limit, no reserve,
-// no reading age and no sender rate.
+// A replica's environment holds the run's resources, its arm, the measured context cap, the
+// decision trace of the phase it starts in and the stand-in it reads project visibility from
+// alone: the run gives fan-out no soft limit, no reserve, no reading age and no sender rate.
 func TestAReplicaIsGivenNoSoftLimitReserveOrSenderRate(t *testing.T) {
 	t.Parallel()
 	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{
@@ -517,7 +517,8 @@ func TestAReplicaIsGivenNoSoftLimitReserveOrSenderRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"ENVOY_FANOUT_CIPHER_TOKEN_FILE", "ENVOY_FANOUT_CIPHER_URL", "ENVOY_FANOUT_CONTEXT_CAP", "ENVOY_FANOUT_CREDENTIALS_FILE",
-		"ENVOY_FANOUT_DECISION_TRACE", "ENVOY_FANOUT_HOLDER", "ENVOY_FANOUT_LAYOUT", "ENVOY_FANOUT_NATS_URLS", "ENVOY_FANOUT_PARTITIONS", "ENVOY_FANOUT_PROJECTS"}
+		"ENVOY_FANOUT_DECISION_TRACE", "ENVOY_FANOUT_DISPATCH_TOKEN_FILE", "ENVOY_FANOUT_DISPATCH_URL", "ENVOY_FANOUT_HOLDER", "ENVOY_FANOUT_LAYOUT",
+		"ENVOY_FANOUT_NATS_URLS", "ENVOY_FANOUT_PARTITIONS", "ENVOY_FANOUT_PROJECTS"}
 	if got := slices.Sorted(maps.Keys(env)); !slices.Equal(got, want) {
 		t.Errorf("a replica is given %v, want %v", got, want)
 	}
