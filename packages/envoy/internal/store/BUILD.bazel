@@ -65,6 +65,7 @@ go_test(
         "list_matching_twenty_thousand_test.go",
         "loops_test.go",
         "match_bench_test.go",
+        "read_err_test.go",
         "read_test.go",
         "reaper_context_test.go",
         "reaper_test.go",
