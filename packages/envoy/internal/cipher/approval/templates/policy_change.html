@@ -1,0 +1,49 @@
+{{define "policy_change.html"}}{{template "head" .}}
+<div class="policy">
+<dl>
+  <dt>Change</dt><dd><code>{{.Change.ID}}</code></dd>
+  <dt>Author</dt><dd>{{.Change.Author}}</dd>
+  <dt>Submitted via</dt><dd>{{.Change.Via}}</dd>
+  <dt>State</dt><dd>{{.Change.State}}</dd>
+  <dt>Base revision</dt><dd>{{.Change.BaseRevision}}</dd>
+  <dt>Current revision</dt><dd>{{.Change.CurrentRevision}}</dd>
+  {{if .Change.AppliedRevision}}<dt>Applied revision</dt><dd>{{.Change.AppliedRevision}}</dd>{{end}}
+</dl>
+{{if .Stale}}<p><strong>Report stale: propose again.</strong> The policy revision changed after this dry run.</p>{{end}}
+<section class="record">
+<h2>Proposed content</h2>
+<pre>{{.Items}}</pre>
+</section>
+<section class="record">
+<h2>Dry-run report</h2>
+{{if .Report}}
+<pre>{{.Report}}</pre>
+{{else}}
+<p>No report is available.</p>
+{{end}}
+</section>
+<section class="record">
+<h2>Owner approvals</h2>
+{{if .Change.OwnersWaiting}}
+<p>Waiting for:</p>
+<ul>{{range .Change.OwnersWaiting}}<li>{{.}}</li>{{end}}</ul>
+{{else}}
+<p>No owner approvals are outstanding.</p>
+{{end}}
+{{if .Change.Approvals}}
+<p>Recorded approvals:</p>
+<ul>{{range .Change.Approvals}}<li>{{.Approver}} for {{.Owner}}{{if not .At.IsZero}} at {{.At.UTC.Format "2006-01-02 15:04:05Z"}}{{end}}</li>{{end}}</ul>
+{{end}}
+{{if .Form}}
+{{with .Form}}
+<form method="post" action="{{.Action}}">
+  {{template "policy_token" .}}
+  <button type="submit">{{.Label}}</button>
+</form>
+{{end}}
+{{else if and (eq .Change.State "pending") (not .Stale) (eq .Login .Change.Author) .Change.OwnersWaiting}}
+<p>You can confirm this report after all owners approve it.</p>
+{{end}}
+<p><a href="/policy/new">Propose a new change</a></p>
+</div>
+{{template "foot" .}}{{end}}

@@ -122,6 +122,9 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 		return exitUsage(err)
 	}
 	name, slug, err := secretName(positional)
+	if err == nil && policy.ActsAsGitHubApp(f.Type) {
+		err = gitHubAppPolicyFlag(flags)
+	}
 	if err == nil && *newOwner == "" && *newTier == "" && f == (tagFlags{}) {
 		err = retagFlagsRequired()
 	}
@@ -185,6 +188,12 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
+	app := policy.ActsAsGitHubApp(policy.TypeFromTags(held.Tags))
+	if app {
+		if err := gitHubAppPolicyFlag(flags); err != nil {
+			return secretFailIn(stderr, form, s, err)
+		}
+	}
 	// after is the secret's tags once this retag lands: the tags held, less those it removes, with
 	// those it sets.
 	after := maps.Clone(held.Tags)
@@ -230,7 +239,7 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	if err := checkTagValues(s.backend, written); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	if len(remove) == 0 && (owner == "" || tier == "") {
+	if len(remove) == 0 && !policy.ActsAsGitHubApp(policy.TypeFromTags(after)) && (owner == "" || tier == "") {
 		return secretFailIn(stderr, form, s, usageErr{fmt.Errorf("%s has no owner tag or no tier tag, and a retag sends both: name the missing one with --owner or --tier", name)})
 	}
 	if err := s.requireTypeTag(name, policy.TypeFromTags(after)); err != nil {
@@ -268,13 +277,22 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 		}
 		return rereadRetag(s, stdout, stderr, form, name, policy.TypeFromTags(after))
 	}
-	set[policy.TagOwner], set[policy.TagTier] = owner, tier
+	if owner != "" {
+		set[policy.TagOwner] = owner
+	}
+	if tier != "" {
+		set[policy.TagTier] = tier
+	}
 	if err := s.backend.SetTags(s.ctx, id, held, set, s.githubOwnersCheck(id, held)); err != nil {
 		reportSetFailure(s, stderr, form, name, unchecked, owner, held, err)
 		rereadIfLanded(s, stdout, stderr, form, name, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "retagged %s in %s (owner=%s, tier=%s)\n", name, s.storeName(), owner, tier)
+	if owner == "" && tier == "" {
+		fmt.Fprintf(stdout, "retagged %s in %s\n", name, s.storeName())
+	} else {
+		fmt.Fprintf(stdout, "retagged %s in %s (owner=%s, tier=%s)\n", name, s.storeName(), owner, tier)
+	}
 	if unchecked != "" {
 		fmt.Fprintf(stderr, "agent-secrets %s: %s\n", form, unchecked)
 	}

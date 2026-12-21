@@ -105,7 +105,8 @@ type Config struct {
 	// Machine reads the records and decides them (ReadRecord, PendingForApprover,
 	// ApplyPageDecision), and its group reader (requests.Machine.Groups) says whether the signed-in
 	// person is a member of a group approver and so sees the buttons (record.MayDecide).
-	Machine *requests.Machine
+	Machine       *requests.Machine
+	PolicyChanges PolicyChanges
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
@@ -316,6 +317,7 @@ type chrome struct {
 	Title string
 	// Login and Record are empty when the page does not know them.
 	Login, Record string
+	Next          string
 }
 
 // link is a page's link onward.

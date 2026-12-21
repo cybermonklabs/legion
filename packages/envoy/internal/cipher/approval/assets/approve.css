@@ -138,3 +138,17 @@ button.quiet {
 form.all {
   margin-top: 1.5rem;
 }
+
+.policy {
+  overflow-wrap: anywhere;
+}
+
+.policy pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
+.policy input[type="file"] {
+  max-width: 100%;
+}

@@ -78,7 +78,7 @@
 // present (secretstore/gcp's writer) - and need no session identity at all. The machine and
 // grant forms act under this machine's login: the helper signs each call with its launcher
 // credential (sign-launcher) for a process it can show is outside every registered session's
-// process tree, the operator's own shell, and only for the broker's five operator routes.
+// process tree, the operator's own shell, and only for the broker's operator routes.
 package main
 
 import (
@@ -163,6 +163,16 @@ var commands = []command{
 		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
 	{"container set", "agent-secrets container set <kind>.<you> [--tier agent|human] [--json]",
 		"Store one of your own credentials in your container, from your own shell outside every\nagent session, under this machine's login: the broker writes it with its own store\ncredential, with you as its owner, and serves it to your sessions and pods by its kind.\n<you> is the part of your email before its @; the broker's settings list the kinds it\ndeclares. Give the value on standard input, or type it at the prompt. --tier picks one of\nthe tiers the kind offers; with none, the kind's first."},
+	{"policy propose", "agent-secrets policy propose <file>",
+		"Propose a change from a Cipher policy file and print its confirmation URL.\nSign in there to review the dry run and confirm the change."},
+	{"policy apply", "agent-secrets policy apply <file>",
+		"Submit a Cipher policy file and print its confirmation URL.\nNo change takes effect until you confirm the dry run in your browser."},
+	{"policy export", "agent-secrets policy export [--revision N]",
+		"Write the selected policy revision as a JSON file to standard output."},
+	{"policy status", "agent-secrets policy status <id>",
+		"Print the state of a policy change and its confirmation URL if it is pending."},
+	{"policy withdraw", "agent-secrets policy withdraw <id>",
+		"Withdraw a pending policy change."},
 	{"login", "agent-secrets login [--approve]",
 		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for.\nWith --approve, request Dispatch's approve scope for this sign-in. The command prints the\nDispatch page, a confirmation code, and a short box-key thumbprint. Sign in to Dispatch in\nyour browser to decide. Confirm only if the box key on the page matches the one printed."},
 	{"register", "agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]",
@@ -297,7 +307,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdEnroll(args[1:], stdout, stderr)
 	case "unenroll":
 		return cmdUnenroll(args[1:], stdout, stderr)
-	case "machine", "grant", "container":
+	case "machine", "grant", "container", "policy":
 		return cmdGroup(args[0], args[1:], stdout, stderr)
 	case "login":
 		return cmdLogin(args[1:], stdout, stderr)
@@ -439,6 +449,8 @@ func cmdGroup(group string, args []string, stdout, stderr io.Writer) int {
 		return cmdGrantRevoke(args[1:], stdout, stderr)
 	case "container set":
 		return cmdContainerSet(args[1:], stdout, stderr)
+	case "policy propose", "policy apply", "policy export", "policy status", "policy withdraw":
+		return cmdPolicy(args[0], args[1:], stdout, stderr)
 	}
 	// The argument is not printed: a word that is no form is where a credential pasted in the
 	// wrong place lands.

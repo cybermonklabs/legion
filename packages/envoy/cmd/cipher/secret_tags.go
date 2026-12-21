@@ -603,7 +603,13 @@ func retagFlagsRequired() error {
 // A flag left out of it would be left out of the secret the printed command creates, and a dropped
 // --proxy releases that secret as its value.
 func createCommand(name, owner, tier string, f tagFlags) []string {
-	command := []string{"secret", "create", name, "--owner", owner, "--tier", tier}
+	command := []string{"secret", "create", name}
+	if owner != "" {
+		command = append(command, "--owner", owner)
+	}
+	if tier != "" {
+		command = append(command, "--tier", tier)
+	}
 	for _, t := range tagFlagTable {
 		if value := *t.field(&f); value != "" {
 			command = append(command, t.flag, value)
