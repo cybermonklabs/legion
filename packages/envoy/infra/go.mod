@@ -128,6 +128,7 @@ require (
 	github.com/hashicorp/hcl/v2 v2.24.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
+	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
@@ -245,6 +246,10 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../
+
+// The ygo fork at envoy's version (packages/envoy/go.mod), for this module's builds with no
+// workspace: a replace acts only in a main module, and envoy's pmdoc needs the fork's crdt.ApplyView.
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this
 // module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing
