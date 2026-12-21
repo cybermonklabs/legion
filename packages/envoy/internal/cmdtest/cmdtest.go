@@ -80,25 +80,30 @@ func Run(run func() int) int {
 // builds builds one binary with a tag and one without).
 func Build(t testing.TB, name string, tags ...string) string {
 	t.Helper()
-	var flags []string
-	if len(tags) > 0 {
-		flags = []string{"-tags", strings.Join(tags, ",")}
-	}
-	return BuildCommand(t, Command{Name: name, Flags: flags})
+	return BuildCommand(t, Command{Name: name, Flags: tagFlags(tags)})
 }
 
 // BuildStamped is Build with the binary stamped with commit as the image build stamps it:
 // -ldflags "-X main.buildCommit=<commit>", the variable cmd/dispatch reports on /healthz and
 // registers its process under. A test that needs processes serving different builds builds one
 // binary per commit.
-func BuildStamped(t testing.TB, name, commit string) string {
+func BuildStamped(t testing.TB, name, commit string, tags ...string) string {
 	t.Helper()
-	return BuildCommand(t, StampedCommand(name, commit))
+	return BuildCommand(t, StampedCommand(name, commit, tags...))
 }
 
-// StampedCommand returns the command BuildStamped builds, so it can also be started early.
-func StampedCommand(name, commit string) Command {
-	return Command{Name: name, Flags: []string{"-ldflags", "-X main.buildCommit=" + commit}}
+// StampedCommand returns the command BuildStamped builds, so it can also be started early: the
+// tags' flag, when any are given, then the stamp's.
+func StampedCommand(name, commit string, tags ...string) Command {
+	return Command{Name: name, Flags: append(tagFlags(tags), "-ldflags", "-X main.buildCommit="+commit)}
+}
+
+// tagFlags is go build's flag for the build tags tags, or none when tags is empty.
+func tagFlags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	return []string{"-tags", strings.Join(tags, ",")}
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build
