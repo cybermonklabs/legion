@@ -44,7 +44,7 @@ func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, comment
 	out := r4NativeAttemptSet{obs: r4Observation{
 		Role: s.Role, Tables: map[string][]r4TableRow{},
 		Probes: map[string]int64{"listener_sends": s.Probes.ListenerProxy.sendRequests.Load() - sendsBefore},
-		Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
+		Window: identifierTimeWindow{Start: start},
 	}}
 	for _, entry := range []struct {
 		table, idColumn, id, receiptType string
@@ -110,6 +110,9 @@ func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, comment
 			}
 		}
 	}
+	// The window closes once the receipts are read: their published_at is a time the outbox wrote
+	// while the capture waited for it.
+	out.obs.Window.End = time.Now().UTC()
 	return out
 }
 
