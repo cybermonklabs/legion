@@ -10,6 +10,7 @@ _MANIFEST_READS = [
     "//packages/daemon/internal/agentsession/driver:all_files",
     "//packages/daemon/internal/agentsession/executor:all_files",
     "//packages/daemon/internal/agentsession/gateway:all_files",
+    "//packages/daemon/internal/agentsession/reqctx:all_files",
     "//packages/daemon/internal/agentsession/sessionlog:all_files",
     "//packages/daemon/internal/agentsession/toolwrap:all_files",
     "//packages/daemon/internal/core/agentsession:all_files",
@@ -46,6 +47,8 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //tests/models:formal_model_agentsession
         "agentsession",
+        # //tests/models:formal_model_agentsession_fork
+        "agentsession-fork",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
@@ -83,6 +86,40 @@ step_test(
     ],
 )
 
+# keep
+step_test(
+    name = "formal_model_agentsession_fork",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "agentsession-fork",
+    ],
+    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    deadline = 1500,
+    env_inherit = ["MODELS_TOOLS_DIR"],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+step_test(
+    name = "agentsession_fork_steps",
+    command = [
+        "bash",
+        "tests/models/agentsession-fork/steps-agree.sh",
+        "tests/models/agentsession-fork/protocol.qnt",
+    ],
+    data = [
+        "agentsession-fork/protocol.qnt",
+        "agentsession-fork/steps-agree.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
 # fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
 # not, and when it cannot read a list.
@@ -116,6 +153,8 @@ exports_files(
     [
         "agentsession/agentsession.qnt",
         "agentsession/protocol.qnt",
+        "agentsession-fork/agentsession-fork.qnt",
+        "agentsession-fork/protocol.qnt",
     ],
     visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
 )
