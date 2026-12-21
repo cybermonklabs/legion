@@ -52,7 +52,7 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap})
 		}
-		if lane && !madeAfter(r.CreatedAt, cutoff) {
+		if lane && !mergeGroup && !madeAfter(r.CreatedAt, cutoff) {
 			h.laneHolds = append(h.laneHolds, Gap{Name: r.Context, Reason: GapBeforeActivation})
 		}
 	}
