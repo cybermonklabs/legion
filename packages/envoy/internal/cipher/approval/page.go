@@ -147,8 +147,9 @@ type profileView struct {
 
 // appTokenGrant is what an approval of a profile whose github.value is githubname.ValueApp
 // grants: the App's JSON Web Token has no account and no permission, and the proxy lets it into
-// every GET and HEAD route under /app of the GitHub API host, which reads every installation of
-// the App, whatever accounts and permissions the profile names.
+// no route but GET and HEAD under /app of the GitHub API host, which read every installation of
+// the App, whatever accounts and permissions the profile names. That is a limit, not a promise of
+// every such route: the secret's kind and the profile can refuse more (proxy's serveBound).
 const appTokenGrant = "the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
 
 // profileViewOf is p as the page prints it, from the live profiles file, the record's own target

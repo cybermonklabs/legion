@@ -66,10 +66,11 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 }
 
 // TestTheApprovalPagePrintsWhatAnAppProfileGrants: a profile whose github.value is app is the
-// App's own JSON Web Token, which has no account and no permission: through the proxy it reads
-// every GET and HEAD route under /app of the GitHub API host, for every installation of the App.
-// The page says that in place of the accounts, repositories, permissions and target of a scoped
-// token, none of which the token has, and a profile of the token value still prints those four.
+// App's own JSON Web Token, which has no account and no permission: through the proxy it reaches
+// no route but GET and HEAD under /app of the GitHub API host, which read every installation of
+// the App, and the secret's kind and the profile can refuse more. The page says that limit in
+// place of the accounts, repositories, permissions and target of a scoped token, none of which
+// the token has, and a profile of the token value still prints those four.
 func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
 	const grants = "Grants the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
 	scoped := []string{"GitHub accounts acme", "Repositories every repository the App's installations on these accounts reach", "Permissions metadata: read", "Target none: the whole profile above"}
