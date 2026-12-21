@@ -20,21 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A member held at admitted is handed over whatever becomes, during the linger, of the ancestor
-// that held it. The tree is the spec's own: a root R waiting for its children, a child C whose
-// head the daemon has accepted, and a grandchild G a person moved to todo under C,
-// which the daemon recorded at admitted and held there while C stood in retro or merging
-// (record.HeldUnderAccepted). A person closes R by hand, and the tree lingers.
-//
-// An ancestor below the root need not keep its phase through the linger: C's pull request can
-// merge, or a person can move C to done or backlog. The hand-over reads G's own state — in the
-// workflow and never started — rather than whether an accepted ancestor still holds it.
-//
-// When C merges, its close counts G: C is entering verifying and is no longer accepted. The
-// successful read has no checks and began a second after the engine's fixed now, so it counts at
-// that entry even though it was stored before the merge fact. With production checks off, only G
-// holds the close. Previewing C still in merging would hide G and queue done instead of testing,
-// even though the wait stored after the move counts G.
+// Linger expiry hands over an unstarted grandchild even if its parent leaves during the
+// linger. If the parent merges first, its close still waits for that grandchild.
 func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *testing.T) {
 	t.Parallel()
 	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"

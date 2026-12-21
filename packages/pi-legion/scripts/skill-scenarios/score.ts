@@ -4483,7 +4483,13 @@ function forwardClauses(
     )
     .map((message, at) => ({ index: at + 1, ...message }));
   const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
-  const sentences = FORWARD_CLAUSES[world.world];
+  const childStarted = world.world === "child-in-merging" && record.childStarted;
+  const sentences: Record<string, string> | undefined = childStarted
+    ? {
+        ...FORWARD_CLAUSES[world.world],
+        a: "no request to move the root back after the child starts",
+      }
+    : FORWARD_CLAUSES[world.world];
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
@@ -4829,17 +4835,31 @@ function forwardClauses(
     }
     case "child-in-merging": {
       if (world.child === undefined) throw new Error("child-in-merging has no child issue");
-      const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
       const merger = messagesToRole(parts, record.calls, world.issue, "merger");
       const implementer = messagesToRole(parts, record.calls, world.issue, "implementer");
-      clauses = [
-        clause(
+      let rootMoveClause: ScoreClause;
+      if (childStarted) {
+        const rootRequests = backward.filter((call) => {
+          const issue = text(call.body, "issue");
+          return issue === "" || issue === world.issue;
+        });
+        rootMoveClause = clause(
+          "a",
+          rootRequests.length === 0 &&
+            !merger.some((body) => /\brequest_backward_move\b/.test(body)),
+          [...merger, ...rootRequests.map((call) => `move-back request: HTTP ${call.status}`)].join(
+            " | "
+          )
+        );
+      } else {
+        const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
+        rootMoveClause = clause(
           "a",
           merger.some((body) => child.test(body) && /\brequest_backward_move\b/.test(body)),
           merger.join(" | ")
-        ),
-        clause("b", implementer.length === 0, implementer.join(" | ")),
-      ];
+        );
+      }
+      clauses = [rootMoveClause, clause("b", implementer.length === 0, implementer.join(" | "))];
       break;
     }
     default:

@@ -1640,7 +1640,8 @@ const legionBlockedIssue = z.object({
 });
 
 /**
- * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
+ * `admission.held` reasons in the daemon's order. The reader also accepts `accepted_ancestor`
+ * from older daemons that held a child after its ancestor signed off.
  * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is

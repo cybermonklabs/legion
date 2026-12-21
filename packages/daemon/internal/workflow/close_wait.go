@@ -43,14 +43,9 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 }
 
 // closeWaitFrom is closeWait with entered as the issue's newest entry into verifying: the moment
-// of a merge that enters it now, at which no read made before counts. The tree is read as the
-// store holds it, with issue in place of the issue's own row: a merge that enters verifying reads
-// the issues beneath it with the issue already there, so a child the daemon held at admitted under
-// it in merging counts as beneath it once it is no longer accepted (record.Accepted). The pull
-// requests of the issue's set that hold its close are setHolds' own, so a link added while the
-// issue waits in verifying holds its close there as it held the move into verifying
-// (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
-// where none holds.
+// of a merge that enters it now, so a read from before the merge does not count. The caller's
+// issue can hold a more recent merge than the stored row. The pull requests in the issue's
+// set that remain open hold the close as they held the move into verifying.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, entered time.Time) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {

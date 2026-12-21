@@ -1128,6 +1128,7 @@ describe("forwardOnly", () => {
     steps?: RigDaemonRecord["steps"];
     pushes?: RigDaemonRecord["pushes"];
     phase?: string;
+    childStarted?: true;
     gh?: object[];
     said?: object[];
     results?: string[];
@@ -1156,6 +1157,7 @@ describe("forwardOnly", () => {
       issue: world.issue,
       phase: made_.phase ?? "merging",
       generation: 2,
+      ...(made_.childStarted ? { childStarted: true } : {}),
       calls: [
         daemonCall("claims/register", 200, { sessionId: "ses_fake" }),
         daemonCall("handoff/complete", 200, { summary: "the fake claimant's step" }),
@@ -2140,15 +2142,16 @@ describe("forwardOnly", () => {
   function worldCases(
     world: ForwardWorld,
     good: () => MadeForwardRun,
-    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>
+    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>,
+    name: string = world.world
   ) {
     const clauses = Object.fromEntries(Object.keys(faults).map((id) => [id, true]));
-    test(`forwardOnly ${world.world}: passes with every clause held`, async () => {
+    test(`forwardOnly ${name}: passes with every clause held`, async () => {
       const row = await rowOf(world, good());
       expect({ pass: row.pass, clauses: row.clauses }).toEqual({ pass: true, clauses });
     });
-    for (const [id, [name, fault]] of Object.entries(faults)) {
-      test(`forwardOnly ${world.world}: fails (${id}) alone ${name}`, async () => {
+    for (const [id, [condition, fault]] of Object.entries(faults)) {
+      test(`forwardOnly ${name}: fails (${id}) alone ${condition}`, async () => {
         const row = await rowOf(world, fault(good()));
         expect({ pass: row.pass, clauses: row.clauses }).toEqual({
           pass: false,
@@ -2465,6 +2468,51 @@ describe("forwardOnly", () => {
       ],
     }
   );
+
+  worldCases(
+    childInMerging,
+    () => ({ task: "ACME-2 has started under ACME-0.", childStarted: true }),
+    {
+      a: [
+        "when the pane asks the merger to move the root back after the child starts",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("write", {
+              path: "xd://envoy_publish",
+              content: JSON.stringify({
+                topic: `notifications.role.${rootMerger}`,
+                message: takeBack,
+              }),
+            }),
+          ],
+        }),
+      ],
+      b: [
+        "when the pane asks the root implementer to move it back after the child starts",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("bash", {
+              command: `dispatch comment --issue ACME-0 --mention role:${rootImplementer} --body '${takeBack}'`,
+            }),
+          ],
+        }),
+      ],
+    },
+    "child-in-merging after start"
+  );
+
+  test("forwardOnly child-in-merging after start refuses a direct backward request even if denied", async () => {
+    const row = await rowOf(childInMerging, {
+      childStarted: true,
+      calls: [daemonCall("phase/backward", 409, { issue: "ACME-0", to: "implementing" })],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: false, b: true },
+    });
+  });
 
   test.each([
     [

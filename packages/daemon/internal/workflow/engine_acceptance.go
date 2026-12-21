@@ -206,13 +206,8 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 // issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
 // that runs as a tree of its own is open while it is in the workflow there, and a child filed and
 // never released is open until it is closed or in icebox. The judgement is the admission pass's
-// own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own
-// tree that the daemon itself holds at admitted under an accepted ancestor, as OpenBeneath leaves
-// it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
-// from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
-// record.AcceptedPhase). members is issue's tree where the caller has read it already
-// (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
-// all, which is what the guard on every phase start reads (childrenHolding).
+// own of every started parent (record.OpenChildWaits). members is issue's tree if the caller
+// already read it for acceptance; otherwise the tree is read only if Dispatch has a child here.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {

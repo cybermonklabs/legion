@@ -105,26 +105,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": shutGate("LEGION-100")},
 	}
-	// An issue beneath an ancestor the daemon has accepted, in a running tree under an open
-	// gate, with the rows the admission pass leaves such a tree. The ancestor, LEGION-101,
-	// stands in merging without a live binding, so it needs no slot (record.KeepsSlot).
-	// Dispatch shows it as an open child of the root, so the root's first phase waits for it
-	// (the children-first wait): the root gave its row back for that wait and carries the mark of
-	// the release (ReleasedForWaitAt), as LEGION-170 does in held_test.go. No issue of the tree
-	// holds a row.
-	releasedRoot := treeRoot("LEGION-100", "todo", phase.Admitted)
-	releasedRoot.ReleasedForWaitAt = &opened
-	acceptedAncestor := projectionStore{
-		issues: []record.Issue{releasedRoot,
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "needs_review", phase.Merging),
-			treeMember("LEGION-102", "LEGION-100", "LEGION-101", "todo", phase.Admitted)},
-		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
-		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "needs_review", Parent: "LEGION-100"},
-			{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"},
-		},
-	}
 	// A member of a tree whose root stands out of the workflow at triage, at phase done and
 	// under a gate a person approved, so no word above unclassified is true of it.
 	unclassified := projectionStore{
@@ -211,9 +191,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldDesignGate, api.WhyUnlisted}: {shutTree,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDesignGate, HeldBy: byRoot},
 			"The design gate of its tree stands shut: LEGION-100 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."},
-		{record.HeldAcceptedAncestor, api.WhyUnlisted}: {acceptedAncestor,
-			api.HeldIssue{Issue: "LEGION-102", Reason: record.HeldAcceptedAncestor, HeldBy: []string{"LEGION-101"}},
-			"The daemon has accepted the head of LEGION-101 that the last step of its task passed, and LEGION-101 stands above it, so nothing of its own work starts while that issue stands in retro or merging."},
 		{record.HeldAwaitingChildren, api.WhyBlocked}: {awaitingChildren,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-102"}},
 			"It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open."},

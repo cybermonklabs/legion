@@ -982,6 +982,10 @@ Once each judge has written its file, `score.ts runs <dir>/checked --run <name>`
 
 ## Score a rebuilt forward case set
 
+For `child-in-merging`, the daemon records whether it started the child before the architect acts.
+When the daemon started it, the scorer expects no request to move the root back.
+Saved records without that observation keep their original scoring criteria.
+
 Download the world's `c` staged version-1 `.json` bundles in the Job's trusted setup step.
 Keep them outside the checkout.
 Put only the selected world's bundles in the directory.
