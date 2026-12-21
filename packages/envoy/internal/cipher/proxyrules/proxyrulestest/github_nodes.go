@@ -187,6 +187,15 @@ func (g *GitHubStand) PlaceHead(object, repository int64) {
 	g.heads[object] = repository
 }
 
+// legacyIssue is the issue a legacy node id names, the base64 of "05:Issue<id>": the form a REST
+// sub_issue_id is asked of GitHub in.
+func legacyIssue(id string) (int64, bool) {
+	legacy, err := base64.StdEncoding.DecodeString(id)
+	number, isIssue := strings.CutPrefix(string(legacy), "05:Issue")
+	issue, parsed := strconv.ParseInt(number, 10, 64)
+	return issue, err == nil && isIssue && parsed == nil && issue > 0
+}
+
 // viewerLogin is the login GitHub answers viewer { login } with for a token of scope: the account
 // it was minted for, or a personal token's owner, the owner of the first repository it reads.
 func viewerLogin(scope githubScope) string {
@@ -200,8 +209,15 @@ func viewerLogin(scope githubScope) string {
 // nodeRepository is the repository a node id reaches, read as GitHub reads one: a repository's
 // own id (R_, or the older form) that repository, and any other id its object's repository, where
 // a row placed the object (PlaceObject). An object no row placed is in the repository its id is
-// written with, as each id GitHub mints is.
+// written with, as each id GitHub mints is. An issue's legacy id ("05:Issue<id>", which GitHub
+// still resolves) holds no repository, so it reaches one only where a row placed the issue.
 func (g *GitHubStand) nodeRepository(id string) (int64, bool) {
+	if object, legacy := legacyIssue(id); legacy {
+		g.mu.Lock()
+		placed, known := g.objects[objectKey("I", object)]
+		g.mu.Unlock()
+		return placed, known
+	}
 	repository, holds := nodeRepositoryID(id)
 	if !holds {
 		return 0, false
@@ -313,6 +329,9 @@ func (g *GitHubStand) nodesData(scope githubScope, document string, variables an
 		prefix, _, current := strings.Cut(id, "_")
 		if !current {
 			prefix = "R"
+			if _, legacy := legacyIssue(id); legacy {
+				prefix = "I"
+			}
 		}
 		typename, named := githubNodeTypes[prefix]
 		if !named {
@@ -338,6 +357,32 @@ func (g *GitHubStand) nodesData(scope githubScope, document string, variables an
 		nodes[i] = node
 	}
 	return nodes
+}
+
+// pullData is GitHub's answer to repository(owner:, name:) { pullRequest(number:) {
+// headRepository { nameWithOwner } } } for the variables owner, name and number: the pull
+// request's head repository (PlaceHead, its own repository where no row placed one), null where
+// the token does not see the head; and null for a repository the token does not see.
+func (g *GitHubStand) pullData(scope githubScope, vars map[string]any) any {
+	owner, _ := vars["owner"].(string)
+	name, _ := vars["name"].(string)
+	number, _ := vars["number"].(float64)
+	full := owner + "/" + name
+	repository, known := g.options.RepositoryIDs[full]
+	if !known || !g.shows(scope, full) {
+		return nil
+	}
+	head := repository
+	g.mu.Lock()
+	if placed, held := g.heads[int64(number)]; held {
+		head = placed
+	}
+	g.mu.Unlock()
+	var headRepository any
+	if headFull, known := g.repositoryOf(head); known && g.shows(scope, headFull) {
+		headRepository = map[string]string{"nameWithOwner": headFull}
+	}
+	return map[string]any{"pullRequest": map[string]any{"headRepository": headRepository}}
 }
 
 // answerGraphQL is GitHub's POST /graphql for the six fields of graphQLFields. nodes(ids:) is
@@ -375,7 +420,11 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *G
 		return
 	}
 	if field == "nodes" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]string{"login": viewerLogin(scope)}, "nodes": g.nodesData(scope, document, variables)}})
+		data := map[string]any{"viewer": map[string]string{"login": viewerLogin(scope)}, "nodes": g.nodesData(scope, document, variables)}
+		if vars, ok := variables.(map[string]any); ok && vars["pull"] == true {
+			data["pull"] = g.pullData(scope, vars)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 		return
 	}
 	id, repository, named := g.graphQLNode(document, variables)
