@@ -1,4 +1,4 @@
--- 20261217015906_search_items_slash_words.up.sql — the words of a slash-joined token, and a URL
+-- 20261221014431_search_items_slash_words.up.sql — the words of a slash-joined token, and a URL
 -- without the punctuation the parser took into it, in the text and the vector of each search_items
 -- row, added by a trigger on every insert, and the record of the pass that rewrites the rows
 -- written before them.
