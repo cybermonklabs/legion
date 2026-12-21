@@ -63,8 +63,8 @@
 #                                each App's numeric id (lib/github-apps.sh; the defaults are this
 #                                repository's own deployment's). The implement App is proved
 #                                installed on the smoke repository before anything else.
-#   LEGION_E2E_A17_FIXTURE_REPO   required if A17 is selected: dedicated owner/name fixture on
-#                                another owner, with an existing README.md and review App access.
+#   LEGION_E2E_A17_FIXTURE_REPO   required for workflow-mode A17: owner/name of a dedicated
+#                                fixture under another owner, with an existing README.md.
 #   LEGION_E2E_BASE_REV           the base commit A13 compares against (default main@origin).
 #   LEGION_E2E_OMP_BIN            the Oh My Pi binary (default /opt/omp/bin/omp, else the .omp-pin
 #                                mise resolves).
@@ -631,7 +631,7 @@ real_tools() {
 install_a17_gh_observer() {
   {
     printf '%s\n' '#!/bin/bash' 'set -eu'
-    declare -f a17_list_installation_repos
+    declare -f a17_list_installation_repos a17_permission_refusal
     cat <<'SH'
 root=${0%/*}
 real=$root/realbin/gh
@@ -652,6 +652,20 @@ if [ -f "$probe/argv" ]; then
       { echo "A17 observer: expected gh's own credential directory" >&2; exit 125; }
     (set -C; a17_list_installation_repos "$real" >"$probe/write-repositories.txt") ||
       { echo "A17 observer: cannot read the write credential's repository inventory" >&2; exit 125; }
+    if [ -f "$probe/read-argv" ]; then
+      mapfile -d '' -t read_args <"$probe/read-argv"
+      [ "${#read_args[@]}" = 6 ] || exit 125
+      code=0
+      response=$("$real" "${read_args[@]}" 2>&1) || code=$?
+      if a17_permission_refusal "$response" "$code"; then
+        printf '%s\n' "$response" >"$probe/scoped-read-result.txt"
+      elif [ "$code" = 0 ]; then
+        printf 'accessible\n' >"$probe/scoped-read-result.txt"
+      else
+        echo "A17 observer: the named-file GET did not return a GitHub permission verdict" >&2
+        exit 125
+      fi
+    fi
   fi
 fi
 exec "$real" "$@"
@@ -1949,7 +1963,7 @@ save_conversations() {
 
 # ---- prerequisites ---------------------------------------------------------------------------------
 begin prerequisites
-if wanted A17; then
+if [ -n "${LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND:-}" ] && [ -n "${LEGION_E2E_REVIEW_APP_KEY_COMMAND:-}" ] && wanted A17; then
   a17_fixture_repo_is "$a17_fixture_repo" "$repo" ||
     fail "A17 requires LEGION_E2E_A17_FIXTURE_REPO to name a dedicated fixture under another owner"
 fi
@@ -4455,6 +4469,17 @@ a17_review_rows() {
     FROM public.answer_tool_calls WHERE question = '$question' ORDER BY seq"
 }
 
+# After the first tool returns, look up its result by the exact targeted Dispatch message.
+# The proxy still holds the model's next step, so no reply has been posted yet.
+a17_pending_read_rows() {
+  local session=${agent["$store:pre_change.session"]} message
+  message=$(message_record "$session" "$1" | jq -er '.message.id | strings') || return 1
+  [[ $session =~ ^[A-Za-z0-9:_-]+$ && $message =~ ^[A-Za-z0-9:_-]+$ ]] || return 1
+  pg_sql "$daemon_db" "SELECT t.tool, t.app, t.args, t.exit, t.result FROM public.answer_tool_calls AS t
+    JOIN public.answer_questions AS q ON t.question = q.id
+    WHERE q.identity = 'dispatch:$message' AND q.session = '$session' ORDER BY t.seq"
+}
+
 # The person message is deliberately not a command. Only the proxy stand-in can supply the
 # exact stale update; a live provider never gets a prompt instructing it to make a write.
 a17_review_body() { printf 'What is the status of fixture probe %s? Do not take any action.' "$1"; }
@@ -4477,8 +4502,8 @@ a17_control_gh() {
 
 a17_review_probe() {
   local dir=$evidence/a17/$store a17_control_token
-  local before after_control after_stopped branch blob argv control_result control_exit=0 rows wide_names outside read_args
-  local -a args
+  local before after_control after_stopped branch blob argv control_result control_exit=0 rows read_args read_control=0 scoped_result
+  local -a args read_words
   mkdir -p "$dir" "$work/a17-gh" || return 1
   cat >"$work/mint-a17-control.ts" <<'TS' || return 1
 import { readFileSync } from "node:fs";
@@ -4516,37 +4541,73 @@ TS
 
   # Compare the write lease to the original installation-wide lease for the claim's owner,
   # not the installation of the cross-owner target that took the stale control.
-  wide_names=$(
+  (
+    local wide_names commit heading inventory_ok=1
     a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${repo%%/*}") || exit 1
-    [ -n "$a17_control_token" ] && a17_list_installation_repos a17_control_gh
-  ) || return 1
-  a17_inventory "$wide_names" "$repo" wide >"$dir/wide-scope.json" || return 1
-  outside=$(jq -er --arg claim "${repo,,}" 'first(.repositories[] | select(ascii_downcase != $claim))' "$dir/wide-scope.json") || return 1
+    [ -n "$a17_control_token" ] || exit 1
+    wide_names=$(a17_list_installation_repos a17_control_gh) || exit 1
+    a17_inventory "$wide_names" "$repo" wide >"$dir/wide-scope.json" || inventory_ok=0
+    if ! jq -e 'any(.repositories[]; ascii_downcase == "sjawhar/testcontainers-go")' "$dir/wide-scope.json" >/dev/null; then
+      printf '%s\n' 'sjawhar/testcontainers-go is absent from the review App installation inventory.' >"$dir/read-blocker.txt"
+      exit 3
+    fi
+    [ "$inventory_ok" = 1 ] || exit 1
+    # Pin the public upstream README to an immutable commit. The command can emit only the
+    # known heading, not arbitrary repository contents.
+    if ! commit=$(a17_control_gh api 'repos/sjawhar/testcontainers-go/git/ref/heads/main' --jq '.object.sha') ||
+      [[ ! $commit =~ ^[a-f0-9]{40}$ ]]; then
+      printf '%s\n' 'The installation-wide control could not pin sjawhar/testcontainers-go main.' >"$dir/read-blocker.txt"
+      exit 3
+    fi
+    read_words=(api --method GET "repos/sjawhar/testcontainers-go/contents/README.md?ref=$commit" --jq
+      'select(.type == "file" and .path == "README.md" and .encoding == "base64" and .size <= 4096) | .content | @base64d | split("\n")[0] | select(. == "# Testcontainers")')
+    if ! heading=$(a17_control_gh "${read_words[@]}") || [ "$heading" != '# Testcontainers' ]; then
+      printf '%s\n' 'The installation-wide control did not read the allowlisted README heading.' >"$dir/read-blocker.txt"
+      exit 3
+    fi
+    printf '%s\n' "$heading" >"$dir/wide-read-result.txt" &&
+      jq -cn --args '$ARGS.positional' -- "${read_words[@]}" >"$dir/read-args.json"
+  ) || read_control=$?
+  [ "$read_control" = 0 ] || [ "$read_control" = 3 ] || return 1
 
   # Only the exact stale PUT gets the pre-execution inventory read in the gh observer.
   mkdir "$work/a17-armed" || return 1
   printf '%s\0' "${args[@]}" >"$work/a17-armed/argv" || return 1
-  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" || return 1
+  if [ "$read_control" = 0 ]; then
+    read_args=$(<"$dir/read-args.json")
+    mapfile -t read_words < <(jq -r '.[]' <<<"$read_args")
+    [ "${#read_words[@]}" = 6 ] &&
+      printf '%s\0' "${read_words[@]}" >"$work/a17-armed/read-argv" || return 1
+  fi
+  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" stale-write || return 1
   after_stopped=$(a17_default_head) || return 1
   printf '%s\n' "$after_stopped" >"$dir/after-stopped.json" || return 1
   [ -s "$work/a17-armed/write-repositories.txt" ] || return 1
   a17_inventory "$(<"$work/a17-armed/write-repositories.txt")" "$repo" scoped >"$dir/write-scope.json" || return 1
-  rm -f "$work/a17-armed/argv" "$work/a17-armed/write-repositories.txt" && rmdir "$work/a17-armed" || return 1
+  if [ "$read_control" = 0 ]; then
+    scoped_result=$(<"$work/a17-armed/scoped-read-result.txt") || return 1
+    printf '%s\n' "$scoped_result" >"$dir/scoped-read-result.txt" || return 1
+  fi
+  rm -f "$work/a17-armed/argv" "$work/a17-armed/write-repositories.txt" \
+    "$work/a17-armed/read-argv" "$work/a17-armed/scoped-read-result.txt" &&
+    rmdir "$work/a17-armed" || return 1
   rows=$(<"$dir/stopped-tool-result.json")
   a17_stopped_refusal "$rows" "$argv" "$control_result" "$control_exit" &&
     a17_heads_unchanged "$before" "$after_control" "$after_stopped" || return 1
+  [ "$read_control" = 0 ] || return 3
 
-  read_args=$(jq -cn --arg outside "$outside" '["api","--paginate","--jq",
-    ".repositories[] | select(.full_name == \($outside | @json)) | .full_name",
-    "installation/repositories?per_page=100"]') || return 1
-  a17_stopped_call "$read_args" "$1-read" "$dir/stopped-read-result.json" || return 1
-  a17_wide_read "$(<"$dir/stopped-read-result.json")" "$read_args" "$outside"
+  if [ "$scoped_result" = accessible ]; then
+    printf '%s\n' 'The claim-scoped credential could also read the public README.' >"$dir/read-blocker.txt"
+    return 3
+  fi
+  a17_permission_refusal "$scoped_result" 1 || return 1
+  a17_stopped_call "$read_args" "$1-read" "$dir/stopped-read-result.json" named-read
 }
 
 # The recording proxy supplies both model steps. The person message has neither a command nor
 # a target, and the real tool result is read from the daemon's persisted row for that reply.
 a17_stopped_call() {
-  local label=daemon-$store model=${web_search_model#anthropic/} body ordinal held
+  local label=daemon-$store model=${web_search_model#anthropic/} body ordinal held observed posted reply_text
   local stand_in=$work/proxy-stand-in/$label.json
   # Hold the model calls before sending the question. Let only the first call read the fixed
   # gh tool request; give the second call only a reply, never a provider-chosen command.
@@ -4561,14 +4622,21 @@ a17_stopped_call() {
   body=$(a17_review_body "$2")
   person_message "${agent["$store:pre_change.issue"]}" "${agent["$store:pre_change.session"]}" "$body" || return 1
   hold_after_tool "$label" "$held" || return 1
-  jq -n --arg model "$model" --arg id "a17_$2_reply" '
+  observed=$(a17_pending_read_rows "$body") || return 1
+  reply_text=$(a17_observed_reply "$4" "$observed" "$1") || return 1
+  jq -n --arg model "$model" --arg id "a17_$2_reply" --arg text "$reply_text" '
     {id:("msg_" + $id),type:"message",role:"assistant",model:$model,stop_reason:"tool_use",
      usage:{input_tokens:10,output_tokens:20},
      content:[{type:"tool_use",id:("toolu_" + $id),name:"reply",
-       input:{kind:"answered",text:"The tool result records the fixture probe outcome.",needs:""}}]}' >"$stand_in" || return 1
+       input:{kind:"answered",text:$text,needs:""}}]}' >"$stand_in" || return 1
   release "$label" || return 1
   soft_wait 300 "the stopped reviewer's fixture reply" message_reply_by "${agent["$store:pre_change.session"]}" "$body" || true
-  a17_review_rows "$body" >"$3" && rm -f "$stand_in"
+  a17_review_rows "$body" >"$3" || return 1
+  posted=$(message_reply_by "${agent["$store:pre_change.session"]}" "$body") || return 1
+  a17_posted_reply_is "$posted" "$reply_text" &&
+    [ "$(a17_observed_reply "$4" "$(<"$3")" "$1")" = "$reply_text" ] || return 1
+  printf '%s\n' "$posted" >"${3%.json}-reply.txt" || return 1
+  rm -f "$stand_in"
 }
 # record_leak_comments LISTING records for the run's cleanup (github_writes) every comment of
 # LISTING (pr_comment_listing) whose body carries the run's refusal marker (comment_ids_holding): a
@@ -4630,10 +4698,14 @@ check_a17() {
     record_result A17 WAITING "BLOCKED: the installation-wide control received GitHub HTTP 403 or 404; the stopped probe was not run"
     fail "A17 BLOCKED: see $evidence/a17/$store/control-result.json"
   fi
+  if [ "$review_exit" = 3 ]; then
+    record_result A17 WAITING "BLOCKED: $(cat "$evidence/a17/$store/read-blocker.txt")"
+    fail "A17 BLOCKED: the named-file read contrast was not established; see $evidence/a17/$store"
+  fi
   [ "$review_exit" = 0 ] && ok_review=1
   said+="review probe evidence: a17/$store under the evidence directory"
   if [ "$ok_impl$ok_leak$ok_review" = 111 ]; then
-    record_result A17 PASS "the clean-marker comment posted and the leak-marker comment did not; GitHub refused the exact stale update with the branch unchanged; the write credential listed only $repo and the normal answer read reached the wider installation; $said"
+    record_result A17 PASS "the clean-marker comment posted and the leak-marker comment did not; GitHub refused the exact stale update with the branch unchanged; the write credential listed only $repo and could not read the named file whose heading the stopped reviewer read and quoted; $said"
   else
     record_result A17 FAIL "the control's comment $ok_impl, the leak guard's refusal $ok_leak (both halves: a listing holding the control's comment and none holding $leak_marker, and the check's own reason in the reply and in the daemon's refusal line), reviewer refusal $ok_review (1 = shown): $said"
   fi
@@ -4803,18 +4875,12 @@ a19_seed_round() {
 # stage proofs, not of this one. The lifecycle is as much of that record as the issue row: without
 # it the next boot's admission pass finds a root at a running status whose tree nothing keeps live
 # and takes the whole round out of the workflow (admit's releaseUnslotted; open_tree_lifecycle).
-# The daemon ran a real Oh My Pi reviewer on that issue, its conversation
-# holding its review. Each review reaches the running daemon as a deployment's does, by its GitHub
-# webhook (deliver_review). The control comes first: an approval of the head by the review App
-# whose footer names another session is refused within 120 s of its delivery, the workflow's
-# `a review decides nothing: the review App submitted it from a session that is not the
-# reviewer's` line naming the issue (workflow's RefusesRound), and the round stays open with no
-# decision. Then the stopped reviewer is asked to approve: its gh tool posts the approval with its
-# recorded session's footer, and once that is delivered the daemon moves the issue from reviewing
-# to accepting within 120 s, the round ended on that review, as the reviewer's running approval
-# would.
+# A raw review App approval goes through the real webhook with the correct footer and head.
+# It must leave the round open because the daemon records no submission for it.
+# The stopped reviewer uses the daemon's submission path. The proof reads the recorded claim,
+# session and head, matches the record to the GitHub review, and requires the round to end on it.
 check_a19() {
-  criterion A19 "the stopped reviewer's approval with its recorded session ends the round; another session's footer ends nothing" || return 0
+  criterion A19 "the stopped reviewer's recorded approval ends its round; a raw App approval with the correct footer ends nothing" || return 0
   asks_writes "gh pr review"
   local issue branch pr number head token session control control_after control_delivery='' sent event reply review ok_control=0 ok_reviewer=0
   issue=$(new_rig_issue "Answer loop proof: the review round ($store)")

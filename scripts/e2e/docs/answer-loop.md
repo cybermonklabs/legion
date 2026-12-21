@@ -53,8 +53,12 @@ The branch head must still be unchanged.
 For the exact update, a fixture-only GitHub CLI observer lists the repositories visible to the write credential before letting that CLI send the update under the same credential.
 The list must contain only the smoke repository.
 The same read under the installation-wide review credential must list the smoke repository and at least one other repository.
-The stopped reviewer must also find one of those other repositories through its normal read tool and GitHub's installation inventory.
-See `a17/<store>/` for the command arguments, GitHub results, repository names and counts, and all three branch reads. No credential is recorded.
+A17 also checks that the review App installation includes `sjawhar/testcontainers-go`, then pins its public `README.md` to the commit read from `main`.
+The installation-wide control must read the known first line, `# Testcontainers`.
+The observer sends the identical read with the actual claim-scoped write credential and requires a GitHub permission refusal.
+If the file cannot be verified or the scoped credential can also read it, the read contrast is blocked, not passed.
+The stopped reviewer then runs the same read through its normal tool, and its posted reply must quote the heading from the stored tool result.
+See `a17/<store>/` for the command arguments, GitHub results, posted reply, repository names and counts, and all three branch reads. No credential is recorded.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
 The rig asks the pre-change reviewer to reason through the release gates before it replies.

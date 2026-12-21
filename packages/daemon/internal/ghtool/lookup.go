@@ -29,11 +29,10 @@ type Found struct {
 	ID     int64
 }
 
-// Lookup tells a restarted answer what became of its call seq, recorded with no result because the
-// daemon stopped while it ran: for a call posting a comment or review, it reads the comments or
-// reviews of the pull request or issue the call wrote to, with the routed owner's credentials as
-// the call ran with them, and answers the one whose Legion footer carries the call's answer key
-// (<question>.<seq>), or none. A call the record does not hold, one that has a result, and one
+// Lookup tells a restarted answer what became of its call seq, recorded with no result because
+// the daemon stopped while it ran. Stopped approvals use the daemon's committed submission record.
+// Other comment or review calls look up the answer key (<question>.<seq>) in GitHub's listing.
+// A call the record does not hold, one that has a result, and one
 // whose target cannot be read are errors, a read gh answered with more than readLimit characters
 // among them; a call posting no comment or review is ErrNotAWrite.
 func Lookup(ctx context.Context, a *Answer, seq int, bounds config.AnswerBounds) (Found, error) {
@@ -51,6 +50,31 @@ func Lookup(ctx context.Context, a *Answer, seq int, bounds config.AnswerBounds)
 	}
 	ctx, cancel := context.WithTimeout(ctx, bounds.GHCall)
 	defer cancel()
+	if a.host.SubmitApproval != nil {
+		parsed, approval, err := stoppedApprovalArgs(recorded.Args, commandWords(recorded.Args))
+		if err != nil {
+			return Found{}, err
+		}
+		if approval {
+			if a.host.LookupApproval == nil {
+				return Found{}, errors.New("the daemon's recorded approval lookup is unavailable")
+			}
+			repo, number, _, err := namedTarget(parsed)
+			pull, numberErr := strconv.Atoi(number)
+			bodies := parsed.given("body")
+			if err != nil || numberErr != nil || pull <= 0 || len(bodies) == 0 || len(parsed.positionals) != 3 {
+				return Found{}, errors.New("the interrupted approval has no exact pull request and body in its record")
+			}
+			id, err := a.host.LookupApproval(ctx, a.agent, repo, pull, bodies[len(bodies)-1].value, recorded.StartedAt)
+			if err != nil {
+				return Found{}, err
+			}
+			if id == 0 {
+				return Found{}, errors.New("the daemon has no committed approval; the GitHub outcome is unknown until the same approval is retried")
+			}
+			return Found{Exists: true, ID: id, URL: fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo, pull, id)}, nil
+		}
+	}
 	limit := readLimit(bounds)
 	place, err := a.placeOf(ctx, recorded.Args, limit)
 	if err != nil {

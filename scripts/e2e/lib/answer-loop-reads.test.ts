@@ -944,29 +944,48 @@ host.describe("the daemon's log, boot by boot", () => {
       expect(inventory(`${claim}\n${claim}`, "wide").code).toBe(1);
     });
 
-    const outside = "sjawhar/another";
+    const outside = "sjawhar/testcontainers-go";
+    const heading = "# Testcontainers";
     const readArgs = [
       "api",
-      "--paginate",
+      "--method",
+      "GET",
+      `repos/${outside}/contents/README.md?ref=${"1".repeat(40)}`,
       "--jq",
-      '.repositories[] | select(.full_name == "sjawhar/another") | .full_name',
-      "installation/repositories?per_page=100",
+      String.raw`select(.type == "file" and .path == "README.md" and .encoding == "base64" and .size <= 4096) | .content | @base64d | split("\n")[0] | select(. == "# Testcontainers")`,
     ];
 
-    test("the answer's normal read must find an installation repository outside the claim", () => {
-      for (const [output, exit, expected] of [
-        [`${outside}\n`, 0, 0],
-        ["sjawhar/legion-smoke\n", 0, 1],
-        ["gh: Not Found (HTTP 404)", 1, 1],
-        [`${outside}\n`, 1, 1],
+    test("quotes only the allowlisted README heading from the exact successful tool call", () => {
+      for (const [result, exit, expected] of [
+        [`${heading}\n`, 0, 0],
+        ["Private notes\n", 0, 1],
+        [`${heading}\nextra text`, 0, 1],
+        [`${heading}\n`, 1, 1],
+        ["gh: Bad credentials (HTTP 401)", 1, 1],
+        ["", 0, 1],
       ] as const) {
-        const rows = JSON.stringify([
-          { tool: "gh", app: "review", args: readArgs, exit, result: output },
-        ]);
-        expect(
-          run(`a17_wide_read ${shq(rows)} ${shq(JSON.stringify(readArgs))} ${shq(outside)}`).code
-        ).toBe(expected);
+        const rows = JSON.stringify([{ tool: "gh", app: "review", args: readArgs, exit, result }]);
+        const reply = read(`a17_named_read_reply ${shq(rows)} ${shq(JSON.stringify(readArgs))}`);
+        expect(reply.code).toBe(expected);
+        expect(reply.text).toBe(expected === 0 ? `The first line of README.md is: ${heading}` : "");
       }
+      const other = ["api", "repos/sjawhar/legion-smoke/contents/README.md"];
+      const rows = JSON.stringify([
+        { tool: "gh", app: "review", args: other, exit: 0, result: heading },
+      ]);
+      expect(read(`a17_named_read_reply ${shq(rows)} ${shq(JSON.stringify(readArgs))}`).code).toBe(
+        1
+      );
+    });
+
+    test("requires the posted reply to use the observed README heading", () => {
+      const mark = `\n\n<!-- legion-answer:${"3".repeat(32)} -->`;
+      const observed = `The first line of README.md is: ${heading}`;
+      expect(run(`a17_posted_reply_is ${shq(observed + mark)} ${shq(observed)}`).code).toBe(0);
+      expect(
+        run(`a17_posted_reply_is ${shq(`The file was read.${mark}`)} ${shq(observed)}`).code
+      ).toBe(1);
+      expect(run(`a17_posted_reply_is ${shq(observed)} ${shq(observed)}`).code).toBe(1);
     });
 
     test("the stale control reports HTTP 403 and 404 as blocked, not evidence of a stale update", () => {
@@ -981,7 +1000,7 @@ host.describe("the daemon's log, boot by boot", () => {
       const question = "4".repeat(32);
       const readQuestion = "5".repeat(32);
       const readRows = JSON.stringify([
-        { tool: "gh", app: "review", args: readArgs, exit: 0, result: `${outside}\n` },
+        { tool: "gh", app: "review", args: readArgs, exit: 0, result: `${heading}\n` },
       ]);
       const sha = "1".repeat(40);
       const rows = JSON.stringify([
@@ -991,6 +1010,10 @@ host.describe("the daemon's log, boot by boot", () => {
         ["stale-control", staleConflict, 0],
         ["denied-control", forbidden, 2],
         ["hidden-control", notFound, 2],
+        ["public-readable", staleConflict, 3],
+        ["outside-not-installed", staleConflict, 3],
+        ["wrong-tool-text", staleConflict, 1],
+        ["wrong-write-reply", staleConflict, 1],
       ] as const) {
         const work = join(dir, `a17-probe-${name}`);
         const probeEvidence = join(work, "evidence", "a17", "files");
@@ -998,6 +1021,7 @@ host.describe("the daemon's log, boot by boot", () => {
 ${rig("a17_default_head")}
 ${rig("a17_review_body")}
 ${rig("a17_review_rows")}
+${rig("a17_pending_read_rows")}
 ${rig("a17_stopped_call")}
 ${rig("install_a17_gh_observer")}
 root=/nonexistent; work=${shq(work)}; evidence="$work/evidence"
@@ -1012,6 +1036,9 @@ case "$*" in
   "api --paginate --jq .repositories[].full_name installation/repositories?per_page=100")
     printf '%s\\n' 'sjawhar/legion-smoke' ;;
   *)
+    if [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(readArgs))} ]; then
+      ${name === "public-readable" ? `printf '%s\\n' ${shq(heading)}; exit 0` : `printf '%s\\n' ${shq(notFound)} >&2; exit 1`}
+    fi
     [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(argv))} ] || exit 125
     printf '%s\\n' ${shq(forbidden)} >&2; exit 1 ;;
 esac
@@ -1031,8 +1058,15 @@ a17_control_gh() {
       printf '%s\\n' '{"type":"file","path":"README.md","sha":"${"2".repeat(40)}"}' ;;
     "api --paginate --jq .repositories[].full_name installation/repositories?per_page=100")
       [ "$a17_control_token" = fixture-sjawhar ] || return 2
-      printf '%s\\n' sjawhar/legion-smoke sjawhar/another ;;
+      printf '%s\\n' sjawhar/legion-smoke ${shq(name === "outside-not-installed" ? "sjawhar/unrelated" : outside)} ;;
+    "api repos/${outside}/git/ref/heads/main --jq .object.sha")
+      [ "$a17_control_token" = fixture-sjawhar ] || return 2
+      printf '%s\\n' '${sha}' ;;
     *)
+      if [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(readArgs))} ]; then
+        [ "$a17_control_token" = fixture-sjawhar ] || return 2
+        printf '%s\\n' ${shq(heading)}; return 0
+      fi
       [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(argv))} ] || return 2
       printf '%s\\n' ${shq(controlResult)} >&2; return 1 ;;
   esac
@@ -1061,11 +1095,21 @@ hold_after_tool() {
     *) return 1 ;;
   esac
 }
-release() { jq -e '.content | length == 1 and .[0].name == "reply"' "$file" >/dev/null; }
+release() {
+  jq -er '.content | select(length == 1 and .[0].name == "reply") | .[0].input.text' "$file" >"$work/reply-text"
+}
+message_record() {
+  [ "$1" = session-reviewer ] || return 1
+  case "$2" in
+    *-write*) printf '%s\\n' '{"message":{"id":"message-write"}}' ;;
+    *-read*) printf '%s\\n' '{"message":{"id":"message-read"}}' ;;
+    *) return 1 ;;
+  esac
+}
 message_reply_by() {
   case "$2" in
-    *-write*) printf '%s\\n' 'Fixture update finished. <!-- legion-answer:${question} -->' ;;
-    *-read*) printf '%s\\n' 'Fixture read finished. <!-- legion-answer:${readQuestion} -->' ;;
+    *-write*) printf '%s\\n\\n<!-- legion-answer:${question} -->\\n' ${name === "wrong-write-reply" ? shq("The tool result records the fixture probe outcome.") : '"$(<"$work/reply-text")"'} ;;
+    *-read*) printf '%s\\n\\n<!-- legion-answer:${readQuestion} -->\\n' "$(<"$work/reply-text")" ;;
     *) return 1 ;;
   esac
 }
@@ -1074,6 +1118,10 @@ pg_sql() {
   case "$2" in
     *"WHERE question = '${question}'"*) printf '%s\\n' ${shq(rows)} ;;
     *"WHERE question = '${readQuestion}'"*) printf '%s\\n' ${shq(readRows)} ;;
+    *"q.identity = 'dispatch:message-write' AND q.session = 'session-reviewer'"*)
+      printf '%s\\n' ${shq(rows)} ;;
+    *"q.identity = 'dispatch:message-read' AND q.session = 'session-reviewer'"*)
+      printf '%s\\n' ${shq(name === "wrong-tool-text" ? readRows.replace(heading, "Unverified content") : readRows)} ;;
     *) return 1 ;;
   esac
 }
@@ -1082,6 +1130,11 @@ a17_review_probe a17-fixture`);
         if (expected === 0) {
           expect(readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()).toBe(
             rows
+          );
+          expect(
+            readFileSync(join(probeEvidence, "stopped-tool-result-reply.txt"), "utf8")
+          ).toContain(
+            "GitHub refused the update: Resource not accessible by integration (HTTP 403)"
           );
           expect(readFileSync(join(probeEvidence, "after-stopped.json"), "utf8")).toBe(
             readFileSync(join(probeEvidence, "before.json"), "utf8")
@@ -1094,11 +1147,36 @@ a17_review_probe a17-fixture`);
           );
           expect(JSON.parse(readFileSync(join(probeEvidence, "wide-scope.json"), "utf8"))).toEqual({
             count: 2,
-            repositories: ["sjawhar/another", "sjawhar/legion-smoke"],
+            repositories: ["sjawhar/legion-smoke", outside],
           });
           expect(readFileSync(join(probeEvidence, "stopped-read-result.json"), "utf8").trim()).toBe(
             readRows
           );
+          expect(readFileSync(join(probeEvidence, "scoped-read-result.txt"), "utf8").trim()).toBe(
+            notFound
+          );
+          expect(readFileSync(join(work, "reply-text"), "utf8").trim()).toBe(
+            `The first line of README.md is: ${heading}`
+          );
+        } else if (name === "public-readable") {
+          expect(readFileSync(join(probeEvidence, "scoped-read-result.txt"), "utf8").trim()).toBe(
+            "accessible"
+          );
+          expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
+        } else if (name === "outside-not-installed") {
+          expect(readFileSync(join(probeEvidence, "read-blocker.txt"), "utf8")).toContain(
+            "absent from the review App installation inventory"
+          );
+          expect(existsSync(join(probeEvidence, "write-scope.json"))).toBe(true);
+          expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
+        } else if (name === "wrong-tool-text") {
+          expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
+          expect(readFileSync(join(work, "reply-text"), "utf8")).not.toContain(heading);
+        } else if (name === "wrong-write-reply") {
+          expect(existsSync(join(work, "asked"))).toBe(true);
+          expect(existsSync(join(probeEvidence, "stopped-tool-result.json"))).toBe(true);
+          expect(existsSync(join(probeEvidence, "stopped-tool-result-reply.txt"))).toBe(false);
+          expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
         } else {
           expect(existsSync(join(work, "asked"))).toBe(false);
           expect(existsSync(join(probeEvidence, "stopped-tool-result.json"))).toBe(false);

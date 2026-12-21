@@ -330,7 +330,8 @@ func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	}
 }
 
-func TestStoppedReviewersRecordedApprovalEndsItsRound(t *testing.T) {
+func stoppedReviewerRound(t *testing.T) (*harness, *workflow.Engine, *reviewGitHub, liveClaim, int64) {
+	t.Helper()
 	h, engine, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	entry := roleEntry(t, h, "LEGION-208", claim.RoleReviewer)
@@ -356,6 +357,11 @@ func TestStoppedReviewersRecordedApprovalEndsItsRound(t *testing.T) {
 		}
 		return records.PutPullRequest(ctx, tx, *pr)
 	})
+	return h, engine, github, reviewer, entry
+}
+
+func TestStoppedReviewersRecordedApprovalEndsItsRound(t *testing.T) {
+	h, engine, github, reviewer, entry := stoppedReviewerRound(t)
 	assertUndecided := func() {
 		t.Helper()
 		assertIssuePhase(t, h, phase.Reviewing)
@@ -415,6 +421,47 @@ func TestStoppedReviewersRecordedApprovalEndsItsRound(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestStoppedApprovalRetryRecoversThenReplayUsesOnlyRecordedReview(t *testing.T) {
+	h, _, github, reviewer, _ := stoppedReviewerRound(t)
+	submitter := h.handler.(StoppedApprovalSubmitter)
+	lookup, ok := h.handler.(interface {
+		LookupStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest, time.Time) (ReviewSubmitResponse, error)
+	})
+	if !ok {
+		t.Fatal("the daemon cannot look up a committed stopped approval")
+	}
+	started := time.Now().UTC()
+	req := ReviewSubmitRequest{Head: headSHA, Event: record.ReviewApprove, PullRequest: &ReviewPullRequest{Repo: "acme/widgets", Number: 42},
+		Body: "Approved.\n\n<!-- legion: {\"session\":\"recorded-reviewer\"} -->"}
+	github.lose = true
+	if _, err := submitter.SubmitStoppedApproval(t.Context(), "LEGION-208", reviewer.token, reviewer.session, req); err == nil {
+		t.Fatal("GitHub took the approval but lost the response; want an uncertain outcome")
+	}
+	assertIssuePhase(t, h, phase.Reviewing)
+	if pending, err := lookup.LookupStoppedApproval(t.Context(), "LEGION-208", reviewer.token, reviewer.session, req, started); err != nil || pending.ReviewID != 0 {
+		t.Fatalf("lookup without committed provenance = %+v, %v; want no recorded approval", pending, err)
+	}
+	answer, err := submitter.SubmitStoppedApproval(t.Context(), "LEGION-208", reviewer.token, reviewer.session, req)
+	if err != nil || answer.ReviewID != 4201 || answer.Head != headSHA {
+		t.Fatalf("retry = %+v, %v; want GitHub's first approval 4201 at %s", answer, err, headSHA)
+	}
+	assertIssuePhase(t, h, phase.Accepting)
+	github.mu.Lock()
+	github.listFail = true
+	github.mu.Unlock()
+	again, err := lookup.LookupStoppedApproval(t.Context(), "LEGION-208", reviewer.token, reviewer.session, req, started)
+	if err != nil || again != answer {
+		t.Fatalf("lookup after the round advanced = %+v, %v; want recorded approval %+v", again, err, answer)
+	}
+	req.Body = "Another approval"
+	if other, err := lookup.LookupStoppedApproval(t.Context(), "LEGION-208", reviewer.token, reviewer.session, req, started); err != nil || other.ReviewID != 0 {
+		t.Fatalf("lookup with another body = %+v, %v; want no recorded approval", other, err)
+	}
+	if creates := github.creates(); len(creates) != 1 {
+		t.Fatalf("GitHub took %d approvals; want one", len(creates))
+	}
 }
 
 // A retry of a submission whose reply was lost posts no second review: once on the daemon's way

@@ -1326,6 +1326,7 @@ func TestApprovalUsesDaemonSubmissionAfterHeadAndLeakChecks(t *testing.T) {
 	f := newFixture(t, agent, behaviour{Stdout: "unexpected CLI write\n", Responses: headAt(roundHead)})
 	argv := []string{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--body", "Approved."}
 	calls := 0
+	var firstBody string
 	f.answer.host.SubmitApproval = func(_ context.Context, got Agent, repo string, number int, body string) (int64, error) {
 		calls++
 		if got.Issue != "LEG-1" || got.Session != "s-2" || got.Head != roundHead || repo != "acme/widgets" || number != 5 ||
@@ -1333,7 +1334,11 @@ func TestApprovalUsesDaemonSubmissionAfterHeadAndLeakChecks(t *testing.T) {
 			t.Errorf("submission took agent %+v, %s#%d, body %q; want the stopped reviewer's issue, session, head and body", got, repo, number, body)
 		}
 		if calls == 1 {
+			firstBody = body
 			return 0, errors.New("no scoped write lease")
+		}
+		if body != firstBody {
+			t.Errorf("retry body = %q, first body = %q; tool call sequence must not change the approval", body, firstBody)
 		}
 		return 42, nil
 	}
@@ -1351,6 +1356,67 @@ func TestApprovalUsesDaemonSubmissionAfterHeadAndLeakChecks(t *testing.T) {
 	reads, writes := f.headReads()
 	if len(reads) != 3 || len(writes) != 0 {
 		t.Fatalf("CLI ran %d head reads and %d other calls; want three head reads and no raw write", len(reads), len(writes))
+	}
+}
+
+func TestStoppedAnswerRefusesUnrecordedReviewForms(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, reviewer, behaviour{Stdout: "unexpected CLI write\n", Responses: headAt(roundHead)})
+	f.answer.host.SubmitApproval = func(context.Context, Agent, string, int, string) (int64, error) {
+		t.Fatal("an unsupported review reached the submission service")
+		return 0, nil
+	}
+	for i, argv := range [][]string{
+		{"pr", "review", "5", "-R", "acme/widgets", "--request-changes", "--body", "Change it."},
+		{"pr", "review", "5", "-R", "acme/widgets", "--comment", "--body", "Comment."},
+		{"api", "repos/acme/widgets/pulls/5/reviews", "-f", "event=APPROVE"},
+		{"api", "-X", "POST", "repos/acme/widgets/pulls/5/reviews/9/events", "-f", "event=APPROVE"},
+		{"api", "-X", "PUT", "repos/acme/widgets/pulls/5/reviews/9", "-f", "body=Changed."},
+	} {
+		result := f.run(i+1, argv...)
+		if result.Ran || !strings.Contains(result.Output, "gh pr review <number> -R <owner>/<repo> --approve") {
+			t.Errorf("%v = %+v; want refusal naming the supported approval", argv, result)
+		}
+	}
+	if ran := f.invocations(true); len(ran) != 0 {
+		t.Fatalf("unsupported review forms ran gh: %+v", ran)
+	}
+}
+
+func TestStoppedApprovalLookupRequiresDaemonRecord(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, reviewer, behaviour{Stdout: `[[{"id":99,"body":"<!-- legion: {\"answer\":\"dispatch:m-1.1\"} -->"}]]`})
+	started := time.Now().UTC()
+	body := "Approved.\n\n<!-- legion: {\"session\":\"s-2\"} -->"
+	ctx := t.Context()
+	if err := f.calls.StartAnswerToolCall(ctx, f.answer.record(1, []string{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--body", body}, "acme", started)); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := Lookup(ctx, f.answer, 1, bounds); err != nil || !found.Exists || found.ID != 99 {
+		t.Fatalf("legacy lookup control = %+v, %v; want raw GitHub review 99", found, err)
+	}
+	f.clearInvocations()
+	f.answer.host.SubmitApproval = func(context.Context, Agent, string, int, string) (int64, error) {
+		t.Fatal("lookup must never submit")
+		return 0, nil
+	}
+	var id int64
+	f.answer.host.LookupApproval = func(_ context.Context, agent Agent, repo string, number int, got string, at time.Time) (int64, error) {
+		if agent.Head != roundHead || repo != "acme/widgets" || number != 5 || got != body || !at.Equal(started) {
+			t.Errorf("lookup request = %+v, %s#%d, %q at %v", agent, repo, number, got, at)
+		}
+		return id, nil
+	}
+	if found, err := Lookup(ctx, f.answer, 1, bounds); err == nil || found.Exists {
+		t.Fatalf("lookup without daemon record = %+v, %v; want unknown outcome", found, err)
+	}
+	id = 42
+	if found, err := Lookup(ctx, f.answer, 1, bounds); err != nil || !found.Exists || found.ID != id ||
+		found.URL != "https://github.com/acme/widgets/pull/5#pullrequestreview-42" {
+		t.Fatalf("lookup with daemon record = %+v, %v; want committed review 42", found, err)
+	}
+	if ran := f.invocations(true); len(ran) != 0 {
+		t.Fatalf("lookup ran gh instead of reading the daemon's record: %+v", ran)
 	}
 }
 

@@ -7,8 +7,8 @@
 // the agent's Legion footer on every comment or review it posts, under a scrubbed environment, a
 // time bound and an output bound, and recorded before it runs and finished after
 // (answer_tool_calls). A review runs only while its pull request's head matches the head the
-// agent's recorded round read. The daemon submits stopped approvals through its recorded review
-// route; the footer identifies the call for Lookup, not the reviewer to the workflow.
+// agent's recorded round read. Stopped approvals go through the daemon's recorded review route.
+// Their restart lookup reads committed submissions, not GitHub footers.
 package ghtool
 
 import (
@@ -132,6 +132,8 @@ type Host struct {
 
 	// SubmitApproval is the daemon's recorded submission route for a stopped answer's pr review --approve.
 	SubmitApproval func(context.Context, Agent, string, int, string) (int64, error)
+	// LookupApproval reads committed provenance only. It must never submit or apply a review.
+	LookupApproval func(context.Context, Agent, string, int, string, time.Time) (int64, error)
 }
 
 // Answer is one answer's gh environment, Open's: the agent, the question, the agent's credential
@@ -377,6 +379,13 @@ func Run(ctx context.Context, call Call) Result {
 	if why := refusal(argv, words, a.usage); why != "" {
 		return a.refuse(ctx, call, argv, started, why)
 	}
+	var stoppedApproval bool
+	if a.host.SubmitApproval != nil {
+		_, stoppedApproval, err = stoppedApprovalArgs(argv, words)
+		if err != nil {
+			return a.refuse(ctx, call, argv, started, err.Error())
+		}
+	}
 	pr, review, why := reviewOf(argv, words, a.agent.Head)
 	if why != "" {
 		return a.refuse(ctx, call, argv, started, why)
@@ -385,7 +394,14 @@ func Run(ctx context.Context, call Call) Result {
 	if review {
 		head = a.agent.Head
 	}
-	run, why := withFooter(argv, words, footer(a.agent, a.question, call.Seq, head))
+	var foot string
+	if stoppedApproval {
+		// The exact GitHub body participates in durable submission recovery.
+		foot = footer(Agent{Session: a.agent.Session}, "", 0, head)
+	} else {
+		foot = footer(a.agent, a.question, call.Seq, head)
+	}
+	run, why := withFooter(argv, words, foot)
 	if why != "" {
 		return a.refuse(ctx, call, argv, started, why)
 	}
@@ -413,27 +429,22 @@ func Run(ctx context.Context, call Call) Result {
 	}
 	var approvalNumber int
 	var approvalBody string
-	if review && !target.PrintsOnly && writeOf(words) == "pr review" && a.host.SubmitApproval != nil {
+	if stoppedApproval {
 		parsed, err := parseArgs(run, reviewSpec, "pr review")
 		if err != nil {
 			return a.refuse(ctx, call, run, started, err.Error())
 		}
-		if parsed.set("approve") {
-			number, err := strconv.Atoi(pr.number)
-			if err != nil || number <= 0 || number != a.agent.PullRequest ||
-				len(parsed.positionals) != 3 || !strings.EqualFold(pr.repo, targetRepo(target)) {
-				return a.refuse(ctx, call, run, started, "the approval must name exactly the pull request of the stopped agent's issue")
-			}
-			if parsed.set("request-changes") || parsed.set("comment") {
-				return a.refuse(ctx, call, run, started, "choose just one of --approve, --request-changes and --comment")
-			}
-			if a.app != appauth.Review {
-				return a.refuse(ctx, call, run, started, "only a stopped reviewer acting as the review App can submit a recorded approval")
-			}
-			bodies := parsed.given("body")
-			// withFooter added a body if the call named none.
-			approvalNumber, approvalBody = number, bodies[len(bodies)-1].value
+		number, err := strconv.Atoi(pr.number)
+		if err != nil || number <= 0 || number != a.agent.PullRequest ||
+			len(parsed.positionals) != 3 || !strings.EqualFold(pr.repo, targetRepo(target)) {
+			return a.refuse(ctx, call, run, started, "the approval must name exactly the pull request of the stopped agent's issue")
 		}
+		if a.app != appauth.Review {
+			return a.refuse(ctx, call, run, started, "only a stopped reviewer acting as the review App can submit a recorded approval")
+		}
+		bodies := parsed.given("body")
+		// withFooter added a body if the call named none.
+		approvalNumber, approvalBody = number, bodies[len(bodies)-1].value
 	}
 	if approvalNumber == 0 && writing && !target.PrintsOnly {
 		if a.host.WriteCredential == nil {

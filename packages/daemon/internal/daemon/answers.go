@@ -293,11 +293,13 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 	// Reads keep the live role's installation and rename routing, at read-only permissions.
 	// The answer does not update the launch and drift ledgers.
 	served, renames := p.repositories.servesRepository, cfg.RepositoryRenames
+	submitApproval, lookupApproval := w.answerApprovalRoutes(st)
 	host := ghtool.Host{
 		GH: p.answers.gh, Git: p.tools["git"], Legion: legion, StateDir: cfg.StateDir,
 		LeakCheck: check, LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256, PrivateNameRules: p.secrets[leakguard.RulesSecret], Environ: environ,
 		Credential:     appauth.GitHubReadCredential(w.apps, served, renames, w.roleApps, w.log),
-		SubmitApproval: w.submitAnswerApproval(st),
+		SubmitApproval: submitApproval,
+		LookupApproval: lookupApproval,
 		Calls:          st, Log: w.log, Now: time.Now,
 	}
 	if source, ok := w.apps.(appauth.RepositoryWriteTokens); ok {
@@ -308,29 +310,50 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 	return ghTools{host: host, bounds: cfg.Answers.Bounds}, stop, nil
 }
 
-func (w *workflowRuntime) submitAnswerApproval(st *store.Store) func(context.Context, ghtool.Agent, string, int, string) (int64, error) {
+func (w *workflowRuntime) answerApprovalRoutes(st *store.Store) (
+	submit func(context.Context, ghtool.Agent, string, int, string) (int64, error),
+	lookup func(context.Context, ghtool.Agent, string, int, string, time.Time) (int64, error),
+) {
 	a := w.answers
-	return func(ctx context.Context, agent ghtool.Agent, repo string, number int, body string) (int64, error) {
+	target := func(ctx context.Context, agent ghtool.Agent) (store.AgentConversation, error) {
 		if a == nil || a.reviewReady == nil || st == nil {
-			return 0, errors.New("the daemon's review submission service is unavailable")
+			return store.AgentConversation{}, errors.New("the daemon's review submission service is unavailable")
 		}
 		select {
 		case <-a.reviewReady:
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return store.AgentConversation{}, ctx.Err()
 		}
 		conv, ok, err := st.AgentConversation(ctx, agent.Session)
 		if err != nil {
-			return 0, fmt.Errorf("read the stopped reviewer's conversation: %w", err)
+			return store.AgentConversation{}, fmt.Errorf("read the stopped reviewer's conversation: %w", err)
 		}
 		if !ok || conv.Issue != agent.Issue || conv.Project != w.projectID || conv.Role != agent.Role || conv.Token == "" {
-			return 0, errors.New("the recorded conversation does not match the stopped answer")
+			return store.AgentConversation{}, errors.New("the recorded conversation does not match the stopped answer")
 		}
-		reply, err := a.reviews.SubmitStoppedApproval(ctx, conv.Issue, conv.Token, conv.Session, api.ReviewSubmitRequest{
-			Event: record.ReviewApprove, Head: agent.Head, Body: body, PullRequest: &api.ReviewPullRequest{Repo: repo, Number: number},
-		})
+		return conv, nil
+	}
+	request := func(agent ghtool.Agent, repo string, number int, body string) api.ReviewSubmitRequest {
+		return api.ReviewSubmitRequest{Event: record.ReviewApprove, Head: agent.Head, Body: body,
+			PullRequest: &api.ReviewPullRequest{Repo: repo, Number: number}}
+	}
+	submit = func(ctx context.Context, agent ghtool.Agent, repo string, number int, body string) (int64, error) {
+		conv, err := target(ctx, agent)
+		if err != nil {
+			return 0, err
+		}
+		reply, err := a.reviews.SubmitStoppedApproval(ctx, conv.Issue, conv.Token, conv.Session, request(agent, repo, number, body))
 		return reply.ReviewID, err
 	}
+	lookup = func(ctx context.Context, agent ghtool.Agent, repo string, number int, body string, started time.Time) (int64, error) {
+		conv, err := target(ctx, agent)
+		if err != nil {
+			return 0, err
+		}
+		reply, err := a.reviews.LookupStoppedApproval(ctx, conv.Issue, conv.Token, conv.Session, request(agent, repo, number, body), started)
+		return reply.ReviewID, err
+	}
+	return submit, lookup
 }
 
 // installAnswersLeakCheck is the shared public leak check a Kubernetes daemon's gh tool runs before

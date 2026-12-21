@@ -992,7 +992,7 @@
   "elsewhere": [
     {
       "script": "answer-loop.sh",
-      "needs": "the pinned Oh My Pi, a model gateway serving Anthropic Messages, OpenAI Responses and Chat Completions, both Legion App key commands, and a second repository owner. Run the deployment repository's answer-loop proof workflow for a full proof."
+      "needs": "the pinned Oh My Pi, a model gateway serving Anthropic Messages, OpenAI Responses and Chat Completions, both Legion App key commands, and A17's disposable cross-owner fixture. Run the deployment repository's answer-loop proof workflow for a full proof."
     },
     {
       "script": "admission-pass-load.sh",

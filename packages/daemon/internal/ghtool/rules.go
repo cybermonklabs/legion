@@ -2,6 +2,7 @@ package ghtool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -273,17 +274,20 @@ func canonicalRefusal(words, command []string, usage string) string {
 // footer is the Legion footer of a comment or review the agent posts in answer to question with
 // call seq: the agent's session and phase, which name the writer to a person reading the thread;
 // for a review, head, the head the agent's recorded round read (Agent.Head), and "" for a comment,
-// whose footer names none; and the answer key, <question>.<seq>, by which a restart finds it
-// (Lookup). The daemon reads neither the session nor the head from a footer: it records whose
-// review it is, and at which head, where the review is submitted. json.Marshal escapes `>`, so
-// nothing in it ends the comment early.
+// whose footer names none; and, for ordinary calls, the answer key <question>.<seq> (Lookup).
+// Recorded approvals omit the call key. The daemon records whose review it is and at which head
+// when it submits the review, without reading either from the footer.
 func footer(agent Agent, question string, seq int, head string) string {
+	var answer string
+	if question != "" {
+		answer = question + "." + strconv.Itoa(seq)
+	}
 	encoded, err := json.Marshal(struct {
 		Session string `json:"session"`
 		Phase   string `json:"phase"`
 		Head    string `json:"head,omitempty"`
-		Answer  string `json:"answer"`
-	}{agent.Session, agent.Phase, head, question + "." + strconv.Itoa(seq)})
+		Answer  string `json:"answer,omitempty"`
+	}{agent.Session, agent.Phase, head, answer})
 	if err != nil {
 		panic(err) // four strings always encode
 	}
@@ -814,6 +818,35 @@ type pullRequest struct {
 // name by repository and number, whose head the tool reads before it runs (Answer.headRefusal).
 const reviewNamesNoPullRequest = "the gh tool reads the head of the pull request a review is on before it submits the review, and this one names no pull request it can read: "
 
+// stoppedApprovalArgs classifies the one review write the stopped-answer host can perform.
+// Mutations of the REST review resource must not fall through to the generic GitHub CLI.
+func stoppedApprovalArgs(argv, words []string) (parsedArgs, bool, error) {
+	const supported = "stopped answers submit reviews only with gh pr review <number> -R <owner>/<repo> --approve"
+	key := writeOf(words)
+	if key != "pr review" && key != "api" {
+		return parsedArgs{}, false, nil
+	}
+	parsed, err := parseArgs(argv, writes[key], key)
+	if err != nil || parsed.set("help") {
+		return parsedArgs{}, false, err
+	}
+	if key == "pr review" {
+		if !parsed.set("approve") || parsed.set("request-changes") || parsed.set("comment") {
+			return parsedArgs{}, false, errors.New(supported)
+		}
+		return parsed, true, nil
+	}
+	if len(parsed.positionals) >= 2 {
+		method := apiMethod(parsed)
+		if method != "GET" && method != "HEAD" && apiReviewResource.MatchString(apiPath(parsed.positionals[1])) {
+			return parsedArgs{}, false, errors.New(supported)
+		}
+	}
+	return parsedArgs{}, false, nil
+}
+
+var apiReviewResource = regexp.MustCompile(`(?i)^repos/[^/]+/[^/]+/pulls/[^/]+/reviews(?:/|$)`)
+
 // reviewOf reads argv, whose command is words, for the review it submits: the pull request it is
 // on, whether it submits one at all, and the reason it is refused before anything runs, "" for
 // none. A review is any `pr review` (--approve, --request-changes or --comment, bare or with a
@@ -822,13 +855,10 @@ const reviewNamesNoPullRequest = "the gh tool reads the head of the pull request
 // call asking for help submits nothing, and neither does a form parseArgs cannot read, which
 // withFooter refuses. A review's dismissal and every comment are no review.
 //
-// A review App's review decides a round only when its footer names the pull request's current
-// head (workflow's refusesRound), and the head the footer names is head, the one the agent's
-// recorded round read (Agent.Head). So a review is refused when the record names no head, since
-// it would decide nothing; when its arguments do not name its pull request by repository and
-// number (a URL, or a number or #number with -R), since the tool reads that pull request's head
-// before it runs (Answer.headRefusal); and when it is a gh api review whose commit_id field names
-// another commit than head, the commit GitHub would hold the review to.
+// The tool requires the head the agent's recorded round read. It refuses a review when the
+// record names no head, when the call does not name a pull request by repository and number, or
+// when a gh api call supplies another commit_id. The daemon reads the current head before it
+// submits the review (Answer.headRefusal).
 func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	key := writeOf(words)
 	if key != "pr review" && key != "api" {

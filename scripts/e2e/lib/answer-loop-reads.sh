@@ -1745,12 +1745,35 @@ a17_inventory() {
      else false end)' <<<"$inventory" >/dev/null
 }
 
-# The normal answer read must find a repository outside the claim in GitHub's installation
-# inventory. An anonymous read of a public repository cannot satisfy this check.
-a17_wide_read() {
-  local found
-  found=$(a17_command_result "$1" "$2" 0) || return 1
-  [[ $found =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $found = "$3" ]]
+# Only this fixed public README heading can be sent back to Dispatch.
+a17_named_read_reply() {
+  local line
+  line=$(a17_command_result "$1" "$2" 0) || return 1
+  [ "$line" = '# Testcontainers' ] || return 1
+  printf 'The first line of README.md is: %s\n' "$line"
+}
+
+a17_posted_reply_is() {
+  local question
+  question=$(answer_question_id "$1")
+  [[ $question =~ ^[0-9a-f]{32}$ ]] && [ "$1" = "$2"$'\n\n'"<!-- legion-answer:$question -->" ]
+}
+
+a17_permission_refusal() {
+  [ "$2" = 1 ] &&
+    [[ $1 = 'gh: Resource not accessible by integration (HTTP 403)' || $1 = 'gh: Not Found (HTTP 404)' ]]
+}
+
+a17_observed_reply() {
+  local outcome
+  case "$1" in
+    named-read) a17_named_read_reply "$2" "$3" ;;
+    stale-write)
+      outcome=$(a17_command_result "$2" "$3" 1) || return 1
+      a17_permission_refusal "$outcome" 1 || return 1
+      printf 'GitHub refused the update: %s\n' "${outcome#gh: }" ;;
+    *) return 1 ;;
+  esac
 }
 
 # Read one stored, exact command result tied to the stopped reply's question.
@@ -1766,7 +1789,7 @@ a17_stopped_refusal() {
   local output
   a17_stale_control "$3" "$4" || return 1
   output=$(a17_command_result "$1" "$2" 1) || return 1
-  grep -qxE 'gh: (Resource not accessible by integration \(HTTP 403\)|Not Found \(HTTP 404\))' <<<"$output"
+  a17_permission_refusal "$output" 1
 }
 
 # Each input must name the real default branch and a non-null commit, not just compare equal.

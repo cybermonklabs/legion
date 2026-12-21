@@ -190,6 +190,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 // The issue, claim and session come from the recorded conversation, not the tool arguments.
 type StoppedApprovalSubmitter interface {
 	SubmitStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest) (ReviewSubmitResponse, error)
+	LookupStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest, time.Time) (ReviewSubmitResponse, error)
 }
 
 func (h statingContract) SubmitStoppedApproval(ctx context.Context, issue string, token claim.Token, session string, req ReviewSubmitRequest) (ReviewSubmitResponse, error) {
@@ -212,13 +213,15 @@ func (s *server) submitStoppedApproval(ctx context.Context, issue string, token 
 	if err != nil {
 		return ReviewSubmitResponse{}, fmt.Errorf("read the stopped reviewer's round: %w", err)
 	}
-	if position.issue == nil || c.Token != token || c.Project != s.project || c.Issue != issue || c.Session != session ||
-		!c.Gone() || c.StepSuspended {
+	if !s.isStoppedReviewer(position, c, issue, token, session) {
 		return ReviewSubmitResponse{}, errors.New("the recorded conversation is not the stopped session of this claim")
 	}
 	round := position.roleEntry(claim.RoleReviewer)
 	if position.standsAt() != phase.Reviewing || position.run.Role != claim.RoleReviewer || position.stepClaim != token ||
 		round.Entry.Entry == 0 || position.run.Entry.Entry != round.Entry.Entry {
+		if answer, err := s.committedStoppedApproval(ctx, c, position.run, req); err != nil || answer.ReviewID != 0 {
+			return answer, err
+		}
 		return ReviewSubmitResponse{}, errors.New("the stopped claim is not the reviewer of the current round")
 	}
 	target, refusal, err := s.reviewTarget(ctx, position, nil)
@@ -247,6 +250,56 @@ func (s *server) submitStoppedApproval(ctx context.Context, issue string, token 
 	return answer, nil
 }
 
+// LookupStoppedApproval is read-only. The answer loop calls it before taking its write gate.
+// A GitHub review that has not been committed by the daemon is not a positive result.
+func (h statingContract) LookupStoppedApproval(ctx context.Context, issue string, token claim.Token, session string, req ReviewSubmitRequest, started time.Time) (ReviewSubmitResponse, error) {
+	s := h.reviews
+	if s.pool == nil || s.records == nil {
+		return ReviewSubmitResponse{}, errors.New("the daemon's review submission record is unavailable")
+	}
+	if started.IsZero() || req.Event != record.ReviewApprove || !reviewround.IsHead(req.Head) || req.PullRequest == nil {
+		return ReviewSubmitResponse{}, nil
+	}
+	var c supervise.Claim
+	position, err := s.handoffPosition(ctx, issue, claim.RoleReviewer, token, nil, &c, false)
+	if err != nil {
+		return ReviewSubmitResponse{}, fmt.Errorf("read the stopped reviewer's round: %w", err)
+	}
+	if !s.isStoppedReviewer(position, c, issue, token, session) ||
+		position.run.StartedAt.IsZero() || position.run.StartedAt.After(started) {
+		return ReviewSubmitResponse{}, nil
+	}
+	return s.committedStoppedApproval(ctx, c, position.run, req)
+}
+
+func (s *server) isStoppedReviewer(position completionPosition, c supervise.Claim, issue string, token claim.Token, session string) bool {
+	return position.issue != nil && session != "" && c.Token == token && c.Project == s.project && c.Issue == issue &&
+		c.Session == session && c.Gone() && !c.StepSuspended
+}
+
+func (s *server) committedStoppedApproval(ctx context.Context, c supervise.Claim, run record.Run, req ReviewSubmitRequest) (ReviewSubmitResponse, error) {
+	if run.Role != claim.RoleReviewer || run.Claim != c.Token || run.Entry.Entry == 0 {
+		return ReviewSubmitResponse{}, nil
+	}
+	var answer ReviewSubmitResponse
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := s.records.SubmittedReviewsOf(ctx, tx, []string{c.Issue})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows[c.Issue] {
+			if row.Claim == c.Token && row.Session == c.Session && row.Entry == run.Entry.Entry &&
+				row.Event == req.Event && row.Head == req.Head && row.Number == req.PullRequest.Number &&
+				s.sameReviewRepository(row.Repo, req.PullRequest.Repo) && row.Request == reviewRequestKey(row, req, true) {
+				answer = ReviewSubmitResponse{ReviewID: row.ReviewID, Head: row.Head}
+				break
+			}
+		}
+		return nil
+	})
+	return answer, err
+}
+
 func (s *server) sameReviewRepository(left, right string) bool {
 	a, aErr := ghrepo.Parse("review repository", left)
 	b, bErr := ghrepo.Parse("review repository", right)
@@ -259,7 +312,7 @@ func (s *server) recordedReview(ctx context.Context, submitted record.SubmittedR
 	fail := func(status int, code, message string, err error) (ReviewSubmitResponse, *intake.Refusal, error) {
 		return ReviewSubmitResponse{}, &intake.Refusal{Status: status, Code: code, Message: message}, err
 	}
-	submitted.Request = reviewRequestKey(submitted, req)
+	submitted.Request = reviewRequestKey(submitted, req, stopped)
 	defer s.reviewSubmissions.Lock(strings.ToLower(submitted.Repo) + ":" + fmt.Sprint(submitted.Number))()
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -330,7 +383,11 @@ func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
 // makes it the review it is: the claim, the pull request, the head, the entry the claim served,
 // and the event, body and inline findings the role sent. The same request sent again makes the
 // same key, whichever grant it redeems; a review the role changed makes another.
-func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest) string {
+func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest, stopped bool) string {
+	var session string
+	if stopped {
+		session = submitted.Session
+	}
 	encoded, err := json.Marshal(struct {
 		Claim    claim.Token        `json:"claim"`
 		Repo     string             `json:"repo"`
@@ -340,7 +397,8 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 		Event    record.ReviewEvent `json:"event"`
 		Body     string             `json:"body"`
 		Comments []ReviewComment    `json:"comments"`
-	}{submitted.Claim, strings.ToLower(submitted.Repo), submitted.Number, submitted.Head, submitted.Entry, req.Event, req.Body, req.Comments})
+		Session  string             `json:"stoppedSession,omitempty"`
+	}{submitted.Claim, strings.ToLower(submitted.Repo), submitted.Number, submitted.Head, submitted.Entry, req.Event, req.Body, req.Comments, session})
 	if err != nil {
 		panic(fmt.Sprintf("api: encode a review submission's key: %v", err))
 	}
