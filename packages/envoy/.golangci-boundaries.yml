@@ -3514,6 +3514,9 @@ linters:
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/reviewer' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
+        path: ^internal/dispatch/routes/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/sessionanswers' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
         path: ^internal/dispatch/sessionanswers/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-agents'
       - linters: [depguard]
