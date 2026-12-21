@@ -219,9 +219,10 @@ theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     by_cases ht : terminalWaitAt st.s t = true
     · simp [b, waitBase, ht, tellEnded_spec]
     · simp [b, waitBase, ht]
-  refine ⟨_, fs.getD 0 default, fs.getD 1 default, ?_, rfl, rfl, rfl, rfl, ?_⟩
-  · change b.effects ++ fs = st.effects ++ (if terminalWaitAt st.s t then toldAt n (st.s.lastEffect + 1) else []) ++ _
-    rw [← he, hb]
+  let prior := if terminalWaitAt st.s t then toldAt n (st.s.lastEffect + 1) else []
+  refine ⟨prior, fs.getD 0 default, fs.getD 1 default, ?_, rfl, rfl, rfl, rfl, ?_⟩
+  · change b.effects ++ fs = st.effects ++ prior ++ [fs.getD 0 default, fs.getD 1 default]
+    rw [← he, hb] <;> simp [prior, List.append_assoc]
   · exact congrArg (fun issue =>
       awaitingChildrenWords issue { t with state := TaskAwaitingChildren } (heldCause n.phase n.role mb n.why)
         (waitChildren st t)) hi
