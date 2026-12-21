@@ -16,7 +16,7 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
+| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed; both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
@@ -84,7 +84,8 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
-The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+The role retry proof uses the same library without a separate entry script.
+From the checkout, with the inputs above set:
 
 ```sh
 bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
@@ -192,7 +193,8 @@ The reads a step makes:
 - the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
 
-The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
+The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them.
+Each file of the deployment repository is read at the commit envoy-cluster's last successful apply deployed, since that is what production runs: a newer commit on its default branch that no apply has carried yet moves nothing.
 
 1. `envoyImage` in the deployment repository's `envoy-cluster/Pulumi.prod.yaml` is `PinnedImage`.
 
@@ -218,7 +220,7 @@ The smoke prints both pins, in `listener.txt` and in its first step's note, and 
 
 ## The seams the rig carries
 
-The rig carries each seam that two or more of the proofs on it use, and a step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below).
+The smoke runs the shared seams below; the lockout proof runs the runtime and relay seams its six steps need.
 The smoke's steps, in order:
 
 1. `the-listener-is-the-pinned-release-with-productions-session-age`
@@ -254,9 +256,13 @@ The smoke's steps, in order:
 | A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.rt.current(token)`, a claim's latest launch: the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec beside its boot token written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
-| The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |
+| The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller`; the lockout proof reuses it with `ControllerWakeInterval = 30 * time.Second`, checks the same session holds its role live at both ends of the ten-minute window, and reads every message stored for that session, requiring a tick and no daemon notice naming the locked-out claim; a stored message that names a source session was sent by an agent session, not the daemon, and is left out, each with a line naming its stream sequence, session and subject (`storedMessage.subject`) and whether it names the claim | 9; lockout step 3 |
 | A process group killed | `killGroup(pid)` | 11 |
 | The worker-stream relay | `r.relay.connsOf(bootToken)`, each connection with `firstFrame(typ)`, `opened`, `helloAt`, `ackAt` and `label()`, named by the launch that minted its boot token (`r.rt.bootTokenOf`, which `startRig` sets as the relay's `resolve`) | 4, 7 |
+| A process reported gone while running | `r.rt.detach(token)` removes the current `*localPane` from the runtime's tracked panes and reports `Gone`, without ending it; `started` still owns it for teardown, and `stop` sends no shutdown for a locator it no longer tracks | lockout steps 1, 3, 5 |
+| A shim with a chosen boot token | `r.rt.startShim(name, bootToken, argv...)` starts the real `legion worker-shim` against the relay; its `running()` and `kill()` read and end it, and `killShims` ends every manually started shim during teardown | lockout steps 2, 6 |
+| The daemon's process probes | `localRuntime.Probe` records each read before answering; `r.rt.probesOf(token, from)` returns those reads, each with its locator and time | lockout step 1 |
+| The relay's lock-out controls | `r.relay.makeStubborn(bootToken)` drops shutdown only after `hello_ack`, leaving a stale redial's pre-ack shutdown deliverable; `hold` and `release` close and allow that token's redials before they reach the daemon; `cut` closes its open connections at both ends; `connsOf` also records `closedAt`, `held`, `cut`, and frames to the daemon, with request ids and response commands; `typesToShim()` lists sent frames and marks dropped ones | lockout steps 1–6 |
 | The listener's front | `r.front.blockRegistrations(session)`, `unblock(session)`, `refusals(session)`; `r.lastSeen(session)` | 2, 8 |
 
 ## The seams a later piece adds
@@ -271,12 +277,9 @@ A seam of the daemon's boot goes on `rigOptions`, as an optional field that leav
 | The listener's other two session windows (its live window and its gone horizon), an environment of the caller's for the listener, and the read of the shape of its session list | dispatch://INFRA-6998 |
 | The listener started again on its port each time it exits, as its Kubernetes Deployment starts it, and the count of those starts | dispatch://INFRA-6997 |
 | The nats-server stopped and started again on its own client port and store, the port held by the rig while the server is stopped | dispatch://INFRA-6997 |
-| A controller registered with the daemon with no process, as `legion controller start` registers one | dispatch://INFRA-6996 |
 | An environment of a proof's own for each launch | none: `localRuntime.claimEnvironment` is that hook already |
 | `legion worker-shim` flags of a proof's own for each launch | dispatch://INFRA-6997 |
 | Each worker's session kept as rows of a database of the run's own, and a session that holds no claim | dispatch://INFRA-6995 |
-| A process reported gone while it runs, a shim started with a boot token the proof names, and the record of every probe of a process by the daemon | dispatch://INFRA-6996 |
-| The relay's shim that reads the daemon's stop frame and drops it, its hold and release of a shim's redial, its cut of a connection at both ends, and the list of the frame types the daemon sent a shim | dispatch://INFRA-6996 |
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |

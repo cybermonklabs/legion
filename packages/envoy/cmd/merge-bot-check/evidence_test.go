@@ -152,18 +152,13 @@ func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
 }
 
 func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
-	for _, sub := range []string{"staging", "writer", "required-set"} {
+	for _, sub := range []string{"staging", "required-set"} {
 		t.Run(sub, func(t *testing.T) {
 			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-			writer := readFixture[writerRecord](t, "writer", "day-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.Contains(r.URL.Path, "/rulesets/"):
-					if sub == "required-set" {
-						_, _ = fmt.Fprint(w, `{}`)
-					} else {
-						_ = json.NewEncoder(w).Encode(writer.Ruleset)
-					}
+					_, _ = fmt.Fprint(w, `{}`)
 				case strings.Contains(r.URL.Path, "/contents/"):
 					_, _ = fmt.Fprintf(w, `{"path":".github/workflows/ci.yaml","sha":"ba154fdda5941261502365df99bc12b9557332ab","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte("on: pull_request\njobs: {}\n")))
 				case strings.HasSuffix(r.URL.Path, "/rules/branches/main"):
@@ -175,14 +170,6 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1"), r.URL.Path == "/repos/acme/widgets/actions/runs/101":
 					_ = json.NewEncoder(w).Encode(fixture.Run)
-				case r.URL.Path == "/search/issues":
-					_, _ = fmt.Fprint(w, `{"total_count":1,"items":[{"number":1}]}`)
-				case r.URL.Path == "/api/v2/merge-bot/journal":
-					_, _ = fmt.Fprint(w, `{"entries":[]}`)
-				case r.URL.Path == "/api/v2/merge-bot/shadow":
-					_, _ = fmt.Fprint(w, `{"queue_reads":[]}`)
-				case r.URL.Path == "/graphql":
-					_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`)
 				default:
 					t.Errorf("unexpected request %s", r.URL)
 					http.NotFound(w, r)
@@ -193,9 +180,6 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
 			if sub == "staging" {
 				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
-			}
-			if sub == "writer" {
-				args = append(args, "--day", "2026-12-09")
 			}
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {

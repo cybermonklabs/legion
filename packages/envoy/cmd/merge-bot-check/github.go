@@ -183,6 +183,26 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
+// nextLink is the rel="next" target of a GitHub Link header, "" where there is none. A target on
+// another host than base, the GitHub API the reading was given, is refused: the token goes only
+// there.
+func nextLink(header, base string) (string, error) {
+	for part := range strings.SplitSeq(header, ",") {
+		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
+		if !found || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		link := strings.Trim(strings.TrimSpace(target), "<>")
+		next, err := url.Parse(link)
+		api, apiErr := url.Parse(base)
+		if err != nil || apiErr != nil || next.Scheme != api.Scheme || next.Host != api.Host {
+			return "", fmt.Errorf("GitHub's next page link %s leaves %s", link, base)
+		}
+		return link, nil
+	}
+	return "", nil
+}
+
 // pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
 func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
 	var list []T
@@ -195,6 +215,37 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 		return nil
 	})
 	return list, err
+}
+
+// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
+// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
+func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
+	query := "repo:" + repo + " is:pr " + qualifiers
+	path := "/search/issues?q=" + url.QueryEscape(query)
+	var prs []pullRequest
+	for page := 1; ; page++ {
+		var result struct {
+			Total      int           `json:"total_count"`
+			Incomplete bool          `json:"incomplete_results"`
+			Items      []pullRequest `json:"items"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("%s&per_page=100&page=%d", path, page), &result); err != nil {
+			return nil, err
+		}
+		if result.Incomplete || result.Total > 1000 {
+			return nil, fmt.Errorf("pull-request search is incomplete (%d results)", result.Total)
+		}
+		if result.Items == nil {
+			return nil, fmt.Errorf("pull-request search page %d has no items", page)
+		}
+		prs = append(prs, result.Items...)
+		if len(prs) >= result.Total || len(result.Items) == 0 {
+			if len(prs) != result.Total {
+				return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), result.Total)
+			}
+			return prs, nil
+		}
+	}
 }
 
 func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {

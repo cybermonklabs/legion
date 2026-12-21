@@ -944,11 +944,9 @@ def quality_kind(job, step):
             return "base"
         if action == "actions/setup-go":
             return "setup-go"
-        # The two lint steps that decide on a ready pull request.
+        # The lint step that decides on a ready pull request.
         if "check-biome-tree.sh" in command:
             return "biome"
-        if "shellcheck-changed.sh" in command:
-            return "shellcheck"
     return None
 
 
@@ -986,9 +984,9 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=
 class QualityReport(unittest.TestCase):
     REPORT = ["base", "setup-go", "restore", "setup-bun", "dependencies",
               "producer", "wait", "provenance", "upload"]
-    # The two lint steps, which run among the report's steps on a ready pull request alone, and
-    # alone of them fail the job.
-    LINT = ["biome", "shellcheck"]
+    # The lint step, which runs among the report's steps on a ready pull request alone, and alone of
+    # them fails the job. ShellCheck decides in the legs (//.github/scripts:shellcheck_tree).
+    LINT = ["biome"]
     READY = ["base", "setup-go", "restore", "setup-bun", "dependencies", *LINT,
              "producer", "wait", "provenance", "upload"]
 
@@ -997,7 +995,7 @@ class QualityReport(unittest.TestCase):
 
     def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
         # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
-        # quality-report-post.yaml, finding none, posts no check.
+        # quality-report-post.yaml starts no posting job (QualityReportPost below).
         document = load(CI_TEXT)
         for name in ("pull request", "draft pull request"):
             case = next(case for case in CASES if case.name == name)
@@ -1083,11 +1081,10 @@ class QualityReport(unittest.TestCase):
         self.assertNotIn(None, kinds, "a pr-title step after the text check that quality_kind does not name")
         return [kind for kind in kinds if walked_steps(document, case, "pr-title", failed={kind})[1]]
 
-    def test_the_lint_steps_alone_decide_after_the_text_check(self):
+    def test_the_lint_step_alone_decides_after_the_text_check(self):
         # Every pr-title step after the text check is the quality report's, which decides nothing,
-        # but Biome over the whole tree and ShellCheck over the changed shell files: on a ready pull
-        # request each fails the job, after a failed text check too, and a draft's run starts
-        # neither.
+        # but Biome over the whole tree: on a ready pull request it fails the job, after a failed
+        # text check too, and a draft's run does not start it.
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         draft = next(case for case in CASES if case.name == "draft pull request")
@@ -1100,13 +1097,13 @@ class QualityReport(unittest.TestCase):
             broken = load(CI_TEXT)
             change(next(step for step in broken["jobs"]["pr-title"]["steps"] if quality_kind("pr-title", step) == kind))
             return broken
-        # The controls: Biome under continue-on-error decides nothing; ShellCheck without its draft
+        # The controls: Biome under continue-on-error decides nothing; Biome without its draft
         # clause decides a draft's run; Biome without !cancelled() skips after a failed text check.
         self.assertEqual(self.deciding(planted("biome", lambda step: step.update({"continue-on-error": True})), pull),
-                         ["shellcheck"])
-        undrafted = planted("shellcheck", lambda step: step.update(
+                         [])
+        undrafted = planted("biome", lambda step: step.update(
             {"if": step["if"].replace(" && !github.event.pull_request.draft", "")}))
-        self.assertEqual(self.deciding(undrafted, draft), ["shellcheck"])
+        self.assertEqual(self.deciding(undrafted, draft), ["biome"])
         uncancelled = planted("biome", lambda step: step.update({"if": step["if"].replace("!cancelled() && ", "")}))
         self.assertNotIn("biome", self.trace(uncancelled, pull, failed={"title"}))
 
@@ -1170,6 +1167,40 @@ class QualityReport(unittest.TestCase):
                                          Evaluator(case.context(load(CI_TEXT)))), sparse)
         self.assertNotIn("ref", checkout["with"])
         self.assertIs(checkout["with"]["persist-credentials"], False)
+
+
+class QualityReportPost(unittest.TestCase):
+    @staticmethod
+    def context(event="pull_request", conclusion="success", repository="cybermonklabs/legion", variables=None):
+        context = {"github": {"repository": "cybermonklabs/legion", "event": {"workflow_run": {
+            "event": event, "conclusion": conclusion, "head_repository": {"full_name": repository},
+        }}}}
+        if variables is not None:
+            context["vars"] = variables
+        return context
+
+    @staticmethod
+    def job():
+        path = REPO / ".github/workflows/quality-report-post.yaml"
+        return load(path.read_text())["jobs"]["post"]
+
+    def test_only_non_skipped_same_repository_pull_request_runs_post(self):
+        job = self.job()
+        for conclusion in ("success", "failure", "timed_out", "action_required", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.assertTrue(runs(job, Evaluator(self.context(conclusion=conclusion)), "post"))
+        for context in (self.context(conclusion="skipped"),
+                        self.context(event="push"), self.context(repository="other/legion")):
+            with self.subTest(context=context):
+                self.assertFalse(runs(job, Evaluator(context), "post"))
+
+    def test_no_job_starts_while_the_report_is_off(self):
+        # QUALITY_REPORT=off uploads no artifact (QualityReport above), so a job would find none.
+        job = self.job()
+        self.assertFalse(runs(job, Evaluator(self.context(variables={"QUALITY_REPORT": "off"})), "post"))
+        for variables in (None, {}, {"QUALITY_REPORT": "on"}):
+            with self.subTest(variables=variables):
+                self.assertTrue(runs(job, Evaluator(self.context(variables=variables)), "post"))
 
 
 class QualityGoCache(unittest.TestCase):

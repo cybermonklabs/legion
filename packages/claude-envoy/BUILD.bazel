@@ -326,7 +326,10 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
-    visibility = ["//packages/pi-envoy:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
 )
 
 # //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the

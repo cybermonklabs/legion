@@ -1,5 +1,5 @@
-// Command merge-bot-check checks staging runs, required checks, queue writers
-// and landing goals. Each command reads live API facts or --from-file JSON.
+// Command merge-bot-check checks staging runs, required checks, the merge bot as main's only
+// writer and landing goals. Each command reads live API facts or --from-file JSON.
 // --record keeps those same facts for a reproducible check.
 //
 // Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
@@ -35,8 +35,8 @@ type options struct {
 	githubTokenCommand string
 	// jobMinutesFile is goal's --job-minutes-file, job-minutes.sh's file, empty for none.
 	jobMinutesFile string
-	// mainRef is goal's --main-ref, the ref of main whose first-parent history counts the merges
-	// into main.
+	// mainRef is writer's and goal's --main-ref, the ref of main in the checkout whose
+	// first-parent history counts the merges into main.
 	mainRef string
 }
 
@@ -95,7 +95,7 @@ var subcommands = []subcommand{
 		collectRequiredSet, checkRequiredSet),
 	newSubcommand("staging", "Checks the merge bot's staging push run of .github/workflows/ci.yaml: its SHA, bot ref, push event, actor, ci-ok verdict and shared cache.\nThe run's actor and attempt 1's triggering actor must be App 5341240's bot user, legion-implementer[bot]; another identity fails.\nEvidence: the attempt-1 run with its actor and triggering actor, and its jobs, the run's latest attempt, and each test leg's bazel-bep artifact: its listed run and head, and the Bazel invocation options of its ordinary/bep.json for native cache writes.",
 		collectStaging, checkStaging),
-	newSubcommand("writer", "Checks queue entry and removal records against the journal, and the ruleset's bypass list as required-set does: empty, or only RepositoryRole 5 in mode pull_request.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
+	newSubcommand("writer", "Checks that App 5341240's bot user, legion-implementer[bot], made every merge of the day into main, as the merge bot's journal records it.\nA commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed on the day is the squash commit of a layer of one row of the day's journal, which lists each row the bot wrote, posted or confirmed on the day, each row a layer of which landed on it, and each unit row open at its start. It is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, and each later layer one commit on the layer below; the next row read the commit the last merge made, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the day's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on an open pull request's head, or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after midnight, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: empty, or only RepositoryRole 5 in mode pull_request. The report lists each merge found done with its head, its parent and the time from its success to the merge.\nEvidence: the day's journal; --main-ref's first-parent history in the checkout, fetched past the day's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the day and every row's write, or to the first the log read to its end cannot date; every open pull request; the merge-bot check runs of App 5341240 at each judged head; and ruleset 12331919, read last.",
 		collectWriter, checkWriter),
 	failingFirst(
 		newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's own first-parent history at --main-ref (run goal in a fetched checkout of the repository), which counts the merges into main, each commit's merged pull request read through GitHub's commits/pulls; Dispatch's recorded groups, stagings and merge journal back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover with their stacks, group runs, each landed staging's exact-tree job artifacts and the main record at its last merge. The runner job-minutes of both weeks, which gate nothing, come from --job-minutes-file, the file cmd/merge-bot-check/job-minutes.sh writes from the spend dataset for the same --from and --days.",
@@ -152,7 +152,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "staging":
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-	case "writer", "private-names":
+	case "writer":
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the day's end")
+	case "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
@@ -207,8 +210,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
 			return 2
 		}
-		if command.name == "goal" && strings.HasPrefix(o.mainRef, "-") {
-			_, _ = fmt.Fprintf(stderr, "--main-ref must name a ref, not an option: %q\n", o.mainRef)
+		if fs.Lookup("main-ref") != nil && (o.mainRef == "" || strings.HasPrefix(o.mainRef, "-")) {
+			_, _ = fmt.Fprintln(stderr, "--main-ref must name a git ref")
 			return 2
 		}
 	}

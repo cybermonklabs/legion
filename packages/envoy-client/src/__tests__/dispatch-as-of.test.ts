@@ -335,7 +335,7 @@ describe("each read command with and without --as-of", () => {
 
   test("the stand-in answers a search at a cut with the query reading Dispatch sends, broadened false", () => {
     // Dispatch's model.SearchQueryReading has no omitempty: every answer, at a cut too, carries
-    // `broadened`, false since search runs no broadened statement.
+    // `broadened`, false for this query, which writes no operator, and false at every cut.
     const query = (cut: string | undefined) => {
       const { body } = searchResults({ ms: Date.parse(CUT), cut });
       return typeof body === "object" && body !== null && "query" in body ? body.query : undefined;
@@ -375,8 +375,8 @@ describe("each read command with and without --as-of", () => {
     expect(past.code).toBe(0);
     expect(callsAtCutProblems(past, CUT)).toEqual([]);
     expect(leftOutParts(past.stdout, CUT)).toEqual([
-      "the session's answer count",
       "the session's answers list",
+      "the total count",
     ]);
     expect(body(past.stdout)).toEqual([
       `People's answers for this session were left out at ${CUT}.`,
@@ -446,9 +446,18 @@ describe("each read command with and without --as-of", () => {
 
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
-      noHistory: ["GET /api/v1/credential-requests", "GET /api/v1/me/replies"],
+      noHistory: ["GET /api/v1/credential-requests"],
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
-      fields: ["snoozes", ...ASK_WORDING_FIELDS],
+      fields: [
+        "snoozes",
+        ...ASK_WORDING_FIELDS,
+        "the threads",
+        "the total count",
+        "the waiting ask count",
+        "the unread thread count",
+        "the Needs you count",
+        "the counts by type",
+      ],
     });
     const ask = (key: string, id: string, question = `Question of ${key}?`) =>
       `- ${key} · P1 · question · ${question} · dispatch://${key}/ask/${id}`;

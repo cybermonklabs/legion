@@ -83,15 +83,17 @@ import (
 // is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
 // wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
-// The final three columns match the source-context scanner shape. These oracle reads request
+// The next three columns match the source-context scanner shape. These oracle reads request
 // no trees, so the full source and authored pieces are null; the start is the frozen window's
-// own PostgreSQL expression, not a current-state lookup.
+// own PostgreSQL expression, not a current-state lookup. The last two are the headline of a
+// joined name's parts and the text it is cut from, which main did not cut: null, as the statement
+// answers them for every row whose first headline marks something.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
        src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
        case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
-       null::text, null::text[]`
+       null::text, null::text[], null::text, null::text`
 
 // searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
 // statements that predate those inputs. The ranking, filters, credential and viewer stay
@@ -2116,6 +2118,10 @@ totals as (
          false as capped
 ),
 `
+	// mainAt8853AsOfPage's select ends with two columns main did not cut, the headline of a joined
+	// name's parts and the text it is cut from (searchHeadlineSelectSQL): null, as the statement
+	// answers them for every row whose first headline marks something, so a comparison of rows
+	// still compares main's ranking, scores and totals.
 	mainAt8853AsOfPage = `ranked_page as (
   select l.*, f.score, f.own_lead
     from {page legs} l join fused f using (kind, id)
@@ -2158,7 +2164,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
-       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, t.capped
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, null::text, null::text, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an

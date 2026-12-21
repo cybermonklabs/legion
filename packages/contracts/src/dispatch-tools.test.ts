@@ -868,6 +868,19 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
+  test("dispatch_deploy takes the commit of a SHA-256 repository, 64 hex digits, as it takes 40, and refuses any other length", () => {
+    const schema = schemaFor("dispatch_deploy");
+    const deploy = validCalls.dispatch_deploy;
+    expect(schema.safeParse({ ...deploy, commit: "c7".repeat(32) }).success).toBe(true);
+    expect(schema.safeParse({ ...deploy, commit: "a".repeat(40) }).success).toBe(true);
+    for (const commit of ["a".repeat(39), "a".repeat(63), "a".repeat(65), "C7".repeat(32)]) {
+      expect(
+        schema.safeParse({ ...deploy, commit }).error?.issues.map((issue) => issue.message),
+        commit
+      ).toEqual(["commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"]);
+    }
+  });
+
   test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
@@ -898,7 +911,7 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
     const missingCommit =
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
     expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
     expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(

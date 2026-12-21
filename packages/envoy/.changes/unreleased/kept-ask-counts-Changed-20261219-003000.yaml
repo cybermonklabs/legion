@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch keeps each ask's inbound count across requests. Migrations 20261221015400 to
+  20261221015412 add the tables `backlink_counts`, `backlink_marks`, `backlink_pending` and
+  `backlink_count_epochs`, and triggers on the twelve tables the count reads that mark, in the
+  writer's transaction, each ask a write may change. They fire in every session (ENABLE ALWAYS).
+  Each process runs a worker that counts the marked asks again and fills the asks with no count.
+  The read of one ask, every list of asks and the Decisions page answer the stored count only
+  where it is exact for the read's own snapshot, and count live otherwise, so they answer the
+  same bytes as before. An `ask_blocks` row inserted or updated must hold the node id
+  `ask/<ask id>#<block id>`.
+  The comment lists' storage identity is now built by the shared `store.StorageIdentity`, which
+  is also empty for a snapshot older than a TRUNCATE or a rewrite of one of its tables, and while
+  one of them is unlogged.
+time: 2026-12-19T00:30:00Z
+custom:
+    Issue: LINUX-2465

@@ -8,9 +8,9 @@
 // the runtime reaches an agent for a graceful stop without importing this package: the Listener
 // is the runtime.Conns it is constructed with.
 //
-// Behaviour was ported from the TypeScript listener and RPC client LEGION-223 removed; a
-// `worker-stream-listener.ts:N` or `worker-rpc.ts:N` citation at a rule names that source in this
-// repository's history. The structure is Go's.
+// Behaviour was ported from a TypeScript listener and RPC client that this repository's history
+// holds; a `worker-stream-listener.ts:N` or `worker-rpc.ts:N` citation at a rule names that source
+// there. The structure is Go's.
 package stream
 
 import (
@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -72,8 +73,7 @@ type LauncherHandler interface {
 // installs its acceptor once it is built and its informer caches have synced, and well under the
 // hello's own read deadline, worker_rpc_timeout_seconds, 200 seconds in that deployment: a wait
 // bounded only by that deadline would hold a launcher silent for over three minutes on a boot
-// that never installs one, while the refusal this wait replaces costs a reconnect a second —
-// 904 of them in the incident window — but keeps the launcher dialling.
+// that never installs one, while a refusal costs the launcher one reconnect and keeps it dialling.
 const defaultLauncherWait = 30 * time.Second
 
 // Options are the listener's settings.
@@ -93,6 +93,10 @@ type Options struct {
 	// listeners hands over one of a socket it holds for its whole run, so no other program can take
 	// the port between them (the daemon test's controllerSandboxRig).
 	Listen func(network, address string) (net.Listener, error)
+	// A nil Clock uses wall time; only the lock-out's report and silence window use it.
+	Clock Clock
+	// A nil Alerts writes no fleet alert; Listen closes lock-out lines from the previous daemon.
+	Alerts *fleetalert.Writer
 	// Modes is what a deployment whose panes run as a Unix user of their own gives the unix
 	// socket right after the bind: that user's group and 0660, so its shims connect
 	// (paneuser.Modes.Socket). The zero Modes is a deployment that names no pane user, and the
@@ -137,6 +141,10 @@ type Listener struct {
 	narrowed bool
 	// registrations numbers the connections in the order they were registered (Conn.Sequence).
 	registrations uint64
+	lockOuts      map[claim.Token]*lockOut
+	lockOutEnds   map[claim.Token]lockOutEnd
+	clock         Clock
+	alerts        *fleetalert.Writer
 
 	wg sync.WaitGroup
 }
@@ -184,6 +192,10 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 	if launcherWait <= 0 {
 		launcherWait = defaultLauncherWait
 	}
+	var clock Clock = wallClock{}
+	if opts.Clock != nil {
+		clock = opts.Clock
+	}
 	l := &Listener{
 		addr:              network + "://" + ln.Addr().String(),
 		ln:                ln,
@@ -197,6 +209,13 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
+		lockOuts:          map[claim.Token]*lockOut{},
+		lockOutEnds:       map[claim.Token]lockOutEnd{},
+		clock:             clock,
+		alerts:            opts.Alerts,
+	}
+	if opts.Alerts != nil {
+		opts.Alerts.CloseEnded(fleetalert.NewerProcessRefused, func(string) bool { return false })
 	}
 	l.wg.Add(1)
 	go l.accept()
@@ -375,6 +394,7 @@ func (l *Listener) accept() {
 			continue
 		}
 		delay = 0
+		l.tune(nc)
 		l.mu.Lock()
 		if l.closed {
 			l.mu.Unlock()
@@ -403,10 +423,10 @@ func (l *Listener) serve(nc net.Conn) {
 	// (worker-stream-listener.ts:11-13). The frames after the hello are read through the same
 	// buffer, so bytes that followed the hello in its own write are not lost.
 	src := bufio.NewReaderSize(nc, shimwire.MaxHelloBytes+1)
-	conn, launcher, reason := l.hello(nc, src)
+	conn, launcher, refused := l.hello(nc, src)
 	if conn == nil && launcher == nil {
-		if reason != "" {
-			l.log.Warn("worker-stream: rejected hello (" + reason + ")")
+		if refused.reason != "" {
+			l.log.Warn("worker-stream: rejected hello ("+refused.reason+")", refused.attrs...)
 		}
 		return
 	}
@@ -421,64 +441,72 @@ func (l *Listener) serve(nc net.Conn) {
 	// while this one is registered.
 	conn.finish()
 	l.mu.Lock()
-	l.events.push(Closed{Claim: conn.claim})
+	l.events.push(Closed{Claim: conn.claim, Generation: conn.generation})
 	delete(l.conns, conn.claim)
+	l.endLockOut(conn.claim)
 	l.mu.Unlock()
 }
+
+type refusal struct {
+	reason string
+	attrs  []any
+}
+
+func because(reason string, attrs ...any) refusal { return refusal{reason: reason, attrs: attrs} }
 
 // hello reads and judges the connection's first line. It returns a registered child shim
 // connection, an independent launcher handler, or the reason it refused — empty when there is
 // nothing to say: the peer went away, the listener is ending, or a child shim's boot token could
 // not be resolved, which is no refusal and is logged here (worker-stream-listener.ts:107-173).
-func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler, string) {
+func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler, refusal) {
 	// The instant the hello's own read deadline falls, kept because a launcher hello that waits
 	// for an acceptor is bounded by it too: a parked hello never outlives the deadline the
 	// connection carrying it was given.
 	deadline := time.Now().Add(l.timeout)
 	if err := nc.SetReadDeadline(deadline); err != nil {
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	}
 	line, err := src.ReadSlice('\n')
 	switch {
 	case errors.Is(err, bufio.ErrBufferFull):
-		return nil, nil, "hello too long"
+		return nil, nil, because("hello too long")
 	case errors.Is(err, os.ErrDeadlineExceeded) && !l.isClosed():
 		// The byte bound never fires on silence, and a connection that never finishes its hello
 		// would hold its descriptor for ever (worker-stream-listener.ts:54-57).
-		return nil, nil, "hello timeout"
+		return nil, nil, because("hello timeout")
 	case err != nil:
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	}
 	line = bytes.TrimSpace(line)
 	if !json.Valid(line) {
-		return nil, nil, "not json"
+		return nil, nil, because("not json")
 	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
-		return nil, nil, "malformed hello"
+		return nil, nil, because("malformed hello")
 	}
 	if launcherHello, ok := frame.(shimwire.LauncherHello); ok {
 		if err := launcherHello.Validate(); err != nil {
-			return nil, nil, "malformed launcher hello"
+			return nil, nil, because("malformed launcher hello")
 		}
 		resolver, reason := l.awaitLauncherResolver(deadline)
 		if resolver == nil {
-			return nil, nil, reason
+			return nil, nil, because(reason)
 		}
 		handler, ack, reason := resolver(launcherHello)
 		if handler == nil {
 			if reason == "" {
 				reason = "launcher refused"
 			}
-			return nil, nil, reason
+			return nil, nil, because(reason)
 		}
 		if err := nc.SetReadDeadline(time.Time{}); err != nil {
-			return nil, nil, "connection closed before launcher_hello_ack"
+			return nil, nil, because("connection closed before launcher_hello_ack")
 		}
 		if err := shimwire.NewWriter(nc).WriteFrame(ack); err != nil {
-			return nil, nil, "connection closed before launcher_hello_ack"
+			return nil, nil, because("connection closed before launcher_hello_ack")
 		}
-		return nil, handler, ""
+		return nil, handler, refusal{}
 	}
 	var hello shimwire.Hello2
 	switch f := frame.(type) {
@@ -488,16 +516,16 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		// The shim that sent it predates DaemonAPIVersion 8 (hello2): the worker image or the pane's
 		// legion binary is older than this daemon. The image probe refuses such an image at boot; a
 		// pane's shim is this daemon's own binary. Either way the fix is the newer build, named here.
-		return nil, nil, "hello v1: the shim predates hello2 (daemon API contract 8); rebuild the worker image or the pane's legion binary from this daemon's commit"
+		return nil, nil, because("hello v1: the shim predates hello2 (daemon API contract 8); rebuild the worker image or the pane's legion binary from this daemon's commit")
 	default:
-		return nil, nil, "malformed hello"
+		return nil, nil, because("malformed hello")
 	}
 	if hello.Validate() != nil {
-		return nil, nil, "malformed hello"
+		return nil, nil, because("malformed hello")
 	}
 	if l.isNarrowed() {
 		// The daemon is stopping: the shim keeps what its agent says and redials the next daemon.
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	}
 	token, generation, stale, known, err := l.resolve(hello.BootToken)
 	switch {
@@ -505,17 +533,40 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		// The stop began while the token was resolved, and whatever the resolver answered (an error,
 		// a hold the stop released, a generation since replaced) is the stop's, not the shim's.
 		l.log.Info("worker-stream: the daemon's stop began while a hello's boot token was resolved; the shim redials the next daemon")
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	case err != nil:
 		l.log.Warn("worker-stream: could not resolve a hello's boot token; the shim redials", "error", err)
-		return nil, nil, ""
+		return nil, nil, refusal{}
 	case !known:
-		return nil, nil, "unknown boot token"
+		// An unknown token can mean a restored database or the wrong daemon, not a stale worker.
+		return nil, nil, because("unknown boot token")
 	case stale:
-		return nil, nil, "stale worker generation"
+		l.tellToStop(nc)
+		return nil, nil, because("stale worker generation", l.generationAttrs(token, generation)...)
 	}
 	conn, reason := l.register(nc, token, generation, hello)
 	return conn, nil, reason
+}
+
+// The resolver can wait out the daemon's restore well past the hello's read deadline, so the stop
+// frame gets a write budget of its own.
+func (l *Listener) tellToStop(nc net.Conn) {
+	if err := nc.SetWriteDeadline(time.Now().Add(l.timeout)); err != nil {
+		return
+	}
+	if err := shimwire.NewWriter(nc).WriteFrame(shimwire.Shutdown{}); err != nil {
+		l.log.Warn("worker-stream: could not tell a shim of a generation its claim has left to stop", "error", err)
+	}
+}
+
+func (l *Listener) generationAttrs(token claim.Token, generation uint64) []any {
+	attrs := []any{"claim", token, "generation", generation}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if bound, ok := l.conns[token]; ok {
+		attrs = append(attrs, "boundGeneration", bound.generation)
+	}
+	return attrs
 }
 
 // awaitLauncherResolver is the launcher acceptor: the one the pod runtime has installed, else the
@@ -571,7 +622,7 @@ func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, 
 // has closed is free again, which is the reconnect case. The Hello event carries the agent-secrets
 // identity hello names, and the connection keeps whether hello said that its shim counts its
 // launch's calls (Conn.ModelTotals).
-func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, string) {
+func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, refusal) {
 	var identity *AgentSecretsIdentity
 	if hello.AgentSecrets != nil {
 		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
@@ -579,30 +630,30 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.narrowed {
-		return nil, ""
+		return nil, refusal{}
 	}
-	if _, bound := l.conns[token]; bound {
-		return nil, "already bound to a live stream"
+	if bound, already := l.conns[token]; already {
+		return nil, l.refuseBound(bound, token, generation)
 	}
 	if err := nc.SetReadDeadline(time.Time{}); err != nil {
-		return nil, "connection closed before hello_ack"
+		return nil, because("connection closed before hello_ack", "claim", token, "generation", generation)
 	}
-	conn := newConn(nc, token, l.timeout, l.log, l.events)
+	conn := newConn(nc, token, generation, l.timeout, l.log, l.events)
 	l.registrations++
-	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
+	conn.seq, conn.modelTotals = l.registrations, hello.ModelTotals
 	// The ack is written before the connection is registered, so it reaches the shim ahead of any
 	// frame a caller sends the moment Conn or Await returns it — a shim drops every line that
 	// precedes its hello_ack (worker-shim.ts:492-497). The lock is held across the write because
 	// it cannot wait on the peer: a fresh connection's send buffer is empty, and a write that
 	// fails means the connection is already gone (worker-stream-listener.ts:88-94).
 	if err := conn.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
-		return nil, "connection closed before hello_ack"
+		return nil, because("connection closed before hello_ack", "claim", token, "generation", generation)
 	}
 	l.conns[token] = conn
 	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
 	close(l.registered)
 	l.registered = make(chan struct{})
-	return conn, ""
+	return conn, refusal{}
 }
 
 func (l *Listener) isClosed() bool {

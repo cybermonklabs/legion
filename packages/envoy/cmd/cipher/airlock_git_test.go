@@ -1,15 +1,16 @@
 // packages/envoy/cmd/cipher/airlock_git_test.go
 //
 // git under an airlock run: after the GIT_CONFIG_COUNT pairs its command inherits, the run appends
-// one pair for each host the release binds, which sends git's calls to that host through the run's
-// proxy, and, for the run's one GitHub name, two credential pairs for each of its hosts, which
-// empty git's list of helpers and then answer the name's placeholder, which the run writes in
-// CIPHER_GIT_PLACEHOLDER for its helper to print. Each row runs the built agent-secrets against
-// the stand-in Cipher of airlock_run_test.go, reads the command's environment from `env`, and runs
-// real git under it, held to the row's own configuration (gitWorld): no system file, a global file
-// and a HOME of the row's own, and no terminal prompt. No row reaches the network: each CONNECT
-// git makes lands on a stand-in proxy of the row's (gitStandInProxy). Nothing here holds a
-// credential: a placeholder stands for one, and the other tokens are made up.
+// two pairs for each host the release binds, which send git's calls to that host through the run's
+// proxy with the proxy's credential on the first CONNECT, and, for the run's one GitHub name, two
+// credential pairs for each of its hosts, which empty git's list of helpers and then answer the
+// name's placeholder, which the run writes in CIPHER_GIT_PLACEHOLDER for its helper to print. Each
+// row runs the built agent-secrets against the stand-in Cipher of airlock_run_test.go, reads the
+// command's environment from `env`, and runs real git under it, held to the row's own
+// configuration (gitWorld): no system file, a global file and a HOME of the row's own, and no
+// terminal prompt. No row reaches the network: each CONNECT git makes lands on a stand-in proxy of
+// the row's (gitStandInProxy). Nothing here holds a credential: a placeholder stands for one, and
+// the other tokens are made up.
 package main
 
 import (
@@ -61,9 +62,10 @@ func requireGitPlaceholder(t *testing.T, child []string, want string) {
 	requireChildValue(t, child, "CIPHER_GIT_PLACEHOLDER", want)
 }
 
-// proxyPair is the pair that sends git's https calls to host through proxy.
-func proxyPair(host, proxy string) gitPair {
-	return gitPair{"http.https://" + host + "/.proxy", proxy}
+// proxyPairs are the two pairs that send git's https calls to host through proxy, with Basic
+// credentials on the first CONNECT rather than after a 407.
+func proxyPairs(host, proxy string) []gitPair {
+	return []gitPair{{"http.https://" + host + "/.proxy", proxy}, {"http.https://" + host + "/.proxyAuthMethod", "basic"}}
 }
 
 // helperPairs are the two pairs that empty git's list of helpers for host and then answer, there,
@@ -286,19 +288,24 @@ func lsRemote(t *testing.T, dir string, environ []string) {
 
 // gitStandInProxy is a stand-in for the airlock's proxy, or for a proxy a git configuration names,
 // on a loopback port of its own. It records each request it is sent to open a tunnel, as its method
-// and target ("CONNECT github.com:443"). With no authority it refuses each tunnel, which is all a
-// row of the proxy git takes needs; with one, it opens the tunnel, answers TLS with a certificate
-// for github.com that the authority signed, answers each request that carries no credential 401,
-// and records the username and password of each that does, which it answers 404.
+// and target ("CONNECT github.com:443"), and whether it carried Proxy-Authorization. One that asks
+// for the proxy's credential (newGitAskingStandInProxy) answers a CONNECT that carries none 407
+// with Basic, as the airlock's proxy does, and reads the next request on the same connection. With
+// no authority it refuses each tunnel, which is all a row of the proxy git takes needs; with one,
+// it opens the tunnel, answers TLS with a certificate for github.com that the authority signed,
+// answers each request that carries no credential 401, and records the username and password of
+// each that does, which it answers 404.
 type gitStandInProxy struct {
-	listener net.Listener
-	leaf     *tls.Certificate
-	done     sync.WaitGroup
+	listener      net.Listener
+	leaf          *tls.Certificate
+	askCredential bool
+	done          sync.WaitGroup
 
 	mu          sync.Mutex
 	closed      bool
 	conns       map[net.Conn]bool
 	connects    []string
+	connectAuth []bool
 	credentials [][2]string
 }
 
@@ -306,11 +313,25 @@ type gitStandInProxy struct {
 // certificate with authority, nil for a proxy that refuses each tunnel.
 func newGitStandInProxy(t *testing.T, authority *proxyrulestest.Authority) *gitStandInProxy {
 	t.Helper()
+	return startGitStandInProxy(t, authority, false)
+}
+
+// newGitAskingStandInProxy serves, for the rest of t, a gitStandInProxy that asks for the proxy's
+// credential and refuses each tunnel.
+func newGitAskingStandInProxy(t *testing.T) *gitStandInProxy {
+	t.Helper()
+	return startGitStandInProxy(t, nil, true)
+}
+
+// startGitStandInProxy serves a gitStandInProxy for the rest of t, as newGitStandInProxy says, one
+// that asks for the proxy's credential where askCredential.
+func startGitStandInProxy(t *testing.T, authority *proxyrulestest.Authority, askCredential bool) *gitStandInProxy {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &gitStandInProxy{listener: listener, conns: map[net.Conn]bool{}}
+	p := &gitStandInProxy{listener: listener, askCredential: askCredential, conns: map[net.Conn]bool{}}
 	if authority != nil {
 		if p.leaf, _, err = authority.Leaf([]string{"github.com"}); err != nil {
 			listener.Close()
@@ -366,19 +387,31 @@ func (p *gitStandInProxy) close() {
 	p.done.Wait()
 }
 
-// tunnel answers one connection: its first request, recorded, opens a tunnel or is refused, and
-// each request inside the tunnel is answered as gitStandInProxy says.
+// tunnel answers one connection: its first request, recorded, opens a tunnel or is refused, after
+// each CONNECT the proxy answered 407, and each request inside the tunnel is answered as
+// gitStandInProxy says.
 func (p *gitStandInProxy) tunnel(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(time.Minute))
 	reader := bufio.NewReader(conn)
-	request, err := http.ReadRequest(reader)
-	if err != nil {
-		return
+	var request *http.Request
+	for {
+		var err error
+		if request, err = http.ReadRequest(reader); err != nil {
+			return
+		}
+		carried := request.Header.Get("Proxy-Authorization") != ""
+		p.mu.Lock()
+		p.connects = append(p.connects, request.Method+" "+request.RequestURI)
+		p.connectAuth = append(p.connectAuth, carried)
+		p.mu.Unlock()
+		if request.Method != http.MethodConnect || !p.askCredential || carried {
+			break
+		}
+		if _, err := io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"stand-in\"\r\nContent-Length: 0\r\n\r\n"); err != nil {
+			return
+		}
 	}
-	p.mu.Lock()
-	p.connects = append(p.connects, request.Method+" "+request.RequestURI)
-	p.mu.Unlock()
 	if request.Method != http.MethodConnect || p.leaf == nil {
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
@@ -423,6 +456,16 @@ func (p *gitStandInProxy) takeConnects() []string {
 	connects := p.connects
 	p.connects = nil
 	return connects
+}
+
+// takeConnectAuth is, for every tunnel the proxy was asked for since the last take, in order,
+// whether its request carried Proxy-Authorization.
+func (p *gitStandInProxy) takeConnectAuth() []bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	carried := p.connectAuth
+	p.connectAuth = nil
+	return carried
 }
 
 // takeCredentials is the username and password of every request that carried them since the last
@@ -551,18 +594,51 @@ func TestGitTakesTheRunsProxyOverAConfiguredOne(t *testing.T) {
 	})
 }
 
+// TestGitSendsTheProxyCredentialOnTheFirstConnect: the run's auth-method pair makes git send the
+// proxy's credential, the userinfo of the command's HTTPS_PROXY, on its first CONNECT. The stand-in
+// proxy answers a CONNECT that carries no Proxy-Authorization 407 with Basic, as the airlock's
+// proxy does, and refuses every tunnel. The control runs the same git with the auth-method pair
+// taken out: git's default, anyauth, sends the CONNECT first without the header, takes the 407,
+// and sends it again with it, so each connection would cost the proxy one refused tunnel.
+func TestGitSendsTheProxyCredentialOnTheFirstConnect(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+	proxy := newGitAskingStandInProxy(t)
+	world := newGitWorld(t)
+	s := newCipherStandIn(t)
+	s.answerReleaseThrough(t, "release-mixed.json", map[string]releaseEntry{
+		"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}},
+	}, proxy.url(), "")
+	child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "GHNAME")
+
+	t.Run("every CONNECT carries Proxy-Authorization, the first among them", func(t *testing.T) {
+		lsRemote(t, world.repo, child)
+		if got := proxy.takeConnectAuth(); len(got) == 0 || slices.Contains(got, false) {
+			t.Errorf("the CONNECTs carried Proxy-Authorization: %v, want each of them to", got)
+		}
+	})
+	t.Run("the control: without the auth-method pair, git sends the first CONNECT without it", func(t *testing.T) {
+		withoutMethod := slices.Concat(proxyPairs("github.com", proxyOf(t, child))[:1], helperPairs("github.com"))
+		lsRemote(t, world.repo, withGitPairs(child, withoutMethod...))
+		if got := proxy.takeConnectAuth(); len(got) < 2 || got[0] || !slices.Contains(got[1:], true) {
+			t.Errorf("the CONNECTs carried Proxy-Authorization: %v, want the first without it and a later one with it", got)
+		}
+	})
+}
+
 // TestGitPairsForEachBoundHost: the pairs themselves, read from the command's environment. The run
-// writes one proxy pair for each host the release binds, read in lower case, once, in sorted
-// order, from the index the inherited GIT_CONFIG_COUNT gives as git reads it; then, for its GitHub
-// name, an empty helper and the name's helper for each of that name's hosts, in sorted order; and
-// then the count of every pair. The GitHub name's placeholder is in CIPHER_GIT_PLACEHOLDER, which
-// the helper prints. The inherited pairs stay as they were, no file is written (the global file,
-// the repository's .git/config and HOME are as they were), and under a count git refuses no pair
-// is written at all. A count that leaves no room for the run's pairs, a GitHub placeholder that
-// git's credential protocol cannot carry, and nothing else, stops the run before any file is
-// written. git itself reads the pairs: it matches a wildcard host one label deep, a longer URL of
-// a configuration file still wins under its path, and git credential fill answers the GitHub
-// name's own placeholder, not the proxy's password, whose name is another.
+// writes two proxy pairs for each host the release binds, its proxy and the proxy's auth method,
+// read in lower case, once, in sorted order, from the index the inherited GIT_CONFIG_COUNT gives as
+// git reads it; then, for its GitHub name, an empty helper and the name's helper for each of that
+// name's hosts, in sorted order; and then the count of every pair. The GitHub name's placeholder is
+// in CIPHER_GIT_PLACEHOLDER, which the helper prints. The inherited pairs stay as they were, no
+// file is written (the global file, the repository's .git/config and HOME are as they were), and
+// under a count git refuses no pair is written at all. A count that leaves no room for the run's
+// pairs, a GitHub placeholder that git's credential protocol cannot carry, and nothing else, stops
+// the run before any file is written. git itself reads the pairs: it matches a wildcard host one
+// label deep, a longer URL of a configuration file still wins under its path, and git credential
+// fill answers the GitHub name's own placeholder, not the proxy's password, whose name is another.
 func TestGitPairsForEachBoundHost(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -575,7 +651,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 	}
 	tablePairs := func(proxy string) []gitPair {
 		return slices.Concat(
-			[]gitPair{proxyPair("*.googleapis.com", proxy), proxyPair("api.github.com", proxy), proxyPair("github.com", proxy), proxyPair("s.example.test", proxy)},
+			proxyPairs("*.googleapis.com", proxy), proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy), proxyPairs("s.example.test", proxy),
 			helperPairs("api.github.com"),
 			helperPairs("github.com"))
 	}
@@ -632,7 +708,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		world := newGitWorld(t)
 		s := newCipherStandIn(t)
 		s.answerRelease(t, "release-mixed.json", table)
-		requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT=2147483647"), gitCountLine(2147483647, 8), "GHNAME", "OTHER")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT=2147483647"), gitCountLine(2147483647, 12), "GHNAME", "OTHER")
 		world.requireUnchanged(t)
 	})
 	for _, row := range []struct {
@@ -646,7 +722,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 			t.Parallel()
 			world := newGitWorld(t)
 			child := run(t, world, world.parent(), map[string]releaseEntry{"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: row.hosts}}, "GHNAME")
-			requireGitPairs(t, child, slices.Concat([]gitPair{proxyPair("github.com", proxyOf(t, child))}, helperPairs("github.com"))...)
+			requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
 			requireGitPlaceholder(t, child, capturePlaceholder(1))
 			requireFilled(t, world.repo, child, capturePlaceholder(1))
 		})
@@ -679,7 +755,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		}, "GHNAME", "STEST", "SCOPED")
 		proxy := proxyOf(t, child)
 		requireGitPairs(t, child, slices.Concat(
-			[]gitPair{proxyPair("api.github.com", proxy), proxyPair("github.com", proxy), proxyPair("s.example.test", proxy)},
+			proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy), proxyPairs("s.example.test", proxy),
 			helperPairs("api.github.com"),
 			helperPairs("github.com"))...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
@@ -694,7 +770,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		requireChildValue(t, child, "AIRLOCK_PLAIN_GITHUB", "v-secret")
 		proxy := proxyOf(t, child)
 		requireGitPairs(t, child, slices.Concat(
-			[]gitPair{proxyPair("api.github.com", proxy), proxyPair("github.com", proxy)},
+			proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy),
 			helperPairs("api.github.com"),
 			helperPairs("github.com"))...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
@@ -795,8 +871,8 @@ func TestGitSendsTheRunsPlaceholderOverAnInheritedHelper(t *testing.T) {
 		requireCredentials(t, proxy, runPlaceholder)
 		requireHelperRuns(t, runs, false)
 
-		// The control: the inherited pair and the run's proxy pair, without the run's helpers.
-		lsRemote(t, world.repo, withGitPairs(child, inherited[0], proxyPair("github.com", proxyOf(t, child))))
+		// The control: the inherited pair and the run's proxy pairs, without the run's helpers.
+		lsRemote(t, world.repo, withGitPairs(child, slices.Concat(inherited[:1], proxyPairs("github.com", proxyOf(t, child)))...))
 		requireCredentials(t, proxy, otherGitHubToken)
 		requireHelperRuns(t, runs, true)
 	})
@@ -811,8 +887,8 @@ func TestGitSendsTheRunsPlaceholderOverAnInheritedHelper(t *testing.T) {
 		requireCredentials(t, proxy, runPlaceholder)
 		requireHelperRuns(t, runs, false)
 
-		// The control: the run's proxy pair, without the run's helpers.
-		lsRemote(t, world.repo, withGitPairs(child, proxyPair("github.com", proxyOf(t, child))))
+		// The control: the run's proxy pairs, without the run's helpers.
+		lsRemote(t, world.repo, withGitPairs(child, proxyPairs("github.com", proxyOf(t, child))...))
 		requireCredentials(t, proxy, otherGitHubToken)
 		requireHelperRuns(t, runs, true)
 	})
@@ -864,7 +940,7 @@ func TestAGitHubNameIsFoundByItsHosts(t *testing.T) {
 			"githubxwrite.acme": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}},
 		})
 		child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "githubxwrite.acme")
-		requireGitPairs(t, child, slices.Concat([]gitPair{proxyPair("github.com", proxyOf(t, child))}, helperPairs("github.com"))...)
+		requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
 		requireFilled(t, world.repo, child, capturePlaceholder(1))
 	})
@@ -879,7 +955,7 @@ func TestAGitHubNameIsFoundByItsHosts(t *testing.T) {
 			s := newCipherStandIn(t)
 			s.answerRelease(t, row.file, map[string]releaseEntry{"HELD": {from: row.from, hosts: []string{row.host}}})
 			child := s.requireChild(t, binary, keyDir, nil, "HELD")
-			requireGitPairs(t, child, proxyPair(row.host, proxyOf(t, child)))
+			requireGitPairs(t, child, proxyPairs(row.host, proxyOf(t, child))...)
 			requireNoChildKey(t, child, "CIPHER_GIT_PLACEHOLDER")
 		})
 	}
@@ -916,7 +992,7 @@ func TestGitSendsAPlaceholderOfAnyPrefix(t *testing.T) {
 		"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}, placeholder: odd},
 	})
 	child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "GHNAME")
-	requireGitPairs(t, child, slices.Concat([]gitPair{proxyPair("github.com", proxyOf(t, child))}, helperPairs("github.com"))...)
+	requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
 	requireGitPlaceholder(t, child, odd)
 	requireFilled(t, world.repo, child, odd)
 }

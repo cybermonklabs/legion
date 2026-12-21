@@ -1,4 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The requests test that scans every non-test .go file and every .sh file of packages/envoy for a
+# write of the three record tables (one_writer_test.go): requests_one_writer_test runs it, the one
+# target that holds them.
+# keep
+ONE_WRITER = [
+    "TestOnlyTheRequestsPackageWritesTheRecordTables",
+]
 
 go_library(
     name = "requests",
@@ -203,16 +211,20 @@ go_test(
         "withheld_race_test.go",
         "withheld_test.go",
     ],
+    # Every test but ONE_WRITER, which requests_one_writer_test runs on this binary.
+    args = [
+        "-test.skip",
+        anchored(ONE_WRITER),
+    ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]) + [
-        # one_writer_test.go scans every non-test .go file and every .sh file of packages/envoy
-        # for a write of the three record tables, and grant_end_fence_test.go parses this
-        # package's own non-test .go files.
-        "//packages/envoy:tree",  # keep
-    ],
+    # grant_end_fence_test.go parses this package's own non-test .go files, which its test_files
+    # hold.
+    data = glob(["testdata/**"]),  # keep
     deadline = 3600,  # keep
     embed = [":requests"],
+    # requests_one_writer_test runs this test's inner with args of its own, compiled and linked once.
+    shared_inner = True,  # keep
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
@@ -266,4 +278,20 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# ONE_WRITER, on requests_test's binary (shared), with every file of packages/envoy, the .sh files
+# among them: the one requests target a change to any of them reruns. It reads no database.
+# keep
+go_test_part(
+    name = "requests_one_writer_test",
+    of = "requests_test",
+    args = [
+        "-test.run",
+        anchored(ONE_WRITER),
+    ],
+    data = ["//packages/envoy:tree"],
+    deadline = 600,
+    services = [],
+    shared = True,
 )
