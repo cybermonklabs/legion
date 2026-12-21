@@ -5,10 +5,8 @@ import { join, relative } from "node:path";
 import { designViolations, type SourceFile, themeTokens } from "../checks";
 
 // The consumer page is held to the package's design rules as any app that imports the package
-// is: its source files, its tests left out, their classes compiled against its own stylesheet,
-// with the tokens of the package's theme and of the proposed theme it draws. No pending entry
-// covers it, so every finding fails. The rules do not read the page's HTML, so it holds no class
-// or style attribute.
+// is: its source files, its tests left out, compiled against its own stylesheet and the package
+// theme. No pending entry covers it. The page's HTML holds no class or style attribute.
 
 const ROOT = import.meta.dir;
 const STYLESHEET = join(ROOT, "consumer.css");
@@ -18,7 +16,6 @@ const TEST_NAME = /\.(test|e2e)\.[cm]?[jt]sx?$/;
 
 const theme = themeTokens(
   readFileSync(join(ROOT, "../src/theme.css"), "utf8"),
-  readFileSync(join(ROOT, "../src/proposed-theme.css"), "utf8"),
   readFileSync(STYLESHEET, "utf8")
 );
 

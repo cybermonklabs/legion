@@ -290,9 +290,8 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 	}
 }
 
-// Roles that share a working copy cannot start its branch while another claim has a turn in it,
-// as an adoption cannot: the tester's turn holds the implementer's task of the next change, written
-// before the generation's start at the branch ran, and its end lets the start and the task go, once.
+// Roles that share a working copy cannot start its branch while another claim has a turn in it.
+// The tester's turn holds the implementer's next-change task until that turn ends.
 func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	t.Parallel()
 	testerInTurn := true

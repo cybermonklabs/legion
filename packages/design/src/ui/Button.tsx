@@ -53,6 +53,7 @@ export function PressButton({
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
         className={buttonLook(variant, square)}
+        data-design-focus=""
         onClick={(event) => {
           if (held) {
             event.preventDefault();

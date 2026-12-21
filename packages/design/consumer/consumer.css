@@ -1,8 +1,8 @@
 @import "tailwindcss";
 @import "@legion/design/theme.css";
-@import "@legion/design/proposed-theme.css";
 
 @source "./";
+@source "../src/ui";
 
 :root {
   color-scheme: light dark;

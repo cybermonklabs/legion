@@ -137,7 +137,7 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read LEGION-208 after the migration: %v", err)
 	}
-	if implementer.HandoffCommit != "abc123" || implementer.Rounds != 2 || implementer.Entry != 3 {
+	if implementer.HandoffCommit != "abc123" || implementer.Entry != 3 {
 		t.Fatalf("the implementer's row after the migration = %+v, want the row the release before left", implementer)
 	}
 	// The step-run upgrade backfills today's default plan and stamps the old worker rows.

@@ -1,9 +1,5 @@
 package delivery
 
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-opened.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-synchronize.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-closed-merged.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-
 import (
 	"context"
 	"encoding/json"

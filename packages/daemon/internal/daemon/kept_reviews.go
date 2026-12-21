@@ -18,16 +18,15 @@ func (w *workflowRuntime) keptFactsConfig(cfg *workflow.Config) {
 	cfg.ResolveReview = w.resolveKeptReview
 }
 
-// resolveKeptReview is the engine's Config.ResolveReview: a kept review with its body restored
-// (reviewBody) and its author's write access read (reviewerCanWrite), as the consumer reads a
-// recorded pull request's review (intake.ConsumerSpec.ReviewBody, ReviewPermission). The pull
-// request is not recorded yet when these reads run, which both readers otherwise take as nothing to
-// read; intake marks the context (intake.ResolvingKeptReview), and reviewedRepository reads it. A
-// read GitHub answered 404 or 410 says the review is gone (intake.ReviewGone), which the recording
-// gives up; reviewerCanWrite answers a 404 for the permission as no write access, so only its 410
-// reaches here.
+// resolveKeptReview is the engine's Config.ResolveReview: a kept review with its author's write
+// access read (reviewerCanWrite, intake.ResolveAuthorCanWrite), as the consumer reads a recorded pull
+// request's review (intake.ConsumerSpec.ReviewPermission). The pull request is not recorded yet when
+// that read runs, which the reader otherwise takes as nothing to read; intake marks the context
+// (intake.ResolvingKeptReview), and reviewedRepository reads it. A read GitHub answered 404 or 410
+// says the review is gone (intake.ReviewGone), which the recording gives up; reviewerCanWrite
+// answers a 404 for the permission as no write access, so only its 410 reaches here.
 func (w *workflowRuntime) resolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error) {
-	resolved, err := intake.ResolveReview(ctx, review, w.reviewBody, w.reviewerCanWrite)
+	resolved, err := intake.ResolveAuthorCanWrite(ctx, review, w.reviewerCanWrite)
 	var answer *githubrest.Answer
 	if errors.As(err, &answer) && (answer.Status == http.StatusNotFound || answer.Status == http.StatusGone) {
 		return resolved, &intake.ReviewGone{Status: answer.Status, Err: err}

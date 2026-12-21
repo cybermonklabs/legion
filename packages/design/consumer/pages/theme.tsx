@@ -1,4 +1,4 @@
-/** The proposed theme's 16 colour roles, each a swatch drawn with its own class and its name. */
+/** The package's colour roles, each a swatch drawn with its own class and its name. */
 const ROLES = [
   ["bg", "bg-bg"],
   ["surface", "bg-surface"],
@@ -8,6 +8,7 @@ const ROLES = [
   ["text", "bg-text"],
   ["text-muted", "bg-text-muted"],
   ["accent", "bg-accent"],
+  ["focus", "bg-focus"],
   ["primary", "bg-primary"],
   ["on-primary", "bg-on-primary"],
   ["attention", "bg-attention"],

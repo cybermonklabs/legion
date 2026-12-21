@@ -65,6 +65,15 @@
       "$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>",
       "$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>",
       "$JS.FC.KV_envoy_ci_state.>",
+      "$JS.API.STREAM.INFO.KV_envoy_merge_state",
+      "$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+      "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+      "$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+      "$KV.envoy_merge_state.>",
+      "$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+      "$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+      "$JS.FC.KV_envoy_merge_state.>",
       "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
       "$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs",
       "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
@@ -90,15 +99,22 @@
       "$KV.envoy_last_seen.seen.*",
       "$JS.API.STREAM.PURGE.KV_envoy_interests",
       "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
+      "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+      "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+      "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
       "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
-      "$KV.envoy_session_consumers.>"
+      "$KV.envoy_session_consumers.>",
+      "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+      "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+      "$KV.envoy_consumer_repairs.>"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -111,6 +127,9 @@
       "_INBOX.>",
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles"
+    ],
+    "deny": [
+      "notifications.ci.>"
     ]
   }
 }

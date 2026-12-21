@@ -1,25 +1,9 @@
 import { expect, type Page, test } from "@playwright/test";
-import {
-  openPage,
-  ROLES,
-  type Role,
-  roleColour,
-  SCHEMES,
-  type Scheme,
-  seriousAxeFindings,
-} from "./rows";
 
-// The proposed theme on the consumer page: each of the sheet's 16 colour roles resolves to its
-// value in both schemes, the page's switch draws either scheme whatever the browser's, focus draws
-// its ring, and axe finds nothing serious. The page follows the browser's colour scheme, as
-// Dispatch does, so each row sets the scheme it reads.
+import { expectedRoles, openPage, SCHEMES, type Scheme, seriousAxeFindings } from "./rows";
 
-/** Each role's sheet value in `scheme`, as a computed colour. */
-function sheetRoles(scheme: Scheme): Record<string, string> {
-  return Object.fromEntries(
-    (Object.keys(ROLES) as Role[]).map((role) => [role, roleColour(role, scheme)])
-  );
-}
+// The consumer draws Dispatch's existing roles in both schemes. The switch, focus outline and
+// accessibility checks exercise the built page, independently of Dispatch's application code.
 
 /** Each swatch's role and the background colour it draws. */
 function drawnRoles(page: Page): Promise<Record<string, string>> {
@@ -41,9 +25,9 @@ const openTheme = (page: Page, scheme: Scheme) =>
 for (const scheme of SCHEMES) {
   const other: Scheme = scheme === "light" ? "dark" : "light";
 
-  test(`each role resolves to its sheet value in ${scheme}`, async ({ page }) => {
+  test(`each role resolves to its Dispatch value in ${scheme}`, async ({ page }) => {
     await openTheme(page, scheme);
-    expect(await drawnRoles(page)).toEqual(sheetRoles(scheme));
+    expect(await drawnRoles(page)).toEqual(await expectedRoles(page, scheme));
   });
 
   test(`the switch draws the ${other} roles in a ${scheme} browser, and the browser's again`, async ({
@@ -53,12 +37,14 @@ for (const scheme of SCHEMES) {
     await page
       .getByRole("radio", { name: other === "light" ? "Light" : "Dark", exact: true })
       .check();
-    expect(await drawnRoles(page)).toEqual(sheetRoles(other));
+    expect(await drawnRoles(page)).toEqual(await expectedRoles(page, other));
     await page.getByRole("radio", { name: "As the browser", exact: true }).check();
-    expect(await drawnRoles(page)).toEqual(sheetRoles(scheme));
+    expect(await drawnRoles(page)).toEqual(await expectedRoles(page, scheme));
   });
 
-  test(`a focused link draws a 2 px accent ring 2 px outside it in ${scheme}`, async ({ page }) => {
+  test(`a focused link draws a 2 px focus outline 2 px outside it in ${scheme}`, async ({
+    page,
+  }) => {
     await openTheme(page, scheme);
     const link = page.getByRole("link", { name: "Colour roles" });
     while (!(await link.evaluate((node) => node === document.activeElement))) {
@@ -68,7 +54,8 @@ for (const scheme of SCHEMES) {
       const style = getComputedStyle(node);
       return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.outlineColor];
     });
-    expect(ring).toEqual(["solid", "2px", "2px", roleColour("accent", scheme)]);
+    const focus = (await expectedRoles(page, scheme))["focus"];
+    expect(ring).toEqual(["solid", "2px", "2px", focus]);
   });
 
   test(`no serious or critical axe finding in ${scheme}`, async ({ page }) => {

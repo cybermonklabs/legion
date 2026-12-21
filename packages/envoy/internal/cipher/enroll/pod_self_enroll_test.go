@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -53,18 +51,6 @@ func newPodRig(t *testing.T) podRig {
 	svc.ServiceLogins = map[string]ServiceLogin{selfAccount: {Service: podLoginService}, launcherAccount: {Service: podLoginService}}
 	svc.ServicesByAccount = map[string]string{workerPodAccount: podLoginService}
 	return podRig{svc: svc, issuer: issuer, key: key}
-}
-
-// newPerPodRig is newPodRig on the schema the release after this one leaves: migration 0029
-// keeps 0015's one-credential-per-subject index so a roll serves both broker generations, and
-// until the follow-up migration drops it a subject holds one live credential whatever its pod
-// (storetest.PerPodLoginSchema, IssueTokenLoginTx). Every row that drives the per-pod login
-// takes its rig from here.
-func newPerPodRig(t *testing.T) podRig {
-	t.Helper()
-	r := newPodRig(t)
-	storetest.PerPodLoginSchema(t, r.svc.Store)
-	return r
 }
 
 // token is account's projected token, bound to pod podUID ("" for a token bound to no pod).
@@ -225,65 +211,49 @@ func TestAnAccountInBothListsEnrolsItsOwnPodAlone(t *testing.T) {
 // name, as `agent-secrets enroll --pod` has always sent it. The launcher's own enrolment is left
 // alone — it states a session name for each pod it starts, and the next pod of that session
 // takes the grant as before.
-//
-// Both schemas run it. The rule is in Create and reads neither, but the two differ in how many
-// credential rows the pods of one account hold (newPerPodRig), which is what a pod logging
-// itself in meets.
 func TestAPodEnrollingItselfStatesNoSessionNameAndTakesNoSiblingsGrant(t *testing.T) {
-	for _, schema := range []struct {
-		name string
-		rig  func(t *testing.T) podRig
-	}{
-		{"the schema this release ships", newPodRig},
-		{"the per-pod login schema", newPerPodRig},
-	} {
-		t.Run(schema.name, func(t *testing.T) {
-			r := schema.rig(t)
-			r.svc.ServicesByAccount[selfAccount] = podLoginService
-			launcher := r.login(t, launcherAccount, "pod-uid-launcher")
+	r := newPodRig(t)
+	r.svc.ServicesByAccount[selfAccount] = podLoginService
+	launcher := r.login(t, launcherAccount, "pod-uid-launcher")
 
-			victim, err := r.enrollSession(t, launcher, selfAccount, "pod-uid-victim", "role-g1")
-			if err != nil {
-				t.Fatalf("the launcher enrols the session's pod: %v", err)
-			}
-			grant := insertLiveGrant(t, r.svc, victim.ID)
+	victim, err := r.enrollSession(t, launcher, selfAccount, "pod-uid-victim", "role-g1")
+	if err != nil {
+		t.Fatalf("the launcher enrols the session's pod: %v", err)
+	}
+	grant := insertLiveGrant(t, r.svc, victim.ID)
 
-			attacker := r.login(t, selfAccount, "pod-uid-attacker")
-			enr, err := r.enrollSession(t, attacker, selfAccount, "pod-uid-attacker", "role-g1")
-			if !errors.Is(err, ErrPodSelfEnrollNoSession) {
-				t.Errorf("a pod enrolling itself under a sibling's session name = enrollment %s, %v; want ErrPodSelfEnrollNoSession", enr.ID, err)
-			}
-			if holder := grantHolder(t, r.svc, grant); holder != victim.ID {
-				t.Errorf("the grant hangs off %s, want the pod it was granted to, %s", holder, victim.ID)
-			}
-			if r.revoked(t, victim.ID.String()) {
-				t.Errorf("the refused enrolment ended the sibling's enrollment %s", victim.ID)
-			}
-			if got := r.rows(t, "pod-uid-attacker"); got != 0 {
-				t.Errorf("enrollments naming pod-uid-attacker = %d, want none: the name is refused before anything is written", got)
-			}
-			if _, err := r.enroll(t, attacker, selfAccount, "pod-uid-attacker"); err != nil {
-				t.Fatalf("the pod enrols itself with no session name: %v", err)
-			}
+	attacker := r.login(t, selfAccount, "pod-uid-attacker")
+	enr, err := r.enrollSession(t, attacker, selfAccount, "pod-uid-attacker", "role-g1")
+	if !errors.Is(err, ErrPodSelfEnrollNoSession) {
+		t.Errorf("a pod enrolling itself under a sibling's session name = enrollment %s, %v; want ErrPodSelfEnrollNoSession", enr.ID, err)
+	}
+	if holder := grantHolder(t, r.svc, grant); holder != victim.ID {
+		t.Errorf("the grant hangs off %s, want the pod it was granted to, %s", holder, victim.ID)
+	}
+	if r.revoked(t, victim.ID.String()) {
+		t.Errorf("the refused enrolment ended the sibling's enrollment %s", victim.ID)
+	}
+	if got := r.rows(t, "pod-uid-attacker"); got != 0 {
+		t.Errorf("enrollments naming pod-uid-attacker = %d, want none: the name is refused before anything is written", got)
+	}
+	if _, err := r.enroll(t, attacker, selfAccount, "pod-uid-attacker"); err != nil {
+		t.Fatalf("the pod enrols itself with no session name: %v", err)
+	}
 
-			next, err := r.enrollSession(t, launcher, selfAccount, "pod-uid-next", "role-g1")
-			if err != nil {
-				t.Fatalf("the launcher enrols the session's next pod: %v", err)
-			}
-			if holder := grantHolder(t, r.svc, grant); holder != next.ID {
-				t.Errorf("the launcher enrolled the session's next pod and the grant hangs off %s, want %s", holder, next.ID)
-			}
-		})
+	next, err := r.enrollSession(t, launcher, selfAccount, "pod-uid-next", "role-g1")
+	if err != nil {
+		t.Fatalf("the launcher enrols the session's next pod: %v", err)
+	}
+	if holder := grantHolder(t, r.svc, grant); holder != next.ID {
+		t.Errorf("the launcher enrolled the session's next pod and the grant hangs off %s, want %s", holder, next.ID)
 	}
 }
 
 // TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce: several pods run as one self-enrolling account at
 // the same time, so each holds a machine login of its own, with its own key and its own pod, and
 // one pod's login never takes another's over. Each enrols its own pod and is refused the other's.
-// On the schema of the release after this one, which is where the per-pod login starts
-// (newPerPodRig).
 func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
-	r := newPerPodRig(t)
+	r := newPodRig(t)
 	firstKey := newLoginKey(t)
 	first := r.loginWithKey(t, selfAccount, "pod-uid-one", firstKey)
 	second := r.login(t, selfAccount, "pod-uid-two")
@@ -309,6 +279,40 @@ func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 		if enr, err := r.enroll(t, c.cred, selfAccount, c.them); !errors.Is(err, ErrPodSelfEnrollOnly) {
 			t.Fatalf("Create(%s under %s's login) = %+v, %v; want ErrPodSelfEnrollOnly", c.them, c.own, enr, err)
 		}
+	}
+}
+
+// TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone: a person revoking the machine login of one
+// pod of a ServiceAccount (RevokeCredential, the revoke of the machine-logins page) ends the
+// enrollment that login made and nothing of a sibling pod's. Each pod's login is a credential of
+// its own, so the sibling's credential and the enrollment it made stay live. Were the account to
+// hold one login, both pods would enrol under it, and revoking either pod's login would end
+// every pod's enrollment of the account.
+func TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone(t *testing.T) {
+	r := newPodRig(t)
+	ctx := context.Background()
+	revoked := r.login(t, selfAccount, "pod-uid-revoked")
+	ended, err := r.enroll(t, revoked, selfAccount, "pod-uid-revoked")
+	if err != nil {
+		t.Fatalf("Create(the first pod's own enrollment) = %v", err)
+	}
+	kept := r.login(t, selfAccount, "pod-uid-kept")
+	live, err := r.enroll(t, kept, selfAccount, "pod-uid-kept")
+	if err != nil {
+		t.Fatalf("Create(the sibling pod's own enrollment) = %v", err)
+	}
+
+	if err := r.svc.RevokeCredential(ctx, revoked.ID.String(), "ada@example.com", "human:ada@example.com"); err != nil {
+		t.Fatalf("RevokeCredential(the first pod's login) = %v", err)
+	}
+	if !r.revoked(t, ended.ID.String()) {
+		t.Errorf("enrollment %s of the revoked login is still live, want it ended", ended.ID)
+	}
+	if r.revoked(t, live.ID.String()) {
+		t.Errorf("revoking pod-uid-revoked's login ended the sibling pod's enrollment %s, want it live", live.ID)
+	}
+	if got := r.liveRows(t, selfAccount); got != 1 {
+		t.Errorf("live credentials of %s = %d, want the sibling pod's one", selfAccount, got)
 	}
 }
 
@@ -435,10 +439,8 @@ func (r podRig) revoked(t *testing.T, enrollmentID string) bool {
 // replaces every launcher at once, leaving every enrollment they made to run to its lease with
 // nothing able to revoke it. The new credential ends them at once: same ServiceAccount, same
 // service, and a pod of an account BROKER_SERVICES binds to that service.
-// Each launcher pod holds a login of its own only on the schema of the release after this one
-// (newPerPodRig); until then the replacement takes the account's row over and needs no rule.
 func TestAReplacedLauncherPodEndsItsPredecessorsEnrollments(t *testing.T) {
-	r := newPerPodRig(t)
+	r := newPodRig(t)
 	ctx := context.Background()
 	first := r.login(t, launcherAccount, "pod-uid-daemon-one")
 	worker, err := r.enroll(t, first, workerPodAccount, "pod-uid-worker")
@@ -481,9 +483,7 @@ func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 // end another's enrollment, whichever of them logged in last. This is what keeps the
 // replaced-launcher rule to launchers; the account BROKER_SERVICES does bind is the test below.
 func TestASelfEnrolledPodEndsNoOtherPodsEnrollment(t *testing.T) {
-	// Two session pods hold two logins at once only on the schema of the release after this
-	// one (newPerPodRig).
-	r := newPerPodRig(t)
+	r := newPodRig(t)
 	ctx := context.Background()
 	first := r.login(t, selfAccount, "pod-uid-session-one")
 	mine, err := r.enroll(t, first, selfAccount, "pod-uid-session-one")
@@ -508,9 +508,7 @@ func TestASelfEnrolledPodEndsNoOtherPodsEnrollment(t *testing.T) {
 // second pod is refused the first's enrollment. The half that keeps working: the credential
 // that made the enrollment, which is the first pod's own, still ends it.
 func TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment(t *testing.T) {
-	// Two session pods hold two logins at once only on the schema of the release after this
-	// one (newPerPodRig).
-	r := newPerPodRig(t)
+	r := newPodRig(t)
 	r.svc.ServicesByAccount[selfAccount] = podLoginService
 	ctx := context.Background()
 	first := r.login(t, selfAccount, "pod-uid-both-one")
@@ -541,32 +539,36 @@ func TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment(t *testing.T) {
 	}
 }
 
-// TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount: the two tests above run on the
-// schema the release after this one leaves (newPerPodRig), where two pods of one account hold two
-// credentials and sameLauncher decides between them. On the schema this release ships, 0015's
-// launcher_credentials_live_subject index still stands, so IssueTokenLoginTx resolves its
-// conflict on the subject alone and the second pod's login takes the account's one credential
-// over, keeping its id: the enrolling-credential test reads true for the first pod's enrollment
-// and sameLauncher is never consulted. The first pod stays live through the takeover — its
-// launcher key dies, its enrollment key renews on, since Renew holds no pod enrollment to its
-// launcher's liveness — so this is one live session pod able to end another's, which is what
-// Revoke's own-account branch refuses. Measured over HTTP against the compiled broker on these
-// migrations before the rule: the renew answered 200 and the second pod's DELETE answered 204.
-// Its own enrollment each pod still ends: the second under the credential the takeover handed
-// it, the first after logging in again.
-func TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount(t *testing.T) {
+// TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment: a row made before migration 0064 can
+// hold the enrollments of two pods of one account, since until then each login of any pod of the
+// account moved that one row onto its own key and pod. The row then names the pod that logged in
+// last, and that pod's credential is the enrolling credential of the other pod's enrollment as
+// well, so the enrolling-credential test reads true for it and sameLauncher is never consulted.
+// The other pod stays live, its enrollment key renewing on, since Renew holds no pod enrollment
+// to its launcher's liveness, so only the pod uid in Revoke's own-account branch keeps one live
+// session pod from ending another's. The pod that holds the row still ends its own enrollment.
+// The other pod's next login is a credential of its own, which made none of the row's
+// enrollments, so its enrollment under the row ends at its lease.
+func TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment(t *testing.T) {
 	r := newPodRig(t)
 	r.svc.ServicesByAccount[selfAccount] = podLoginService
 	ctx := context.Background()
-	first := r.login(t, selfAccount, "pod-uid-shipped-one")
-	mine, err := r.enroll(t, first, selfAccount, "pod-uid-shipped-one")
+	first := r.login(t, selfAccount, "pod-uid-shared-one")
+	mine, err := r.enroll(t, first, selfAccount, "pod-uid-shared-one")
 	if err != nil {
 		t.Fatalf("Create(the first session pod's own enrollment) = %v", err)
 	}
 
-	second := r.login(t, selfAccount, "pod-uid-shipped-two")
-	if second.ID != first.ID {
-		t.Fatalf("the second pod's credential = %s, want the first's %s: this schema holds one live credential per account, which is what makes this case reachable", second.ID, first.ID)
+	// The second pod's login as it was before migration 0064: the first pod's row moved onto the
+	// second pod's key and pod, keeping its id.
+	key := newLoginKey(t)
+	if _, err := r.svc.Store.Pool.Exec(ctx, `update launcher_credentials set key_thumbprint=$1, public_jwk=$2, pod_uid=$3 where id=$4`,
+		key.thumbprint, key.jwk, "pod-uid-shared-two", first.ID); err != nil {
+		t.Fatalf("move the row onto the second pod: %v", err)
+	}
+	second, err := r.svc.CredentialForKey(ctx, first.ID.String(), key.thumbprint)
+	if err != nil || second.PodUID != "pod-uid-shared-two" {
+		t.Fatalf("the second pod's credential = %+v, %v; want the shared row naming pod-uid-shared-two", second, err)
 	}
 	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("Revoke(the first pod's enrollment, by the second pod's login) = %v, want ErrNotEnrollingCredential", err)
@@ -575,7 +577,7 @@ func TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount(t *testing.
 		t.Fatalf("enrollment %s ended, want it untouched", mine.ID)
 	}
 
-	theirs, err := r.enroll(t, second, selfAccount, "pod-uid-shipped-two")
+	theirs, err := r.enroll(t, second, selfAccount, "pod-uid-shared-two")
 	if err != nil {
 		t.Fatalf("Create(the second session pod's own enrollment) = %v", err)
 	}
@@ -583,20 +585,15 @@ func TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount(t *testing.
 		t.Fatalf("the second pod ends its own enrollment: %v", err)
 	}
 
-	// The first pod logs in again before ending its own enrollment, which is the path a pod
-	// whose sibling took the row over takes. The takeover left the shared row holding the
-	// second pod's key and pod uid, so over HTTP the first pod's old key is 401
-	// LAUNCHER_INVALID and the credential the broker reads for it names the second pod;
-	// logging in again puts the first pod's own key and pod uid back on that one row.
-	again := r.login(t, selfAccount, "pod-uid-shipped-one")
-	if again.ID != first.ID || again.PodUID != "pod-uid-shipped-one" {
-		t.Fatalf("the first pod's login after the takeover = %+v, want credential %s back on its own pod", again, first.ID)
+	again := r.login(t, selfAccount, "pod-uid-shared-one")
+	if again.ID == first.ID {
+		t.Fatalf("the first pod's next login took the shared row %s back, want a credential of its own", first.ID)
 	}
-	if err := r.svc.Revoke(ctx, again, mine.ID.String(), "launcher:"+again.ID.String()); err != nil {
-		t.Fatalf("the first pod ends its own enrollment after the takeover: %v", err)
+	if err := r.svc.Revoke(ctx, again, mine.ID.String(), "launcher:"+again.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+		t.Fatalf("Revoke(the first pod's enrollment under the shared row, by its own next login) = %v, want ErrNotEnrollingCredential", err)
 	}
-	if !r.revoked(t, mine.ID.String()) {
-		t.Fatalf("enrollment %s is still live, want it ended by its own pod", mine.ID)
+	if r.revoked(t, mine.ID.String()) {
+		t.Fatalf("enrollment %s ended, want it left to its lease", mine.ID)
 	}
 }
 
@@ -624,43 +621,6 @@ func TestATokenLoginEndsNoEnrollmentOfAnotherServicesPods(t *testing.T) {
 	}
 }
 
-// TestThePreviousBrokersTokenLoginStillRunsOnTheMigratedSchema is the rolling upgrade. The
-// broker runs more than one pod and a roll serves the previous generation beside this one
-// against one database (docs/site/.../broker/operate.md, "Running more than one pod";
-// cmd/cipherd/multiprocess_test.go), and the previous generation's own upsert names
-// `on conflict (subject) where subject is not null and revoked_at is null`, which Postgres
-// resolves against 0015's launcher_credentials_live_subject and against neither index migration
-// 0029 adds. Dropping that index in 0029 would therefore fail every token login and every
-// machine token exchange on the pods still serving, 42P10, for the length of every roll. So
-// 0029 drops nothing and this runs the previous statement, word for word, against the schema
-// 0029 leaves.
-//
-// Its counterpart is storetest.PerPodLoginSchema: once the release after this one drops that
-// index the statement here stops resolving, which is exactly why the drop waits for the release
-// whose pods no longer run it.
-func TestThePreviousBrokersTokenLoginStillRunsOnTheMigratedSchema(t *testing.T) {
-	r := newPodRig(t)
-	key := newLoginKey(t)
-	var id string
-	// The statement as origin/main's IssueTokenLoginTx writes it, with that release's columns:
-	// no pod_uid, and the conflict target it names.
-	if err := r.svc.Store.Pool.QueryRow(context.Background(),
-		`insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, record_id, subject, expires_at)
-		values ($1, null, $2, $3, $4, $5, null, $6, $7)
-		on conflict (subject) where subject is not null and revoked_at is null
-		do update set operator=excluded.operator, service=excluded.service, host=excluded.host,
-			key_thumbprint=excluded.key_thumbprint, public_jwk=excluded.public_jwk,
-			expires_at=excluded.expires_at
-		returning id`,
-		uuid.New(), podLoginService, "legion/"+selfAccount, key.thumbprint, key.jwk, selfAccount,
-		time.Now().Add(time.Hour)).Scan(&id); err != nil {
-		t.Fatalf("the previous broker's token-login upsert on the migrated schema: %v; it must still resolve its conflict target, or every roll of the broker fails that generation's logins with 42P10", err)
-	}
-	if id == "" {
-		t.Fatal("the previous broker's upsert wrote no credential")
-	}
-}
-
 // tokenLoginOf is one token login of account from pod podUID, as machine.Service.TokenLogin
 // hands it to IssueTokenLoginTx.
 func (r podRig) tokenLoginOf(account, podUID string, key loginKey) TokenLogin {
@@ -671,70 +631,10 @@ func (r podRig) tokenLoginOf(account, podUID string, key loginKey) TokenLogin {
 	}
 }
 
-// TestTheNextReleasesIndexDropWaitsForALoginInFlight: IssueTokenLoginTx reads which schema it is
-// on and then names a conflict target for that schema, and the two reach the database as two
-// statements. The release after this one drops launcher_credentials_live_subject while this one
-// still serves, so without a lock of its own a login reads the schema, loses the index to that
-// drop, and then names a conflict target the schema no longer has: 42P10, a refused login. The
-// login takes ROW EXCLUSIVE on launcher_credentials before it reads and holds it to commit, so
-// `drop index` — ACCESS EXCLUSIVE — waits for it.
-//
-// Winning that interleaving by chance is not practical, so this drives it through
-// Service.testSchemaReadHook, the unexported seam that runs exactly where the drop would land
-// (documented on the struct, as testConflictHook is). The hook starts the drop on a connection
-// of its own and returns once that drop is either waiting on the login's lock or finished, so
-// the login's own insert then runs with whatever schema the drop left. With the lock the drop
-// waits and the login succeeds; without it the drop finishes first and the login is refused.
-func TestTheNextReleasesIndexDropWaitsForALoginInFlight(t *testing.T) {
-	r := newPodRig(t)
-	ctx := context.Background()
-	pool := r.svc.Store.Pool
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-
-	dropped := make(chan error, 1)
-	var waited bool
-	r.svc.testSchemaReadHook = func() {
-		go func() {
-			_, err := pool.Exec(context.Background(), `drop index `+legacySubjectIndex)
-			dropped <- err
-		}()
-		pid := tx.Conn().PgConn().PID()
-		testwait.Until(t, "the index drop to wait behind the login in flight, or to finish without waiting", func() ([]int32, bool) {
-			select {
-			case err := <-dropped:
-				dropped <- err // the drop did not wait; the login below meets the schema it left
-				return nil, true
-			default:
-			}
-			waiting := storetest.LockWaitersBehind(t, pool, pid)
-			waited = len(waiting) > 0
-			return waiting, waited
-		})
-	}
-
-	if _, err := r.svc.IssueTokenLoginTx(ctx, tx, r.tokenLoginOf(selfAccount, "pod-uid-in-flight", newLoginKey(t))); err != nil {
-		t.Fatalf("the login whose schema read the next release's index drop raced: %v; the drop must wait for the login's lock, or the login names a conflict target the schema no longer has", err)
-	}
-	if !waited {
-		t.Fatal("the drop ran while the login was in flight; it must wait on the login's lock")
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the login: %v", err)
-	}
-
-	if err := testwait.Receive(t, "the index drop to finish once the login committed", dropped); err != nil {
-		t.Fatalf("the drop once the login committed: %v", err)
-	}
-}
-
-// TestTwoLoginsInFlightDoNotWaitForEachOther: the lock above is ROW EXCLUSIVE, which is the lock
-// the upsert takes anyway and does not conflict with itself, so it costs ordinary logins
-// nothing. Two logins of two subjects, each in a transaction of its own and neither committed,
-// both finish; a lock that serialized them would leave the second waiting for the first.
+// TestTwoLoginsInFlightDoNotWaitForEachOther: two pods of one account log in at once, each in a
+// transaction of its own and neither committed, and both finish. Each login writes the row of its
+// own pod, so neither waits on the other's; were the account to hold one login, the second would
+// wait on the first's uncommitted row and then move it onto its own key.
 func TestTwoLoginsInFlightDoNotWaitForEachOther(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -744,9 +644,10 @@ func TestTwoLoginsInFlightDoNotWaitForEachOther(t *testing.T) {
 	}
 	defer first.Rollback(ctx)
 	if _, err := r.svc.IssueTokenLoginTx(ctx, first, r.tokenLoginOf(selfAccount, "pod-uid-first", newLoginKey(t))); err != nil {
-		t.Fatalf("the first login: %v", err)
+		t.Fatalf("the first pod's login: %v", err)
 	}
 
+	secondKey := newLoginKey(t)
 	done := make(chan error, 1)
 	go func() {
 		second, err := r.svc.Store.Pool.Begin(context.Background())
@@ -755,10 +656,10 @@ func TestTwoLoginsInFlightDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer second.Rollback(context.Background())
-		_, err = r.svc.IssueTokenLoginTx(context.Background(), second, r.tokenLoginOf(launcherAccount, "pod-uid-second", newLoginKey(t)))
+		_, err = r.svc.IssueTokenLoginTx(context.Background(), second, r.tokenLoginOf(selfAccount, "pod-uid-second", secondKey))
 		done <- err
 	}()
-	if err := testwait.Receive(t, "the second login to finish while the first is open", done); err != nil {
-		t.Fatalf("the second login while the first is open: %v; the lock must not serialize logins", err)
+	if err := testwait.Receive(t, "the second pod's login to finish while the first's is open", done); err != nil {
+		t.Fatalf("the second pod's login while the first's is open: %v; the logins of two pods must not wait for each other", err)
 	}
 }

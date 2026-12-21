@@ -1,10 +1,10 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   CONTROL_ROWS,
+  expectedRoles,
   measureTargets,
   openControls as open,
   pointers,
-  roleColour,
   SCHEMES,
   seriousAxeFindings,
 } from "./rows";
@@ -203,7 +203,7 @@ for (const width of [1440, 390]) {
     expect(await mark.evaluate((node) => getComputedStyle(node).borderTopLeftRadius)).toBe("2px");
 
     const rings = await tabRings(page);
-    const accent = roleColour("accent", "light");
+    const focus = (await expectedRoles(page, "light"))["focus"];
     expect(FOCUSABLE.filter((name) => !rings.some((ring) => ring.name === name))).toEqual([]);
     expect(
       rings
@@ -213,7 +213,7 @@ for (const width of [1440, 390]) {
             ring.style !== "solid" ||
             ring.width !== "2px" ||
             ring.offset !== "2px" ||
-            ring.color !== accent
+            ring.color !== focus
         )
         .map((ring) => `${ring.name}: ${ring.style} ${ring.width} ${ring.offset} ${ring.color}`)
     ).toEqual([]);
@@ -376,13 +376,14 @@ test("a radio and a switch show their state under forced colours", async ({
     "WebKit reports forced colours to the page and paints the author's colours"
   );
   await open(page, 1440);
+  const accept = page.getByRole("button", { name: "Accept" });
+  const primary = (await expectedRoles(page, "light"))["primary"];
+  expect(await accept.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe(primary);
   await forceColours(page);
-  const fill = await page
-    .getByRole("button", { name: "Accept" })
-    .evaluate((node) => getComputedStyle(node).backgroundColor);
-  expect(fill, "UNKNOWN: forced colours do not reach the page's paint").not.toBe(
-    roleColour("primary", "light")
-  );
+  expect(
+    await accept.evaluate((node) => getComputedStyle(node).backgroundColor),
+    "UNKNOWN: forced colours do not reach the page's paint"
+  ).not.toBe(primary);
   /** The control's background and its mark's: the radio's ring and dot, the switch's track and
    *  thumb. */
   const colours = (control: Locator) =>

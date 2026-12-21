@@ -16,7 +16,10 @@ export type CollapsibleProps = Omit<
 export function Collapsible({ label, children, ...props }: CollapsibleProps) {
   return (
     <BaseCollapsible.Root {...props} className="flex flex-col gap-2">
-      <BaseCollapsible.Trigger className={`group self-start ${buttonLook("ghost", false)}`}>
+      <BaseCollapsible.Trigger
+        className={`group self-start ${buttonLook("ghost", false)}`}
+        data-design-focus=""
+      >
         <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
           <Icon name="chevron-down" />
         </span>

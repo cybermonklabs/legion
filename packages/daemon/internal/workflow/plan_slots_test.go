@@ -273,7 +273,7 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			pool := migratedPool(t)
 			cfg := returnEngine().cfg
 			cfg.Deployment = tc.deployment
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			root := stepRoot(t, pool, phase.Admitted)
 			if tc.heldName != "" {
 				if _, err := pool.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation)

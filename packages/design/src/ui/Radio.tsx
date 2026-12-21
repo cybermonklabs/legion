@@ -45,6 +45,7 @@ export function Radio<Value = string>({ label, id, onKeyDown, ...props }: RadioP
       <BaseRadio.Root<Value>
         {...props}
         className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-strong bg-bg text-primary data-[checked]:border-primary"
+        data-design-focus=""
         id={controlId}
         nativeButton
         onKeyDown={passSendKey(onKeyDown)}

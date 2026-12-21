@@ -20,6 +20,7 @@ export function Switch({ label, id, onKeyDown, ...props }: SwitchProps) {
       <BaseSwitch.Root
         {...props}
         className="inline-flex h-5 w-8 shrink-0 items-center rounded-full border border-border-strong bg-surface p-px data-[checked]:border-primary data-[checked]:bg-primary"
+        data-design-focus=""
         id={controlId}
         nativeButton
         onKeyDown={passSendKey(onKeyDown)}

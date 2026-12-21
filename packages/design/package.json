@@ -7,7 +7,6 @@
   "exports": {
     "./checks": "./checks/index.ts",
     "./theme.css": "./src/theme.css",
-    "./proposed-theme.css": "./src/proposed-theme.css",
     "./ui": "./src/ui/index.ts"
   },
   "scripts": {

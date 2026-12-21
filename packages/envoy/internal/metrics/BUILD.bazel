@@ -11,7 +11,9 @@ go_test(
     name = "metrics_test",
     srcs = [
         "metrics_test.go",
+        "series_test.go",
         "stalled_scrape_test.go",
     ],
     embed = [":metrics"],
+    deps = ["//packages/envoy/internal/testwait"],
 )
