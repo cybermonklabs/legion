@@ -71,8 +71,8 @@
 # k9 is a long run: ten minutes of connections and two stacks, about twenty-five minutes in all.
 # k47 builds two brokers and approves four grants, about ten minutes.
 #
-# routed is AGC-1's acceptance of the airlock's GitHub chooser (INFRA-3663): one grant of the
-# stack's two routed profiles, GITHUB_ROUTED_TEST (an App of two installations) and
+# routed checks the airlock's GitHub chooser: one grant of the stack's two routed profiles,
+# GITHUB_ROUTED_TEST (an App of two installations) and
 # GITHUB_PUBLIC_TEST (a stored token), drives that pinned gh at the GitHub stand under GitHub's own
 # names (dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, which it sets), and reads which
 # installation or token each call reached GitHub with from the stand's record of every call.
@@ -3411,7 +3411,7 @@ routed_node_id() { # <prefix> <repository id> <object id>
 }
 
 # routed_steps writes the one command the routed check runs under its one grant of both routed
-# profiles, as the held release of agent-secrets gh (AGC-4) will carry every gh call of a session.
+# profiles, as the held release of agent-secrets gh will carry every gh call of a session.
 # Each call is the pinned gh's `gh api -i`, whose output starts with the status line and the
 # answer's headers, the proxy's Cipher-Proxy-Code among them, with a config directory of its own
 # and no token but the one the call names. The check's own calls carry the grant's proxy password,

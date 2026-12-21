@@ -508,7 +508,7 @@ passed. The GitHub stand serves git over HTTP for each bare repository under
 at write, redirects a job's log to S by its address for a token of `actions` at read, and answers
 every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by its SHA-256 alone.
 
-The profiles file also holds the two routed GitHub profiles AGC-1's acceptance runs on
+The profiles file also holds the two routed GitHub profiles the routed check runs on
 (`airlock-check.sh routed`), whose calls the proxy sends under the secret and the installation
 each request names: `GITHUB_ROUTED_TEST`, an installations profile of `AIRLOCK_ROUTED_GITHUB_APP`
 (a copy of the App installed on `acme-org`, installation 7, and `beta-org`, installation 9, tagged
@@ -668,8 +668,8 @@ fronts pointed at them. It judges whether the command's environment holds the pl
 in `ANTHROPIC_ADMIN_TOKEN`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
 
-`routed` is AGC-1's acceptance of the GitHub chooser (INFRA-3663): the proxy picks the secret, and
-the installation of it, from each request alone. It starts the stack with
+`routed` checks the GitHub chooser: the proxy picks the secret, and the installation of it, from
+each request alone. It starts the stack with
 `DEV_AIRLOCK_PROXIED_GITHUB=1`, so GitHub's three names reach the GitHub stand, and runs one grant of
 `GITHUB_ROUTED_TEST` and `GITHUB_PUBLIC_TEST` whose command makes every call with the pinned
 `gh api -i` and the grant's proxy password as `GH_TOKEN`, the one placeholder `agent-secrets gh`

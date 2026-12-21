@@ -73,7 +73,7 @@
 #     GITHUB_WRITE is a deployment's: a value token of GITHUB_WRITE's permissions on the owner
 #     acme, asked for by the service the pod session enrols as, behind the kind podgithub, which
 #     binds GitHub's own three names (github.com, api.github.com, uploads.github.com). The two
-#     routed GitHub profiles of AGC-1's acceptance (airlock-check.sh routed) name the repositories
+#     routed GitHub profiles of the routed check (airlock-check.sh routed) name the repositories
 #     they serve: GITHUB_ROUTED_TEST, an App profile of a github-app source installed on acme-org
 #     and beta-org behind podgithub, serving every repository of both, and GITHUB_PUBLIC_TEST, a
 #     profile of a stored token behind githubswap, a swap kind of GitHub's three names, serving
@@ -305,7 +305,7 @@ POD_GITHUB_INSTALLATION=8
 POD_GITHUB_PERMISSIONS='{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}'
 GITHUB_NAMES=(github.com api.github.com uploads.github.com)
 GITHUB_PROXIED_ADDRESS="127.0.0.7:443"
-# The routed GitHub profiles of AGC-1's acceptance (airlock-check.sh routed): the proxy chooses the
+# The routed GitHub profiles of the routed check (airlock-check.sh routed): the proxy chooses the
 # secret, and the installation of it, from each request alone (internal/cipher/proxy's
 # chooseGitHubAccount). ROUTED_GITHUB_PROFILE is a routed App profile, the installations form of
 # a github-app source tagged with POD_GITHUB_KIND, GitHub's own names, installed on GITHUB_OWNER

@@ -26,7 +26,7 @@
 # secret but the plain github-app source behind a kind of the file by its proxy tag - and holds
 # every github-app secret's profile with a github block on each; that the GitHub stand holds
 # installations on acme-org and beta-org, a repository of each by its id and upstream/u to a
-# stored token's value, and the profiles file the two routed profiles of AGC-1's acceptance as
+# stored token's value, and the profiles file the two routed profiles of the routed check as
 # written (GITHUB_ROUTED_TEST of a github-app source of both owners, GITHUB_PUBLIC_TEST of that
 # stored token behind a swap kind of GitHub's names), their sources tagged in the store and both
 # exported; that the anthropic kind is the
@@ -557,7 +557,7 @@ if [[ "$pod_profile" != "$want_pod_profile" || "$pod_kind" != '{"hosts":["github
 fi
 printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy, and POD_GITHUB_WRITE is a value token of GITHUB_WRITE'"'"'s permissions behind GitHub'"'"'s three names, asked for by legion-daemon\n'
 
-# The routed GitHub profiles AGC-1's acceptance runs on (airlock-check.sh routed). The GitHub stand
+# The routed GitHub profiles the routed check runs on (airlock-check.sh routed). The GitHub stand
 # holds a second installation, beta-org's, beside acme-org's, a repository of each by its id, and
 # upstream/u, which a stored token reads: the stored token's own value, so the stand answers the
 # token the proxy sends in its place. The profiles file holds the two as written: GITHUB_ROUTED_TEST,
