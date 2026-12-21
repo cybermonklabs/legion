@@ -147,7 +147,7 @@ images:
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
-  # NATS 2.15.4, the release packages/envoy/go.mod links and the clustered hub runs, as the scratch
+  # NATS 2.15.4, the upstream release of the version packages/envoy/go.mod requires, as the scratch
   # image: the `services:` NATS of ci.yaml's test-x86_64 legs, and packages/envoy's testnats.Image.
   - upstream: docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     tag: nats-2.15.4-a1289766

@@ -9,8 +9,8 @@
 # one that lacks a message, holds an unread one, or holds a read message as other than one keyed
 # row is not, an empty store included; with RIG_COUNT_RAW=1 a message held twice fails too; and a
 # publisher that published no message the reader reads is UNKNOWN, since nothing was enumerated.
-# Also checks that the rig refuses arguments it does not take, and a run with no work directory
-# before it starts anything.
+# Also checks that the rig refuses arguments it does not take, a run with no work directory, and a
+# run that names no nats-server, though one is on PATH, before it starts anything.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,6 +80,12 @@ check_row "an argument the rig does not take" 2 "usage: clickhouse-identity-rig.
   "$RIG" run
 check_row "a run with no work directory" 1 "RIG_DIR names the work directory" \
   env -u RIG_DIR "$RIG"
+mkdir -p "$WORK/path-bin"
+printf '#!/bin/sh\necho "nats-server: v2.15.4"\n' >"$WORK/path-bin/nats-server"
+chmod +x "$WORK/path-bin/nats-server"
+check_row "a run that names no nats-server, with one on PATH" 1 "RIG_NATS_SERVER names" \
+  env -u RIG_NATS_SERVER -u RIG_CALLOUTD -u RIG_CLICKHOUSERIG -u RIG_REDPANDA_CONNECT \
+  RIG_DIR="$WORK/run" PATH="$WORK/path-bin:$PATH" "$RIG"
 
 if [ "$failures" -ne 0 ]; then
   echo "clickhouse-identity-rig.test.sh: $failures rows failed"

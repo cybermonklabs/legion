@@ -255,11 +255,11 @@ replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v
 
 // The nats-server built at this module's pin, here, with `GOWORK=off go build
 // github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
-// scripts and the load test's stack), the natslive tests of infra/gcp and the command
-// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the module the
-// replace above names for the version the require above names, the checksums of go.sum, and no
-// list of versions from the module proxy (`go install <package>@<version>` loads the newest
-// release's go.mod, and fails while a release is on the proxy and not yet in the checksum
-// database). This directive keeps go mod tidy from dropping a checksum the command's own imports
-// need beyond the server package's.
+// scripts, the load test's stack and packages/claude-envoy/scripts/smoke-session-title.sh), the
+// natslive tests of infra/gcp and the build packages/envoy/scripts/clickhouse-identity-rig.sh
+// names for RIG_NATS_SERVER. The build reads the module the replace above names for the version the
+// require above names, the checksums of go.sum, and no list of versions from the module proxy (`go
+// install <package>@<version>` loads the newest release's go.mod, and fails while a release is on
+// the proxy and not yet in the checksum database). This directive keeps go mod tidy from dropping
+// a checksum the command's own imports need beyond the server package's.
 tool github.com/nats-io/nats-server/v2

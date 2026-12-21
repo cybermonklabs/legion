@@ -21,10 +21,11 @@ const assignment = scriptAssignments(paneRig);
 const helperGuard = nameMissingHelpers(paneRig);
 const scratch = temporaryDirectories("pane-rig-nats-server-test");
 
-// A box can carry a nats-server of its own at /usr/local/bin, which may be the stock release, so
-// the rig builds and starts the one packages/envoy links, the nats-server fork's release, wherever
-// it runs. On a box that carries one, as the development boxes do, the run below would start that
-// server if the rig preferred it.
+// A box can carry a nats-server of its own, on PATH or at /usr/local/bin, which may be the stock
+// release, so the rig builds and starts the one packages/envoy links, the nats-server fork's
+// release, wherever it runs. The run puts a nats-server stand-in first on PATH, which records any
+// run of it, so a rig that takes its server from PATH fails here on any box; one that takes
+// /usr/local/bin's fails on a box that has one, as the development boxes do.
 test("pane_rig_services builds the nats-server packages/envoy links and starts that build", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -32,6 +33,15 @@ test("pane_rig_services builds the nats-server packages/envoy links and starts t
   mkdirSync(join(dir, "root", "packages", "envoy"), { recursive: true });
   const builds = join(dir, "builds");
   const started = join(dir, "started");
+  const pathRan = join(dir, "path-server-ran");
+  writeFileSync(
+    join(bin, "nats-server"),
+    `#!/bin/sh
+printf '%s\\n' "$0 $*" >>${JSON.stringify(pathRan)}
+echo "nats-server: v2.15.4"
+`,
+    { mode: 0o755 }
+  );
   writeFileSync(
     join(bin, "go"),
     `#!/bin/sh
@@ -80,10 +90,12 @@ pane_rig_services`,
     err,
     builds: existsSync(builds) ? readFileSync(builds, "utf8") : "",
     started: existsSync(started) ? readFileSync(started, "utf8") : "",
+    pathRan: existsSync(pathRan) ? readFileSync(pathRan, "utf8") : "",
   }).toEqual({
     code: 0,
     err: "",
     builds: `-C ${join(dir, "root", "packages", "envoy")} build -o ${server} github.com/nats-io/nats-server/v2\n`,
     started: `${server}\n`,
+    pathRan: "",
   });
 });

@@ -43,6 +43,9 @@ repo_root="$(cd "${package_dir}/../.." && pwd)"
 readonly repo_root
 # shellcheck source-path=SCRIPTDIR source=../../envoy/scripts/lib/nats-host.sh
 source "${repo_root}/packages/envoy/scripts/lib/nats-host.sh"
+# build_nats_server, which builds the run's nats-server.
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/nats-server.sh
+source "${repo_root}/scripts/e2e/lib/nats-server.sh"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -50,27 +53,9 @@ fail() {
   exit 1
 }
 
-# GOPATH's bin, which is often off PATH, is searched for nats-server too. nats_build is the command
-# each failure about nats-server prints: it builds the version packages/envoy/go.mod pins into that
-# bin, in packages/envoy from its go.mod and go.sum. The listener refuses a nats-server below
-# natsversion's floor.
-if ! command -v nats-server >/dev/null 2>&1; then
-  PATH="$(go env GOPATH 2>/dev/null)/bin:${PATH}"
-  export PATH
-fi
-nats_build="GOWORK=off go -C \"${repo_root}/packages/envoy\" build -o \"\$(go env GOPATH)/bin/nats-server\" github.com/nats-io/nats-server/v2"
-for tool in bun curl jq go nats-server; do
-  command -v "$tool" >/dev/null 2>&1 ||
-    fail "$tool is required (nats-server: ${nats_build})"
+for tool in bun curl jq go; do
+  command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
-# Whether the listener takes this nats-server is natsversion's own rule, which natsfloor answers
-# (packages/envoy/natsversion/cmd/natsfloor), so this smoke holds no copy of it.
-nats_version=$(nats-server --version 2>/dev/null | sed -n 's/^nats-server: \(v\{0,1\}[0-9][^[:space:]]*\).*$/\1/p')
-[[ -n "$nats_version" ]] || fail "could not read nats-server's version from '$(nats-server --version 2>&1)'"
-floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
-  fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
-[[ "$floor_verdict" == taken$'\t'* ]] ||
-  fail "$(command -v nats-server): ${floor_verdict##*$'\t'}: ${nats_build}"
 
 workdir="$(mktemp -d /tmp/claude-session-title.XXXXXX)"
 readonly workdir
@@ -91,6 +76,20 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# The nats-server packages/envoy links, built for this run from its go.mod and go.sum, and never a
+# box's own, which may be the stock release. Whether the listener takes it is natsversion's own
+# rule, which natsfloor answers (packages/envoy/natsversion/cmd/natsfloor), so this smoke holds no
+# copy of it.
+nats_version=$(GOWORK=off go -C "${repo_root}/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+  fail "go list could not read the nats-server version packages/envoy/go.mod requires"
+readonly nats_bin="${workdir}/nats-server"
+build_nats_server "${repo_root}/packages/envoy" "$nats_version" "$nats_bin" >"${workdir}/nats-build.log" 2>&1 ||
+  fail "nats-server ${nats_version}, the module packages/envoy links, did not build: $(cat "${workdir}/nats-build.log")"
+floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
+  fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
+[[ "$floor_verdict" == taken$'\t'* ]] ||
+  fail "nats-server ${nats_version}, the one packages/envoy links: ${floor_verdict##*$'\t'}"
+
 # The plugin under test, built from this tree: a pull request's tree carries no fresh `dist/`.
 readonly plugin_dir="${workdir}/claude-envoy"
 bun "${package_dir}/scripts/build.ts" --out "$plugin_dir" >"${workdir}/build.log" 2>&1 ||
@@ -101,7 +100,7 @@ bun "${package_dir}/scripts/build.ts" --out "$plugin_dir" >"${workdir}/build.log
 # claim_nats_host claimed) on its `Listening for client connections on` line, once it logs `Server
 # is ready`, and the listener (PORT=0) as the `addr` of its `envoy-listener listening` JSON line.
 claim_nats_host "$workdir" || fail "no loopback address could be claimed for nats-server (above)"
-nats-server -js -a "$nats_host" -p -1 -sd "${workdir}/nats" >"${workdir}/nats.log" 2>&1 &
+"$nats_bin" -js -a "$nats_host" -p -1 -sd "${workdir}/nats" >"${workdir}/nats.log" 2>&1 &
 nats_pid=$!
 for _ in $(seq 60); do
   grep -q 'Server is ready' "${workdir}/nats.log" && break
