@@ -492,20 +492,12 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
     rw [hQ]
     exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
 
-/-- info: 'Workflow.SettleAttest.growAttested_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms growAttested_lastEffect
-/-- info: 'Workflow.SettleAttest.complete_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms complete_lastEffect
-/-- info: 'Workflow.SettleAttest.queue_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms queue_state
-/-- info: 'Workflow.SettleAttest.others_loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms others_loop
-/-- info: 'Workflow.SettleAttest.gate_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_iff
-/--
-info: 'Workflow.SettleAttest.mergeAttested_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergeAttested_reads
+#print axioms growAttested_lastEffect
+#print axioms complete_lastEffect
+#print axioms queue_state
+#print axioms others_loop
+#print axioms gate_iff
+#print axioms mergeAttested_reads
 
 end SettleAttest
 

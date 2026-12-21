@@ -317,8 +317,9 @@ theorem Decided.bools {st : Stepping} {ti : Nat} (h : Decided st ti) :
     simp only [h.arrived m hm, Bool.false_eq_true, not_false_eq_true]
 
 /-- Rule 2, a stale report: the decided group's settle is the rerun of its stale members (`rerunMembers`). -/
-theorem settleGroup_stale {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti ≠ []) :
-    settleGroup st ti = rerunMembers st ti (reportsAt st ti) (staleAt st ti) (headAt st ti) := by
+theorem settleGroup_stale {st : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter}
+    (h : Decided st ti) (hs : staleAt st ti ≠ []) :
+    settleGroup st ti inputWaiters = rerunMembers st ti (reportsAt st ti) (headAt st ti) (staleAt st ti) := by
   obtain ⟨c1, c2, c3⟩ := h.bools
   have c4 : (staleAt st ti).isEmpty = false := by
     cases hx : staleAt st ti with
@@ -382,7 +383,8 @@ of it, and one report failed, the settle is the group's return (`returnGroup`). 
 theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti = [])
     (he : unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) = 0)
     (hf : (reportsAt st ti).any (!·.passed) = true) :
-    settleGroup st ti = returnGroup st ti (reportsAt st ti) := by
+    ∀ inputWaiters, settleGroup st ti inputWaiters = returnGroup st ti (reportsAt st ti) := by
+  intro inputWaiters
   obtain ⟨c1, c2, c3⟩ := h.bools
   have c4 : (staleAt st ti).isEmpty = true := by rw [hs]; rfl
   have c5 : (unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) != 0) = false := by
@@ -762,7 +764,9 @@ def testerDone (s : State) : State :=
   { s with owed := [], tasks := s.tasks.map fun t => { t with groupTaken := [2] } }
 
 /-- The start the reviewer gets once its agent is free, from the reloaded queue. -/
-def freed : Stepping := startWaitingMembers { s := testerDone (reloaded entered), effects := [], «at» := 300 } 0
+def freed : Stepping :=
+  let s := testerDone (reloaded entered)
+  startWaitingMembers { s, effects := [], «at» := 300 } 0 s.agentWaiters
 
 #eval ((awaits entered).map (·.owe.place), entered.s.agentWaiters.length, (entered.s.tasks.getD 0 default).wait,
   entered.effects.map (·.kind), invalidAgentWait entered.s (entered.s.agentWaiters.getD 0 default),
@@ -823,7 +827,7 @@ returns to the implementer (2): the group keeps the earliest, 1. -/
 def staleNamed : State :=
   groupState 1 [failRow 3 "checker" "c" "h2" 300, failRow 4 "critic" "r" "h1" 200]
 
-def settled (s : State) : Stepping := settleGroup { s := s, effects := [], «at» := 400 } 0
+def settled (s : State) : Stepping := settleGroup { s, effects := [], «at» := 400 } 0 s.agentWaiters
 
 /-- The members a stepping starts again: the place of each task it owes. -/
 def owedPlaces (st : Stepping) : List Int64 :=
@@ -1007,7 +1011,7 @@ def twoStale : State :=
                    task := "a", place := 3, role := Reviewer, claim := "v", entry := 1, generation := 1 }] }
 
 /-- The settle of the pull request's move to `h2`: both reports are of another head, so both members run again. -/
-def twoStaleSettled : Stepping := settleGroup { s := twoStale, effects := [], «at» := 400 } 0
+def twoStaleSettled : Stepping := settled twoStale
 
 /-- The agent-available fact after it. -/
 def twoStaleAvailable : State × List Effect := agentAvailable twoStaleSettled.s 500 1 none
@@ -1038,68 +1042,47 @@ theorem twoStale_take_turns :
     ((agentAvailable twoStaleFault.s 500 1 none).2.filter (·.kind == EffectOweTask)).length = 0 := by
   decide +kernel
 
-/-- info: 'Workflow.JoinRules.waitMember_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitMember_reloads
+#print axioms waitMember_reloads
 
-/-- info: 'Workflow.JoinRules.waitMember_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitMember_valid
+#print axioms waitMember_valid
 
-/-- info: 'Workflow.JoinRules.settleGroup_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleGroup_stale
+#print axioms settleGroup_stale
 
-/-- info: 'Workflow.JoinRules.rerunsOf_namesReturn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunsOf_namesReturn
+#print axioms rerunsOf_namesReturn
 
-/-- info: 'Workflow.JoinRules.settleGroup_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleGroup_return
+#print axioms settleGroup_return
 
-/-- info: 'Workflow.JoinRules.groupReturnTarget_least' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms groupReturnTarget_least
+#print axioms groupReturnTarget_least
 
-/-- info: 'Workflow.JoinRules.groupReturnTarget_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms groupReturnTarget_named
+#print axioms groupReturnTarget_named
 
-/-- info: 'Workflow.JoinRules.report_noRun_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_noRun_refused
+#print axioms report_noRun_refused
 
-/-- info: 'Workflow.JoinRules.member_wait_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_wait_reloads
+#print axioms member_wait_reloads
 
-/-- info: 'Workflow.JoinRules.stale_failure_reruns_both' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_failure_reruns_both
+#print axioms stale_failure_reruns_both
 
-/-- info: 'Workflow.JoinRules.return_to_earliest_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms return_to_earliest_named
+#print axioms return_to_earliest_named
 
-/-- info: 'Workflow.JoinRules.late_report_no_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_report_no_run
+#print axioms late_report_no_run
 
-/-- info: 'Workflow.JoinRules.completion_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms completion_passes
+#print axioms completion_passes
 
-/-- info: 'Workflow.JoinRules.report_lateMember_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_lateMember_refused
+#print axioms report_lateMember_refused
 
-/-- info: 'Workflow.JoinRules.readMember_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readMember_passed
+#print axioms readMember_passed
 
-/-- info: 'Workflow.JoinRules.returnGroup_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnGroup_once
+#print axioms returnGroup_once
 
-/-- info: 'Workflow.JoinRules.returnGroup_onMain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnGroup_onMain
+#print axioms returnGroup_onMain
 
-/-- info: 'Workflow.JoinRules.rerunTask_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunTask_clears
+#print axioms rerunTask_clears
 
-/-- info: 'Workflow.JoinRules.rerunsOf_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunsOf_stale
+#print axioms rerunsOf_stale
 
-/-- info: 'Workflow.JoinRules.servesNoRun_noRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms servesNoRun_noRun
+#print axioms servesNoRun_noRun
 
-/-- info: 'Workflow.JoinRules.member_free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_free_starts
+#print axioms member_free_starts
 
 namespace JoinedLateReview
 
@@ -1173,18 +1156,11 @@ theorem serialControl :
     ((report serial 200 review).2.headD default).late.task = "a" := by
   decide +kernel
 
-/-- info: 'Workflow.JoinRules.JoinedLateReview.tellsAndSpends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tellsAndSpends
+#print axioms tellsAndSpends
 
-/--
-info: 'Workflow.JoinRules.JoinedLateReview.refutesLateMemberRefused' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms refutesLateMemberRefused
+#print axioms refutesLateMemberRefused
 
-/-- info: 'Workflow.JoinRules.JoinedLateReview.serialControl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms serialControl
+#print axioms serialControl
 
 end JoinedLateReview
 

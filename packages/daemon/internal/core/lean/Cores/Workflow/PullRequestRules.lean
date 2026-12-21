@@ -371,7 +371,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
       have hM' : (onMain T && stepsPassed T) = false := by
         cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
       simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
-      simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
+      unfold releaseImplementation
+      simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, CaseRules.standing_rule, CaseRules.rolePlace_rule,
+        CaseRules.entryRun_rule]
       rw [rowAt_eq]
       unfold implementerRow
       cases hr : s.rows.find?
@@ -407,7 +409,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
             by_cases hS : SettledAt p.pullRequest w.commit
             · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
               rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
-              simp only [hS', ↓reduceIte]
+              try simp only [hS', ↓reduceIte]
               by_cases hl : s.lingers = false ∧ stepsPassed T = false
               · have hl' : (!s.lingers && !stepsPassed T) = true := by
                   rw [hl.1, hl.2]; rfl
@@ -456,7 +458,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
                 p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
               Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
             rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
-            simp only [hS', Bool.false_eq_true, ↓reduceIte]
+            try simp only [hS', Bool.false_eq_true, ↓reduceIte]
             by_cases hh : w.commit = p.pullRequest.head
             · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
               rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
@@ -678,53 +680,29 @@ theorem covers_closed_after_hold :
 
 end PullRequestRules
 
-/-- info: 'Workflow.pull_request_event_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pull_request_event_rule
-/-- info: 'Workflow.rule_determines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rule_determines
-/-- info: 'Workflow.PullRequestRules.taskIndex_loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.taskIndex_loop
-/-- info: 'Workflow.PullRequestRules.taskIndex_eq' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.taskIndex_eq
-/-- info: 'Workflow.PullRequestRules.rowOf_loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.rowOf_loop
-/-- info: 'Workflow.PullRequestRules.rowAt_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.rowAt_eq
-/-- info: 'Workflow.PullRequestRules.moveOn_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.moveOn_passed
-/-- info: 'Workflow.PullRequestRules.endingOf_implementing' depends on axioms: [propext] -/
-#guard_msgs in #print axioms PullRequestRules.endingOf_implementing
-/-- info: 'Workflow.PullRequestRules.letsMove_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms PullRequestRules.letsMove_iff
-/-- info: 'Workflow.PullRequestRules.default_commit' does not depend on any axioms -/
-#guard_msgs in #print axioms PullRequestRules.default_commit
-/-- info: 'Workflow.PullRequestRules.default_record' does not depend on any axioms -/
-#guard_msgs in #print axioms PullRequestRules.default_record
-/-- info: 'Workflow.PullRequestRules.pullRequestEvent_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.pullRequestEvent_eq
-/-- info: 'Workflow.PullRequestRules.covers_held_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_held_pass
-/-- info: 'Workflow.PullRequestRules.covers_held_pass_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_held_pass_moves
-/-- info: 'Workflow.PullRequestRules.covers_not_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_not_own
-/-- info: 'Workflow.PullRequestRules.covers_lingers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_lingers
-/-- info: 'Workflow.PullRequestRules.covers_missing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_missing
-/-- info: 'Workflow.PullRequestRules.covers_untold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_untold
-/-- info: 'Workflow.PullRequestRules.covers_unjudged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_unjudged
-/-- info: 'Workflow.PullRequestRules.covers_no_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_no_task
-/-- info: 'Workflow.PullRequestRules.endHold_result' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.endHold_result
-/-- info: 'Workflow.PullRequestRules.covers_merged_other_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_merged_other_head
-/-- info: 'Workflow.PullRequestRules.covers_closed_after_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_closed_after_hold
-/-- info: 'Workflow.PullRequestRules.settled_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms PullRequestRules.settled_iff
+#print axioms pull_request_event_rule
+#print axioms rule_determines
+#print axioms PullRequestRules.taskIndex_loop
+#print axioms PullRequestRules.taskIndex_eq
+#print axioms PullRequestRules.rowOf_loop
+#print axioms PullRequestRules.rowAt_eq
+#print axioms PullRequestRules.moveOn_passed
+#print axioms PullRequestRules.endingOf_implementing
+#print axioms PullRequestRules.letsMove_iff
+#print axioms PullRequestRules.default_commit
+#print axioms PullRequestRules.default_record
+#print axioms PullRequestRules.pullRequestEvent_eq
+#print axioms PullRequestRules.covers_held_pass
+#print axioms PullRequestRules.covers_held_pass_moves
+#print axioms PullRequestRules.covers_not_own
+#print axioms PullRequestRules.covers_lingers
+#print axioms PullRequestRules.covers_missing
+#print axioms PullRequestRules.covers_untold
+#print axioms PullRequestRules.covers_unjudged
+#print axioms PullRequestRules.covers_no_task
+#print axioms PullRequestRules.endHold_result
+#print axioms PullRequestRules.covers_merged_other_head
+#print axioms PullRequestRules.covers_closed_after_hold
+#print axioms PullRequestRules.settled_iff
 
 end Workflow

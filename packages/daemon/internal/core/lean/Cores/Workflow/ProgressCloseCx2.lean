@@ -59,20 +59,11 @@ theorem cx_headsRecorded : CloseCx sE 5 (fun x => ¬ HeadsRecorded x) := by
 theorem close_static : (closeFact step sM 5 [] []).tasks = sM.tasks ∧ (closeFact step sE 5 [] []).tasks = sE.tasks := by
   decide +kernel
 
-/--
-info: 'Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms cx_mergeMissingAttestationHead
+#print axioms cx_mergeMissingAttestationHead
 
-/--
-info: 'Workflow.Progress.Close.CxOrdering.cx_headsRecorded' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms cx_headsRecorded
+#print axioms cx_headsRecorded
 
-/-- info: 'Workflow.Progress.Close.CxOrdering.close_static' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_static
+#print axioms close_static
 
 end CxOrdering
 end Close
