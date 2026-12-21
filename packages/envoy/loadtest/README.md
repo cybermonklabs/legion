@@ -5244,8 +5244,9 @@ reclaimed pod runs again from the start. Each result goes to
 `$CONTINUATION_BUCKET/$CONTINUATION_RUN/` as it is made, `cost/` within a minute of each write, and
 every log as `logs.tgz` at the end. The manifest is agent-infra's `build-warm` template, as
 INFRA-7548's; `cost`, `negative-control` and `copy` are timed (a CPU request equal to its limit of
-16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, a 5-hour deadline for
-`cost` and `negative-control` and a 4-hour one for `copy`), and `tests` runs on Spot under gVisor.
+16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, an 8-hour deadline for
+`cost`, a 5-hour one for `negative-control` and a 4-hour one for `copy`), and `tests` runs on Spot
+under gVisor.
 `cost` and `negative-control` run on `build-nosandbox` with their scratch on a 200Gi emptyDir of
 the node's local SSD, and PostgreSQL's data directory and WAL on a 200Gi `build-scratch` claim
 mounted at `/pgdata`: network-attached SSD, Hyperdisk Balanced on the C4D machines whose local-SSD

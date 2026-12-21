@@ -242,7 +242,8 @@ render_mode() {
       # every C4D machine does. The rest of the scratch stays on the node's local SSD and the
       # 550Gi request keeps the pod on C4D's local-SSD shapes, the family of the local-SSD runs
       # (levers-9/run9r). disk_reading refuses a data directory on any other device.
-      # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
+      # deadline: 5 h for negative-control and 8 h for cost, under the class's 43,200 s, for the
+      # builds (envoy-dispatch, the listener,
       # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
       # the seed of 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
       # negative-control-1 and 6,288 s in negative-control-4, whose events also keep
@@ -266,6 +267,7 @@ render_mode() {
       # transaction of 178,440 issues and their events, the page cache of the corpus and of the
       # continuation tables, and the Go builds.
       class=build-nosandbox disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
+      [ "$1" != cost ] || deadline=28800
       ;;
     copy)
       # class, cpu and memory: as cost, a timed run on the same builds; the database is the copy's.
