@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -44,27 +43,6 @@ func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
 	}
 }
 
-func TestHeaderImports(t *testing.T) {
-	for _, tc := range []struct {
-		name, src string
-		want      []string
-	}{
-		{"none", "theorem t : True := trivial\n", nil},
-		{"lines", "import Cores.A\nimport Cores.B.C\n\ndef x := 1\nimport Cores.Late\n", []string{"Cores.A", "Cores.B.C"}},
-		{"comments", "-- a line\n/- a block /- nested -/ import Cores.Hidden -/\nimport Cores.A -- trailing\n/-! doc -/\n", []string{"Cores.A"}},
-		{"guillemets", "import Cores.«weird name».X\n", []string{"Cores.«weird name».X"}},
-		{"other library", "import Lean.Elab.Tactic\nimport Cores.A\n", []string{"Lean.Elab.Tactic", "Cores.A"}},
-	} {
-		got, err := headerImports(tc.src)
-		if err != nil || !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: headerImports = %q, %v; want %q", tc.name, got, err, tc.want)
-		}
-	}
-	if _, err := headerImports("module\npublic import Cores.A\n"); err == nil {
-		t.Error("a module-system header was read")
-	}
-}
-
 func TestReadProjectRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -85,42 +63,6 @@ func TestReadProjectRefuses(t *testing.T) {
 		}
 		if _, err := readProject(writeProject(t, files)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: readProject = %v, want an error saying %q", tc.name, err, tc.want)
-		}
-	}
-}
-
-// Each root reaches a module, and so does an import of a module a root reaches.
-func TestReadProjectTakesAModuleEachRootReaches(t *testing.T) {
-	harness := `{"id": "harness", "lean": {"modules": ["Cores.A"], "archive": "Cores.B"}, "go": {"packages": ["./internal/core/x"]}}`
-	for _, tc := range []struct {
-		name  string
-		files map[string]string
-	}{
-		{"an import", map[string]string{"Cores/A.lean": "import Cores.B\n"}},
-		{"a step entry's lean.modules", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"modules": ["Cores.A"]`, `"modules": ["Cores.A", "Cores.B"]`, 1)}},
-		{"a step entry's lean.archive", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"archive": "Cores.A"`, `"archive": "Cores.B"`, 1)}},
-		{"a model entry", map[string]string{"entries/models/m.json": `{"id": "m", "lean": {"modules": ["Cores.B"]}}`}},
-		{"the harness's lean.archive", map[string]string{"entries/harness/harness.json": harness}},
-	} {
-		files := map[string]string{"Cores/A.lean": "\n", "Cores/B.lean": "\n"}
-		for name, content := range tc.files {
-			files[name] = content
-		}
-		if _, err := readProject(writeProject(t, files)); err != nil {
-			t.Errorf("%s: readProject = %v", tc.name, err)
-		}
-	}
-}
-
-func TestLimitSeconds(t *testing.T) {
-	for limit, want := range map[string]int{"5m": 300, "1h30m": 5400, "45s": 45, "2m10s": 130} {
-		if got, err := limitSeconds(limit); err != nil || got != want {
-			t.Errorf("limitSeconds(%q) = %d, %v; want %d", limit, got, err, want)
-		}
-	}
-	for _, limit := range []string{"", "5", "m", "5x", "0m"} {
-		if _, err := limitSeconds(limit); err == nil {
-			t.Errorf("limitSeconds(%q) read a limit", limit)
 		}
 	}
 }

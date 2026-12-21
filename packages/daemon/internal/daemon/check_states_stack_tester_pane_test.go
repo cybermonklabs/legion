@@ -5,6 +5,7 @@ package daemon
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,11 +16,17 @@ import (
 
 const statesTesterPaneStack = "tester-pane"
 
+// statesPaneTarget is the issue whose tester runs in the pane, and the pull request it tests.
+type statesPaneTarget struct {
+	issue *statesIssue
+	pull  statesPull
+}
+
 type statesTesterPane struct {
 	runtime    *localRuntime
 	model      *completionStandin
 	call       *paneCall
-	initial    *statesApplicablePull
+	target     statesPaneTarget
 	token      claim.Token
 	session    string
 	work, root string
@@ -29,6 +36,8 @@ func init() {
 	registerStatesStack(statesTesterPaneStack, startStatesTesterPane)
 }
 
+// startStatesTesterPane checks what the pane runs, the real Oh My Pi (LEGION_OMP_PATH) and the
+// checkout's dispatch CLI under bun, before it starts anything.
 func startStatesTesterPane(r *statesProof) {
 	t := r.t
 	omp := os.Getenv(liveOmpPathEnv)
@@ -40,6 +49,12 @@ func startStatesTesterPane(r *statesProof) {
 		t.Fatalf("%s is not executable: %v", omp, err)
 	}
 	root, work := proofCheckoutRoot(t), t.TempDir()
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Fatalf("bun is not on PATH; the tester pane runs the dispatch CLI under it")
+	}
+	if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
+		t.Fatalf("%s is missing; run `bun install` at the checkout's root first", filepath.Join(root, "node_modules"))
+	}
 	home, profile := filepath.Join(work, "home"), "check-states-tester"
 	legion := buildProofLegion(t, root, work)
 	installProofPlugins(t, root, work, home, profile, omp)
@@ -58,25 +73,20 @@ func startStatesTesterPane(r *statesProof) {
 	r.pane = &statesTesterPane{runtime: rt, model: model, work: work, root: root}
 }
 
-func (r *statesProof) prepareStatesTesterPane() {
+// prepareStatesTesterPane makes target's pull request known to the GitHub stand-in and arms the
+// model stand-in for the tester of target's issue, whose handoff_complete names that head.
+func (r *statesProof) prepareStatesTesterPane(target statesPaneTarget) {
 	p := r.pane
-	issue := r.issues["named"][0]
-	number, err := statesAppNumber(issue, 1)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	w := r.windows["acme/legion"]
-	head := w.commit(w.base, fmt.Sprintf("%s .a", issue.key), map[string]string{fmt.Sprintf("%s-.a.txt", issue.key): "change\n"})
-	p.initial = &statesApplicablePull{repo: "acme/legion", pull: statesPull{number: number, repo: "acme/legion", head: head,
-		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, updatedAt: time.Now()}}
-	r.github.pull(p.initial.pull)
-	p.token, err = claim.NewToken(r.project, issue.key, claim.RoleTester)
+	p.target = target
+	r.github.pull(target.pull)
+	var err error
+	p.token, err = claim.NewToken(r.project, target.issue.key, claim.RoleTester)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	p.runtime.dispatchURL, p.runtime.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	p.runtime.standsIn = func(token claim.Token) bool { return token != p.token }
-	p.call = p.model.arm("Phase: testing.", map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(issue.key, "test", head))}, true)
+	p.call = p.model.arm("Phase: testing.", map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(target.issue.key, "test", target.pull.head))}, true)
 	r.t.Cleanup(p.call.release)
 }
 
@@ -103,9 +113,9 @@ func (r *statesProof) statesTesterCLI(args ...string) string {
 }
 
 func (r *statesProof) finishStatesTesterPane() {
-	issue := r.issues["named"][0]
+	issue := r.pane.target.issue
 	path := filepath.Join(r.pane.work, "test-handoff.json")
-	if err := os.WriteFile(path, headBody(issue.key, "test", r.pane.initial.pull.head), 0o600); err != nil {
+	if err := os.WriteFile(path, headBody(issue.key, "test", r.pane.target.pull.head), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
 	r.statesTesterCLI("handoff-write", "--issue", issue.key, "--phase", "test", "--body-file", path)

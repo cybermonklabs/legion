@@ -57,7 +57,7 @@ var statesCIResultsRows = []string{"before-start", "record-only", "late-terminal
 
 func init() {
 	registerStatesCase(statesCase{
-		Name: statesCIResultsGroup, Order: 10,
+		Name: statesCIResultsGroup, Order: 10, Repo: liveRepo,
 		Issues: statesCIResultsIssues, Run: (*statesProof).ciResultsFromRecord,
 	})
 }

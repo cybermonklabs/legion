@@ -48,16 +48,18 @@
 # 127.0.0.1, localhost or ::1 with exit 2, before it builds or starts anything. The broker is the
 # run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one built into a directory of
 # the run's own.
-# Applicability also needs bun, the checkout's node_modules, and LEGION_OMP_PATH naming an absolute
-# executable Oh My Pi path. The CI-record case does not need them.
+# The tester pane, which applicability starts, also needs bun, the checkout's node_modules, and
+# LEGION_OMP_PATH naming an absolute executable Oh My Pi path; the pane checks them when it starts.
+# The CI-record case does not need them.
 # The driver builds envoy-dispatch and envoy-listener from this checkout, unless
 # CHECK_STATES_DISPATCH_BIN and CHECK_STATES_LISTENER_BIN name binaries built from it; and the
-# script builds the driver, unless CHECK_STATES_DRIVER names one built with
-# `go -C packages/daemon test -c -tags e2e ./internal/daemon`. CHECK_STATES_EVIDENCE_DIR (default a
-# fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript,
-# the nats-server's log, the daemon's own, Dispatch's (dispatch.log), the listener's
-# (listener.log) and the driver's output. Nothing reaches github.com or a deployed Dispatch. The
-# run around the driver is lib/live-daemon-proof.sh's.
+# run builds the driver into its work directory, unless CHECK_STATES_DRIVER names one built with
+# `go -C packages/daemon test -c -tags e2e ./internal/daemon`. The driver's -states.bound gives the
+# run's deadline, the selected cases' bounds summed. CHECK_STATES_EVIDENCE_DIR (default a fresh
+# directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript, the
+# nats-server's log, the daemon's own, Dispatch's (dispatch.log), the listener's (listener.log) and
+# the driver's output. Nothing reaches github.com or a deployed Dispatch. The run around the driver
+# is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -68,21 +70,8 @@ command -v git >/dev/null || {
   exit 1
 }
 check_jj
-selected_cases=${CHECK_STATES_E2E_CASES:-}
-if [[ -z $selected_cases || $selected_cases =~ (^|[[:space:],])applicability($|[[:space:],]) ]]; then
-  require_dispatch_cli
-  [[ ${LEGION_OMP_PATH:-} = /* && -x ${LEGION_OMP_PATH:-} ]] ||
-    fail "applicability requires LEGION_OMP_PATH to name an absolute executable Oh My Pi path"
-fi
 # The checkout the driver builds envoy-dispatch and envoy-listener from: the driver runs from the
 # directory this script was run in, not the package's.
 export LEGION_E2E_REPO_ROOT="$root"
-require_test_pg_dsn go awk python3
-evidence=${CHECK_STATES_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-check-states-evidence.XXXXXXXX")}
-mkdir -p "$evidence"
-driver=${CHECK_STATES_DRIVER:-$evidence/check-states.test}
-if [ -z "${CHECK_STATES_DRIVER:-}" ]; then
-  build_daemon_driver "$driver" || fail "the check-states driver did not build"
-fi
-bound=$("$driver" -states.bound) || fail "could not determine the selected cases' time bound"
-live_daemon_proof 'check states' check-states TestCheckStatesLive "$evidence" "$bound" "$driver"
+driver_timeout_flag=-states.bound
+live_daemon_proof 'check states' check-states TestCheckStatesLive "${CHECK_STATES_EVIDENCE_DIR:-}" "" "${CHECK_STATES_DRIVER:-}"

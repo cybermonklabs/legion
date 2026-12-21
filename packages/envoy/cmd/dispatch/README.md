@@ -41,8 +41,19 @@ Each heading from here to "Build and run" is a section this README held, at the 
 
 ## Which checks apply to a pull request
 
-For a pull request, a `before_merge` check applies when its `branches` names that branch, or, when it names no branches, when no check of the issue names that branch.
-The results route, check states settler and merge bot gate use the same rule, with each check restricted to its `ci_repo` where it names a valid repository.
+The results route, the check states settler and the merge bot's gate decide which `before_merge` checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
+
+- A check that names branches applies to a pull request on one of them; a check that names no branch applies to each pull request on a branch no check of the issue names.
+
+- A check names its branches whatever its `when`, so a branch an `after_merge` check names is named for the checks that name no branch too.
+
+- A branch is named in a repository: a check whose `ci_repo` names a valid repository names its unqualified entries in that repository alone, and an `owner/repo:branch` entry of it only where `owner/repo` is that repository, naming nothing otherwise; a check with a blank or unreadable `ci_repo` names an `owner/repo:branch` entry in that repository alone and an unqualified entry in every repository.
+
+- An entry Dispatch cannot read as a branch names nothing, so a check whose every entry is unreadable applies to no pull request, unless its `ci_repo` is unreadable too.
+
+- A check whose `ci_repo` names a valid repository applies only to that repository's pull requests.
+
+- A check whose `ci_repo` Dispatch cannot read as `owner/repo` applies to every pull request, whatever branches it names, and none of its results stands in the results route, the stored check states or the merge bot's gate, so it holds every pull request until its `ci_repo` is fixed.
 
 ## [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
 
@@ -260,7 +271,7 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-One `basebuild` test runs in CI: `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac` (`BASE_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`), which it prepares with `dispatch-build-prepare.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
+One `basebuild` test runs in CI: `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the base release that `packages/envoy/scripts/dispatch-build-pins.txt` pins as `BASE_COMMIT`, which Bazel builds from that commit (`//packages/envoy/scripts:dispatch_base_release`) and the runner links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it, beside this tree's server stamped `1150115011501150115011501150115011501150`, `headBuildStamp`.
 No other `basebuild` test runs in CI.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.

@@ -245,8 +245,8 @@ type applyKey struct {
 	issue, repo, branch string
 }
 
-// An empty branches key means a whole-issue check for before_merge comparisons, and an empty repo
-// key a check that names no repository in `ci_repo` (ciRepoScope).
+// An empty branches key means a before_merge check that names no branch, and an empty repo key a
+// check that names no repository in `ci_repo` (ciRepoScope).
 type comparisonKey struct {
 	issue, when, branches, repo string
 }
