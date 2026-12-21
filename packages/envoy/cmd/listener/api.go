@@ -4072,6 +4072,34 @@ func registersAgain(ctx context.Context, sessionID string, err error, logger *lo
 	return true
 }
 
+// admitRegistration is a registration's admission (session.KnownSessions.AdmitRegistration),
+// whose clear of another principal counts the registration on the full path as it begins. An
+// admission whose read of the record at the bucket's leader lost its connection is made again each
+// time that connection is back within ctx, the registration's budget (bus.Reconnected), and one
+// whose read nats.go refused while it reconnected the connection is made again at once
+// (refusedWhileReconnecting): the read is bounded on the store's handle, so the one made again
+// waits within ctx for that connection before it sends. The read changed nothing, and the route
+// holds no lock and no other call's read while it waits. One whose clear was tried answers as it
+// came, since that clear may have landed.
+func (d *listenerDeps) admitRegistration(ctx context.Context, sessionID, principal string, logger *logging.Logger) (session.Admission, error) {
+	cleared := false
+	admit := func() (session.Admission, error) {
+		return d.known.AdmitRegistration(ctx, sessionID, principal,
+			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
+			func() {
+				cleared = true
+				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+			})
+	}
+	admission, err := admit()
+	for !cleared && (bus.Reconnected(ctx, err) || refusedWhileReconnecting(ctx, err)) {
+		logger.Warn("listener reads the session's known-session record again: the registration's admission read lost its NATS connection, or NATS refused it while it reconnected",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		admission, err = admit()
+	}
+	return admission, err
+}
+
 // withoutCancel keeps the earlier of the registration budget and the caller's deadline, but
 // not the caller's cancel. The budget is explicit because a fake clock's context does not
 // report its own deadline.
@@ -4560,8 +4588,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// record, so a registration refused below leaves its session known as it was
 		// (session.KnownSessions.AdmitRegistration). A record that could not be read or cleared
 		// refuses the registration 503 with Retry-After: 1 with nothing admitted, and the client
-		// registers again. The revision the admission read or wrote is the one the registration's
-		// own record write is fenced on, below.
+		// registers again, but for a read lost with its connection or refused while NATS
+		// reconnected it, which is made again once that connection is back within the budget
+		// (admitRegistration). The revision the admission read or wrote is the one the
+		// registration's own record write is fenced on, below.
 		//
 		// While the bucket is not open (session.KnownSessions), the store can read and write no
 		// record (session.ErrKnownSessionsUnavailable). A 503 here would refuse every registration
@@ -4570,9 +4600,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// handover (handoverRefusal). The admission keeps that state, so its own write below
 		// writes nothing even where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
-		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
-			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
+		admission, err := d.admitRegistration(ctx, body.SessionID, principal, logger)
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))

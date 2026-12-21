@@ -1337,7 +1337,9 @@ comes, as for a stopped session whose registration is refused after its admissio
 stored in chunks is joined and written again with every topic it held, and one whose chunks are
 gone is written whole from its manifest's view. A leader that does not answer, and a clear the
 bucket refuses, answer the registration `503` with `Retry-After: 1`
-(`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
+(`session.ErrPrincipalUnrecorded`) with nothing of it admitted, but for a read lost with the
+listener's connection or refused while NATS reconnected it, which is made again once that
+connection is back within the registration's budget (`admitRegistration`, `cmd/listener/api.go`).
 A listener whose known-session bucket is not open can read and write no record until its store
 opens the bucket; the first attempt waits at most 2 s.
 When the server refuses the grant, the store waits out the shared ten-minute backoff
