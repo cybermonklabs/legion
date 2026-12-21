@@ -27,6 +27,8 @@ type GhRequest struct {
 	PrivateNames bool
 	// PrivateNamesGraphQL marks a GraphQL call whose operation or destination is not yet known.
 	PrivateNamesGraphQL bool
+	// PrivateNamesEncodedHistory requests a scan of decoded file or blob contents on a protected write.
+	PrivateNamesEncodedHistory bool
 	// QueryPrivateNodes runs the guard's fixed GraphQL read through the routed gh child.
 	// It accepts the JSON request body and returns the unfiltered JSON response.
 	QueryPrivateNodes func(context.Context, []byte) ([]byte, error)
@@ -260,7 +262,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	g.step(StepRules)
 	// Extract the payload once for both rule sets. The caller's parse takes precedence over
 	// the argv's file and stdin tables (GhRequest.Sent).
-	call := readGhArgv(req.Args, req.PrivateNamesGraphQL)
+	call := readGhArgv(req.Args, req.PrivateNamesGraphQL || req.PrivateNamesEncodedHistory)
 	if call.endpoint.kind == ghEndpointStoredAsSent && call.fieldsAsBody {
 		// gh would send the fields as one JSON document, which GitHub stores as sent, two
 		// fields on one line, and which the guard reads one field at a time (readLeaf).
@@ -322,11 +324,11 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 			records = append(records, record)
 		}
 	}
+	var buffered *string
+	if answer.Stdin != nil {
+		buffered = &stdinText
+	}
 	if req.PrivateNamesGraphQL {
-		var buffered *string
-		if answer.Stdin != nil {
-			buffered = &stdinText
-		}
 		if err := g.checkPrivateGraphQL(ctx, req, call, sent, buffered, answer.Files, records); err != nil {
 			return answer, err
 		}
@@ -334,6 +336,15 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	if privateNames != nil {
 		if err := privateNames.checkPrivateNames(ctx, records, sent.AttachedText); err != nil {
 			return answer, err
+		}
+		if req.PrivateNamesEncodedHistory {
+			decoded, err := privateNamesHistoryContent(call, buffered, answer.Files)
+			if err != nil {
+				return answer, err
+			}
+			if err := privateNames.checkPrivateNames(ctx, decoded, nil); err != nil {
+				return answer, err
+			}
 		}
 	}
 	if rules != nil {

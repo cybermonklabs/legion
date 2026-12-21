@@ -247,28 +247,66 @@ var privateGraphQLTargets = map[string]string{
 }
 
 func (op ghPrivateOperation) nodeIDs(variables map[string]any) []string {
+	ids := make(map[string]struct{})
+	ok := op.visitFields(variables, func(field string, args map[string]any) bool {
+		if field == "__typename" {
+			return true
+		}
+		input, _ := args["input"].(map[string]any)
+		if field == ghCreateCommitOnBranch {
+			branch, _ := input["branch"].(map[string]any)
+			id, _ := branch["id"].(string)
+			if !privateGraphQLLooksLikeID(id) || branch["repositoryNameWithOwner"] != nil || branch["branchName"] != nil {
+				return false
+			}
+			// File contents and paths are data, not node IDs.
+			ids[id] = struct{}{}
+			return true
+		}
+		target, known := privateGraphQLTargets[field]
+		id, _ := input[target].(string)
+		if !known || !privateGraphQLLooksLikeID(id) {
+			return false
+		}
+		collectPrivateGraphQLIDs(ids, args)
+		return true
+	})
+	if !ok || len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// visitFields resolves defaults and walks the selected operation's top-level fields,
+// including those reached through fragments.
+func (op ghPrivateOperation) visitFields(variables map[string]any, visit func(string, map[string]any) bool) bool {
 	c := op.defs
 	if c.take('(') {
 		for !c.take(')') {
 			if !c.take('$') {
-				return nil
+				return false
 			}
 			name := c.name()
 			if name == "" || !c.take(':') {
-				return nil
+				return false
 			}
 			if c.kind == '[' {
 				if !c.group(0) {
-					return nil
+					return false
 				}
 			} else if c.name() == "" {
-				return nil
+				return false
 			}
 			c.take('!')
 			if c.take('=') {
 				value, ok := c.value(nil, 0)
 				if !ok {
-					return nil
+					return false
 				}
 				if _, supplied := variables[name]; !supplied {
 					if variables == nil {
@@ -278,30 +316,22 @@ func (op ghPrivateOperation) nodeIDs(variables map[string]any) []string {
 				}
 			}
 			if !c.directives() {
-				return nil
+				return false
 			}
 		}
 	}
-	proof := ghPrivateGraphQLProof{variables: variables, fragments: op.fragments, ids: make(map[string]struct{})}
-	if !proof.selection(op.selection, 0) || len(proof.ids) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(proof.ids))
-	for id := range proof.ids {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
+	walk := ghPrivateGraphQLWalk{variables: variables, fragments: op.fragments, visit: visit}
+	return walk.selection(op.selection, 0)
 }
 
-type ghPrivateGraphQLProof struct {
+type ghPrivateGraphQLWalk struct {
 	variables map[string]any
 	fragments map[string]gqlCursor
 	seen      map[string]bool // false when a fragment is still being walked
-	ids       map[string]struct{}
+	visit     func(string, map[string]any) bool
 }
 
-func (p *ghPrivateGraphQLProof) selection(c gqlCursor, depth int) bool {
+func (p *ghPrivateGraphQLWalk) selection(c gqlCursor, depth int) bool {
 	if depth > privateGraphQLDepth || !c.take('{') {
 		return false
 	}
@@ -338,17 +368,17 @@ func (p *ghPrivateGraphQLProof) selection(c gqlCursor, depth int) bool {
 		if c.take(':') {
 			field = c.name()
 		}
-		target, known := privateGraphQLTargets[field]
-		if !known || c.kind != '(' {
+		var args map[string]any
+		if c.kind == '(' {
+			var ok bool
+			args, ok = c.object('(', ')', p.variables, 0)
+			if !ok {
+				return false
+			}
+		}
+		if field == "" || !c.directives() || (c.kind == '{' && !c.group(0)) || !p.visit(field, args) {
 			return false
 		}
-		args, ok := c.object('(', ')', p.variables, 0)
-		input, _ := args["input"].(map[string]any)
-		id, _ := input[target].(string)
-		if !ok || !privateGraphQLLooksLikeID(id) || !c.directives() || c.kind != '{' || !c.group(0) {
-			return false
-		}
-		p.collectIDs(args)
 	}
 	return true
 }
@@ -409,19 +439,19 @@ func (c *gqlCursor) value(vars map[string]any, depth int) (any, bool) {
 	}
 }
 
-func (p *ghPrivateGraphQLProof) collectIDs(value any) {
+func collectPrivateGraphQLIDs(ids map[string]struct{}, value any) {
 	switch value := value.(type) {
 	case string:
 		if privateGraphQLLooksLikeID(value) {
-			p.ids[value] = struct{}{}
+			ids[value] = struct{}{}
 		}
 	case map[string]any:
 		for _, child := range value {
-			p.collectIDs(child)
+			collectPrivateGraphQLIDs(ids, child)
 		}
 	case []any:
 		for _, child := range value {
-			p.collectIDs(child)
+			collectPrivateGraphQLIDs(ids, child)
 		}
 	}
 }

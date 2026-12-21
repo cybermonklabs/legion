@@ -21,10 +21,10 @@ type ghArgv struct {
 	// URL's query string instead (cmd/legion/testdata/gh-help/api.txt: "To send the parameters as
 	// a `GET` query string instead, use `--method GET`").
 	fieldsAsBody bool
-	// GraphQL routing needs the original field values and their input modes.
-	holdGraphQL   bool
-	graphQLFields []ghGraphQLField
-	graphQLBody   string
+	// Some checks need the API options before gh builds the request body.
+	retainAPIFields bool
+	apiFields       []ghAPIField
+	apiInput        string
 	// records are the records of the argv, in the order it writes them.
 	records []Record
 	// sent is what the argv's options name for gh to send, in the order the argv writes them
@@ -33,6 +33,11 @@ type ghArgv struct {
 	// are the fallback, for a caller that hands the guard a bare argv (GhRequest.Sent nil).
 	sent   GhSent
 	upload string
+}
+
+type ghAPIField struct {
+	value string
+	typed bool
 }
 
 // ghEndpoint is a `gh api` call's endpoint, classified once (ghAPIEndpoint): its kind, which says
@@ -84,8 +89,8 @@ const (
 // ends gh's options are read as arguments, with no field among them, and name no file: gh's
 // parser takes no option after one, so a `-f` or a `--body-file` there is a word of some other
 // program's, and reading the words costs nothing.
-func readGhArgv(args []string, holdGraphQL ...bool) ghArgv {
-	argv := ghArgv{records: make([]Record, 0, len(args)), holdGraphQL: len(holdGraphQL) != 0 && holdGraphQL[0]}
+func readGhArgv(args []string, retainAPIFields ...bool) ghArgv {
+	argv := ghArgv{records: make([]Record, 0, len(args)), retainAPIFields: len(retainAPIFields) != 0 && retainAPIFields[0]}
 	leaf, start := ghLeafOf(args)
 	if leaf == nil {
 		argv.readOther(args)
@@ -321,8 +326,8 @@ read:
 		}
 		if typed, field := ghFieldOptions[option]; field {
 			fields = true
-			if argv.holdGraphQL && leaf == &ghAPILeaf {
-				argv.graphQLFields = append(argv.graphQLFields, ghGraphQLField{value: value, typed: typed})
+			if argv.retainAPIFields && leaf == &ghAPILeaf {
+				argv.apiFields = append(argv.apiFields, ghAPIField{value: value, typed: typed})
 			}
 			if query := argv.field(args, at, option, value, typed); query >= 0 {
 				queries = append(queries, query)
@@ -335,8 +340,8 @@ read:
 		case leaf.bodyOption:
 			argv.sent.Names(option, value, "", StdinRequestBody)
 			body = value != ""
-			if argv.holdGraphQL && leaf == &ghAPILeaf {
-				argv.graphQLBody = value
+			if argv.retainAPIFields && leaf == &ghAPILeaf {
+				argv.apiInput = value
 			}
 		case leaf.stdinBodyOption:
 			if on, err := strconv.ParseBool(value); err == nil {

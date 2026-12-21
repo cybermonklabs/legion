@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// ghGraphQLField retains the field before its query is replaced by string literals in the scan records.
-type ghGraphQLField struct {
-	value string
-	typed bool
-}
-
 type ghPrivateGraphQL struct {
 	query, operation string
 	variables        map[string]any
@@ -42,11 +36,11 @@ func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[s
 	const operationName = "operationName"
 	const label = "the gh call's GraphQL request"
 	switch {
-	case call.graphQLBody != "":
-		if len(call.graphQLFields) != 0 || rawQuery != "" {
+	case call.apiInput != "":
+		if len(call.apiFields) != 0 || rawQuery != "" {
 			return ghPrivateGraphQL{}, false
 		}
-		text, ok := privateGraphQLInput(call.graphQLBody, stdin, files)
+		text, ok := privateGraphQLInput(call.apiInput, stdin, files)
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
@@ -56,7 +50,7 @@ func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[s
 		}
 	case rawQuery != "":
 		pairs, err := url.ParseQuery(rawQuery)
-		if err != nil || len(call.graphQLFields) != 0 {
+		if err != nil || len(call.apiFields) != 0 {
 			return ghPrivateGraphQL{}, false
 		}
 		fields = make(map[string]any, len(pairs))
@@ -70,8 +64,8 @@ func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[s
 			extra = append(extra, queryRecords(Record{Label: label, Text: query})...)
 		}
 	default:
-		fields = make(map[string]any, len(call.graphQLFields))
-		for _, field := range call.graphQLFields {
+		fields = make(map[string]any, len(call.apiFields))
+		for _, field := range call.apiFields {
 			key, text, valued := strings.Cut(field.value, "=")
 			if !valued && !strings.HasSuffix(key, "[]") {
 				return ghPrivateGraphQL{}, false
@@ -120,7 +114,7 @@ func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[s
 		}
 	}
 	var variables map[string]any
-	if call.endpoint.text == "graphql" && call.graphQLBody == "" && rawQuery == "" {
+	if call.endpoint.text == "graphql" && call.apiInput == "" && rawQuery == "" {
 		// Only the exact endpoint name makes gh put all fields except these two under variables.
 		delete(fields, graphQLQuery)
 		delete(fields, operationName)
@@ -296,6 +290,7 @@ const privateGraphQLNodeQuery = `query PrivateNamesRepositories($ids: [ID!]!) {
     __typename
     ... on Repository { nameWithOwner }
     ... on Issue { repository { nameWithOwner } }
+    ... on Ref { repository { nameWithOwner } }
     ... on IssueComment { repository { nameWithOwner } }
     ... on PullRequest { repository { nameWithOwner } }
     ... on PullRequestReview { pullRequest { repository { nameWithOwner } } }
@@ -352,7 +347,7 @@ func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context
 		switch node.Type {
 		case "Repository":
 			repo = node.Name
-		case "Issue", "IssueComment", "PullRequest", "Discussion":
+		case "Issue", "IssueComment", "PullRequest", "Discussion", "Ref":
 			repo = node.Repository.Name
 		case "PullRequestReview", "PullRequestReviewComment", "PullRequestReviewThread":
 			repo = node.PullRequest.Repository.Name

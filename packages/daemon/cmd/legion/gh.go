@@ -416,15 +416,16 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			privateNodes = ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
 		}
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
-			Args:                args,
-			Stdin:               os.Stdin,
-			Repo:                call.repository,
-			Sent:                target.Sent,
-			WritesNothing:       mode == ghReadCall,
-			PrivateNames:        target.PrivateNames,
-			PrivateNamesGraphQL: target.PrivateNamesGraphQL,
-			QueryPrivateNodes:   privateNodes,
-			ProvenCheck:         ghProvenCheckSHA256,
+			Args:                       args,
+			Stdin:                      os.Stdin,
+			Repo:                       call.repository,
+			Sent:                       target.Sent,
+			WritesNothing:              mode == ghReadCall,
+			PrivateNames:               target.PrivateNames,
+			PrivateNamesGraphQL:        target.PrivateNamesGraphQL,
+			PrivateNamesEncodedHistory: target.PrivateNamesEncodedHistory,
+			QueryPrivateNodes:          privateNodes,
+			ProvenCheck:                ghProvenCheckSHA256,
 		})
 		call.readGuardFile()
 		call.guardRan(answer.Read, err)

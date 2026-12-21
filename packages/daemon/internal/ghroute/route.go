@@ -54,18 +54,19 @@ import (
 // outside a git repository, has no Dir and no Owner either, so cmd/legion's runGh reads it to add
 // no interval to a help call of `run watch` (ghRunWatchArgs).
 type Target struct {
-	Dir                 string
-	Owner               string
-	Repo                string
-	Command             []string
-	Sent                *leakguard.GhSent
-	WritesNothing       bool
-	PrivateNames        bool           // This write to Legion needs the separate private-name rules file.
-	PrivateNamesGraphQL bool           // A GraphQL write whose repository may need a node lookup.
-	FileArguments       []FileArgument // For a protected write, the operands to replace with scanned copies.
-	ExpandedEndpoint    string
-	EndpointIndex       int
-	PrintsOnly          bool
+	Dir                        string
+	Owner                      string
+	Repo                       string
+	Command                    []string
+	Sent                       *leakguard.GhSent
+	WritesNothing              bool
+	PrivateNames               bool           // This write to Legion needs the separate private-name rules file.
+	PrivateNamesGraphQL        bool           // A GraphQL write whose repository may need a node lookup.
+	PrivateNamesEncodedHistory bool           // Contents and blob writes may carry base64 instead of text.
+	FileArguments              []FileArgument // For a protected write, the operands to replace with scanned copies.
+	ExpandedEndpoint           string
+	EndpointIndex              int
+	PrintsOnly                 bool
 }
 
 // TargetOptions are worker-only checks; the daemon's GitHub tool does not use them.
@@ -378,7 +379,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err != nil {
 		return Target{}, err
 	}
-	var privateNames, graphQL bool
+	var privateNames, graphQL, encodedHistory bool
 	var expandedEndpoint string
 	if len(options) != 0 && options[0].PrivateNames {
 		if cmd.isAPI() && env["GH_REPO"] == "" {
@@ -390,7 +391,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 				parsed.positionals[0] = expandedEndpoint
 			}
 		}
-		privateNames, err = privateNamesWrite(cmd.path, parsed, sel.named)
+		privateNames, encodedHistory, err = privateNamesWrite(cmd.path, parsed, sel.named)
 		if err != nil {
 			return Target{}, err
 		}
@@ -412,7 +413,8 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		ExpandedEndpoint: expandedEndpoint, EndpointIndex: parsed.firstPositional + len(argv) - len(rest),
+		PrivateNamesEncodedHistory: encodedHistory,
+		ExpandedEndpoint:           expandedEndpoint, EndpointIndex: parsed.firstPositional + len(argv) - len(rest),
 	}, nil
 }
 

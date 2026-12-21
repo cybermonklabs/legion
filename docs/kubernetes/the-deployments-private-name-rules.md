@@ -16,8 +16,11 @@ The operator names those two checks, which run in four combinations (a pod's pus
 - neither: both checks are skipped, and the daemon logs that neither is configured.
 
 **GitHub writes to Legion.**
-In addition to those checks, `legion gh` scans pull request and issue text before a write to `cybermonklabs/legion` or its former name, `sjawhar/legion`.
-It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `issue create`, `issue edit`, `issue comment`, close or reopen with a comment, pull request merges with a subject or body, and REST API writes to the corresponding endpoints.
+In addition to those checks, `legion gh` scans text before a covered write to `cybermonklabs/legion` or its former name, `sjawhar/legion`.
+It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `pr revert`, `issue create`, `issue edit`, `issue comment`, close or reopen with a comment, pull request merges with a subject or body, and REST API writes to the corresponding endpoints.
+It also checks REST writes that upload or delete repository contents, create Git blobs, trees, commits, tags or refs, or write merge commit text.
+It decodes base64 contents, blobs, and file additions in `createCommitOnBranch` before scanning them.
+For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
 On a GraphQL mutation with a match, the wrapper makes one read for the target node IDs.
 It refuses the mutation unless the read proves that every destination is outside Legion.
@@ -27,7 +30,7 @@ Install the deployment's rules file at that path before deploying workers with t
 The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.
 It does not print matched text.
 It sends the bytes it scanned when the call supplies a file or standard input.
-Supply the title and body explicitly when creating a pull request with `--fill`, `--fill-first`, or `--fill-verbose`, so the wrapper can scan the text.
+Supply the title and body explicitly when using `pr revert` or creating a pull request with `--fill`, `--fill-first`, or `--fill-verbose`.
 
 Before the rules read what a push adds, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, and the git origin's CA pair where the deployment configures one ([The deployment's git server](the-deployments-git-server.md#the-deployments-git-server)), for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.

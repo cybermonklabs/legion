@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 
 	"github.com/zricethezav/gitleaks/v8/detect"
 )
@@ -66,6 +67,13 @@ func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, call ghA
 		problem = rules.checkPrivateNames(ctx, records, sent.AttachedText)
 		if problem == nil && len(body.extraRecords) != 0 {
 			problem = rules.checkPrivateNames(ctx, body.extraRecords, nil)
+		}
+		if problem == nil && strings.Contains(body.query, ghCreateCommitOnBranch) {
+			content, err := op.commitAdditions(body.variables)
+			if err != nil {
+				return err
+			}
+			problem = rules.checkPrivateNames(ctx, content, nil)
 		}
 		if problem == nil {
 			return nil

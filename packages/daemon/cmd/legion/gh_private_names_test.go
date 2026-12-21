@@ -236,6 +236,23 @@ func TestLegionGhChecksABranchPlaceholderThatSelectsLegion(t *testing.T) {
 	}
 }
 
+func TestLegionGhRefusesUnscannedTypedRESTField(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fixturegit.Isolated(t, t.TempDir()).Run(dir, fixturegit.InitWorkTree("", fakePrivateName)...)
+	run := privateNamesGh(t, dir)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const endpoint = "repos/cybermonklabs/legion/pulls/42"
+	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", "api", endpoint, "-F", "body={branch}")
+	if code != 2 || sent != "" || !strings.Contains(stderr, "--raw-field") {
+		t.Errorf("typed field: exit %d, sent %q, stderr %q; want an actionable refusal before gh expands the branch name", code, sent, stderr)
+	}
+	code, sent, stderr = run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", "api", endpoint, "-f", "body={branch}")
+	if want := "api " + endpoint + " -f body={branch}\n"; code != 0 || sent != want || stderr != "" {
+		t.Errorf("literal field: exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
+	}
+}
+
 func TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)
