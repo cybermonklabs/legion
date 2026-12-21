@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -88,11 +89,11 @@ func runGhChild(path, realGh string, words, env []string, retry bool, stdout, st
 	defer signal.Stop(pipes)
 	for {
 		out, errs := &ghStdout{w: stdout}, &ghStderr{w: stderr}
-		state, err := runGhOnce(path, realGh, words, env, signals, out, errs)
+		state, interrupted, err := runGhOnce(path, realGh, words, env, signals, out, errs)
 		if err != nil {
 			return ghCannotRun(stderr, err)
 		}
-		if !retry || state.Success() || out.wrote || !errs.refused() {
+		if interrupted || !retry || state.Success() || out.wrote || !errs.refused() {
 			return ghStatus(state)
 		}
 		retry = false
@@ -105,24 +106,45 @@ func runGhChild(path, realGh string, words, env []string, retry bool, stdout, st
 	}
 }
 
-// runGhOnce runs gh once with this process's stdin, out and errs, handing it each signal of
-// signals until it ends, and answers how it ended. It waits for the output copies to reach EOF:
-// stopping them when gh exits can discard bytes a slow reader has not received. On Linux gh gets
-// the parent-death signal (procgroup.EndWithParent), so a step killed outright, which forwards
-// nothing, leaves no gh holding the grant's placeholder. The kernel sends that signal when the
-// thread that started gh ends, not this process, so this runs on one OS thread from before gh
-// starts until gh has been reaped, as runChild does: the Go runtime ends a thread only when a
-// goroutine locked to it returns locked.
-func runGhOnce(path, realGh string, words, env []string, signals <-chan os.Signal, out, errs io.Writer) (*os.ProcessState, error) {
+// runGhOnce owns the output pipes so Wait reaps gh without waiting for its output. After gh exits,
+// the pipe reads have an idle deadline for a child that kept the pipes open. Writes to the caller
+// have no deadline, so a slow reader still gets the output. A signal after gh exits interrupts
+// the drain. On Linux gh gets the parent-death signal (procgroup.EndWithParent), so it holds no
+// placeholder after the step is killed outright. The kernel sends the signal when the thread
+// that started gh ends, not when the process ends. This function stays on one OS thread from
+// before gh starts until it is reaped, as runChild does: Go ends a locked thread only when its
+// goroutine returns locked.
+func runGhOnce(path, realGh string, words, env []string, signals <-chan os.Signal, out, errs io.Writer) (*os.ProcessState, bool, error) {
+	outRead, outWrite, err := os.Pipe()
+	if err != nil {
+		return nil, false, fmt.Errorf("open gh stdout pipe: %w", err)
+	}
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		_ = outRead.Close()
+		_ = outWrite.Close()
+		return nil, false, fmt.Errorf("open gh stderr pipe: %w", err)
+	}
 	cmd := exec.Command(path, words...)
 	cmd.Args[0] = realGh
-	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, os.Stdin, out, errs
+	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, os.Stdin, outWrite, errWrite
 	procgroup.EndWithParent(cmd)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := cmd.Start(); err != nil {
-		return nil, err
+	err = cmd.Start()
+	_ = outWrite.Close()
+	_ = errWrite.Close()
+	if err != nil {
+		_ = outRead.Close()
+		_ = errRead.Close()
+		return nil, false, err
 	}
+
+	stdout, stderr := ghOutputReader{pipe: outRead}, ghOutputReader{pipe: errRead}
+	var copied sync.WaitGroup
+	copied.Go(func() { stdout.copyTo(out) })
+	copied.Go(func() { stderr.copyTo(errs) })
+	interrupted := false
 	done := make(chan struct{})
 	forwarded := make(chan struct{})
 	go func() {
@@ -130,16 +152,62 @@ func runGhOnce(path, realGh string, words, env []string, signals <-chan os.Signa
 		for {
 			select {
 			case sig := <-signals:
-				_ = cmd.Process.Signal(sig)
+				if errors.Is(cmd.Process.Signal(sig), os.ErrProcessDone) {
+					interrupted = true
+					stdout.setDrainDeadline(true)
+					stderr.setDrainDeadline(true)
+				}
 			case <-done:
 				return
 			}
 		}
 	}()
 	_ = cmd.Wait()
+	stdout.setDrainDeadline(false)
+	stderr.setDrainDeadline(false)
+	copied.Wait()
 	close(done)
 	<-forwarded
-	return cmd.ProcessState, nil
+	return cmd.ProcessState, interrupted, nil
+}
+
+type ghOutputReader struct {
+	pipe        *os.File
+	mu          sync.Mutex
+	draining    bool
+	interrupted bool
+}
+
+func (r *ghOutputReader) setDrainDeadline(interrupt bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.interrupted {
+		return
+	}
+	r.draining, r.interrupted = true, interrupt
+	deadline := time.Now()
+	if !interrupt {
+		deadline = deadline.Add(childWaitDelay)
+	}
+	_ = r.pipe.SetReadDeadline(deadline)
+}
+
+func (r *ghOutputReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	// A copy can spend longer than the idle limit writing to its caller. Renew the deadline
+	// for its next read, but do not let the reader undo a signal that interrupted the drain.
+	if r.draining && !r.interrupted {
+		_ = r.pipe.SetReadDeadline(time.Now().Add(childWaitDelay))
+	}
+	r.mu.Unlock()
+	return r.pipe.Read(p)
+}
+
+func (r *ghOutputReader) copyTo(w io.Writer) {
+	// Close the read end even if the destination stopped accepting output. A gh still writing
+	// to this pipe then gets SIGPIPE instead of waiting for a copy that ended.
+	defer r.pipe.Close()
+	_, _ = io.Copy(w, r)
 }
 
 // ghStatus is the status the real gh ended with, as a shell reports it: its exit code, or 128+n

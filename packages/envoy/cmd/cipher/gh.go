@@ -149,7 +149,8 @@ func cmdGh(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets gh: --gh-path and --real-gh name one file, so git that gh starts would get this call's placeholder from the real gh; nothing ran: --gh-path is the machine's gh shim")
 		return exitUsageError
 	}
-	words, environ := args[sep+1:], os.Environ()
+	words := args[sep+1:]
+	environ := os.Environ()
 	depth, deep := ghDepth(environ)
 	if deep {
 		fmt.Fprintf(stderr, "agent-secrets gh: this call is %d steps deep (%s), so a gh of this machine runs the step again; nothing ran: --real-gh names the real gh, never a wrapper of the shim\n", depth, ghDepthVar)
@@ -344,7 +345,7 @@ func airlockPassword(proxy string) string {
 // (cipheraddr.PlaceholderPrefix) whatever proxy is set. That call answers quit=1, which stops git
 // asking any helper further, and exits 1.
 func ghAuth(realGh string, words, environ []string, stdout, stderr io.Writer) int {
-	if _, subcommand := ghCommandWords(words); subcommand == "git-credential" {
+	if _, at := ghCommandPositions(words); at >= 0 && words[at] == "git-credential" {
 		if variable, token := callersToken(environ); token != "" && (airlockPlaceholder(environ, token) || strings.HasPrefix(token, cipheraddr.PlaceholderPrefix)) {
 			drainCredentialRequest(os.Stdin)
 			fmt.Fprintln(stdout, "quit=1")
@@ -363,40 +364,42 @@ func drainCredentialRequest(in io.Reader) {
 	}
 }
 
-// ghCommandWords is the command group and subcommand of gh's words: their first two words that
-// are neither flags nor a flag's value (`gh -R acme/a pr view` is pr view), "" for one not there.
-func ghCommandWords(words []string) (group, subcommand string) {
-	var found []string
+// ghCommandPositions returns the indices of the first two command words, excluding flags and
+// their values. A missing group or subcommand has index -1.
+func ghCommandPositions(words []string) (group, subcommand int) {
+	group = -1
 	skip := false
-	for _, word := range ghBeforeTerminator(words) {
+	for i, word := range ghBeforeTerminator(words) {
 		switch {
 		case skip:
 			skip = false
 		case strings.HasPrefix(word, "-"):
 			skip = ghTakesValue(word)
+		case group < 0:
+			group = i
 		default:
-			found = append(found, word)
-		}
-		if len(found) == 2 {
-			break
+			return group, i
 		}
 	}
-	found = append(found, "", "")
-	return found[0], found[1]
+	return group, -1
 }
 
 // ghReadOnly reports whether gh's words only read: an `api` call whose method is GET and that sends
 // no field and no input, `gh status`, or a subcommand of ghReadSubcommands.
 func ghReadOnly(words []string) bool {
-	group, subcommand := ghCommandWords(words)
-	switch {
-	case group == "api":
-		return ghAPIReadOnly(words)
-	case group == "status" && subcommand == "":
-		return true
-	default:
-		return slices.Contains(ghReadSubcommands, subcommand)
+	group, subcommand := ghCommandPositions(words)
+	if group < 0 {
+		return false
 	}
+	switch words[group] {
+	case "api":
+		return ghAPIReadOnly(words)
+	case "status":
+		if subcommand < 0 {
+			return true
+		}
+	}
+	return subcommand >= 0 && slices.Contains(ghReadSubcommands, words[subcommand])
 }
 
 // ghAPIReadOnly reports whether a `gh api` call's flags ask for GET alone: no --method or -X other

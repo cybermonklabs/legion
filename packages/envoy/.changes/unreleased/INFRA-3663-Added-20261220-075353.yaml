@@ -18,9 +18,11 @@ body: |-
   `ghp_`, `gho_`, `ghu_`, `github_pat_`) is kept as it is, and any other `GH_TOKEN` or
   `GITHUB_TOKEN` is refused by name, exit 2. The `auth` verbs run untouched, except that
   `auth git-credential` under any placeholder answers `quit=1` and exits 1. At a terminal the step
-  execs gh; otherwise it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT, exits with gh's status, and
-  runs a read once more when the airlock refused gh's connection before gh wrote anything. In a jj
-  workspace, `gh pr` gets the bookmark on `@`, as knives gh did. A `--real-gh` whose first 512
+  execs gh. Otherwise it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT while gh runs and waits for
+  both output streams before returning gh's status. After gh exits, each read waits at most one
+  second for more output, and a signal ends that wait. It runs a read once more when the airlock
+  refused or reset gh's connection before gh wrote anything. In a jj workspace, `gh pr` gets the
+  bookmark on `@`, as knives gh did. A `--real-gh` whose first 512
   bytes hold `knives-gh-shim`, or that is the same file as `--gh-path`, is refused, exit 2, and so
   is a call already 8 steps deep (`CIPHER_GH_DEPTH`). With no broker, gh does not run.
   `cipheraddr.AirlockProxyUserFor` and `AirlockProxyCaller` write and read that proxy user, and

@@ -30,6 +30,8 @@ type agentSecretsEnvReadSite struct {
 var agentSecretsEnvReadExceptions = []agentSecretsEnvReadSite{
 	// exec: take one snapshot of the inherited environment for the command.
 	{file: "cmd/cipher/main.go", function: "cmdExec", variable: "environ"},
+	// gh: take one snapshot for the child, including caller-supplied authentication.
+	{file: "cmd/cipher/gh.go", function: "cmdGh", variable: "environ"},
 	// register --exec: start the requested child.
 	{file: "cmd/cipher/register.go", function: "cmdRegister", recipient: "syscall.Exec", arg: 2},
 	// result-grant: strip OIDC request variables.

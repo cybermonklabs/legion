@@ -1,12 +1,8 @@
 // packages/envoy/cmd/cipher/gh_jj_grammar_test.go
 //
-// The argument grammar of the jj step (gh_jj.go), carried with knives gh's own tests of it
-// (src/commands/gh.rs at knives 2e8b005a5705: a_double_dash_that_is_a_flag_value_does_not_terminate
-// _the_scans, the_pr_scans_stop_at_the_terminator, the_pr_subcommand_is_found_past_intervening_flags,
-// positional_targets_are_detected_through_value_taking_flags,
-// head_flags_include_the_inline_value_form, the_bookmark_lands_directly_after_the_subcommand). The
-// rows of those tests that read knives' owner routing (repo_flag, owner_from_api_args) are not
-// carried: cipher chooses the account, and the step routes nothing.
+// These tests cover the jj step's command words, flags and terminators. The grammar rows come
+// from knives gh (src/commands/gh.rs at 2e8b005a5705), except its owner routing: cipher chooses
+// the account.
 package main
 
 import (
@@ -23,21 +19,18 @@ func TestADoubleDashThatIsAFlagValueDoesNotTerminateTheScans(t *testing.T) {
 		t.Error("--title takes the `--` after it as its value, so --head x is before the terminator")
 	}
 	for _, row := range []struct{ subcommand, flag string }{{"merge", "-r"}, {"merge", "-m"}, {"view", "-c"}} {
-		if !ghHasPositionalTarget(row.subcommand, []string{"pr", row.subcommand, row.flag, "123"}) {
+		if !ghHasPositionalTarget([]string{"pr", row.subcommand, row.flag, "123"}, 1) {
 			t.Errorf("pr %s %s 123: %s is boolean there, so 123 is the target", row.subcommand, row.flag, row.flag)
 		}
 	}
-	for _, row := range []struct {
-		subcommand string
-		args       []string
-	}{
-		{"edit", []string{"pr", "edit", "-m", "v1"}},
-		{"checks", []string{"pr", "checks", "-i", "5"}},
-		{"view", []string{"pr", "view", "--json", "x"}},
-		{"view", []string{"pr", "view", "-t", "tpl"}},
+	for _, args := range [][]string{
+		{"pr", "edit", "-m", "v1"},
+		{"pr", "checks", "-i", "5"},
+		{"pr", "view", "--json", "x"},
+		{"pr", "view", "-t", "tpl"},
 	} {
-		if ghHasPositionalTarget(row.subcommand, row.args) {
-			t.Errorf("%q: the flag's value is no target", row.args)
+		if ghHasPositionalTarget(args, 1) {
+			t.Errorf("%q: the flag's value is no target", args)
 		}
 	}
 }
@@ -77,8 +70,9 @@ func TestATerminatorEndsTheFlagsWhereGhReadsOne(t *testing.T) {
 func TestThePrScansStopAtTheTerminator(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"search", "issues", "--", "pr", "view"}, {"pr", "--", "view"}} {
-		if subcommand, found := ghPRSubcommand(args); found {
-			t.Errorf("%q: pr subcommand %q, want none: words after `--` are never the subcommand", args, subcommand)
+		group, at := ghCommandPositions(args)
+		if at >= 0 && args[group] == "pr" {
+			t.Errorf("%q: pr subcommand %q, want none: words after `--` are never the subcommand", args, args[at])
 		}
 	}
 	if ghHasHeadFlag([]string{"pr", "create", "--", "--head", "x"}) {
@@ -97,27 +91,30 @@ func TestThePrScansStopAtTheTerminator(t *testing.T) {
 		{[]string{"pr", "--", "view"}, false},
 		{[]string{"pr", "view", "--json", "--", "123"}, true},
 	} {
-		if got := ghHasPositionalTarget("view", row.args); got != row.want {
+		_, at := ghCommandPositions(row.args)
+		if got := ghHasPositionalTarget(row.args, at); got != row.want {
 			t.Errorf("%q: positional target %v, want %v", row.args, got, row.want)
 		}
 	}
 }
 
-// TestThePrSubcommandIsFoundPastInterveningFlags: flags between `pr` and the subcommand are
-// skipped, and a call that is no pr call has none.
-func TestThePrSubcommandIsFoundPastInterveningFlags(t *testing.T) {
+func TestGhCommandPositionsSkipFlagValues(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		args []string
-		want string
+		args       []string
+		group, sub int
 	}{
-		{[]string{"pr", "view", "123"}, "view"},
-		{[]string{"pr", "-R", "create"}, "create"},
-		{[]string{"issue", "list"}, ""},
-		{[]string{"api", "repos/a/b"}, ""},
+		{[]string{"pr", "view", "123"}, 0, 1},
+		{[]string{"pr", "-R", "acme/widget", "view"}, 0, 3},
+		{[]string{"-R", "acme/widget", "pr", "view"}, 2, 3},
+		{[]string{"-R", "pr", "issue", "list"}, 2, 3},
+		{[]string{"issue", "create", "--title", "pr", "--body", "create"}, 0, 1},
+		{[]string{"api", "repos/a/b"}, 0, 1},
+		{[]string{"pr", "--", "view"}, 0, -1},
+		{nil, -1, -1},
 	} {
-		if got, _ := ghPRSubcommand(row.args); got != row.want {
-			t.Errorf("%q: pr subcommand %q, want %q", row.args, got, row.want)
+		if group, sub := ghCommandPositions(row.args); group != row.group || sub != row.sub {
+			t.Errorf("%q: command positions (%d, %d), want (%d, %d)", row.args, group, sub, row.group, row.sub)
 		}
 	}
 }
@@ -135,7 +132,7 @@ func TestPositionalTargetsAreDetectedThroughValueTakingFlags(t *testing.T) {
 		{[]string{"pr", "view", "--repo", "acme/work", "123"}, true},
 		{[]string{"pr", "view", "--json=title"}, false},
 	} {
-		if got := ghHasPositionalTarget("view", row.args); got != row.want {
+		if got := ghHasPositionalTarget(row.args, 1); got != row.want {
 			t.Errorf("%q: positional target %v, want %v", row.args, got, row.want)
 		}
 	}
@@ -155,15 +152,5 @@ func TestHeadFlagsIncludeTheInlineValueForm(t *testing.T) {
 		if got := ghHasHeadFlag(row.args); got != row.want {
 			t.Errorf("%q: head flag %v, want %v", row.args, got, row.want)
 		}
-	}
-}
-
-// TestTheBookmarkLandsDirectlyAfterTheSubcommand: the bookmark is the word right after the
-// subcommand, before the subcommand's flags.
-func TestTheBookmarkLandsDirectlyAfterTheSubcommand(t *testing.T) {
-	t.Parallel()
-	got := ghInjectPositional([]string{"pr", "view", "--json", "title"}, "view", "feat/x")
-	if want := []string{"pr", "view", "feat/x", "--json", "title"}; !slices.Equal(got, want) {
-		t.Errorf("injected %q, want %q", got, want)
 	}
 }

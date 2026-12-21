@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // requireJJ skips t where no jj is on PATH, except on GitHub Actions, where the job that runs this
@@ -122,6 +124,20 @@ func TestPrCreateInJjGetsTheBookmarkAsHead(t *testing.T) {
 	}
 }
 
+func TestIssueCreateInJjKeepsItsFlagValues(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	words := []string{"issue", "create", "--title", "pr", "--body", "create"}
+	for _, row := range []struct{ name, bookmark string }{{"bookmarked", "feat-x"}, {"detached", ""}} {
+		t.Run(row.name, func(t *testing.T) {
+			dir, jjEnv := jjWorkspace(t, row.bookmark)
+			if got := ghArgsSeenIn(t, binary, dir, jjEnv, words...); !slices.Equal(got, words) {
+				t.Errorf("gh ran with %q, want %q", got, words)
+			}
+		})
+	}
+}
+
 // TestPrViewInJjGetsTheBookmarkAsPositional: a `gh pr` subcommand that takes a pull request and is
 // given none gets the bookmark as its first positional, right after the subcommand; one given a
 // pull request, before or after a `--` terminator, is left as it is, and so is a call whose `pr
@@ -133,6 +149,8 @@ func TestPrViewInJjGetsTheBookmarkAsPositional(t *testing.T) {
 	for _, row := range []struct{ words, want []string }{
 		{[]string{"pr", "view"}, []string{"pr", "view", "feat-x"}},
 		{[]string{"pr", "view", "--json", "title"}, []string{"pr", "view", "feat-x", "--json", "title"}},
+		{[]string{"pr", "-R", "acme/widget", "view"}, []string{"pr", "-R", "acme/widget", "view", "feat-x"}},
+		{[]string{"pr", "-R", "view", "view"}, []string{"pr", "-R", "view", "view", "feat-x"}},
 		{[]string{"pr", "checks"}, []string{"pr", "checks", "feat-x"}},
 		{[]string{"pr", "merge", "--squash"}, []string{"pr", "merge", "feat-x", "--squash"}},
 		{[]string{"pr", "view", "12"}, []string{"pr", "view", "12"}},
@@ -276,7 +294,7 @@ func terminalGit(t *testing.T, dir string) (string, string) {
 	}
 	log := filepath.Join(dir, "terminal-git.log")
 	script := "#!/bin/sh\nif [ \"$1\" = remote ]; then\n    printf 'terminal git\\n' >> '" + log + "'\nfi\n"
-	if err := os.WriteFile(filepath.Join(terminal, "git"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(terminal, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return terminal, log
@@ -308,7 +326,7 @@ func TestStackedGitWrappersReachTerminalGitOnce(t *testing.T) {
 	}
 	realGh := filepath.Join(scripts, "gh")
 	gh := "#!/bin/sh\nexport _JJ_WRAPPER_DIR=\"$FOREIGN_WRAPPER_DIR\"\nexport PATH=\"$FOREIGN_WRAPPER_DIR:$PATH\"\ngit remote -v\n"
-	if err := os.WriteFile(realGh, []byte(gh), 0o755); err != nil {
+	if err := testexec.WriteFile(realGh, []byte(gh), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	foreignGit := `#!/bin/bash
@@ -320,7 +338,7 @@ done
 echo "error: git not found" >&2
 exit 127
 `
-	if err := os.WriteFile(filepath.Join(foreign, "git"), []byte(foreignGit), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(foreign, "git"), []byte(foreignGit), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	exit, stderr := boundedPrView(t, binary, dir, realGh, terminal+":"+os.Getenv("PATH"), append(jjEnv, "FOREIGN_WRAPPER_DIR="+foreign)...)
@@ -344,7 +362,7 @@ func TestAContentScanningGitShimBelowTheWrapperReachesTerminalGitOnce(t *testing
 		t.Fatal(err)
 	}
 	realGh := filepath.Join(scripts, "gh")
-	if err := os.WriteFile(realGh, []byte("#!/bin/sh\ngit remote -v\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(realGh, []byte("#!/bin/sh\ngit remote -v\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	shimGit := `#!/bin/bash
@@ -364,7 +382,7 @@ done
 echo "error: git not found" >&2
 exit 127
 `
-	if err := os.WriteFile(filepath.Join(contentShim, "git"), []byte(shimGit), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(contentShim, "git"), []byte(shimGit), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	exit, stderr := boundedPrView(t, binary, dir, realGh, contentShim+":"+terminal+":"+os.Getenv("PATH"), jjEnv...)

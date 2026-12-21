@@ -2,16 +2,20 @@
 
 // packages/envoy/cmd/cipher/gh_process_linux_test.go
 //
-// The parent-death signal agent-secrets gh gives the gh it starts (gh_process.go, runGhOnce, through
-// procgroup.EndWithParent). Linux-only: no other platform has the signal.
+// The parent-death signal gh gets on Linux, and the wait for output after the step has reaped gh.
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,6 +48,90 @@ func TestGhDiesWithAStepThatIsKilled(t *testing.T) {
 	}
 	c.end(t)
 	testwait.Eventually(t, "gh to be gone after the step was killed, well before its 300 s sleep ends", func() bool { return !alive() })
+}
+
+func TestGhFinishesWithALeftoverOutputWriter(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	for _, row := range []struct {
+		name, mode string
+		signal     bool
+		limit      time.Duration
+	}{
+		{"idle", "leftover-sleep", false, 5 * time.Second},
+		{"signal", "leftover-write", true, 2 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			gh := newFakeGh(t)
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { stdout.Close() })
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { stderr.Close() })
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			args := ghStepArgs(gh, "/invented/gh-shim", nil, "api", "repos/acme/a")
+			cmd := exec.CommandContext(ctx, "env", append([]string{"--default-signal=TERM", binary}, args...)...)
+			cmd.Env = append(append(os.Environ(), hostIsolation(t)...), ghStepEnv(gh, row.mode, ghTokenVar+"="+callersOwnToken)...)
+			cmd.Stdout, cmd.Stderr = stdout, stderr
+			started := time.Now()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(exited)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-exited
+			})
+
+			var leftover int
+			testwait.Until(t, "the fake gh to leave a child holding its output", func() (string, bool) {
+				pid := gh.file("leftover")
+				leftover, _ = strconv.Atoi(strings.TrimSpace(pid))
+				return pid, leftover > 0
+			})
+			t.Cleanup(func() { _ = syscall.Kill(leftover, syscall.SIGKILL) })
+			runs := gh.runs(t)
+			if len(runs) != 1 || runs[0].pid <= 0 {
+				t.Fatalf("gh recorded %d runs, want one with a PID", len(runs))
+			}
+			testwait.Until(t, "the step to reap gh", func() (error, bool) {
+				err := syscall.Kill(runs[0].pid, 0)
+				return err, errors.Is(err, syscall.ESRCH)
+			})
+			if !processRuns(leftover) {
+				t.Fatal("the child had already exited, so it cannot hold the pipes open")
+			}
+			if row.signal {
+				started = time.Now()
+				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-exited:
+				if cmd.ProcessState.ExitCode() != 3 {
+					t.Errorf("step exited %v, want gh's exit status 3", cmd.ProcessState)
+				}
+			case <-time.After(time.Until(started.Add(row.limit))):
+				t.Fatalf("step did not exit within %s with a child holding its output", row.limit)
+			}
+			if got, err := os.ReadFile(stdout.Name()); err != nil || string(got) != "x\n" {
+				t.Errorf("stdout = %q, %v; want x and no error", got, err)
+			}
+		})
+	}
 }
 
 // processRuns reports whether pid names a process that has not ended: one that answers signal 0

@@ -12,7 +12,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +19,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/programfile"
 )
 
 // ghGitWrapper is the git gh runs in a jj workspace, first on its PATH: it answers gh's reads of the
@@ -119,35 +120,12 @@ func ghBeforeTerminator(args []string) []string {
 	return args
 }
 
-// ghPRSubcommand is the `gh pr <subcommand>` a call is, the first word after `pr` that is no flag;
-// false for a call that is no `gh pr` call.
-func ghPRSubcommand(args []string) (string, bool) {
-	foundPR := false
-	for _, argument := range ghBeforeTerminator(args) {
-		switch {
-		case foundPR && !strings.HasPrefix(argument, "-"):
-			return argument, true
-		case argument == "pr":
-			foundPR = true
-		}
-	}
-	return "", false
-}
-
-// ghHasPositionalTarget reports whether a positional follows subcommand, past flags and the values
-// of the flags that take one, or as the first word after `--`.
-func ghHasPositionalTarget(subcommand string, args []string) bool {
-	at := slices.Index(ghBeforeTerminator(args), subcommand)
+// ghHasPositionalTarget reports whether a positional follows the subcommand at index at,
+// past flags and their values, or as the first word after `--`.
+func ghHasPositionalTarget(args []string, at int) bool {
 	if at < 0 {
 		return false
 	}
-	_, found := ghPositionalAfter(args, at)
-	return found
-}
-
-// ghPositionalAfter is the first positional after the subcommand at index at, skipping flags and
-// the values of the flags that take one, or the first word after `--`.
-func ghPositionalAfter(args []string, at int) (string, bool) {
 	flags := ghBeforeTerminator(args)
 	subcommand := flags[at]
 	previousWasValueFlag := false
@@ -157,17 +135,14 @@ func ghPositionalAfter(args []string, at int) (string, bool) {
 			continue
 		}
 		if !strings.HasPrefix(argument, "-") {
-			return argument, true
+			return true
 		}
 		previousWasValueFlag = ghTakesValue(argument) ||
 			(subcommand == "checks" && argument == "-i") ||
 			(subcommand == "edit" && (argument == "-m" || argument == "-p")) ||
 			argument == "--json" || argument == "-t" || argument == "--template"
 	}
-	if len(args) > len(flags)+1 {
-		return args[len(flags)+1], true
-	}
-	return "", false
+	return len(args) > len(flags)+1
 }
 
 // ghHasHeadFlag reports whether the caller already gave --head, before a terminator.
@@ -175,20 +150,6 @@ func ghHasHeadFlag(args []string) bool {
 	return slices.ContainsFunc(ghBeforeTerminator(args), func(argument string) bool {
 		return argument == "--head" || strings.HasPrefix(argument, "--head=")
 	})
-}
-
-// ghInjectPositional is args with bookmark directly after the first subcommand.
-func ghInjectPositional(args []string, subcommand, bookmark string) []string {
-	injected := make([]string, 0, len(args)+1)
-	inserted := false
-	for _, argument := range args {
-		injected = append(injected, argument)
-		if !inserted && argument == subcommand {
-			injected = append(injected, bookmark)
-			inserted = true
-		}
-	}
-	return injected
 }
 
 // inJJWorkspace reports whether this process's directory is in a jj workspace. A jj that is not
@@ -236,10 +197,11 @@ type ghJJ struct {
 // it; where @ holds no bookmark either one exits 1 with knives' message, before gh runs. ok is
 // false for a call that ends here, which exits 1.
 func jjStep(words []string, stderr io.Writer) (ghJJ, bool) {
-	subcommand, isPR := ghPRSubcommand(words)
-	if !isPR || !inJJWorkspace() {
+	group, at := ghCommandPositions(words)
+	if at < 0 || words[group] != "pr" || !inJJWorkspace() {
 		return ghJJ{args: words}, true
 	}
+	subcommand := words[at]
 	bookmark, found := jjBookmark()
 	args := words
 	switch {
@@ -250,12 +212,12 @@ func jjStep(words []string, stderr io.Writer) (ghJJ, bool) {
 		}
 		end := len(ghBeforeTerminator(words))
 		args = slices.Concat(words[:end], []string{"--head", bookmark}, words[end:])
-	case slices.Contains(ghPositionalSubcommands, subcommand) && !ghHasPositionalTarget(subcommand, words):
+	case slices.Contains(ghPositionalSubcommands, subcommand) && !ghHasPositionalTarget(words, at):
 		if !found {
 			fmt.Fprint(stderr, jjNoBookmark)
 			return ghJJ{}, false
 		}
-		args = ghInjectPositional(words, subcommand, bookmark)
+		args = slices.Concat(words[:at+1], []string{bookmark}, words[at+1:])
 	}
 	dir, err := writeGhGitWrapper()
 	if err != nil {
@@ -291,17 +253,16 @@ func writeGhGitWrapper() (string, error) {
 			return dir, nil
 		}
 	}
-	tmp, err := os.CreateTemp(dir, ".git.*")
+	tmpDir, err := os.MkdirTemp(dir, ".git.*")
 	if err != nil {
 		return "", fmt.Errorf("write the jj step's git wrapper: %w", err)
 	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(ghGitWrapper)
-	err = errors.Join(err, tmp.Chmod(0o700), tmp.Close())
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+	defer os.RemoveAll(tmpDir)
+	tmp := filepath.Join(tmpDir, "git")
+	if err := programfile.Write(tmp, os.O_EXCL, 0o700, strings.NewReader(ghGitWrapper)); err != nil {
+		return "", fmt.Errorf("write the jj step's git wrapper: %w", err)
 	}
-	if err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		return "", fmt.Errorf("write the jj step's git wrapper: %w", err)
 	}
 	return dir, nil

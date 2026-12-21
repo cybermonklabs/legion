@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // tunnelReplica is one replica of a CONNECT proxy: each tunnel it opens goes to upstream whatever
@@ -219,7 +220,7 @@ func TestIdempotentGetSurvivesAClosedIdleTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nexec " + shellword.Word(self) + " -test.run='^TestTunnelGhHelper$' -test.count=1\n"
-	if err := os.WriteFile(gh.path, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(gh.path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	c := startAgentSecrets(t, binary, broker.URL(), keyDir, append(ghStepEnv(gh, ""), tunnelHelperVar+"="+dir),

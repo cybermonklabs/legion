@@ -131,6 +131,7 @@ go_library(
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/shellword",
+        "//packages/envoy/programfile",
         "//packages/envoy/tlsalert",
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",

@@ -218,6 +218,54 @@ func TestAHelperSessionNotEnrolledIsRefusedWithTheHelpersReason(t *testing.T) {
 	}
 }
 
+func TestGhRefusesIfTheHelpersSocketGoesAway(t *testing.T) {
+	t.Parallel()
+	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), t.TempDir(), newFakeGh(t)
+	sock := filepath.Join(shortTempDir(t), "h.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	probe := make(chan error, 1)
+	go func() {
+		probe <- func() error {
+			conn, err := ln.AcceptUnix()
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			var req helper.Request
+			if err := json.NewDecoder(conn).Decode(&req); err != nil {
+				return err
+			}
+			if req.Op != "sign" || req.URL != identityProbeURL {
+				return fmt.Errorf("helper got %s %s, want the sign probe", req.Op, req.URL)
+			}
+			// Unlink the socket before confirming the session, so only the next probe finds it gone.
+			if err := ln.Close(); err != nil {
+				return err
+			}
+			return json.NewEncoder(conn).Encode(helper.Response{OK: true})
+		}()
+	}()
+
+	_, stderr := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "", "AGENT_SECRETS_HELPER_SOCK="+sock), 1,
+		ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	if !strings.Contains(stderr, sock) || !strings.Contains(stderr, "its socket is gone") {
+		t.Fatalf("stderr %q; want the helper's path and that its socket is gone", stderr)
+	}
+	if err := <-probe; err != nil {
+		t.Fatal(err)
+	}
+	if runs := gh.runs(t); len(runs) != 0 {
+		t.Errorf("gh ran %d times, want never", len(runs))
+	}
+	if _, calls := broker.recorded(); len(calls) != 0 {
+		t.Errorf("the step asked the broker %q, want nothing", calls)
+	}
+}
+
 // TestHeldReleaseRenewsBeforeAWatchCanOutliveIt: a held grant with under 4 hours left is replaced
 // before a call runs: the step asks for a successor of it (--replaces), gh runs under the
 // successor's placeholder, and the old grant is not ended, so a watch still running under it keeps
@@ -389,6 +437,33 @@ func TestEndedGrantIsReleasedAnewWithinAMinute(t *testing.T) {
 	if _, calls := broker.recorded(); !slices.Contains(calls, "GET /v1/enrollments/self") {
 		t.Errorf("the broker took %q, want a read of the caller's own grants", calls)
 	}
+}
+
+func TestLiveGrantReadIsReusedWithinAMinute(t *testing.T) {
+	t.Parallel()
+	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), newKeyDir(t), newFakeGh(t)
+	call := func() {
+		runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, ""), 0, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	}
+	call()
+	_, prior := broker.recorded()
+	held := heldOf(t, keyDir)
+	held["checked_at"] = time.Now().Add(-61 * time.Second).UTC().Format(time.RFC3339Nano)
+	rewriteHeld(t, keyDir, held)
+	for i := range 2 {
+		call()
+		_, calls := broker.recorded()
+		reads := 0
+		for _, request := range calls[len(prior):] {
+			if request == "GET /v1/enrollments/self" {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Errorf("after %d call(s), read the grant %d times since it went stale, want once", i+1, reads)
+		}
+	}
+	broker.asksOnly(t, 1)
 }
 
 // TestConcurrentCallsRenewOnce: ten calls that start together while the held grant has under 4

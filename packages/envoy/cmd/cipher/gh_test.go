@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // ghTestSession is the agent session every call here runs for (OMP_SESSION_ID).
@@ -57,11 +58,13 @@ type fakeGh struct {
 }
 
 // fakeGhScript is the fake gh. Its modes:
-//   - proxyconnect: the first run fails as gh does when the proxy refuses its connection, writing
-//     nothing to stdout; a later run prints a repository.
+//   - proxyconnect, proxyreset: the first run fails as gh does when the proxy refuses or resets
+//     its connection, writing nothing to stdout; a later run prints a repository.
 //   - written-then-proxyconnect: as proxyconnect, but the first run writes to stdout first.
 //   - other-failure: every run fails with an answer of GitHub's, not a proxy's refusal.
 //   - sleep: records that it started, and sleeps on as gh itself, ending as a signal ends it.
+//   - leftover-sleep, leftover-write: exits 3 while a child still holds its output open. The
+//     latter keeps stderr busy so a signal, not the idle deadline, must end the wait.
 //   - trap: records that it started, and on SIGTERM records the signal and exits 7.
 //   - git-credential: runs git's credential fill with gh's own helper, `"$GH_PATH" auth
 //     git-credential`, as gh does for the git it starts, and git's read of the proxy git sends
@@ -80,9 +83,13 @@ case "$1 $2" in
 'auth git-credential') cat > /dev/null; printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "${GH_TOKEN:-$GITHUB_TOKEN}"; exit 0 ;;
 esac
 case "$FAKE_GH_MODE" in
-proxyconnect)
+proxyconnect|proxyreset)
 	if [ "$n" -eq 1 ]; then
-		echo 'Get "https://api.github.com/repos/acme/a": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused' >&2
+		if [ "$FAKE_GH_MODE" = proxyreset ]; then
+			echo 'Get "https://api.github.com/repos/acme/a": proxyconnect tcp: read tcp 127.0.0.1:2->127.0.0.1:1: read: connection reset by peer' >&2
+		else
+			echo 'Get "https://api.github.com/repos/acme/a": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused' >&2
+		fi
 		exit 1
 	fi
 	echo '{"full_name":"acme/a"}' ;;
@@ -99,6 +106,15 @@ other-failure)
 sleep)
 	echo started >> "$FAKE_GH_DIR/signals"
 	exec sleep 300 ;;
+leftover-sleep|leftover-write)
+	if [ "$FAKE_GH_MODE" = leftover-sleep ]; then
+		sleep 30 &
+	else
+		(i=0; while [ "$i" -lt 600 ]; do echo still-running >&2; sleep 0.05; i=$((i+1)); done) &
+	fi
+	printf '%s\n' "$!" > "$FAKE_GH_DIR/leftover"
+	echo x
+	exit 3 ;;
 trap)
 	trap 'kill "$child" 2>/dev/null; echo term >> "$FAKE_GH_DIR/signals"; exit 7' TERM
 	sleep 300 &
@@ -121,7 +137,7 @@ exit 0
 func newFakeGh(t *testing.T) *fakeGh {
 	t.Helper()
 	f := &fakeGh{path: filepath.Join(t.TempDir(), "gh"), dir: t.TempDir()}
-	if err := os.WriteFile(f.path, []byte(fakeGhScript), 0o755); err != nil {
+	if err := testexec.WriteFile(f.path, []byte(fakeGhScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -468,7 +484,7 @@ func TestGhStartedGitNeverSendsThePlaceholder(t *testing.T) {
 	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), newKeyDir(t), newFakeGh(t)
 	shim := filepath.Join(t.TempDir(), "gh-shim")
 	script := "#!/bin/sh\nexec " + shellword.Word(binary) + " gh --real-gh " + shellword.Word(gh.path) + ` --gh-path "$0" -- "$@"` + "\n"
-	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(shim, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "git-credential"), 0, ghStepArgs(gh, shim, ghTestProfiles, "repo", "clone", "acme/a")...)
@@ -589,7 +605,7 @@ func TestRealGhThatIsTheShimIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	ran := filepath.Join(dir, "ran")
 	shim := filepath.Join(dir, "shim-gh")
-	if err := os.WriteFile(shim, []byte("#!/bin/sh\n# knives-gh-shim\ntouch "+shellword.Word(ran)+"\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(shim, []byte("#!/bin/sh\n# knives-gh-shim\ntouch "+shellword.Word(ran)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	args := ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")
@@ -615,7 +631,7 @@ func TestRealGhThatIsTheShimIsRefused(t *testing.T) {
 	}
 
 	late := filepath.Join(dir, "late-gh")
-	if err := os.WriteFile(late, []byte("#!/bin/sh\n# "+strings.Repeat("x", 520)+"\n# knives-gh-shim\ntouch "+shellword.Word(ran)+"\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(late, []byte("#!/bin/sh\n# "+strings.Repeat("x", 520)+"\n# knives-gh-shim\ntouch "+shellword.Word(ran)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	args[realGh] = late
@@ -701,7 +717,7 @@ func TestGhStartedGitUsesTheShimsHelper(t *testing.T) {
 	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), newKeyDir(t), newFakeGh(t)
 	shim := filepath.Join(t.TempDir(), "gh-shim")
 	script := "#!/bin/sh\necho \"$*\" >> \"$FAKE_GH_DIR/shim-asked\"\ncat > /dev/null\nprintf 'username=x-access-token\\npassword=from-the-shims-helper\\n'\n"
-	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(shim, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "git-credential"), 0, ghStepArgs(gh, shim, ghTestProfiles, "repo", "clone", "acme/a")...)

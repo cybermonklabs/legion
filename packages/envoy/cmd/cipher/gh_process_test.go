@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // TestReadIsRetriedOnceAfterARefusedProxyConnection: a read-only call whose gh failed on a refused
@@ -26,31 +27,37 @@ import (
 // GitHub's answer, not the proxy's refusal, is not run again.
 func TestReadIsRetriedOnceAfterARefusedProxyConnection(t *testing.T) {
 	t.Parallel()
-	binary, broker, keyDir := buildAgentSecrets(t), newGhStandIn(t), newKeyDir(t)
-	for _, words := range [][]string{
-		{"api", "repos/acme/a"},
-		{"api", "-X", "GET", "repos/acme/a"},
-		{"api", "--method=get", "repos/acme/a", "--paginate"},
-		{"pr", "view", "7", "-R", "acme/a"},
-		{"pr", "checks", "7", "-R", "acme/a"},
-		{"pr", "diff", "7", "-R", "acme/a"},
-		{"run", "watch", "9", "-R", "acme/a"},
-		{"issue", "list", "-R", "acme/a"},
-		{"pr", "status"},
-		{"status"},
-	} {
-		gh := newFakeGh(t)
-		stdout, _ := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "proxyconnect"), 0, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, words...)...)
-		runs := gh.runs(t)
-		if len(runs) != 2 || stdout != "{\"full_name\":\"acme/a\"}\n" {
-			t.Errorf("%q: gh ran %d times and the step printed %q; want two runs and the second's output", words, len(runs), stdout)
-			continue
-		}
-		if !slices.Equal(runs[0].args, words) || !slices.Equal(runs[1].args, words) || runs[0].env["HTTPS_PROXY"] != runs[1].env["HTTPS_PROXY"] {
-			t.Errorf("%q: the two runs had args %q and %q and one proxy: %v; want the same call twice", words, runs[0].args, runs[1].args, runs[0].env["HTTPS_PROXY"] == runs[1].env["HTTPS_PROXY"])
-		}
+	binary := buildAgentSecrets(t)
+	for _, mode := range []string{"proxyconnect", "proxyreset"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			broker, keyDir := newGhStandIn(t), newKeyDir(t)
+			for _, words := range [][]string{
+				{"api", "repos/acme/a"},
+				{"api", "-X", "GET", "repos/acme/a"},
+				{"api", "--method=get", "repos/acme/a", "--paginate"},
+				{"pr", "view", "7", "-R", "acme/a"},
+				{"pr", "checks", "7", "-R", "acme/a"},
+				{"pr", "diff", "7", "-R", "acme/a"},
+				{"run", "watch", "9", "-R", "acme/a"},
+				{"issue", "list", "-R", "acme/a"},
+				{"pr", "status"},
+				{"status"},
+			} {
+				gh := newFakeGh(t)
+				stdout, _ := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, mode), 0, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, words...)...)
+				runs := gh.runs(t)
+				if len(runs) != 2 || stdout != "{\"full_name\":\"acme/a\"}\n" {
+					t.Errorf("%q: gh ran %d times and the step printed %q; want two runs and the second's output", words, len(runs), stdout)
+					continue
+				}
+				if !slices.Equal(runs[0].args, words) || !slices.Equal(runs[1].args, words) || runs[0].env["HTTPS_PROXY"] != runs[1].env["HTTPS_PROXY"] {
+					t.Errorf("%q: the two runs had args %q and %q and one proxy: %v; want the same call twice", words, runs[0].args, runs[1].args, runs[0].env["HTTPS_PROXY"] == runs[1].env["HTTPS_PROXY"])
+				}
+			}
+		})
 	}
-	gh := newFakeGh(t)
+	broker, keyDir, gh := newGhStandIn(t), newKeyDir(t), newFakeGh(t)
 	runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "other-failure"), 1, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
 	if runs := gh.runs(t); len(runs) != 1 {
 		t.Errorf("a read GitHub answered 502 ran %d times, want once", len(runs))
@@ -105,7 +112,7 @@ func TestGhDrainsSlowPipes(t *testing.T) {
 		t.Fatal(err)
 	}
 	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte(`#!/bin/sh
+	if err := testexec.WriteFile(gh, []byte(`#!/bin/sh
 if [ "$FAKE_GH_STREAM" = stderr ]; then exec >&2; fi
 cat "$FAKE_GH_PAYLOAD" && printf 'END\n'
 `), 0o755); err != nil {
