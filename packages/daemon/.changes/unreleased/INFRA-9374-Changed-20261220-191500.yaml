@@ -12,7 +12,8 @@ body: |-
     posted as a message just before its upgrade is not posted again. The refusals of `close_root`,
     of `report_defect` and `withdraw_defect`, of a basis's `register_gate` and of
     `request_backward_move`, and the `502 DISPATCH_FAILED` of a fence that cannot be posted, say
-    comment where they said message. The answer loop answers a direct post, a broadcast copy, an
+    comment where they said message (daemon API contract entry `20261220192537`,
+    daemon-notices-as-comments). The answer loop answers a direct post, a broadcast copy, an
     Ask Rewrite side question and a carried post at `POST /api/v2/comments/{id}/direct-replies`,
     chosen by the frame's `direct_session_id`, or by no owner at all for a carried post to a role,
     and keys a carried frame on its comment and attempt; that route's coded refusals and every 403
