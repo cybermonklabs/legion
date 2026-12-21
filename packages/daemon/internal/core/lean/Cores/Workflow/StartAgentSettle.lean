@@ -34,14 +34,19 @@ namespace StartAgentSettle
 owed starts only shrink, and each held start of its earlier self stays held. -/
 theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
     (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
+    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (hg : u.groupTaken = u0.groupTaken)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
     (hW : WaitsAt X u0 → WaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
+  obtain ⟨h1, h2, hTaken, h3⟩ := h
   have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
-  rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
+  refine ⟨hs ▸ h1, hh ▸ h2, ?_, ?_⟩
+  · rw [← grouped_congr hl ha]
+    unfold tookReport at hTaken ⊢
+    rw [← ha, ← hg]
+    exact hTaken
+  · rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
+    · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
+    · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
 
 /-- A change that puts one task at index `i`, keeping its id, adds no occupant, owes nothing new and keeps the agent
 queue and the generation, is calm where the task it puts is a live start only as the task it replaces was, read from
@@ -60,13 +65,13 @@ theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set 
     rcases set_cases hd hi hu with rfl | ⟨hx, hne⟩
     · exact hT hi hl hres
     · have hv : SameValidBut X Y T.id := SameValidBut.set hg ha ht hid
-      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
       rintro ⟨w, hwm, h1, h2, h3⟩
       exact ⟨w, by rw [hq]; exact hwm, h1, h2,
         by rw [hv w fun e => hne ((h1.symm.trans e).trans hid.symm)]; exact h3⟩
   · have hY : Y.tasks = X.tasks := by rw [ht, List.set_eq_of_length_le (by omega)]
     rw [hY] at hu
-    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
     rintro ⟨w, hwm, h1, h2, h3⟩
     exact ⟨w, by rw [hq]; exact hwm, h1, h2, by rw [invalidAgentWait_congr hg hY ha]; exact h3⟩
 
@@ -94,7 +99,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   · have hYj : Y.tasks.getD j default = X.tasks.getD j default := hg.trans (by rw [hg] at h; exact h)
     rw [hg] at h
     rw [h] at hl ⊢
-    refine ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    refine ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
     rintro ⟨w, hwm, h1, h2, h3⟩
     have hjw : (taskIndex X.tasks w.task).1 = j := by rw [h1, C5Frames.taskIndex_nodup hnd hjX]
     refine ⟨w, by rw [hq]; exact hwm, h1, h2, ?_⟩
@@ -314,7 +319,7 @@ theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCa
       dsimp only [Id.run, ForInStep.value]
       refine ⟨StartAgentMove.keeps_alikeAll (X := x.s) rfl rfl rfl (fun _ h => h) rfl rfl
         (StartAgentMove.alikeAll_set x.s.tasks ti (x := { x.s.tasks.getD ti default with joinUnqueued := false })
-          ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) hx.1,
+          ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩) hx.1,
         (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
           (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
 
@@ -343,7 +348,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodu
   · exact Calm.refl _
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
-    rintro - ⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
+    rintro - ⟨-, -, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf

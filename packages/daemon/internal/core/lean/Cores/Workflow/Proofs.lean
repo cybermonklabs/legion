@@ -7,6 +7,7 @@ import Cores.Workflow.RoundRules
 import Cores.Workflow.GateRules
 import Cores.Workflow.CaseRules
 import Cores.Workflow.ReportTaken
+import Cores.Workflow.Rows.EnterExact
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -785,7 +786,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
     let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
     let owe : Owe := { (default : Owe) with
       claim, role := step.role, task := T'.id, place := n, phase := step.phase, entry, movedBack,
-      report := c, reason }
+      report := c, reason, groupReports := B.carry }
     let close := if closeHolds then
       [{ (default : Effect) with
         id := afterTold ended (readyLast + 1 + 1) + 1, kind := EffectTellCloseHolds
@@ -1487,12 +1488,94 @@ theorem clause4a {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.ta
   rw [hw]
   exact refused_refuse s t _ _ _
 
-/-- Clause 3a: rule 9a refuses a report that does not serve the task's own current step. -/
+/-- Rule 9a refuses the report on the state in which the step reads it. A late member's report takes the separate
+refusal path before this rule. -/
+theorem clause3a_atRead {s : State} {t : Core.Time} {r : Report}
+    (hL : ¬ C5Frames.LateMember s r) (hP : StalePlace (C5Frames.ReadState s r) r) :
+    Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) := by
+  rcases C5Frames.report_branches s t r with ⟨h0, e⟩ | ⟨ti, m, hm, h0, hs, e⟩ | ⟨ti, m, hm, h0, hs, _⟩
+  · rw [C5Frames.readState_zero h0] at hP
+    obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) hP
+    rw [e, hw]
+    exact refused_refuse s t _ _ _
+  · rw [C5Frames.readState_member (t := t) hm h0 hs] at hP
+    obtain ⟨w, hw⟩ := reportOn_stalePlace_fin (t := t) (g := some { place := m }) hP
+    rw [e]
+    change Refused s 409 "HANDOFF_NOT_CURRENT_STEP"
+      (afterMemberReport (reportOn { s := (memberStart s t ti m).s, effects := [], «at» := t,
+        group := some { place := m } } r) ti (s.tasks.getD ti default).«at»).out
+    rw [hw, afterMember_refuse]
+    exact refused_refuse s t _ _ _
+  · exact (hL (by unfold C5Frames.LateMember; rw [hm]; exact ⟨h0, hs⟩)).elim
+
+theorem clause3a_serial_read {s : State} {r : Report} (hG : grouped (Case.task s r) = false) :
+    C5Frames.ReadState s r = s ∧ ¬ C5Frames.LateMember s r := by
+  have h0 := C5Frames.reportMember_zero_of_serial hG
+  exact ⟨C5Frames.readState_zero h0, fun hl => hl.1 h0⟩
+
+/-- Clause 3a reduces to the original report rule on a task without joined steps. -/
 theorem clause3a {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
-    (h : StalePlace s r) : Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) := by
-  obtain ⟨w, hw⟩ := report_stalePlace (t := t) hG h
-  rw [hw]
-  exact refused_refuse s t _ _ _
+    (h : StalePlace s r) : Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) :=
+  let hS := clause3a_serial_read hG
+  clause3a_atRead hS.2 (hS.1.symm ▸ h)
+
+namespace Clause3aJoin
+
+private def earlierRole (join : Bool) : State :=
+  { (default : State) with issue := "EXAMPLE-1", generation := 3,
+    tasks := [{ (default : Task) with id := "a", «at» := 2, state := TaskRunning, line := [
+      { (default : LineStep) with role := "next", claim := "next-worker", phase := StepPhase },
+      { (default : LineStep) with role := "other", phase := StepPhase },
+      { (default : LineStep) with role := "next", claim := "next-worker", phase := StepPhase, together := join }] }],
+    runs := [{ (default : Run) with task := "a", place := 3, role := "next", claim := "next-worker",
+      entry := 1, given := true }] }
+
+private def laterReport : Report :=
+  { (default : Report) with key := "next-pass", task := "a", role := "next", claim := "next-worker",
+    generation := 3, serving := 3, entry := 1, verdict := VerdictPass }
+
+theorem witness : StalePlace (earlierRole true) laterReport ∧
+    (report (earlierRole true) 200 laterReport).1.applied ≠ (earlierRole true).applied := by
+  decide +kernel
+
+theorem control : StalePlace (earlierRole false) laterReport ∧
+    ((report (earlierRole false) 200 laterReport).2.map (·.kind) = [EffectRefuse]) ∧
+    ((report (earlierRole false) 200 laterReport).1.applied = (earlierRole false).applied) := by
+  decide +kernel
+
+end Clause3aJoin
+
+namespace EntryReadyCarry
+
+private def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "test" }
+private def reviewer : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "review", together := true }
+private def checker : LineStep := { (default : LineStep) with phase := StepPhase, role := "check", claim := "check" }
+private def task : Task :=
+  { (default : Task) with id := "a", line := [tester, reviewer, checker], «at» := 1, state := TaskRunning }
+private def source : Stepping := { s := { (default : State) with tasks := [task] }, effects := [], «at» := 100 }
+private def reports : List MemberReport :=
+  [{ (default : MemberReport) with place := 1, step := tester, passed := true, head := "head" },
+   { (default : MemberReport) with place := 2, step := reviewer, passed := true, head := "head" }]
+
+private def payload (out : Stepping) : List (List GroupReport) :=
+  (out.effects.filter (fun f => f.kind == EffectOweTask)).map (·.owe.groupReports)
+
+/-- The passing joined group starts the next, serial step with both reports. -/
+theorem witness :
+    let out := passGroup source 0 reports
+    (out.s.tasks.getD 0 default).«at» = 3 ∧ grouped (out.s.tasks.getD 0 default) = false ∧
+      payload out = [groupReportsOf reports] ∧ groupReportsOf reports ≠ [] := by
+  decide +kernel
+
+/-- The same serial entry with no group reports to carry owes an empty list. -/
+theorem control :
+    let t := { task with «at» := 3 }
+    let out := enter { source with s.tasks := [t] } t false default "" default
+    payload out = [[]] := by
+  decide +kernel
+
+end EntryReadyCarry
 
 theorem clause5a {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
     (h : StaleEntryAhead s r) : ∃ code, Refused s 409 code (report s t r) := by
@@ -2263,33 +2346,72 @@ theorem mootAgentTask_pr (st : Stepping) (task : String) (by_ : Core.Withdrawal)
     (mootAgentTask st task by_).s.pullRequest = st.s.pullRequest := by
   simp only [mootAgentTask_spec]
 
+def readyEntryMoots (st : Stepping) (t : Task) : List Effect :=
+  if grouped t then
+    Rows.EnterExact.waitWithdrawals st.s.issue st.s.generation (fun w => w.task == t.id && w.place == t.«at»)
+      Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
+  else startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
+
+def readyEntryWaiters (s : State) (t : Task) : List AgentWaiter :=
+  if grouped t then s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == t.«at»))
+  else s.agentWaiters.filter (·.task != t.id)
+
+private def readyEntryWithdrawn (st : Stepping) (t : Task) : Stepping :=
+  let ms := readyEntryMoots st t
+  { st with s.agentWaiters := readyEntryWaiters st.s t,
+    s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length, effects := st.effects ++ ms }
+
+private theorem readyEntryWithdrawn_eq (st : Stepping) (t : Task) :
+    (if grouped t = true then mootAgentMember st t.id t.«at» Core.EntrySuperseded
+      else mootAgentTask st t.id Core.EntrySuperseded) = readyEntryWithdrawn st t := by
+  cases hg : grouped t <;> simp only [hg, Bool.false_eq_true, ↓reduceIte, readyEntryWithdrawn,
+    readyEntryMoots, readyEntryWaiters, mootAgentTask_spec, Rows.EnterExact.mootAgentMember_spec]
+
+private theorem enteredRow_readyEntryWithdrawn (st : Stepping) (t : Task) (step : LineStep) :
+    enteredRow (readyEntryWithdrawn st t).s t step = enteredRow st.s t step := rfl
+
+private theorem takesMergeAtMove_readyEntryWithdrawn (st : Stepping) (t : Task) :
+    takesMergeAtMove (readyEntryWithdrawn st t).s t = takesMergeAtMove st.s t := rfl
+
+private theorem grouped_false_of_no_entry_group (t : Task) (h : (grouped t && isStepPlace t t.«at») = false) :
+    grouped t = false := by
+  cases hp : isStepPlace t t.«at»
+  · have hstart : groupStart t = t.«at» := by
+      unfold groupStart
+      cases t.line.length <;> simp [groupBackLoop, hp]
+    unfold grouped wholeGroupOf
+    rw [hstart, groupOf_congr (u := memberView t t.«at») (t := t) rfl rfl]
+    simp [groupOf, hp]
+  · simpa only [hp, Bool.and_true] using h
+
 /-- A ready entry at a merge the issue may take: the task's held starts and old entry withdrawn, then the merge
 taken. -/
 theorem enterReady_take (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
-    let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
+    let ms := readyEntryMoots st t
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     enterReady st t step claim mb c reason n false default =
       takeMerge
         { s := { st.s with
-            agentWaiters := st.s.agentWaiters.filter (·.task != t.id),
+            agentWaiters := readyEntryWaiters st.s t,
             rows := if er.2 = true then putRow st.s.rows er.1 else st.s.rows,
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter L0 (st.s.owed.filter m) },
           effects := st.effects ++ ms ++ emitted (mootOf st.s.issue Core.EntrySuperseded) L0 (st.s.owed.filter m),
-          «at» := st.«at» } t step claim n := by
+          «at» := st.«at», group := st.group, carry := st.carry } t step claim n := by
   intro ms L0 er m
   unfold enterReady
-  simp only [Bool.not_false, ↓reduceIte, Id.run_pure, Id.run_bind, enteredRow_mootAgentTask]
+  simp only [Bool.not_false, ↓reduceIte, Id.run_pure, Id.run_bind, readyEntryWithdrawn_eq,
+    enteredRow_readyEntryWithdrawn]
   rcases her : enteredRow st.s t step with ⟨row, kept⟩
   have her' : er = (row, kept) := her
   simp only [her']
   cases kept <;>
-    simp only [takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_mootAgentTask, ht, ↓reduceIte,
-      Id.run_pure, Id.run_bind] <;>
-    simp only [mootOwed_eq, mootAgentTask_spec, List.append_assoc] <;> rfl
+    simp only [takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_readyEntryWithdrawn, ht,
+      Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind] <;>
+    simp only [mootOwed_eq, readyEntryWithdrawn, List.append_assoc] <;> rfl
 
 /-- A ready entry at a merge already in the issue's base: the task's held starts and old entry withdrawn, the phase
 told. -/
@@ -2297,30 +2419,30 @@ theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (clai
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
       t.pullMergedIntoIssueBase) = true) :
-    let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
+    let ms := readyEntryMoots st t
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     enterReady st t step claim mb c reason n false default =
       tellEnded
         { s := { st.s with
-            agentWaiters := st.s.agentWaiters.filter (·.task != t.id),
+            agentWaiters := readyEntryWaiters st.s t,
             rows := if er.2 = true then putRow st.s.rows er.1 else st.s.rows,
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter L0 (st.s.owed.filter m) },
           effects := st.effects ++ ms ++ emitted (mootOf st.s.issue Core.EntrySuperseded) L0 (st.s.owed.filter m),
-          «at» := st.«at» } n := by
+          «at» := st.«at», group := st.group, carry := st.carry } n := by
   intro ms L0 er m
   unfold enterReady
-  simp only [Bool.not_false, ↓reduceIte, Id.run_pure, Id.run_bind, enteredRow_mootAgentTask]
+  simp only [Bool.not_false, ↓reduceIte, Id.run_pure, Id.run_bind, readyEntryWithdrawn_eq,
+    enteredRow_readyEntryWithdrawn]
   rcases her : enteredRow st.s t step with ⟨row, kept⟩
   have her' : er = (row, kept) := her
   simp only [her']
   cases kept <;>
-    simp only [takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_mootAgentTask, ht,
-      Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind] <;>
-    simp only [mootOwed_pr, mootAgentTask_pr, hmb, ↓reduceIte, Id.run_pure, Id.run_bind] <;>
-    simp only [mootOwed_eq, mootAgentTask_spec, List.append_assoc] <;> rfl
+    simp only [takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_readyEntryWithdrawn, ht,
+      Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, hmb] <;>
+    simp only [mootOwed_eq, readyEntryWithdrawn, List.append_assoc] <;> rfl
 
 /-- A ready entry at any other step: the task's held starts and old entry withdrawn and the new one owed, and where
 the issue's pull request merged outside its base, the close's hold told. -/
@@ -2328,7 +2450,7 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
       t.pullMergedIntoIssueBase) = false) :
-    let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
+    let ms := readyEntryMoots st t
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
     let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
@@ -2336,20 +2458,21 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     let L := lastAfter L0 (st.s.owed.filter m)
     let o : Owe := { (default : Owe) with
       claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
-      report := c, reason }
+      report := c, reason, groupReports := st.carry }
     let f := tellEnded (rememberRunningAgent
         { s := { st.s with
-            agentWaiters := st.s.agentWaiters.filter (·.task != t.id),
+            agentWaiters := readyEntryWaiters st.s t,
             rows := if er.2 = true then putRow st.s.rows er.1 else st.s.rows,
             runs := putRun st.s.runs { (default : Run) with
-              task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true },
+              task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true,
+              startHead := if grouped t then c.head else "" },
             linked := if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked,
             owed := st.s.owed.filter (fun o => !m o) ++
               [{ effect := L + 1, claim, task := t.id, place := t.«at», role := step.role, entry }],
             lastEffect := L + 1 + 1 },
           effects := st.effects ++ ms ++ emitted (mootOf st.s.issue Core.EntrySuperseded) L0 (st.s.owed.filter m) ++
             owedEffects st.s EffectOweTask (L + 1) o,
-          «at» := st.«at» } t step claim) n
+          «at» := st.«at», group := st.group, carry := st.carry } t step claim) n
     enterReady st t step claim mb c reason n false default =
       if (step.phase == Merging && onMainByOwnPullRequest t) = true then
         (emit f { (default : Effect) with
@@ -2358,15 +2481,15 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
       else f := by
   intro ms L0 er entry m L o f
   unfold enterReady
-  simp only [Bool.not_false, ↓reduceIte, Id.run_pure, Id.run_bind, enteredRow_mootAgentTask]
+  simp only [Bool.not_false, ↓reduceIte, Id.run_pure, Id.run_bind, readyEntryWithdrawn_eq,
+    enteredRow_readyEntryWithdrawn]
   rcases her : enteredRow st.s t step with ⟨row, kept⟩
   simp only [f, o, L, m, entry, er, her]
   cases kept <;> cases hrv : (step.role == Reviewer) <;>
-    simp only [takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_mootAgentTask, ht,
+    simp only [takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_readyEntryWithdrawn, ht, hmb,
       Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind] <;>
-    simp only [mootOwed_pr, mootAgentTask_pr, hmb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind] <;>
     simp only [hrv, Bool.false_eq_true, ↓reduceIte, tellEnded_pr, rememberRunningAgent_pr, mootOwed_eq, owe_eq,
-      mootAgentTask_spec, List.append_assoc] <;>
+      readyEntryWithdrawn, List.append_assoc] <;>
     split <;> rfl
 
 /-- A held start's ready entry at a merge the issue may take: the reviewer's decision no person made cleared, the old
@@ -3308,6 +3431,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           | (simp only [X, List.append_nil]; rfl)
       have hgr' : (grouped T' && isStepPlace T' T'.«at») = false := by simpa using hgr
       have hgW : (grouped W && isStepPlace W W.«at») = false := hWg.trans hgr'
+      have hWsolo : grouped W = false := grouped_false_of_no_entry_group W hgW
       by_cases hacc : ((stepAt T' T'.«at»).1.phase == Accepting) = true
       · -- The owner's acceptance.
         have hnr : ¬ HoldPoint T' := by
@@ -3361,7 +3485,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           intro ht
           rw [enterReady_take ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _ mb c
             reason ended ht, takeMerge_eq, tellEnded_spec] at hE
-          simp only [hWst, hWcl, hWrow] at hE
+          simp only [hWst, hWcl, hWrow, readyEntryMoots, readyEntryWaiters, hWsolo, Bool.false_eq_true,
+            ↓reduceIte] at hE
           refine entryOutput_of_eq ?_ ?_
           · rw [hE] <;> entry_state hYtiW
           · rw [hE] <;> entry_close hYtiW
@@ -3369,7 +3494,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           intro ht hm
           rw [enterReady_mergedBase ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _
             mb c reason ended ht hm, tellEnded_spec] at hE
-          simp only [hWst, hWcl, hWrow] at hE
+          simp only [hWst, hWcl, hWrow, readyEntryMoots, readyEntryWaiters, hWsolo, Bool.false_eq_true,
+            ↓reduceIte] at hE
           refine entryOutput_of_eq ?_ ?_
           · rw [hE] <;> entry_state hYtiW
           · rw [hE] <;> entry_close hYtiW
@@ -3377,7 +3503,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           intro ht hm
           rw [enterReady_owe ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _ mb c
             reason ended ht hm] at hE
-          simp only [hWst, hWcl, hWrow] at hE
+          simp only [hWst, hWcl, hWrow, readyEntryMoots, readyEntryWaiters, hWsolo, Bool.false_eq_true,
+            ↓reduceIte] at hE
           cases hch : ((stepAt T' W.«at»).1.phase == Merging && onMainByOwnPullRequest W)
           · simp only [X, hch, Bool.false_eq_true, ↓reduceIte] at hE ⊢
             rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
@@ -9892,6 +10019,18 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms clause4a
 /-- info: 'Workflow.clause3a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms clause3a
+/-- info: 'Workflow.clause3a_atRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause3a_atRead
+/-- info: 'Workflow.clause3a_serial_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause3a_serial_read
+/-- info: 'Workflow.Clause3aJoin.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Clause3aJoin.witness
+/-- info: 'Workflow.Clause3aJoin.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Clause3aJoin.control
+/-- info: 'Workflow.EntryReadyCarry.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryReadyCarry.witness
+/-- info: 'Workflow.EntryReadyCarry.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryReadyCarry.control
 /-- info: 'Workflow.ValidReportAdvances.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ValidReportAdvances.at
 /-- info: 'Workflow.mem_put_cases' depends on axioms: [propext] -/

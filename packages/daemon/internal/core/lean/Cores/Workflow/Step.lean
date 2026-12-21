@@ -1281,7 +1281,7 @@ def groupEvent (s : State) (p : PullRequestEvent) : Bool :=
 /-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group of joined steps settles the group
 (`settleGroup`) on the pull request as the event leaves it: the engine takes each end of a joined reviewer's round as
 that member's report and raises this event, and raises it too where a later fact of GitHub invalidates a round the
-group already took. A group holds no implementation step (plan intake refuses one), so no held completion stands at it.
+group already took. This is the group's settle, not an individual member's move.
 -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if groupEvent s p then

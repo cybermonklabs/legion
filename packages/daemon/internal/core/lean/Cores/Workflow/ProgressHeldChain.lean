@@ -161,8 +161,6 @@ def st (together : Bool) : State :=
     issue := "LEG-1", generation := 3, tasks := [a together, b], runningAgentsKnown := true,
     agentWaiters := [waitOf "a" 3 (stepC together) 1, waitOf "b" 1 stepX 2] }
 
-theorem heldStart_lt {s : State} {t : Task} {i : Nat} (h : HeldStart s t i) : i < s.agentWaiters.length := h.1
-
 /-- CHECK's counterexample to the old `chain_ends`: every held start is blocked (`b`'s by `a`'s member wait, earlier
 in the queue) and every held start is the core's own, yet no running step holds `k`, so the old conclusion fails; the
 chain ends at `a`'s member wait. -/
@@ -172,7 +170,7 @@ theorem witness :
   refine ⟨?_, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
   · intro t ht _ hw i hh
     have hl : (st true).agentWaiters.length = 2 := rfl
-    have hi := heldStart_lt hh
+    have hi := hh.1
     have ht' : t = a true ∨ t = b := by simpa [st] using ht
     rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl
     · rcases ht' with rfl | rfl
@@ -447,6 +445,86 @@ theorem cycle (reaches : Notice → Prop) :
 
 end GH
 
+/-- The running snapshot's order when each task had only its own place. -/
+def TaskOnlyOrder (s : State) : Prop := s.runningAgents.Pairwise (fun a b => a.task < b.task)
+
+instance (s : State) : Decidable (TaskOnlyOrder s) := by unfold TaskOnlyOrder; infer_instance
+
+/-- On a plan with no joins, the loader's place contract makes the two snapshot orders agree. -/
+theorem occupants_no_joins {s : State} (hj : NoJoinedLines s) (hn : (s.tasks.map (·.id)).Nodup)
+    (hp : ∀ o ∈ s.runningAgents, ∀ t ∈ s.tasks, t.id = o.task →
+      o.place = t.«at» ∨ memberStanding t o.place = true) :
+    Occupants s ↔ TaskOnlyOrder s ∧
+      (∀ a ∈ s.runningAgents, ∃ t ∈ s.tasks, t.id = a.task ∧
+        (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)) := by
+  constructor
+  · intro h
+    refine ⟨h.1.imp_of_mem (fun {a b} ha hb hab => ?_), h.2⟩
+    rcases hab with hlt | ⟨hid, hlt⟩
+    · exact hlt
+    · obtain ⟨ta, hta, haid, -⟩ := h.2 a ha
+      obtain ⟨tb, htb, hbid, -⟩ := h.2 b hb
+      have ht : ta = tb := C5Frames.eq_of_ids_nodup hn hta htb (haid.trans (hid.trans hbid.symm))
+      have hown : ∀ o ∈ s.runningAgents, ∀ t ∈ s.tasks, t.id = o.task → o.place = t.«at» := by
+        intro o ho t hm he
+        rcases hp o ho t hm he with he | hm'
+        · exact he
+        · have hg := (C5Frames.memberStanding_parts hm').2.2.1
+          rw [grouped_no_joins t (hj t hm)] at hg
+          cases hg
+      rw [hown a ha ta hta haid, hown b hb tb htb hbid, ht] at hlt
+      exact absurd hlt (Int64.lt_irrefl _)
+  · intro h
+    exact ⟨h.1.imp (fun h => Or.inl h), h.2⟩
+
+/-- info: 'Workflow.Progress.HeldChain.occupants_no_joins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms occupants_no_joins
+
+namespace MemberRelease
+
+def first : LineStep := GH.testS "x"
+
+def later (joined : Bool) : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", agent := "y", together := joined }
+
+def before (joined : Bool) : State :=
+  { (default : State) with issue := "L-7", generation := 3, lastEffect := 1, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", state := TaskRunning, «at» := 1, line := [first, later joined] }],
+    agentWaiters := [MW.waitOf "a" 2 (later joined) 1],
+    runningAgents := [{ task := "a", place := 1, agent := "x", claimAgent := "t", childrenHeld := false }],
+    runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1, given := true }],
+    openRuns := [{ generation := 3, task := "a", place := 1, role := Tester, claim := "t", entry := 1,
+      retroOpen := false }],
+    rows := [{ (default : Row) with task := "a", place := 2, role := Reviewer, decision.state := "approved" }] }
+
+def available : Event := NewAgentAvailable 300 3
+
+/-- The reviewer starts beside the tester, so task-only occupant order and the old row frame both fail. -/
+theorem witness :
+    Inv (before true) ∧ EventOK (before true) available ∧ IdsPositive (step (before true) available).2 ∧
+    ((step (before true) available).1.runningAgents.map (·.task) = ["a", "a"]) ∧
+    Occupants (step (before true) available).1 ∧ ¬ TaskOnlyOrder (step (before true) available).1 ∧
+    rowOf (step (before true) available).1.rows "a" 2 Reviewer ≠ rowOf (before true).rows "a" 2 Reviewer := by
+  exact ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel⟩
+
+/-- Without the join, that wait is stale. The tester stays the only occupant and the review row is unchanged. -/
+theorem control :
+    Inv (before false) ∧ Occupants (step (before false) available).1 ∧
+    (step (before false) available).1.runningAgents = (before false).runningAgents ∧
+    TaskOnlyOrder (step (before false) available).1 ∧
+    (step (before false) available).1.rows = (before false).rows := by
+  exact ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- `AgentAvailable` cannot keep the task-only occupant invariant under the old premises. -/
+theorem refutes : ¬ (∀ s, Inv s → TaskOnlyOrder s → EventOK s available → IdsPositive (step s available).2 →
+    TaskOnlyOrder (step s available).1) := by
+  intro h
+  obtain ⟨hi, hok, hp, -, -, hnot, -⟩ := witness
+  exact hnot (h (before true) hi (by decide +kernel) hok hp)
+
+end MemberRelease
+
 /-- info: 'Workflow.Progress.HeldChain.earlier_wf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms earlier_wf
 /-- info: 'Workflow.Progress.HeldChain.no_self_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -475,6 +553,12 @@ end GH
 #guard_msgs in #print axioms GH.control
 /-- info: 'Workflow.Progress.HeldChain.GH.cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms GH.cycle
+/-- info: 'Workflow.Progress.HeldChain.MemberRelease.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MemberRelease.witness
+/-- info: 'Workflow.Progress.HeldChain.MemberRelease.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MemberRelease.control
+/-- info: 'Workflow.Progress.HeldChain.MemberRelease.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MemberRelease.refutes
 
 end HeldChain
 end Progress

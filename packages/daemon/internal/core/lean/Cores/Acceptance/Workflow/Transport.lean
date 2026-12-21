@@ -29,14 +29,14 @@ namespace AccWf.Transport
 
 open Workflow AwaitAgentRepeat
 
-/-- The nineteen C5-side step-function statements of the entry, and the settle statement. -/
+/-- The C5-side step-function statements of the entry, and the settle statement. -/
 def AllC5 (b : State → Event → State × List Effect) : Prop :=
   OpenOnce b ∧ ResendOpensNothing b ∧ CloseOnlyAtOutcome b ∧ MootOnlyAtWithdrawal b ∧ WorkPointClosesNothing b ∧
     RefusedAgainOpensNothing b ∧ SettleStartOnlyEnds b ∧ SettleStartLeavesNothingOwed b ∧
     AwaitAgentOpensOneStart b ∧ AwaitAgentHeldChangesNothing b ∧ AwaitAgentAgainChangesNothing b ∧
     SettleRunEndOwes b ∧ AwaitAgentHoldsStart b ∧ DeliveredCloses b ∧ StaleAgentAvailableIsQuiet b ∧
     HeldStartsKept b ∧ StartPointRule b ∧ AgentAvailableRule b ∧ WaitersKeepOrder b ∧
-    SettlePassesAt b
+    SettlePassesAt b ∧ AwaitAgentOpensAtGroupMembers b
 
 theorem step_all : AllC5 step :=
   ⟨open_once, resend_opens_nothing, close_only_at_outcome, moot_only_at_withdrawal, work_point_closes_nothing,
@@ -44,7 +44,7 @@ theorem step_all : AllC5 step :=
     await_agent_opens_one_start, await_agent_held_changes_nothing, await_agent_again_changes_nothing,
     settle_run_end_owes, await_agent_holds_start, delivered_closes, stale_agent_available_is_quiet,
     held_starts_kept, start_point_rule, agent_available_rule, waiters_keep_order,
-    settle_passes_step⟩
+    settle_passes_step, await_agent_opens_at_group_members⟩
 
 theorem c5_of_report_state (b : State → Event → State × List Effect)
     (H1 : ∀ s e, e.kind ≠ EventReport → b s e = step s e)
@@ -52,7 +52,7 @@ theorem c5_of_report_state (b : State → Event → State × List Effect)
     (H3 : ∀ s e, (b s e).1.applied = (step s e).1.applied)
     (H4 : ∀ s e, (step s e).1.applied = s.applied → b s e = step s e)
     (H5 : ∀ s e, (b s e).1.agentWaiters = (step s e).1.agentWaiters) : AllC5 b := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     have h := open_once s e
     dsimp only at h ⊢
@@ -91,9 +91,9 @@ theorem c5_of_report_state (b : State → Event → State × List Effect)
   · intro s e hk hw
     rw [H1 s e (by rw [hk]; decide)]
     exact await_agent_held_changes_nothing s e hk hw
-  · intro s e hk hid
+  · intro s e hk hid hruns
     rw [H1 s e (by rw [hk]; decide), H1 _ e (by rw [hk]; decide)]
-    exact await_agent_again_changes_nothing s e hk hid
+    exact await_agent_again_changes_nothing s e hk hid hruns
   · intro s e hk
     rw [H1 s e (by rw [hk]; decide)]
     exact settle_run_end_owes s e hk
@@ -123,6 +123,9 @@ theorem c5_of_report_state (b : State → Event → State × List Effect)
   · intro s e he hN
     rw [H1 s e (by rw [he]; decide)]
     exact settle_passes_step s e he hN
+  · intro s e he
+    rw [H1 s e (by rw [he]; decide)]
+    exact await_agent_opens_at_group_members s e he
 
 #print axioms step_all
 #print axioms c5_of_report_state
