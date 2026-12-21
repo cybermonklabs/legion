@@ -508,6 +508,12 @@ var (
 	TakeInHasHolder                = Condition{"issue, old tree or open descendant has a holder"}
 	TakeInHasChildren              = Condition{"take-in omitted include_children for open descendants"}
 	LegionStatusForbidden          = Condition{"Legion status move exceeds the writer's authority"}
+	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
+	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
+	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
+	// person nor the project's proven controller.
+	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
