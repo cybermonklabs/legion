@@ -296,6 +296,8 @@ pass() { printf 'ok %s\n' "$check"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/answer-daemon-start.sh
+. "$root/scripts/e2e/lib/answer-daemon-start.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
@@ -1367,22 +1369,17 @@ daemon_environment() {
 # this boot starts at; a daemon that exits first fails the check with its log's last lines.
 start_daemon() {
   daemon_bin=$1 daemon_config=$2 daemon_log=$3 daemon_home=$4 daemon_profile=$5 daemon_omp=${6:-$omp_bin}
-  local started=$SECONDS
   daemon_environment "$daemon_home" "$daemon_profile" "$daemon_omp"
   printf '=== boot at %s (%s, %s)\n' "$(date -u +%FT%TZ)" "$daemon_config" "${daemon_bin##*/}" >>"$daemon_log"
   boot_offset=$(stat -c %s "$daemon_log")
   # The daemon leads a process group of its own with its start recorded (lib/rig.sh's
   # start_grouped, start_process's recipe): stop_pid stops it with SIGSTOP first, and a stopped
   # member of this shell's own group would have the kernel hang up this shell too.
-  start_grouped daemon_pid "$daemon_log" python3 "$root/scripts/e2e/lib/held-port.py" exec --from "$work/daemon_keeper.sock" --fd-env LEGION_LISTEN_FD -- \
-    env -i "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$daemon_bin" start --config "$daemon_config"
   note "waiting up to 300s for ${daemon_bin##*/} ($daemon_config) to answer /healthz"
-  until curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz" >/dev/null 2>&1; do
-    [ "$(proc_start "$daemon_pid")" = "${started_at[$daemon_pid]:-}" ] ||
-      fail "the daemon exited at boot; its log $daemon_log says: $(tail -c +$((boot_offset + 1)) "$daemon_log" | grep -v '^{' | tail -3 | tr '\n' ' ')"
-    ((SECONDS - started < 300)) || fail "the daemon did not answer /healthz within 300 s; see $daemon_log"
-    sleep 0.5
-  done
+  answer_daemon_start daemon_pid "$daemon_log" "http://127.0.0.1:$port_daemon/healthz" \
+    python3 "$root/scripts/e2e/lib/held-port.py" exec --from "$work/daemon_keeper.sock" --fd-env LEGION_LISTEN_FD -- \
+      env -i "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$daemon_bin" start --config "$daemon_config" ||
+    fail "the daemon did not start; its log $daemon_log says: $(tail -c +$((boot_offset + 1)) "$daemon_log" | grep -v '^{' | tail -3 | tr '\n' ' ')"
 }
 # config_check_tools CONFIG prints the line the branch's `legion config check --config CONFIG`
 # prints naming the answer loop's tools (check_tools_line), run under the environment the running
