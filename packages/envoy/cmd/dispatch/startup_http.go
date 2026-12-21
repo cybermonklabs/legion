@@ -358,6 +358,8 @@ func (state *startupState) serve() {
 		if !boot.TextTreeFillOff {
 			state.startTextTreeFill()
 		}
+		// The meaning vector partitions and their indexes are DDL too (startMeaningVectorIndexBuild).
+		state.startMeaningVectorIndexBuild()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
 			// Timer that stays.

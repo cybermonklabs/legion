@@ -21,6 +21,10 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 // (startTextTreeFill).
 const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
+// meaningVectorIndexBuildStartLine is the line a process logs as it starts the meaning vector
+// partitions' and indexes' task (startMeaningVectorIndexBuild).
+const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	boot, decisionStep := startup.boot, startup.decisionStep
@@ -85,8 +89,9 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
 	// database connections on which it builds the indexes.
-	// Timer that stays.
-	go api.RunMeaningVectorIndexBuild(ctx, database)
+	if !boot.MigrateStep {
+		startup.startMeaningVectorIndexBuild()
+	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
 	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),
@@ -263,6 +268,16 @@ func (startup *startupState) startTextTreeFill() {
 	slog.Info(textTreeFillStartLine)
 	// Timer that stays.
 	go texttreefill.Run(startup.ctx, startup.database.Pool, startup.leases.textTreeFill, buildCommit)
+}
+
+// startMeaningVectorIndexBuild starts the task that makes each project's meaning vector partition
+// and builds its HNSW index (api.RunMeaningVectorIndexBuild): a step-off boot with the store loops,
+// a step-on process in serve once its readiness gate has opened. Both are DDL, which a step-on
+// process runs none of before it is ready.
+func (startup *startupState) startMeaningVectorIndexBuild() {
+	slog.Info(meaningVectorIndexBuildStartLine)
+	// Timer that stays.
+	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:
