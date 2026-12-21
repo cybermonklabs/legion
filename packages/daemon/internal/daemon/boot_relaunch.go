@@ -371,7 +371,13 @@ func compareOwed(a, b time.Time) int {
 // Until the boot reconciliation has succeeded, each sweep retries it first — each reconciliation
 // has the bounded retry above, and only a success releases these claims to launch; once it has, a
 // sweep retries only the releases the store did not take, with the places they were handed
-// (launchUnfinished), since the reconciliation's proof that no predecessor runs still holds.
+// (launchUnfinished), since the reconciliation's proof that no predecessor runs still holds. The
+// boot starts this pass whenever its reconciliation failed, with no unfinished launch to hold as
+// much as with some: a launch later in the run whose record of its process the store refuses
+// leaves its row launching with no process, which no machine relaunches without the
+// reconciliation's proof (supervise.Deps.BootReconciled), so the sweep that reconciles hands every
+// machine holding such a launch, but the claims this pass holds, its own relaunch
+// (relaunchStranded).
 //
 // deaths is the claims whose record says their end is decided (recordedDeaths). They join the first
 // pass, each in the queue its claim's class names: a charged death's in the first, ahead of the
@@ -395,7 +401,7 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 		}
 		ticker := time.NewTicker(s.plan.orphanSweep)
 		defer ticker.Stop()
-		for len(waiting) > 0 {
+		for len(waiting) > 0 || !reconciled {
 			select {
 			case <-s.supervisor.ctx.Done():
 				return
@@ -405,8 +411,21 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 				if reconciled = s.reconcileBootOrphans(relaunching); !reconciled {
 					continue
 				}
+				s.relaunchStranded(waiting)
 			}
 			waiting = s.launchUnfinished(relaunching, waiting)
 		}
 	}()
+}
+
+// relaunchStranded hands each machine but those of held, the claims the boot's pass holds to
+// relaunch itself, the relaunch of a launch no process carries that waited for the boot
+// reconciliation's proof (supervise.Machine.RelaunchUnfinished): a launch of this run whose record
+// of its process the store refused while the proof was missing.
+func (s *supervision) relaunchStranded(held map[claim.Token]*wakepace.Place) {
+	for _, m := range s.supervisor.supervised() {
+		if _, boot := held[m.View().Claim.Token]; !boot {
+			m.RelaunchUnfinished()
+		}
+	}
 }

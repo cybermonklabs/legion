@@ -3206,6 +3206,27 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// RelaunchUnfinished arms the relaunch of a launch no process carries (Claim.UnfinishedLaunch)
+// that no launch of this machine waits on (launchMet), as the rebuild arms one over such a row
+// (rebuild, relaunchLater): launched again at the probe interval, uncharged and paced. The daemon
+// calls it for every machine but those its boot's pass holds, once the boot reconciliation proves
+// that no process of a launch the previous daemon left unfinished still runs
+// (Deps.BootReconciled): until then the rebuild armed nothing over such a row, so a launch of this
+// run whose record of its process the store refused would wait for a restart. A claim in any other
+// shape, or whose relaunch already waits, is left as it is.
+func (m *Machine) RelaunchUnfinished() {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "RelaunchUnfinished"
+	if m.rereadOwed != "" || !m.bootReconciled() || m.launchMet() || !m.claim.UnfinishedLaunch() {
+		return
+	}
+	m.log.Info("supervise: the boot reconciliation succeeded; launching again at the probe interval a launch no process carries",
+		"generation", m.claim.Generation, "state", m.claim.State)
+	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
+	m.publish()
+}
+
 // PodUpdateTold marks this claim's open update round as told to the controller, so the daemon's
 // sweep (internal/daemon's walkPodUpdates) tells one round once however many ticks find it
 // still open. It is no event: the sweep is what decides a round is stalled, and the mark is
