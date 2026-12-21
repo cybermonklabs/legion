@@ -30,7 +30,6 @@ func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			st := r.first(t)
-			push := st.Pushes[len(st.Pushes)-1]
 			if len(st.Members) < 2 || st.Members[0].Number != 1 || st.Members[1].Number != 2 {
 				t.Fatalf("want #1 and #2 as the first two members, got %+v", st.Members)
 			}
@@ -49,24 +48,7 @@ func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
 				return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
 			}
 			failedHead := fmt.Sprintf("head-%d", tc.failed)
-			h := citarget.Header{Repository: stagingRepo, Commit: st.SHA, EventName: "push", Ref: "refs/heads/" + push.Ref,
-				RunID: push.Run, RunAttempt: 1, CheckRunID: 9001, Job: "selection-report",
-				Members: []citarget.GroupMember{{Number: tc.failed, Head: failedHead}}}
-			if _, err := cireports.AppendSelection(t.Context(), r.p, "ACME", h, st.BaseSHA,
-				[]citarget.SelectedTarget{{Label: label, Selected: true, Tags: []string{}}}); err != nil {
-				t.Fatal(err)
-			}
-			h.Job, h.CheckRunID, h.Unit, h.Invocation = "tests", 9002, "tests-1", "test"
-			if _, err := cireports.AppendTarget(t.Context(), r.p, "ACME", citarget.Report{
-				Header: h,
-				Records: []citarget.Record{{
-					ID:     citarget.ResultID{Label: label, Configuration: citarget.ConfigurationID{ID: "config"}, Run: 1, Shard: 1, Attempt: 1},
-					Status: "FAILED", Execution: "executed",
-				}},
-				Summaries: []citarget.Summary{{Label: label, Configuration: "config", Status: "FAILED", Runs: 1, Shards: 1, Total: 1}},
-			}); err != nil {
-				t.Fatal(err)
-			}
+			seedFailedGroupEvidence(t, r, st, citarget.GroupMember{Number: tc.failed, Head: failedHead}, label)
 			holdNewStagings(r)
 			r.step(t)
 			if len(g.posts()) != 0 || len(g.merges()) != 0 || r.first(t).EndedAt.IsZero() {
@@ -109,6 +91,65 @@ func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMergeBotKeepsKnownFailuresWhenALaterMemberIsNotReady(t *testing.T) {
+	const block, label = "group-check", "//pkg:mixed"
+	r, g := newLandingRig(t)
+	st := r.first(t)
+	requireLegionVerification(r)
+	for i := range r.readiness.Snapshot.PullRequests {
+		pr := &r.readiness.Snapshot.PullRequests[i]
+		switch pr.Number {
+		case 1:
+			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-1"
+		case 2:
+			pr.Draft = true
+		}
+	}
+	r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+		if issue != "ACME-1" || head != "head-1" || number != 1 {
+			return mergebot.IssueResults{}, fmt.Errorf("unexpected issue read: %s #%d at %s", issue, number, head)
+		}
+		return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
+	}
+	seedFailedGroupEvidence(t, r, st, citarget.GroupMember{Number: 1, Head: "head-1"}, label)
+	holdNewStagings(r)
+	r.step(t)
+	if len(g.posts()) != 0 || len(g.merges()) != 0 || r.first(t).EndedAt.IsZero() {
+		t.Fatalf("not-ready group merged, posted, or stayed active: %v", g.calls)
+	}
+	left := recoveryLeft(t, r)
+	if len(left) != 2 || left[0].Number != 1 || left[0].Reason != mergebot.LeftGroupCheckFailed || left[0].Test != block ||
+		left[1].Number != 2 || left[1].Reason != mergebot.LeftNotReady {
+		t.Errorf("departures = %+v, want #1's known failed check and #2 not ready", left)
+	}
+	heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, st.Members)
+	if err != nil || len(heads) != 1 || !slices.Equal(heads[1], []string{"head-1"}) {
+		t.Errorf("excluded heads = %v (%v), want #1 at head-1 alone", heads, err)
+	}
+}
+
+func seedFailedGroupEvidence(t *testing.T, r *stagingRig, st mergebot.Staging, member citarget.GroupMember, label string) {
+	t.Helper()
+	push := st.Pushes[len(st.Pushes)-1]
+	h := citarget.Header{Repository: stagingRepo, Commit: st.SHA, EventName: "push", Ref: "refs/heads/" + push.Ref,
+		RunID: push.Run, RunAttempt: 1, CheckRunID: 9001, Job: "selection-report", Members: []citarget.GroupMember{member}}
+	if _, err := cireports.AppendSelection(t.Context(), r.p, "ACME", h, st.BaseSHA,
+		[]citarget.SelectedTarget{{Label: label, Selected: true, Tags: []string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.Job, h.CheckRunID, h.Unit, h.Invocation = "tests", 9002, "tests-1", "test"
+	if _, err := cireports.AppendTarget(t.Context(), r.p, "ACME", citarget.Report{
+		Header: h,
+		Records: []citarget.Record{{
+			ID:     citarget.ResultID{Label: label, Configuration: citarget.ConfigurationID{ID: "config"}, Run: 1, Shard: 1, Attempt: 1},
+			Status: "FAILED", Execution: "executed",
+		}},
+		Summaries: []citarget.Summary{{Label: label, Configuration: "config", Status: "FAILED", Runs: 1, Shards: 1, Total: 1}},
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

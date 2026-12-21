@@ -738,9 +738,9 @@ func (l *landing) fail(ctx context.Context, reason string, departures ...Staging
 	return l.rollback(ctx, found.waiting, reason)
 }
 
-func (l *landing) failFor(ctx context.Context, member Member, reason string) error {
+func (l *landing) failFor(ctx context.Context, member Member, reason string, known ...StagingLeft) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	return l.fail(ctx, reason, stagingLeft(l.s, member, LeftNotReady, run, reason))
+	return l.fail(ctx, reason, append(known, stagingLeft(l.s, member, LeftNotReady, run, reason))...)
 }
 
 // issueKeyOf is the issue the latest window read names for pull request number of repo, or none.

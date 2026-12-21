@@ -490,15 +490,15 @@ staging API schema does not expose that deadline.
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
 [StagingCooldown and StagingUnitCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
-If the latest group records a built member as held or draft, or still-current readiness fails
-at the end, the staging ends `not_ready` and writes no failure exclusion. The staging loop has no
-staging-run cancellation writer; it ignores that run's eventual result.
+Before landing begins, if the latest group records a built member as held or draft, or its readiness fails at the end of testing, the staging ends `not_ready` and writes no failure exclusion.
+The staging loop has no staging-run cancellation writer; it ignores that run's eventual result.
 [`StaleStackError`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go)
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
 unchanged head stays excluded.
 
 A member leaves as `group_check_failed` when the staging did not prove a reached check of its issue.
 Its exact head stays excluded.
+If a later member is not ready before the first merge, the bot stops the landing but keeps each known failed check and excludes its head.
 Incomplete selection evidence defers the exact group without excluding any additional head.
 The bot still names known failed checks in the affected members' notices.
 The other notices say the group evidence is incomplete, not that a specific member caused the stop.

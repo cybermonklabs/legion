@@ -9,7 +9,7 @@ import (
 )
 
 // recheckMembers reads readiness before each merge and staging evidence before
-// the first. A member's missing selection cannot erase another's known failure.
+// the first. An incomplete selection or later readiness stop does not erase a known failed check.
 func (l *landing) recheckMembers(ctx context.Context, seen evaluated, members []Member, first bool) (bool, error) {
 	_, run := stagingPushPosition(l.s.Pushes)
 	var left []StagingLeft
@@ -20,7 +20,7 @@ func (l *landing) recheckMembers(ctx context.Context, seen evaluated, members []
 			return false, nil
 		}
 		if err != nil {
-			return false, l.failFor(ctx, m, err.Error())
+			return false, l.failFor(ctx, m, err.Error(), left...)
 		}
 		if !first || len(results.GroupChecks) == 0 {
 			continue
