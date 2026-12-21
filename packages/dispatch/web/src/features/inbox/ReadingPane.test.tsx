@@ -48,7 +48,12 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -2833,7 +2838,7 @@ test("Open page of the Reply thread of a question in no document opens the threa
 });
 
 test("Open page of a comment thread anchored in a project document opens the thread's own page at its section heading", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -2861,7 +2866,7 @@ test("Open page of a comment thread anchored in a project document opens the thr
     );
   } finally {
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3030,7 +3035,7 @@ async function paneBody(): Promise<HTMLElement> {
 }
 
 test("a comment thread on an issue shows the issue and the thread, with no document", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const { view } = renderThread(threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } }));
   try {
     const body = await paneBody();
@@ -3042,10 +3047,10 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
       "href",
       "/issues/CORE-1?comment=comment-1"
     );
-    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await waitFor(() => expect(getComment.mock.calls.map(([id]) => id)).toEqual(["comment-1"]));
   } finally {
     view.unmount();
-    listComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3053,7 +3058,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
 // no subject left and reads as the deleted line, an edited one carries ` · edited`, and one that
 // stands unedited carries neither.
 test("a thread's subject line reads as deleted for a deleted root and marks an edited one", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const subject = async (overrides: Partial<MyReplyThreadRow>) => {
     const { view } = renderThread(
       threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, ...overrides })
@@ -3079,7 +3084,7 @@ test("a thread's subject line reads as deleted for a deleted root and marks an e
     expect(deleted).toContain("Deleted by alice");
     expect(deleted).not.toContain("edited");
   } finally {
-    listComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3150,7 +3155,7 @@ test("an ask's thread shows the ask's own card", async () => {
 });
 
 test("a comment thread in a document opens that document at its block", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3166,7 +3171,7 @@ test("a comment thread in a document opens that document at its block", async ()
     expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
   } finally {
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3174,7 +3179,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   // On the fake clock from before the first render, so the settle the pane starts there is a
   // timer this test moves the clock past rather than a wait of its own.
   jest.useFakeTimers();
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3184,6 +3189,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
+    await tick(0);
     const body = await paneBody();
     expect(body).toHaveAttribute("data-inbox-pane-body", "document");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
@@ -3195,12 +3201,12 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   } finally {
     realClock();
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
 test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3246,7 +3252,7 @@ test("a comment thread in a document does not fall back while earlier batches ar
   } finally {
     build.resolve();
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3320,7 +3326,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
   }
 });
 
-/** A thread's root comment on `issueKey`, as the issue's comments read answers it. */
+/** A thread's root comment on `issueKey`, as the comment read answers it. */
 function rootComment(id: string, issueKey: string): Comment {
   return {
     ...commentDeliveryFields(),
@@ -3357,10 +3363,16 @@ test("the next thread's reply box shows no upload refused in the thread before i
     threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false }),
     {
       seed: (client) => {
-        client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+        client.setQueryData(["comment", "comment-1"], {
+          comment: rootComment("comment-1", "CORE-1"),
+          replies: [],
+        });
         // The second thread's comments are read already, as they are once the reader has been
         // on its row, so the column draws its box at once, with no skeleton between the two.
-        client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+        client.setQueryData(["comment", "comment-9"], {
+          comment: rootComment("comment-9", "CORE-2"),
+          replies: [],
+        });
       },
     }
   );
@@ -3408,10 +3420,16 @@ test("text typed and not sent in a thread's reply box waits there for the reader
   const first = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false });
   const { rerender, view } = renderThread(first, {
     seed: (client) => {
-      client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+      client.setQueryData(["comment", "comment-1"], {
+        comment: rootComment("comment-1", "CORE-1"),
+        replies: [],
+      });
       // The second thread's comments are read already, as they are once the reader has been on
       // its row, so the column draws its box at once, with no skeleton between the two.
-      client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+      client.setQueryData(["comment", "comment-9"], {
+        comment: rootComment("comment-9", "CORE-2"),
+        replies: [],
+      });
     },
   });
   try {
