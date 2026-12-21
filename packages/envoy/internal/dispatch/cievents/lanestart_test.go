@@ -218,6 +218,9 @@ func TestAMergeGroupStatusCreatedBeforeTheLaneStartReadsIncomplete(t *testing.T)
 	w := newWorld(t)
 	group, open := headSHA(30), headSHA(31)
 	w.attempt(attemptSeed{run: 300, attempt: 1, suite: 300, sha: group, status: "completed", event: "merge_group"})
+	// A merge-group head is one whose merge_group run was stored in the last 30 days; the seed's
+	// clock (t0) is older.
+	w.exec(`update ci_workflow_runs set first_stored_at = now() where head_sha = $1`, group)
 	w.openHead(testRepo, 31, open)
 	seq := sequence{next: 100}
 	status := func(sha, context string, created time.Time) {

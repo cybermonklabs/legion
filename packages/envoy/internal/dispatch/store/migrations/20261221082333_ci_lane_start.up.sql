@@ -19,7 +19,7 @@
 -- ci_lane_start_heads: the heads the backfill may read at that start (ruling 2's scope): each open
 -- pull request's current head and its former heads, and the head of each pull request merged in
 -- the 30 days before, by coalesce(merged_at, event_at). A merge-group head is none of them.
---   repo                 the repository, owner/name, lower case.
+--   repo                 the repository, owner/name, lower case (the intake writes lower(repo)).
 --   head_sha             the commit.
 --   covered_at, covered_delivery
 --                        the publish time and message id of the backfill's lane_start_cover answer
@@ -37,7 +37,7 @@ create table ci_lane_start (
 );
 
 create table ci_lane_start_heads (
-    repo text not null check (repo = lower(repo)),
+    repo text not null,
     head_sha text not null,
     covered_at timestamptz,
     covered_delivery text,
