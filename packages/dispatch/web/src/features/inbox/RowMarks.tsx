@@ -54,8 +54,10 @@ export function gateLineState(state: ArtifactApproval["state"]): string {
 /** The first step that is not currently approved, or the last when all are approved. */
 export function RowApprovalMark({
   gate,
+  wordsOnly = false,
 }: {
   gate: readonly ApprovalGateLine[] | undefined;
+  wordsOnly?: boolean;
 }): ReactNode {
   if (gate === undefined) return null;
   const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
@@ -65,7 +67,7 @@ export function RowApprovalMark({
   const words = gateLineWords(line.approval, false);
   return (
     <span
-      className={`${approvalPillClassName(state, "compact")} shrink-0 whitespace-nowrap`}
+      className={`${wordsOnly ? "text-xs font-medium" : approvalPillClassName(state, "compact")} shrink-0 whitespace-nowrap`}
       data-inbox-approval={gateLineState(state)}
     >
       {step === undefined ? words : `${step} · ${words}`}

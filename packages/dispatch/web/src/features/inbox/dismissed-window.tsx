@@ -25,7 +25,7 @@ import { type InboxListRow, rowId } from "./list-row";
 const DISMISSED_ROW_GAP = 12;
 
 /** Estimates before the virtualizer has measured the short row or card. */
-export const DISMISSED_SHORT_ROW_PX = 58;
+export const DISMISSED_SHORT_ROW_PX = 56;
 export const DISMISSED_CARD_ROW_PX = 120;
 
 export interface DismissedWindowHandle {
@@ -97,7 +97,7 @@ function useDismissedWindowOptions(
   return {
     count: rows.length,
     estimateSize: () => rowHeight,
-    gap: DISMISSED_ROW_GAP,
+    gap: rowHeight === DISMISSED_CARD_ROW_PX ? DISMISSED_ROW_GAP : 0,
     getItemKey,
     // TanStack's visible range already includes one offscreen row at an edge in a row gap.
     overscan: WINDOW_OVERSCAN - 1,
@@ -324,7 +324,7 @@ function DismissedRows({
   const { scrollMargin } = virtualizer.options;
   return (
     <ul
-      className="flex flex-col gap-3"
+      className={`flex flex-col ${virtualizer.options.gap ? "gap-3" : ""}`}
       onBlur={(event) => {
         const noted = focusedIn.current;
         if (noted === null || !("element" in noted) || noted.element !== event.target) return;

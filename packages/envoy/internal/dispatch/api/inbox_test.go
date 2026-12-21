@@ -40,6 +40,9 @@ func TestInboxCarriesTheIssueStatus(t *testing.T) {
 			// One list query, seven batched ask-detail and gate statements, and
 			// four thread reads. Status must ride on the list query.
 			requireInboxReadStatements(t, counter, target, 12)
+			if status == "in_progress" {
+				recordInboxStatusResponses(t, handler, target, "inbox", response)
+			}
 			rows := decodeBody[[]struct {
 				ID    string          `json:"id"`
 				Issue json.RawMessage `json:"issue"`
@@ -52,6 +55,16 @@ func TestInboxCarriesTheIssueStatus(t *testing.T) {
 			requireInboxRowIssue(t, issues, documentAsk.ID, "", "")
 		})
 	}
+}
+
+func recordInboxStatusResponses(t *testing.T, handler http.Handler, target, name string, plain *httptest.ResponseRecorder) {
+	t.Helper()
+	evidence := newAnswersEvidence(t)
+	if evidence == "" {
+		return
+	}
+	evidence.keep(t, name+"-with-issue-status.json", plain.Body.Bytes())
+	evidence.keep(t, name+"-with-issue-status-trees.json", treesRequest(t, handler, target, true).Body.Bytes())
 }
 
 func setIssueStatusForInboxRead(t *testing.T, handler http.Handler, key, status string) {
