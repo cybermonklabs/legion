@@ -1281,13 +1281,17 @@ html[data-issue-page-drawn]
   margin-bottom: 0.5rem;
 }
 
+/* The block's type, in sentence case at the scale's smallest size: `typed-block-drawing.ts`
+   writes the type's name in lower case with `_` as a space, so its first letter alone is raised. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1rem;
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
   color: var(--color-block-meta-ink);
+}
+
+:is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
+  text-transform: uppercase;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {

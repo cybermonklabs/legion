@@ -13,12 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tests of the guard of a next change (R22): the next change a defect starts
-// starts exactly when no run of its issue is open, of any generation, and only then
-// (startChangeIfDue). A task that waits on its inputs, or whose start waits, holds no change, since
-// it has no open run. When a run of an issue in verifying ends, the start of its next change is
-// judged again (SettleFact, changeAfterRunEnds), so the change starts at the end of the last open
-// run with no other event.
+// Tests of the guard of a next change (R22). With a reason recorded and the change's moment come
+// (changeDue), the change a defect or a failed check asks for does not start while any run of its
+// issue is open, of any generation (startChangeIfDue's read of the open runs): the retro beside the
+// merge holds it here, and an older generation's run holds it in next_change_guard_test.go. A task
+// that waits on its inputs, or whose start waits, holds no change, since it has no open run. When a
+// run of an issue in verifying ends, the start of its next change is judged again (SettleFact,
+// changeAfterRunEnds), so the change starts at the end of the last open run, the retro's report for
+// one, with no other event.
 
 // openRunsDefect is the text of the defect these tests record.
 const openRunsDefect = "The retry never stops past its budget."
@@ -186,23 +188,32 @@ func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 	}
 }
 
-// The guard reads every open run of the issue, of every generation, and no task. LEGION-208 merged
-// into verifying at generation 3, with no merger's completion owed, and a read of its checks that
-// fails records the failed check as a reason and judges the close (judgeCloseNoting), which asks
-// the start:
-//   - with a run of generation 2 open, on a task the plan in force no longer holds, the reason
-//     starts no change at the read; the same fact's settle then ends that run (its generation is
-//     over) and the start judged again at that end (changeAfterRunEnds) starts the change, so the
-//     fact ends with the change started and no run open. The hold at the read itself is not seen
-//     from outside the fact on this path; TestTheNextChangesGuardReadsEachConditionOnEveryPath
-//     sees it on the production check's path, where the older run stays open.
+// A failed read of the checks ends its fact with the next change started, whether the issue's only
+// open run is of an older generation or it has none. LEGION-208 merged into verifying at
+// generation 3, with no merger's completion owed, and a read of its checks that fails records the
+// failed check as a reason and judges the close (judgeCloseNoting), which asks the start
+// (startChangeIfDue):
+//   - with a run of generation 2 open, on a task the plan in force no longer holds, the fact's
+//     settle ends that run, since its generation is over (SettleFact's core settle, run_end.go:191),
+//     and judges the start again at that end (changeAfterRunEnds, run_end.go:194 and :630), so the
+//     fact ends with the change started and no run open.
 //   - with no run open, and the plan's other tasks waiting on their inputs (one at no act, one that
 //     passed its step and waits for the attestation of its input), the reason starts the change at
 //     once. Its control: a guard that also holds the change for a task that is not done, under
 //     which it starts nothing at the read.
 //
+// It does not test the guard's read of the open runs (startChangeIfDue's OpenRuns,
+// next_change.go:771-779). In the first case the guard holds the change at the read and the
+// settle's second ask starts it; with the guard removed the read starts it, so the fact ends the
+// same way, and nothing outside the fact can tell the two apart. The guard's hold for a run of an
+// older generation is tested on the production check's path, where that run stays open through
+// its fact (TestTheNextChangesGuardReadsEachConditionOnEveryPath, "a production check's fail, a
+// run of an older generation is open"), and its hold for the retro beside the merge is tested by
+// TestADefectsNextChangeWaitsForTheOpenRetroBesideTheMerge and
+// TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange.
+//
 // Each ends with the next change at generation 4 and no run open.
-func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
+func TestTheChangeStartsByTheEndOfTheFactWhenItsOnlyRunIsOlderOrItHasNone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
