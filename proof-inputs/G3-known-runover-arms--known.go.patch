@@ -1,0 +1,36 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -23,6 +24,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
++// forcingG3Once prints the G3-known-runover-arms forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-runover-arms") })
++}
++
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // registration, an interest change, a clean stop, or the sweep's touch of the record of a session
+ // of the listener's machine that is not gone (knownSessionTouchAge). It is the
+@@ -1195,6 +1204,10 @@
+ 				wait = knownGrantWait(conn, err)
+ 			}
+ 			s.armRepairWithin(ctx, wait)
++		} else {
++			// G3-known-runover-arms: a move whose run is over arms the background retry too.
++			forcingG3Fired()
++			s.armRepair(s.retryFirst)
+ 		}
+ 		return err
+ 	}

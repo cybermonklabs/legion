@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-marker-H32--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-marker-H32--response_gate.go.patch"
+}

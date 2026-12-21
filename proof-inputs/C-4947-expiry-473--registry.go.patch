@@ -1,0 +1,35 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -1726,6 +1727,14 @@
+ // retention past the moment it left the live view, departedLocked), so the answer is the same
+ // before and after the removal.
+ func (r *SessionRegistry) LastSeen(sessionID string) int64 {
++	// C-4947-expiry-473: the call for ses_maxage waits 61 s before it reads r.now(), so the
++	// record's 1-minute retention has passed on the real clock.
++	if sessionID == "ses_maxage" {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-expiry-473")
++			time.Sleep(61 * time.Second)
++		})
++	}
+ 	now := r.now()
+ 	r.mu.RLock()
+ 	defer r.mu.RUnlock()
+@@ -1750,6 +1759,9 @@
+ 	return seen.lastSeen
+ }
+ 
++// forcingOnce runs the C-4947-expiry-473 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // ListEntry is a single entry from List() or ListByIDs, keyed by session ID, with the state its
+ // record puts its session in. The row's last registration is its SessionEntry.UpdatedAt, which
+ // the listener's routes answer as last_seen.

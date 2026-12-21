@@ -1,0 +1,44 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -58,6 +59,24 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-reread-unfollowed-delete forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-reread-unfollowed-delete") })
++}
++
++// forcingG3Follows is G3-reread-unfollowed-delete: only the watcher's first read, generation 1, restores
++// following when it completes; a re-read leaves the copy not following.
++func forcingG3Follows(generation uint64) bool {
++	if generation > 1 {
++		forcingG3Fired()
++		return false
++	}
++	return true
++}
+ 
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+@@ -891,7 +910,7 @@
+ 		w.reading = false
+ 	}
+ 	if w.completes(generation) {
+-		w.following = true
++		w.following = forcingG3Follows(generation)
+ 		w.completedOnce = true
+ 		w.staleSince = time.Time{}
+ 		w.advanceApplied(read.Epoch, read.LastSeq)

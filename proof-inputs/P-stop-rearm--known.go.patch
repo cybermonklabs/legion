@@ -1,0 +1,20 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -688,14 +688,12 @@
+ }
+ 
+ // armRepairLocked is armRepair's step, for a caller holding repairMu.
++var forcingStopRearmOnce sync.Once
++
+ func (s *KnownSessions) armRepairLocked(wait time.Duration) {
++	forcingStopRearmOnce.Do(func() { fmt.Println("FORCING FIRED: P-stop-rearm") })
+ 	if s.repairing {
+ 		return
+-	}
+-	select {
+-	case <-s.stopped:
+-		return
+-	default:
+ 	}
+ 	s.repairing = true
+ 	go s.repairUntilStopped(wait)

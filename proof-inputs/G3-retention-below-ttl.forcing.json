@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "G3-retention-below-ttl--registry.go.patch"
+}

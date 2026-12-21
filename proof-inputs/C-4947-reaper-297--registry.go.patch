@@ -1,0 +1,40 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,9 +7,11 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -20,6 +22,13 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The C-4947-reaper-297 forcing (forced-run.sh): forcingEntryStateOnce prints its marker once, and
++// forcingEntryStateTaken is set by the first call of EntryState, which it holds.
++var (
++	forcingEntryStateOnce  sync.Once
++	forcingEntryStateTaken atomic.Bool
++)
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -957,6 +966,11 @@
+ // (Refresh). A caller naming a session asks Lookup, which reads the record and judges it
+ // together.
+ func (r *SessionRegistry) EntryState(entry SessionEntry) State {
++	// C-4947-reaper-297: the first call waits 61 s before it reads the registry's clock.
++	if forcingEntryStateTaken.CompareAndSwap(false, true) {
++		forcingEntryStateOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-reaper-297") })
++		time.Sleep(61 * time.Second)
++	}
+ 	return r.stateOf(entry, r.now())
+ }
+ 

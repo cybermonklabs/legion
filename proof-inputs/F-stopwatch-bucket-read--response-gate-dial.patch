@@ -1,0 +1,11 @@
+--- a/internal/session/stopwatch_test.go
++++ b/internal/session/stopwatch_test.go
+@@ -132 +132 @@
+-	_, uri := testnats.Start(t)
++	_, uri := testnats.Start(t); uri = testnats.ResponseGateURL(t, uri, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 11}, 11*time.Second)
+@@ -173 +173 @@
+-	if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
++	targetStart := time.Now(); if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
+@@ -175 +175 @@
+-	}
++	}; t.Logf("FORCING TARGET: %s took %s", "the Rewatch after StopWatch", time.Since(targetStart))
