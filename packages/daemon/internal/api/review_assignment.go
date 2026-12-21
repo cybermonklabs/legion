@@ -208,10 +208,11 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 // (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end, on
 // the assignment just recorded. The retry is a start a route asks for, so it is posted as every
 // such start is (startUnderWay): the route goes on once the launch is written rather than once the
-// start has ended, and a daemon that is stopping begins none, which the caller answers. A retry
-// that the machine refuses or that fails is logged and leaves the assignment recorded and the
-// answer as it is, but a retry the window after a refused claim write held, which makes nothing:
-// it is answered as the claim and the wait (heldRetry), which the caller answers 503
+// start has ended, and a daemon that is stopping begins none, which the caller answers. A
+// preparation or a retry that the machine refuses or that fails is logged and leaves the
+// assignment recorded and the answer as it is, but one the window after a refused claim write
+// held, which makes nothing — the preparation's emptying of the window of failed launches
+// included — is answered as the claim and the wait (heldRetry), which the caller answers 503
 // STORE_UNAVAILABLE (storeUnavailable), the assignment recorded, so the architect assigns it again.
 func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string, held *heldRetry) {
 	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer, "")
@@ -231,6 +232,9 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 	decided()
 	if err != nil {
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
+		if _, waits := supervise.WritesHeld(err); waits {
+			return "", &heldRetry{token: token, err: err}
+		}
 		return "", nil
 	}
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token})

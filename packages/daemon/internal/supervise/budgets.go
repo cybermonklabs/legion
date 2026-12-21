@@ -639,10 +639,13 @@ func (m *Machine) endLaunchFailureHold() {
 //     nothing then (RunsNothingState, no process recorded): one that started between the caller's
 //     read and this lock is refused (RefusedError), with nothing changed.
 //
-// A claim with no failed launch counted and no session to leave is written nowhere. by is who
-// asked, the source of a person's or the controller's retry or the architect's claim, which the
-// lines and the abandoned record name. It is a locked section of its own and ends in unlock, as
-// Retree is.
+// A claim with no failed launch counted and no session to leave is written nowhere. One the window
+// after a refused claim write's read holds is changed nowhere either: the preparation answers the
+// window's wait (writesHeld), as a revive in the window does, so its asker is answered that the
+// claim's writes wait and asks again once the window is over, rather than leave a change in memory
+// over a row that never took it. by is who asked, the source of a person's or the controller's
+// retry or the architect's claim, which the lines and the abandoned record name. It is a locked
+// section of its own and ends in unlock, as Retree is.
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -654,27 +657,30 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
 	}
-	changed := false
-	if len(m.claim.LaunchFailureTimes) > 0 {
+	launches, session := len(m.claim.LaunchFailureTimes) > 0, fresh && m.claim.Session != ""
+	if !launches && !session {
+		return "", nil
+	}
+	if until, waits := m.writesWait(); waits {
+		return "", m.writesHeld(until)
+	}
+	var why string
+	if session {
+		if why, err = forgottenBy(by); err != nil {
+			return "", err
+		}
+	}
+	if launches {
 		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
 			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
-		changed = true
 	}
-	if fresh && m.claim.Session != "" {
-		why, err := forgottenBy(by)
-		if err != nil {
-			return "", err
-		}
+	if session {
 		forgot = m.claim.Session
 		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
 			"by", string(by), "session", forgot, "state", m.claim.State)
 		m.forgetSession(why)
-		changed = true
-	}
-	if !changed {
-		return "", nil
 	}
 	if err := m.persist(ctx); err != nil {
 		return "", err
