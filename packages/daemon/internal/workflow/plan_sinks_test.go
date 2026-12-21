@@ -27,8 +27,8 @@ import (
 const (
 	sinksHoldReason  = "plan-sinks"
 	sinksHeldCode    = "PLAN_SINKS_HELD"
-	sinksHeldLine    = "workflow: this release holds an issue whose plan has other than one task that no task needs"
-	sinksRefusedLine = "workflow: a completion of an issue held for its plan's tasks that no task needs is refused"
+	sinksHeldLine    = "workflow: this release holds an issue whose plan of two or more tasks records no needs"
+	sinksRefusedLine = "workflow: a completion of an issue held for its plan's unrecorded needs is refused"
 	// sinksVersionWords is the part of the hold's words (record.PlanSinksWords) that names what
 	// ends it, which the architect's notice, the refusal of a completion and the status write of a
 	// person's todo on the held root all carry.
@@ -702,30 +702,36 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 }
 
 // A fact that is no agent's call, whose move hands the workflow core a start of an issue held for
-// its plan's tasks that no task needs, is applied, and the start waits for the version that ends
-// the hold, which makes it once. The fact here is the end of task d's join (intake.TaskJoined, the
+// its plan's unrecorded needs, is applied, and the start waits for the version that ends the hold,
+// which makes it once. The fact here is the end of task d's join (intake.TaskJoined, the
 // task_branch row's answer), which starts d's step as a GitHub review or merge that moves a task
 // does, through the same hand-off (giveStarts). Before, the core's refusal of that start failed the
 // whole fact, which intake would give up within the hour (its giveUpDue), losing what the fact
-// carried. The plan is waitingSteps' with z needing nothing, so m, y, d and z are four tasks no task
-// needs. The control is waitingSteps' own plan, z needing m, y and d, whose join end starts d's
-// tester at once.
+// carried. The held plan is waitingSteps' with every needs array emptied, as Legion stored plans
+// before it recorded task needs (record.NeedsUnrecorded), and d's join names no needs, as such a
+// plan's join does; the version that ends the hold keeps every started task with no needs and
+// gives z, never started, the needs of the four others. The control is waitingSteps' own plan,
+// whose needs are recorded, z needing m, y and d: its join end starts d's tester at once.
 func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()
-	joined := func(root record.Issue) intake.TaskJoined {
-		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"c"}, Attempt: 1}
+	joined := func(root record.Issue, needs ...string) intake.TaskJoined {
+		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: needs, Attempt: 1}
 	}
 	t.Run("held", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root, apply := waitingSteps(t)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and task = 'z'`, root.Key, root.Generation)
+			tag, err := tx.Exec(t.Context(), `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and cardinality(needs) > 0`,
+				root.Key, root.Generation)
+			if err == nil && tag.RowsAffected() != 2 {
+				err = fmt.Errorf("emptied the needs of %d tasks of %s, want d's and z's", tag.RowsAffected(), root.Key)
+			}
 			return err
 		})
 		rebooted(t, pool)
 		joinFactSpent(t, "the boot", apply("boot", intake.DaemonBooted{Boot: 1}))
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != sinksHoldReason {
-			t.Fatalf("%s after the boot stands %s, want held for its plan's tasks that no task needs: the case's premise", root.Key, sinksSeen(t, pool, engine, root.Key))
+			t.Fatalf("%s after the boot stands %s, want held for its plan's unrecorded needs: the case's premise", root.Key, sinksSeen(t, pool, engine, root.Key))
 		}
 		joinFactSpent(t, "the end of d's join on the held issue", apply("task-joined", joined(root)))
 		if d := tasksOf(t, pool, engine, root.Key)["d"]; d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone {
@@ -756,7 +762,7 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 		}
 		mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
-			keyed(t, "d", "", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer"}, "m", "y", "d"))))
+			keyed(t, "d", "", []string{"tester"}), keyed(t, "z", "", []string{"implementer"}, "c", "m", "y", "d"))))
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
 			t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
 		}
@@ -768,10 +774,10 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 		}
 		assertStartOf(t, starts[0], "d")
 	})
-	t.Run("control: a plan of one task that no task needs", func(t *testing.T) {
+	t.Run("control: a plan whose needs are recorded", func(t *testing.T) {
 		t.Parallel()
 		pool, _, root, apply := waitingSteps(t)
-		joinFactSpent(t, "the end of d's join", apply("task-joined", joined(root)))
+		joinFactSpent(t, "the end of d's join", apply("task-joined", joined(root, "c")))
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
 		if len(starts) != 1 {
 			t.Fatalf("the tester's starts of %s after the end of d's join = %+v, want d's one at once", root.Key, starts)
@@ -965,6 +971,45 @@ func taskBranch(t *testing.T, pool *pgxpool.Pool, key, task string) string {
 		t.Fatalf("task %s of %s has no branch", task, key)
 	}
 	return branch
+}
+
+// The boot holds only a plan whose needs were never recorded (record.NeedsUnrecorded): two or more
+// tasks, no needs among them, as Legion stored plans before it recorded task needs
+// (legion-v26.9.0). A plan whose needs are recorded is never held, whatever number of its tasks no
+// task needs: the red case is a plan of a done, b at its merge needing a, and c at its merge, so b
+// and c are two tasks that no task needs, which intake refuses today (plan.Supported) and the work
+// that makes several such tasks legal will store; seedTasks writes it to its rows directly. Before,
+// the boot held it for its two such tasks. A plan of one task is not held either. The held
+// control is a plan of a and b at their merges with no needs.
+func TestTheBootHoldsOnlyAPlanWhoseNeedsWereNeverRecorded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		tasks []planTask
+		held  bool
+	}{
+		{name: "control: two tasks with no needs recorded", held: true,
+			tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}},
+		{name: "two tasks that no task needs, with the plan's needs recorded",
+			tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a"), atMerge("c", record.TaskRunning)}},
+		{name: "control: a plan of one task",
+			tasks: []planTask{atMerge("a", record.TaskRunning)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: tc.tasks})
+			if tc.held {
+				heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
+				return
+			}
+			if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil && issue.Hold.Reason == sinksHoldReason {
+				t.Fatalf("%s after the boot stands %s, want it not held for its plan", root.Key, sinksSeen(t, pool, engine, root.Key))
+			}
+			if held := noticesOf(t, pool, root.Key, "held"); len(held) != 0 {
+				t.Fatalf("the boot told %s's architect %+v, want no held notice", root.Key, held)
+			}
+		})
+	}
 }
 
 // (d) The control of (a), (b) and (c): a plan of one task that no task needs, b needing a, a done

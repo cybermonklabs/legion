@@ -1201,18 +1201,20 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 	return at, hold
 }
 
-// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan with no one
-// task that merges (record.MergingTaskOf: other than one task that no task needs, and not one of
-// several standing at its merge with every other done): no walk merges, as walksOf marks the one
-// task that merges (Walk.Merges). Never for a run with no plan rows, whose one walk merges.
+// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan whose needs
+// were never recorded with no one task that merges, the hold of its plan's unrecorded needs
+// (record.SinksHold): two or more walks, none with needs (record.NeedsUnrecorded), and no walk
+// merges, as walksOf marks the one task that merges (Walk.Merges, record.MergingTaskOf: one at its
+// merge with every other done). Never for a run with no plan rows, whose one walk merges, nor for
+// a plan whose needs are recorded, whatever number of its tasks no task needs.
 func sinksHeld(tasks []Walk) bool {
-	if len(tasks) == 0 || !tasks[0].Stored {
+	if len(tasks) == 0 || !tasks[0].Stored || !record.NeedsUnrecorded(tasks, func(w Walk) []string { return w.Needs }) {
 		return false
 	}
 	return !slices.ContainsFunc(tasks, func(w Walk) bool { return w.Merges })
 }
 
-// sinksHoldFrom is the phase the hold of a plan's tasks that no task needs is from, where issue's
+// sinksHoldFrom is the phase the hold of a plan's unrecorded needs is from, where issue's
 // tasks and own states put it at at with hold (tasksStandingOf), its change not merged: the origin
 // of the hold it stood in (none where the record knows none), and else a phase a hold is from
 // (issues_held_from_check) for each wait of the issue's own: no act (admitted) for a root that waits

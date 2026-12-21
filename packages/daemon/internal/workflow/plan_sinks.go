@@ -13,39 +13,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planSinksHeldLine is the log line of the beginning of the hold of an issue for the tasks of its
-// plan that no task needs (sinksHoldBegan), one for each issue each time its hold begins, whichever
-// write first derives it: at the boot, at the workflow core's load, at a carry, at a first step or
-// at the move of a task. The first boot of the release that holds such issues counts them by it.
-// The line names the release's own rule, not a lasting one: a later release that merges plans of
-// several such tasks holds none of them for it.
-const planSinksHeldLine = "workflow: this release holds an issue whose plan has other than one task that no task needs, and the workflow core steps none of its work"
+// planSinksHeldLine is the log line of the beginning of the hold of an issue for its plan's
+// unrecorded needs (sinksHoldBegan): a plan of two or more tasks with no needs recorded among them
+// (record.NeedsUnrecorded), with no one task that merges. One line for each issue each time its
+// hold begins, whichever write first derives it: at the boot, at the workflow core's load, at a
+// carry, at a first step or at the move of a task. The first boot of the release that holds such
+// issues counts them by it.
+const planSinksHeldLine = "workflow: this release holds an issue whose plan of two or more tasks records no needs, and the workflow core steps none of its work"
 
 // planSinksRefusedLine is the log line of each completion refused PLAN_SINKS_HELD
 // (RefusedForSinks): one for each refused call, so the release counts the calls the hold refused.
-const planSinksRefusedLine = "workflow: a completion of an issue held for its plan's tasks that no task needs is refused, and nothing of it is recorded"
+const planSinksRefusedLine = "workflow: a completion of an issue held for its plan's unrecorded needs is refused, and nothing of it is recorded"
 
-// planSinksTodoLine is the log line of a person's todo on a root held for the tasks of its plan
-// that no task needs (releaseHeldRoot): the todo is taken, the hold stands, nothing of the root
-// starts, and the version its architect registers is what ends it. One line for each such todo.
-const planSinksTodoLine = "workflow: a todo on a root held for its plan's tasks that no task needs keeps the hold, and starts nothing"
+// planSinksTodoLine is the log line of a person's todo on a root held for its plan's unrecorded
+// needs (releaseHeldRoot): the todo is taken, the hold stands, nothing of the root starts, and the
+// version its architect registers is what ends it. One line for each such todo.
+const planSinksTodoLine = "workflow: a todo on a root held for its plan's unrecorded needs keeps the hold, and starts nothing"
 
 // sinksDeferredStartLine is the log line of each start a fact made of an issue held for its plan's
-// tasks that no task needs, which the workflow core refused for the hold (giveStarts): the fact is
-// applied, the task's move written, and the start deferred to the version that ends the hold
-// (endSinksHold).
-const sinksDeferredStartLine = "workflow: a start of an issue held for its plan's tasks that no task needs waits for the version that ends the hold"
+// unrecorded needs, which the workflow core refused for the hold (giveStarts): the fact is applied,
+// the task's move written, and the start deferred to the version that ends the hold (endSinksHold).
+const sinksDeferredStartLine = "workflow: a start of an issue held for its plan's unrecorded needs waits for the version that ends the hold"
 
 // sinksCallRefusedLine is the log line of each call of an agent refused PLAN_SINKS_HELD up front
 // (sinksHeldCall): one for each refused call, naming the call, the issue and the plan's version.
-const sinksCallRefusedLine = "workflow: a call of an agent on an issue held for its plan's tasks that no task needs is refused, and nothing of it is recorded"
+const sinksCallRefusedLine = "workflow: a call of an agent on an issue held for its plan's unrecorded needs is refused, and nothing of it is recorded"
 
 // sinksEndStartsLine is the log line of each start the version that ends the hold makes of a task
 // that stood at a step with no run (endSinksHold).
 const sinksEndStartsLine = "workflow: the version that ends the hold of its issue starts a task that stood at a step with no run"
 
 // sinksHeldCall is the refusal, before any write, of an agent's call on an issue held for its
-// plan's tasks that no task needs (record.SinksHold): a worker's move back (BackwardMove), the
+// plan's unrecorded needs (record.SinksHold): a worker's move back (BackwardMove), the
 // architect's sign-off (SignOff), the implementer's retro report (RetroReport), the owner's stop
 // of a task (TaskStopped), a report or withdrawal of a defect (DefectReport, DefectWithdrawal), the
 // close of a root (CloseRoot), a worker's declaration of a wait (WaitDeclared) and a retry or
@@ -115,8 +114,8 @@ func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		instruction}, nil
 }
 
-// HoldForSinks holds issue, as the record holds it in tx, for the tasks of its plan in force at its
-// generation that no task needs (record.SinksHold, record.HoldPlanSinks), and answers the hold's
+// HoldForSinks holds issue, as the record holds it in tx, for the unrecorded needs of its plan in
+// force at its generation (record.SinksHold, record.HoldPlanSinks), and answers the hold's
 // words (record.PlanSinksWords) and whether issue is so held. The issue is written where its rows
 // put it each time (writeIssue, whose one function derives the hold: derivedStanding), so rows that
 // moved past the hold leave it, and the write that first puts it in the hold begins it
@@ -145,7 +144,7 @@ func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return record.PlanSinksWords(issue.Key, stored, sinks), true, nil
 }
 
-// sinksHoldBegan begins the hold of written for the tasks of its plan that no task needs, which
+// sinksHoldBegan begins the hold of written for its plan's unrecorded needs, which
 // the write of prior, its copy before, has just put it in (putStanding): it logs the hold's line
 // once (planSinksHeldLine), naming the issue and the plan's version, dates the hold (holdBegan, out
 // of prior's phase), and tells the architect, once, the hold's words with what the hold does to the
@@ -178,7 +177,7 @@ func (e *Engine) RefusedForSinks(ctx context.Context, issue record.Issue, versio
 }
 
 // takeHeldTaskMerge takes the merge of pr, the own pull request of s's task, which stands at its
-// merge in an issue held for its plan's tasks that no task needs (record.SinksHold: two such tasks
+// merge in an issue held for its plan's unrecorded needs (record.SinksHold: two of its tasks
 // at their merges, or one there while another has work). The hold starts no merger, but a person
 // may merge the pull request on GitHub anyway: the merge is that task's alone, so its open runs end
 // and it is done at its merge, and the issue is written where its rows then put it (writeIssue),
@@ -208,16 +207,16 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a merged pull request of a task at its merge, in an issue held for its plan's tasks that no task needs, moves that task alone on",
+	e.logOnCommit(ctx, "workflow: a merged pull request of a task at its merge, in an issue held for its plan's unrecorded needs, moves that task alone on",
 		"issue", s.issue.Key, "task", s.Task(), "pullRequest", prName(pr.Repo, pr.Number), "phase", written.Phase)
 	return nil
 }
 
 // endSinksHold writes key where its rows put it once a version of its plan is written over the
-// version that held it for its tasks that no task needs (held, the issue as the version's
-// judgement read it): intake holds every version to one such task, so the version ends the hold
-// (derivedStanding), and the line says so. An issue the version found held for no such plan is
-// written by what the version starts (afterVersion), as before.
+// version that held it for its unrecorded needs (held, the issue as the version's judgement read
+// it): every version intake takes records the needs of a plan of two or more tasks, or holds one
+// task, so the version ends the hold (derivedStanding), and the line says so. An issue the version
+// found held for no such plan is written by what the version starts (afterVersion), as before.
 //
 // It then starts what the hold deferred. While the issue was held, a fact other than an agent's
 // call could move a task to a step and hand its start to the core, which refused it for the hold
@@ -241,7 +240,7 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	if err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a version of the plan with one task that no task needs ends the hold of its issue",
+	e.logOnCommit(ctx, "workflow: a version of the plan that records its tasks' needs ends the hold of its issue",
 		"issue", held.Key, "generation", held.Generation, "version", version, "phase", written.Phase)
 	return e.startDeferredSteps(ctx, tx, written)
 }
