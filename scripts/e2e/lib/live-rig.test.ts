@@ -60,14 +60,13 @@ ${body}`;
   return run;
 }
 
-/** live_rig_model MODEL under ENV: its status, what it printed and its reason. */
-function model(name: string, env: Record<string, string> = {}) {
-  return harness(["live_rig_model"], `live_rig_model ${JSON.stringify(name)}`, env);
-}
-
 host.describe("live_rig_model", () => {
   test("takes the stand-in for either when the run names no key", () => {
-    expect(model("either")).toEqual({ code: 0, out: "standin\n", err: "" });
+    expect(harness(["live_rig_model"], "live_rig_model either")).toEqual({
+      code: 0,
+      out: "standin\n",
+      err: "",
+    });
   });
 });
 

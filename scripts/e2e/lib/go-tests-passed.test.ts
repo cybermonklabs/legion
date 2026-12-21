@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
 // `go test` exits 0 when no tests match or all matching tests skip. The proof must read each
 // named test's own PASS line and must also refuse a non-zero exit.
@@ -157,6 +158,61 @@ describe("go_tests_passed", () => {
     const { code, out, err } = call(log, [name]);
     expect({ code, out }).toEqual({ code: 1, out: `${name}\n` });
     expect(err).toContain(log);
+  });
+});
+
+describe("controller-sweep-kind.sh's drive", () => {
+  const script = join(e2e, "controller-sweep-kind.sh");
+  const fn = scriptFunctions(script);
+  const helperGuard = nameMissingHelpers(script);
+  const testName = "TestTheControllerOrphanSweepLive";
+  // The Docker stand-in runs the container's own command with the host's shell.
+  const docker = `while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
+[ "$#" -gt 0 ] || { echo "the docker stand-in found no sh command to run" >&2; exit 125; }
+shift
+exec sh "$@"`;
+
+  function drive(lines: readonly string[], status: number) {
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    const work = join(dir, "work");
+    mkdirSync(bin);
+    mkdirSync(work);
+    program(join(bin, "docker"), docker);
+    const driver = standIn(join(dir, "controller-sweep.test"), lines, status);
+    const run = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `set -euo pipefail
+${helperGuard}
+. ${JSON.stringify(lib)}
+${fn("fail")}
+${fn("drive")}
+work=${JSON.stringify(work)} driver=fixture-sweep-driver pg=fixture-sweep-pg kind_context=kind-fixture
+image=example.invalid/legion-worker@sha256:${"0".repeat(64)}
+check=sweep
+drive kept "$1" 'the driver'`,
+        "bash",
+        driver.path,
+      ],
+      { env: { PATH: `${bin}:${process.env.PATH ?? ""}` } }
+    );
+    const err = run.stderr.toString();
+    expectNoMissingHelpers(run.stdout.toString(), err);
+    return { code: run.exitCode, err };
+  }
+
+  test("fails a driver that exits 0 with no PASS line, naming the test", () => {
+    const run = drive(noTestsRan, 0);
+    expect(run.code).toBe(1);
+    expect(lineStarting(run.err, "FAIL sweep: ")).toContain(testName);
+  });
+
+  test("fails a driver that exits non-zero on its status, though it printed the PASS line", () => {
+    const run = drive([`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "FAIL"], 1);
+    expect(run.code).toBe(1);
+    expect(lineStarting(run.err, "FAIL sweep: ")).toBe("FAIL sweep: the driver failed");
   });
 });
 

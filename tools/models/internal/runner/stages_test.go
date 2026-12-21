@@ -120,6 +120,23 @@ func TestFaultsAreRoutedWhereNoSearchRuns(t *testing.T) {
 	}
 }
 
+func TestSimulationNoResultIsNotDeferred(t *testing.T) {
+	s, m := searchFixture(t)
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if isTranspile(c) {
+			return checker.Output{Text: transpiled}
+		}
+		if isTLC(c) {
+			return checker.Output{Text: tlcOK}
+		}
+		return checker.Output{Problem: "timed out", Code: -1}
+	}
+	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+	if s.results.Rows[0].Verdict.Status != verdict.NoResult || s.results.ExitCode() != 1 {
+		t.Fatal(s.results.Rows)
+	}
+}
+
 func TestDeferredBaselineDoesNotDropSimulateOnlyFault(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "mutex", Kind: "hold"}}

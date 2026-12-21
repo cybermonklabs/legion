@@ -267,7 +267,7 @@ function bothPartsRun(
   key: KeyRun = {}
 ) {
   const dir = scratch();
-  const env = liveDaemonStandIns(dir, { driverOutput: partOneDriver });
+  const env = liveDaemonStandIns(dir, partOneDriver);
   for (const name of callerVariables) delete env[name];
   for (const name of Object.keys(env)) {
     if (/^(GIT_|JJ_)/.test(name)) delete env[name];
@@ -403,6 +403,23 @@ const onePlan = plan(
 // of the pick that did not pass still reads FAIL. The counts and the checks follow the driver's
 // plan, and a pick the driver refuses is refused in its words.
 gitHost.describe("the script's run of both parts", () => {
+  test("reads PASS for a full run, which picks nothing", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, [
+      ...runsOf(a4, "head", passed, passed, passed),
+      ...runsOf(off, "head", passed, passed, passed),
+      ...runsOf(off, "base", failed, failed, failed),
+      ...runsOf(answers, "head", passed, passed, passed),
+    ]);
+    expect(run.code).toBe(0);
+    expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
+    expect(run.last).toEndWith(
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a4 head 3/3 ${a4Head}; off head 3/3, base 0/3 (control bites); answers head 3/3 ${answersHead}; model calls: 12)`
+    );
+    // The plan check's build is the run's one: each part's driver check takes it and builds none.
+    expect(run.out.match(/^ {3}built .+\.test from /gm)).toHaveLength(1);
+    expect(run.out.match(/^ {3}the caller built .+; this check builds nothing$/gm)).toHaveLength(2);
+  }, 60_000);
+
   test("reads MEASURED, not PASS, for APPROVED_VERSION_NEWS_ARM=base, naming each head arm it left out", () => {
     const run = bothPartsRun(
       { APPROVED_VERSION_NEWS_ARM: "base" },

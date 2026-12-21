@@ -89,16 +89,15 @@ function python(): string {
 type Read = readonly string[] | { readonly error: string };
 
 /**
- * Runs the script with `args` (the window's START and END unless given) and `environment`, with a
- * stand-in gcloud first on PATH, which does `entries[i]` for the query of routes[i] (prints nothing
+ * Runs the script for the fixture's window and environment. The stand-in gcloud is first on PATH
+ * and prints `entries[i]` for the query of routes[i] (prints nothing
  * for a route `entries` does not hold) and writes each argument vector it was given, each argument
  * on a line and a blank line after it. Answers the exit status, the printed lines, the error output
  * and those argument vectors.
  */
 function run(
   entries: Record<number, Read>,
-  environment: Record<string, string> = { LOGGING_PROJECT: project },
-  args: readonly string[] = [start, end]
+  environment: Record<string, string> = { LOGGING_PROJECT: project }
 ) {
   const dir = scratch();
   const log = join(dir, "gcloud.args");
@@ -119,7 +118,7 @@ function run(
     `#!/bin/sh\nprintf '%s\\n' "$@" "" >>${shellQuote(log)}\ncase "$3" in\n${cases.join("\n")}\nesac\n`,
     { mode: 0o755 }
   );
-  const ran = Bun.spawnSync([python(), script, ...args], {
+  const ran = Bun.spawnSync([python(), script, start, end], {
     env: { PATH: `${dir}:${process.env.PATH ?? ""}`, ...environment },
     stdout: "pipe",
     stderr: "pipe",

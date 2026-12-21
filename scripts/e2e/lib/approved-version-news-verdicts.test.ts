@@ -93,6 +93,77 @@ describe("part one's negative control", () => {
     const control = controlVerdict(proofLog([...setup(), ownFailure, ...goFailure]), 1);
     expect(control).toEqual({ verdict: "bites", counted: "counted=5", said: ownFailure });
   });
+
+  test("does not bite on the line the driver prints when its harness fails at that check", () => {
+    // The base daemon died during the wait: the harness's read of the claim failed the test, and
+    // the driver's run named the step in words of no check.
+    const harness = `FAIL ${a2}: the step stopped on the failure the test log above names`;
+    const control = controlVerdict(
+      proofLog([
+        ...setup(),
+        "    daemon_test.go:961: GET /legion/v1/operator/claims: dial tcp 127.0.0.1:41234: connect: connection refused",
+        harness,
+        `--- FAIL: ${driverTest} (12.20s)`,
+        "FAIL",
+      ]),
+      1
+    );
+    expect(control.verdict).toBe("no control");
+    expect(control.counted).toBe("counted=5");
+    expect(control.said).toStartWith(
+      `no control: the base run stopped at ${a2}'s first one-approval check, but not on that check's own failure`
+    );
+    expect(control.said).toEndWith(harness);
+  });
+
+  test("does not bite on a killed run that printed no FAIL line", () => {
+    const control = controlVerdict(proofLog(setup()), 137);
+    expect(control.verdict).toBe("no control");
+    expect(control.said).toBe(
+      "no control: the base run's driver ended (status 137) with no FAIL line naming a step, a killed or timed-out run"
+    );
+  });
+
+  test("does not bite on a run whose driver never ran", () => {
+    const control = controlVerdict(proofLog(null), 1);
+    expect(control).toEqual({
+      verdict: "no control",
+      counted: "counted=0",
+      said: "no control: the base run failed (status 1) before its driver ran",
+    });
+  });
+
+  test("does not bite on a pass", () => {
+    const control = controlVerdict(
+      proofLog([...setup(), `ok ${a2} (40s)`, `--- PASS: ${driverTest} (300.00s)`]),
+      0
+    );
+    expect(control.verdict).toBe("no control");
+    expect(control.said).toBe("no control: part one passed against the base");
+  });
+
+  test("does not bite on a failure before the step", () => {
+    const setupFailure =
+      'FAIL setup: Dispatch created Approved version news a2, member 0 with key "" and spec ""';
+    const control = controlVerdict(
+      proofLog([`=== RUN   ${driverTest}`, setupFailure, ...goFailure.slice(1)]),
+      1
+    );
+    expect(control.verdict).toBe("no control");
+    expect(control.said).toBe(
+      `no control: the base run failed somewhere other than ${a2}: ${setupFailure}`
+    );
+  });
+
+  test("does not bite on a failure inside the step's setup checks", () => {
+    const early = `FAIL ${a2}: waited 2m0s for the reviewer of AVQ1-1 in a turn; last seen: state ready`;
+    const control = controlVerdict(proofLog([...setup(3), early, ...goFailure.slice(1)]), 1);
+    expect(control.verdict).toBe("no control");
+    expect(control.counted).toBe("counted=3");
+    expect(control.said).toStartWith(
+      `no control: the base run failed at ${a2} after 3 of its checks`
+    );
+  });
 });
 
 const keyScratch = temporaryDirectories("approved-version-news-verdicts-key");

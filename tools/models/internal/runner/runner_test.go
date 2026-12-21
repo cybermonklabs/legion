@@ -266,6 +266,42 @@ func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
 	}
 }
 
+func TestSelectedGoFaultUsesReportForm(t *testing.T) {
+	s, m, stdout := fixture(t)
+	m.GoTests[0].Run = "^TestComparison$"
+	f := faultPatch(t, s, "break-agreement", "source/logic.go", "baseline", "planted")
+	f.Violates = "agrees"
+	m.Faults = []manifest.Fault{
+		f,
+		{Name: "break-mutex", Violates: "mutex"},
+		{Name: "break-filtered-property", Violates: "filtered"},
+	}
+	m.Properties = append(m.Properties, manifest.Property{Name: "mutex", Kind: "hold"})
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if c.Args[1] == "list" {
+			return checker.Output{Text: goPackage + "\n"}
+		}
+		return checker.Output{Text: goEvents("TestComparison", "pass")}
+	}
+	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
+	s.results.Models = []selection.Model{model}
+	s.model(t.Context(), model, nil)
+	rows := s.results.Rows
+	// The Quint fault's property is checked by no selected stage, so it reports NOTRUN.
+	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
+		rows[1].Verdict.Status != verdict.Fail || rows[2].Fault != "break-mutex" ||
+		rows[2].Verdict.Status != verdict.NotRun || rows[2].Verdict.Detail != "fault requires exhaustive" || s.results.ExitCode() != 1 {
+		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
+	}
+	const line = "FAIL fixture agrees fault break-agreement go-tests: fault escaped:"
+	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "- `fixture` / `agrees` / fault `break-agreement` (go-tests): **FAIL** — fault escaped:") {
+		t.Fatalf("stdout:\n%s\nsummary:\n%s", stdout, s.results.Summary())
+	}
+}
+
 func TestInterruptedRunFailsEachUnstartedModel(t *testing.T) {
 	r, first, stdout := leanFixture(t)
 	first.Stages = []string{"build"}
