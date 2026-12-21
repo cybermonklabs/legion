@@ -68,7 +68,8 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	read = r.awaitCloseRead(parent, "the restart", read.readAt, parentSubtree(middle, 1, 2))
 	r.stopParentWaitOwner()
 	r.assertParentWaitTicks(ticks, clock, *waited, fence, workingTester.token)
-	testwait.Eventually(t, "the existing recovery read to finish before the child event", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the recovery read to finish before the child event", func() bool {
+		r.bringParentWaitEffectsDue(clock)
 		return outboxRowsOfKind(t, r.st.Pool(), parent, record.OutboxKindCloseRead) == 0
 	})
 	cue := clock.Now()
@@ -76,16 +77,27 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	changed := func(event doneByChecksEvent) bool { return treeStatusChange(event) == "icebox" }
 	r.person(http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]string{"status": "icebox"}, http.StatusOK, nil)
 	r.awaitApplied("the grandchild's move to icebox", grandchild, changed)
+	r.bringParentWaitEffectsDue(clock)
 	read = r.awaitCloseRead(parent, "the grandchild's move to icebox", cue, parentSubtree(middle, 1, 2))
 	assertNoParentStatusWrite(r, fence)
 
 	changed = func(event doneByChecksEvent) bool { return treeStatusChange(event) == "done" }
 	r.person(http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]string{"status": "done"}, http.StatusOK, nil)
 	r.awaitApplied("the grandchild's close", grandchild, changed)
+	r.bringParentWaitEffectsDue(clock)
 	r.awaitCloseRead(parent, "the last descendant's close", read.readAt, parentSubtree(middle, 2, 2))
 	assertNoParentStatusWrite(r, fence)
 	assertParentWireWrites(r, writes, baseline, nil)
-	closesOnPassOf(r, doneByChecksCheck, doneByChecksMergeCommit)
+	cue = clock.Now()
+	r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
+	r.bringParentWaitEffectsDue(clock)
+	r.awaitCloseRead(parent, "the parent's required pass", cue, eachPasses(doneByChecksCheck))
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to show the checked parent as done", func() bool {
+		r.bringParentWaitEffectsDue(clock)
+		status, err := r.dispatchStatus(parent)
+		return err == nil && status == record.DoneStatus
+	})
+	r.awaitIssue(parent, "the parent's required pass", inPhase(phase.Done))
 	assertSingleParentClose(r, fence)
 	assertParentWireWrites(r, writes, baseline, []string{"done"})
 }
@@ -143,7 +155,7 @@ func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock, 
 		issues: append([]doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification,
 			number: doneByChecksPull, head: stepRecordsHead}}, other...),
 		tune: func(o *overrides) {
-			o.controllerTicks, o.clock = ticks, clock
+			o.controllerTicks, o.clock, o.outboxSweep = ticks, clock, 50*time.Millisecond
 		},
 		dispatchURL: func(base string) string {
 			proxy = newDoneByChecksProxy(t, base)
@@ -266,7 +278,7 @@ func (r *doneByChecksRig) stopParentWaitOwner() {
 	owner := r.worker(claim.RoleArchitect)
 	before := r.d.claim(owner.token)
 	ready := terminalEventID(supervise.Claim{Token: owner.token, Generation: before.Generation}, supervise.StateReady)
-	testwait.Eventually(t, "the owner's ready event and existing notices to settle", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the owner's ready event and existing notices to settle", func() bool {
 		var applied bool
 		if err := r.st.Pool().QueryRow(t.Context(), `select
 			exists(select from processed_events where source = $1 and event_id = $2) and not exists(
@@ -284,12 +296,38 @@ func (r *doneByChecksRig) stopParentWaitOwner() {
 	if status != http.StatusNoContent {
 		t.Fatalf("owner exit = %d %s, want 204", status, body)
 	}
-	testwait.Eventually(t, "the owner's exit to stop its process", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the owner's exit to stop its process", func() bool {
 		got := r.d.claim(owner.token)
 		return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByExit) && got.Locator == nil
 	})
 	owner.closeConn()
+	owner.exited.Store(true)
 	r.notices.refuseUnheldRoles()
+}
+
+// These effects were queued on the advanced workflow clock. The transport still schedules
+// by wall time. Advance its immediate rows, not the core point, a retry, or a leased row.
+func (r *doneByChecksRig) bringParentWaitEffectsDue(clock *replayClock) {
+	r.t.Helper()
+	const due = `update outbox set next_at = now()
+		where attempts = 0 and lease_token = '' and next_at > now() and next_at <= $3
+		and ((issue = $1 and kind = any($4::text[])) or (issue = $2 and kind = $5))`
+	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindSupervise),
+		string(record.OutboxKindCloseRead), string(record.OutboxKindCloseWaitPublish), string(record.OutboxKindDispatchStatus)}
+	if _, err := r.st.Pool().Exec(r.t.Context(), due, r.key, r.cfg.Project, clock.Now(), kinds, string(record.OutboxKindControllerNotice)); err != nil {
+		r.t.Fatalf("advance the transport of immediate parent wait effects: %v", err)
+	}
+}
+
+func sendParentWaitTick(t *testing.T, ticks chan<- time.Time, at time.Time) {
+	t.Helper()
+	cutoff := time.NewTimer(stepRecordsWait)
+	defer cutoff.Stop()
+	select {
+	case ticks <- at:
+	case <-cutoff.C:
+		t.Fatalf("the controller did not receive the tick at %s", at)
+	}
 }
 
 func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *replayClock, since time.Time, fence int64, workingTester claim.Token) {
@@ -313,8 +351,9 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 		at := since.Add(time.Duration(hours) * time.Hour)
 		clock.set(at)
 		count := len(r.controllerNotices("tick"))
-		ticks <- at
-		testwait.Eventually(t, "the controller to receive its periodic report", func() bool {
+		sendParentWaitTick(t, ticks, at)
+		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the controller to receive its periodic report", func() bool {
+			r.bringParentWaitEffectsDue(clock)
 			return len(r.controllerNotices("tick")) > count
 		})
 		report := r.controllerNotices("tick")[count].Payload
@@ -339,5 +378,6 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 			t.Fatalf("at %d hours, the waiting parent has an open obligation: %t, read error: %v", hours, live, err)
 		}
 		assertNoParentStatusWrite(r, fence)
+		t.Logf("at %d hours, %s stays retro with no owner process, obligation, notice or status write; the other parent's tester works", hours, r.key)
 	}
 }
