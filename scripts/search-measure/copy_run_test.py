@@ -512,11 +512,30 @@ class ManifestTest(CommandTest):
         [_, row] = [json.loads(line) for line in gzip.decompress(manifest_set(manifest)).splitlines()]
         self.assertEqual(row["filters"], filters)
 
-    def test_a_query_with_a_filter_the_runner_cannot_replay_is_refused(self):
-        query = quality_set_test.agent(context=quality_set_test.context(), filters={"until": "2026-12-18T00:00:00Z"})
+    def test_a_query_the_runner_would_refuse_is_refused_before_the_job(self):
+        # The Job's runner checks each query as score_set.py does (quality_run.check_search_query);
+        # the copy runner checks them first, so a query that would stop the run part way, after the
+        # restore and the index build, stops it before any Job starts.
+        for filters, reason in (({"until": "2026-12-18T00:00:00Z"}, "unknown filter until"),
+                                ({"since": "2026-12-17T08:00Z"}, "the since filter must be an RFC 3339 time")):
+            with self.subTest(filters=filters):
+                query = quality_set_test.agent(context=quality_set_test.context(), filters=filters)
+                queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+                self.refused(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
+                             f"query {query['id']}: {reason}", client=Dispatch(queries))
+
+    def test_a_search_at_a_cut_is_refused_on_a_copy_of_the_export_before_the_job(self):
+        # The server builds the keyword table's history from the event log (textversions), which no
+        # export carries, so a copy answers a search at a cut 409 or from an empty history. A seeded
+        # database holds the events its seed wrote, so a seeded run keeps the query.
+        query = quality_set_test.agent(context=quality_set_test.context(), filters={"as_of": "2026-12-17T08:00:00Z"})
         queries = quality_set_test.data(query, meta=quality_set_test.header(2))
         self.refused(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
-                     f"query {query['id']}: the runner cannot replay its until filter", client=Dispatch(queries))
+                     f"query {query['id']}: a search at a cut (as_of)", client=Dispatch(queries))
+        manifest = self.manifest(spec("seeded", [build(rows=DEV)], set={"issue": "ACME-2", "version": None}),
+                                 client=Dispatch(queries))
+        [_, row] = [json.loads(line) for line in gzip.decompress(manifest_set(manifest)).splitlines()]
+        self.assertEqual(row["filters"], {"as_of": "2026-12-17T08:00:00Z"})
 
     def test_each_set_part_is_at_most_100000_characters_and_the_parts_rebuild_the_set(self):
         text = base64.b64encode(random.Random(81).randbytes(170_000)).decode("ascii")
@@ -987,6 +1006,22 @@ class RefusalTest(CommandTest):
         script = {"path": "scripts/example.sh", "starts_server": True}
         self.refused(spec(builds=[build(scripts=[script])]), "starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
 
+    def test_a_scripts_starts_server_and_snippet_safe_must_be_booleans(self):
+        # snippet_safe decides whether a script's output reaches the record on a copy of the export
+        # (copy_run_job.run_script), so a string or a number is refused rather than read as truth.
+        for field in ("starts_server", "snippet_safe"):
+            for value in ("true", 1, None):
+                with self.subTest(field=field, value=value):
+                    script = {"path": "scripts/example.sh", field: value}
+                    self.refused(spec("export", [build(rows=AZURE, scripts=[script])]),
+                                 f"local.script.{field}: expected a boolean")
+
+    def test_snippet_safe_reaches_the_plan_and_defaults_to_false(self):
+        scripts = [{"path": "scripts/safe.sh", "snippet_safe": True}, {"path": "scripts/plain.sh"}]
+        manifest = self.manifest(spec("export", [build(rows=AZURE, scripts=scripts)]))
+        plan = copy_run.decode_run_plan(container(manifest)["args"][0])
+        self.assertEqual([script["snippet_safe"] for script in plan["builds"][0]["scripts"]], [True, False])
+
     def test_an_export_cannot_ask_for_the_no_identity_or_default_account(self):
         for account in ("build-no-identity", "default"):
             with self.subTest(account=account):
@@ -1185,6 +1220,21 @@ class OrderTest(CommandTest):
         self.assertEqual([row["sentinel_identity"] for row in plan["builds"]],
                          [None, "copy-run:forced:2", "copy-run:forced:3"])
         self.assertEqual({row["identity"] for row in plan["builds"]}, {"dev:hashed-words-v1"})
+
+
+class MainBuildTest(CommandTest):
+    def test_the_comparison_names_main_else_the_build_named_main_at_mains_commit_else_the_first_at_it(self):
+        head, main, other = build("head", MAIN), build("main", MAIN), build("other", HEAD)
+        for comparison, builds, expected in (({"main": "head", "change": "other"}, [head, main, other], "head"),
+                                             (None, [head, main, other], "main"),
+                                             (None, [head, other], "head"),
+                                             (None, [other], None)):
+            with self.subTest(comparison=comparison, builds=[row["name"] for row in builds]):
+                self.assertEqual(copy_run.main_build({"gate": None, "dry_run": comparison}, builds, MAIN), expected)
+
+    def test_the_plan_names_the_main_build_the_job_and_the_record_read(self):
+        manifest = self.manifest(spec(builds=[build("change", "main"), build("main", "main")]))
+        self.assertEqual(copy_run.decode_run_plan(container(manifest)["args"][0])["main_build"], "main")
 
 
 class ScoringJoinTest(CommandTest):

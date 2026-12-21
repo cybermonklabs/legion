@@ -532,7 +532,7 @@ Together, the encoded set and file parts must fit in 1,000,000 characters of env
 The Job sets each variable to the staged file's path for that script only.
 
 Do not include anything more private than the set's query texts. Every submitter in `builds` can read the Job spec that carries these files.
-The Job frames the script's stdout and stderr as usual. Do not print the file's contents.
+The Job frames the script's exit status and line count; it frames its stdout and stderr on a seeded run, or on an export run when the entry sets `"snippet_safe": true`. Do not print the file's contents.
 
 To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
 
@@ -617,6 +617,7 @@ Saved answers go to the set's issue. They carry identifiers and ranks, not item 
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
+On an export run it also holds the restored `search_items` counts beside each kind's source rows (`restored_search_items`), each build's index wait (`search_indexes`), the count of kept answers read around an unbuilt index (`answers_indexed`), the main build's keyword-only hits that are not issues (`keyword_hits`), and `keyword_control`, the main build's keyword-only top 10 for `keyword-agreement`.
 The record's `placement` gives the Workload name and the worker's cluster.
 The manifest in the record replaces each encoded set or file part with its SHA-256.
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.

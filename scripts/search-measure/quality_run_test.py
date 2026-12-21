@@ -189,25 +189,54 @@ class RunnerTest(unittest.TestCase):
         run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
         self.assertEqual(self.server.requests[0][2], {"q": ["find a parcel"], "limit": ["50"]})
 
+    def test_a_recorded_searchs_number_project_kinds_and_as_of_reach_the_route(self):
+        # /api/v1/search/results also takes number_project, a repeated kind (parseSearchKinds) and
+        # as_of (asOfGate), and a record keeps them as the route parsed them: the kinds it ranked in
+        # the route's order (searchKinds.ranked) and the cut in RFC 3339 UTC.
+        filters = {"number_project": "ACME", "kinds": ["issue", "document"], "as_of": "2026-12-17T08:00:00.123456Z"}
+        write_rows(self.set_path, self.meta, {**self.b, "filters": filters})
+        self.server.answers = [(200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests[0][2], {
+            "q": ["a box"], "limit": ["50"], "number_project": ["ACME"], "kind": ["issue", "document"],
+            "as_of": ["2026-12-17T08:00:00.123456Z"]})
+
     def test_a_filter_the_v1_route_cannot_replay_is_refused_before_any_request(self):
-        # A record's until, kinds, as_of, several projects and number_project have no /api/v1 form,
-        # so a run that dropped one would answer a different search than the person made.
-        for name, value in (("until", "2026-12-18T00:00:00Z"), ("kinds", ["issue"]), ("as_of", "2026-12-18T00:00:00Z"),
-                            ("projects", ["ACME", "BETA"]), ("number_project", "ACME")):
+        # A record's until and several projects (projects, project_count) have no /api/v1 form:
+        # the route takes one project and no window end, so a run that dropped one would answer a
+        # different search than the person made.
+        for name, value in (("until", "2026-12-18T00:00:00Z"), ("projects", ["ACME", "BETA"]),
+                            ("project_count", 2)):
             with self.subTest(filter=name):
                 write_rows(self.set_path, self.meta, {**self.a, "filters": {name: value}})
                 with self.assertRaisesRegex(RunRefused, rf"Q1: unknown filter {name}"):
                     run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
                 self.assertEqual(self.server.requests, [])
 
-    def test_a_filter_value_of_the_wrong_shape_is_refused(self):
-        for filters, word in (({"author": ["sami@theorem.dev"]}, "author"), ({"status": 3}, "status"),
-                              ({"since": "last week"}, "since")):
+    def test_a_filter_value_the_route_would_refuse_is_refused_before_any_request(self):
+        # Each is a value the route answers 400, which would stop the run part way.
+        cases = (({"author": ["sami@theorem.dev"]}, "author"), ({"status": 3}, "status"),
+                 ({"since": "last week"}, "since"), ({"since": "2026-12-17T08:00Z"}, "since"),
+                 ({"since": "20261217T080000Z"}, "since"), ({"since": "2026-12-17T08:00:00+0530"}, "since"),
+                 ({"since": "2026-12-17t08:00:00z"}, "since"), ({"since": "2026-12-17T25:00:00Z"}, "since"),
+                 ({"as_of": "2026-12-17"}, "as_of"), ({"number_project": "acme"}, "number_project"),
+                 ({"kinds": "issue"}, "kinds"), ({"kinds": []}, "kinds"), ({"kinds": ["issue", "party"]}, "kinds"))
+        for filters, word in cases:
             with self.subTest(filters=filters):
                 write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
                 with self.assertRaisesRegex(RunRefused, rf"Q1: .*{word}"):
                     run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
                 self.assertEqual(self.server.requests, [])
+
+    def test_rfc_3339_forms_the_route_takes_pass(self):
+        for since in ("2026-12-17T08:00:00Z", "2026-12-17T08:00:00.123456789Z", "2026-12-17T08:00:00+05:30",
+                      "2026-12-17T08:00:00.5-08:00"):
+            with self.subTest(since=since):
+                self.server.requests.clear()
+                write_rows(self.set_path, self.meta, {**self.a, "filters": {"since": since}})
+                self.server.answers = [(200, {"results": []})]
+                run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(self.server.requests[0][2]["updated_since"], [since])
 
     def test_transport_then_http_error_stops_the_run(self):
         write_rows(self.set_path, self.meta, self.a)

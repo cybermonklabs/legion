@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -23,7 +24,7 @@ import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
 from quality_dispatch import read_seeded_items
-from quality_run import SavedRun, read_saved_run, write_saved_run
+from quality_run import SEARCH_KINDS, SavedRun, read_saved_run, write_saved_run
 
 HERE = Path(__file__).resolve().parent
 
@@ -775,43 +776,54 @@ class ScriptTest(JobFixture):
 
 
 class KeywordHitsTest(JobFixture):
-    def keyword_run(self, commit, *queries):
+    def keyword_run(self, index, *queries, mode="keywords_only"):
+        # A run as the Job labels it (run_mode): the run, the build's place in the plan, the mode.
         # Each query is the kinds of its results, in rank order.
-        return SavedRun(header={"mode": "keywords_only", "set_version": 2, "commit": commit},
+        return SavedRun(header={"mode": mode, "set_version": 2, "label": f"example-run-build-{index}-{mode}"},
                         lines=[{"id": f"q{i}", "results": [{"id": f"x{r}", "kind": kind, "rank": r + 1}
                                                             for r, kind in enumerate(kinds)]}
                                for i, kinds in enumerate(queries)])
 
-    def job_with_builds(self):
+    def job_with_builds(self, main="main"):
+        # A change build at main's commit is listed first: the plan's main build, which copy_run
+        # chose (copy_run.main_build), is the one read, not the first build at main's commit.
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        self.plan["builds"] = [self.build("change"), self.build("main"), self.build("other", self.other)]
+        self.plan["main_build"] = main
         return self.job()
 
     def test_a_non_issue_hit_in_mains_build_passes_and_frames_the_count(self):
         run = self.job_with_builds()
-        run.keyword_hits_present([self.keyword_run(self.commit, [], ["issue", "comment"], ["document"]),
-                                  self.keyword_run(self.other, []),
-                                  SavedRun(header={"mode": "full", "set_version": 2, "commit": self.commit},
-                                           lines=[])])
+        run.keyword_hits_present([self.keyword_run(1, []), self.keyword_run(2, [], ["issue", "comment"], ["document"]),
+                                  self.keyword_run(2, mode="full"), self.keyword_run(3, [])])
         [frame] = [r for r in self.records() if r["kind"] == "keyword_hits"]
-        self.assertEqual((frame["runs"], frame["build_commit"], frame["queries_with_hits"]), (2, self.commit, 2))
+        self.assertEqual((frame["runs"], frame["main_build"], frame["build_commit"], frame["queries_with_hits"]),
+                         (3, "main", self.commit, 2))
 
     def test_issue_hits_alone_fail_the_restored_run(self):
         # A query that is only a key is answered by the named-key arm from issues, so issue hits
         # appear with search_items empty: they prove nothing about the keyword half.
         run = self.job_with_builds()
         with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
-            run.keyword_hits_present([self.keyword_run(self.commit, ["issue"], [], ["issue", "issue"])])
+            run.keyword_hits_present([self.keyword_run(2, ["issue"], [], ["issue", "issue"])])
 
     def test_hits_only_in_another_build_fail_the_restored_run(self):
+        # The change build shares main's commit and is listed first, but the plan names main.
         run = self.job_with_builds()
         with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
-            run.keyword_hits_present([self.keyword_run(self.commit, [], []),
-                                      self.keyword_run(self.other, ["comment"], ["document"])])
+            run.keyword_hits_present([self.keyword_run(1, ["comment"]), self.keyword_run(2, [], []),
+                                      self.keyword_run(3, ["comment"], ["document"])])
 
-    def test_no_keyword_run_fails_the_restored_run(self):
+    def test_the_plans_main_build_is_read_whatever_its_name(self):
+        run = self.job_with_builds(main="change")
+        run.keyword_hits_present([self.keyword_run(1, ["comment"]), self.keyword_run(2, [])])
+        [frame] = [r for r in self.records() if r["kind"] == "keyword_hits"]
+        self.assertEqual((frame["main_build"], frame["queries_with_hits"]), ("change", 1))
+
+    def test_no_keyword_run_of_the_main_build_fails_the_restored_run(self):
         run = self.job_with_builds()
         with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
-            run.keyword_hits_present([SavedRun(header={"mode": "full", "set_version": 2}, lines=[])])
+            run.keyword_hits_present([self.keyword_run(2, mode="full"), self.keyword_run(1, ["comment"])])
 
 
 class RestoredSearchItemsTest(JobFixture):
@@ -823,7 +835,13 @@ class RestoredSearchItemsTest(JobFixture):
         self.assertEqual(psql.call_args.args, (job.RESTORED_SEARCH_ITEMS_SQL,))
         return [r for r in self.records() if r["kind"] == "restored_search_items"]
 
-    sources = {"issue": 4, "comment": 9, "message": 2, "ask": 1}
+    sources = {"issue": 4, "document": 3, "comment": 9, "message": 2, "ask": 1}
+
+    def test_the_count_names_every_kind_search_items_holds(self):
+        # search_items holds the five kinds the route ranks (store.searchItemSources,
+        # searchIndexedKinds). A kind the count leaves out could be empty on the copy and pass.
+        sources = job.RESTORED_SEARCH_ITEMS_SQL.split("'sources'", 1)[1]
+        self.assertEqual(sorted(re.findall(r"'(\w+)', \(SELECT count", sources)), sorted(SEARCH_KINDS))
 
     def test_a_filled_copy_with_every_kind_passes_and_is_framed(self):
         restored = {"fill": [True], "items": {"issue": 4, "document": 3, "comment": 9, "message": 2, "ask": 1},
@@ -841,12 +859,12 @@ class RestoredSearchItemsTest(JobFixture):
                                 "sources": self.sources})
 
     def test_an_empty_or_missing_kind_whose_sources_hold_rows_is_refused(self):
-        with self.assertRaisesRegex(job.JobError, "no row of comment, issue, whose"):
+        with self.assertRaisesRegex(job.JobError, "no row of comment, document, issue, whose"):
             self.check({"fill": [True], "items": {"message": 2, "ask": 1}, "sources": self.sources})
 
     def test_a_kind_with_no_source_rows_may_be_absent(self):
         self.check({"fill": [True], "items": {"issue": 4, "comment": 9},
-                    "sources": {"issue": 4, "comment": 9, "message": 0, "ask": 0}})
+                    "sources": {"issue": 4, "document": 0, "comment": 9, "message": 0, "ask": 0}})
 
 
 class SearchIndexesTest(JobFixture):

@@ -541,8 +541,21 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
         source["seed_commit"] = _resolve_commit(source["seed_commit"], main_commit, tool_commit)
     return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe")} | {
         "builds": plan_builds, "profile": job_profile, "tool_commit": tool_commit, "main_commit": main_commit,
-        "session_id": session_id, "run_id": run_id, "source": source,
+        "main_build": main_build(spec, builds, main_commit), "session_id": session_id, "run_id": run_id,
+        "source": source,
     }
+
+
+def main_build(spec, builds, main_commit):
+    """The build whose answers stand for main: the comparison's main where the spec names one, else
+    the build named main at main's commit, else the first build at main's commit, else None. The
+    Job's keyword-hits check and the record's keyword control both read this one build, so a build
+    at main's commit that is not main - a change with other rows, listed first - is never read."""
+    comparison = spec["gate"] or spec["dry_run"]
+    if comparison:
+        return comparison["main"]
+    candidates = [build["name"] for build in builds if build["commit"] == main_commit]
+    return "main" if "main" in candidates else next(iter(candidates), None)
 
 
 def encode_run_plan(plan):
@@ -557,12 +570,24 @@ def decode_run_plan(argument):
 
 
 def strip_set(query_set, *, seeded):
-    """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
+    """Keep only the runner's inputs and, on seeded runs, the pooled item keys.
+
+    Each query must be one the Job's runner replays (quality_run.check_search_query), so a query
+    that would stop the run part way - after the restore and the index build - is refused here,
+    before any Job. On a copy of the export a search at a cut is refused too: the server builds the
+    keyword table's history from the event log (textversions), which the export does not carry, so
+    the copy answers such a search 409 AS_OF_SEARCH_NOT_FILLED or from a history that holds
+    nothing - either way not the search the person made. A seeded database holds the events its
+    seed wrote, so its history is its own."""
     lines = [json.dumps({"meta": {"version": query_set.version}})]
     for query in query_set.queries:
-        unknown = query.filters.keys() - quality_run.REPLAYED_FILTERS.keys()
-        if unknown:
-            raise Refused(f"query {query.id}: the runner cannot replay its {', '.join(sorted(unknown))} filter")
+        try:
+            quality_run.check_search_query(query.id, query.text, query.filters)
+        except quality_run.RunRefused as error:
+            raise Refused(str(error)) from None
+        if not seeded and query.filters.get("as_of") is not None:
+            raise Refused(f"query {query.id}: a search at a cut (as_of) reads keyword history, which a copy "
+                          "of the export does not carry (no event log)")
         row = {"id": query.id, "text": query.text, "filters": query.filters}
         if seeded:
             row["pool"] = list(query.pool)
@@ -1031,9 +1056,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
             target = builds[row["build"]] if row.get("build") in builds else record
             target.setdefault(kind, []).append(row)
     if spec["source"]["kind"] == "export" and paths:
-        comparison = spec["gate"] or spec["dry_run"]
-        candidates = [build["name"] for build in plan["builds"] if build["commit"] == plan["main_commit"]]
-        main = comparison["main"] if comparison else ("main" if "main" in candidates else next(iter(candidates), None))
+        main = plan["main_build"]
         if main is not None:
             saved = quality_run.read_saved_run(paths[main, "keywords_only"])
             record["keyword_control"] = {"build": main, "set_version": saved.header["set_version"], "queries": [

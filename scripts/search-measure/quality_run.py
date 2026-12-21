@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -21,12 +22,21 @@ from dispatch_read import (NoRedirect, ProxyConnection, ReadOnlyDispatch, SEARCH
 from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, jsonl_object_lines, read_set, select_half
 
 MODES = ("full", "keywords_only")
-# Each filter a set query may carry, as a person's search record holds it (quality_candidates.py),
-# and the /api/v1/search/results parameter that replays it (parseSearchFilters): the record's since
-# is the route's updated_since, the one window bound /api/v1 names. A record's until, kinds, as_of,
-# several projects and number_project have no /api/v1 form, so a query that carries one is refused
-# rather than run as a different search than the person made.
-REPLAYED_FILTERS = {"project": "project", "status": "status", "author": "author", "since": "updated_since"}
+# Each filter a set query may carry, as a person's search record holds it (searchRecordFiltersOf,
+# through quality_candidates.py), and the /api/v1/search/results parameter that replays it:
+# project and number_project as the route reads them (search), status, author, and since as
+# updated_since (parseSearchFilters), kinds as one kind parameter each (parseSearchKinds), and as_of,
+# the cut (asOfGate). A record's until and several projects (projects, project_count) have no
+# /api/v1 form - the route takes one project and no end of a window - so a query that carries one
+# is refused rather than run as a different search than the person made.
+REPLAYED_FILTERS = {"project": "project", "number_project": "number_project", "status": "status",
+                    "author": "author", "since": "updated_since", "kinds": "kind", "as_of": "as_of"}
+# The route's kind vocabulary (searchIndexedKinds) and project key (contracts.ProjectKeyPattern).
+SEARCH_KINDS = ("issue", "document", "comment", "ask", "message")
+PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
+# RFC 3339 as Go's time.RFC3339 parses it: an upper-case T, seconds, an optional fraction, and Z or
+# a numeric offset with a colon. datetime.fromisoformat alone also takes forms Go refuses.
+RFC3339 = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)")
 
 
 class RunRefused(ValueError):
@@ -177,26 +187,41 @@ def check_search_query(qid, text, filters):
     unknown = filters.keys() - REPLAYED_FILTERS.keys()
     if unknown:
         raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
-    # A null filter names nothing, as a record's null project does; any other value is a string.
+    # A null filter names nothing, as a record's null project does. Any other value is one the route
+    # takes, since a value it refuses answers 400 and stops the run part way.
     named = {name: value for name, value in filters.items() if value is not None}
     for name, value in named.items():
-        if not isinstance(value, str):
+        if name == "kinds":
+            if not (isinstance(value, list) and value
+                    and all(isinstance(kind, str) and kind in SEARCH_KINDS for kind in value)):
+                raise RunRefused(f"query {qid}: expected the kinds filter as a list of {', '.join(SEARCH_KINDS)}")
+        elif not isinstance(value, str):
             raise RunRefused(f"query {qid}: expected a {name} string")
-    since = named.get("since")
-    if since is not None:
-        # RFC 3339, as the route parses it (time.RFC3339): a date, a time and an offset.
-        try:
-            parsed = datetime.fromisoformat(since[:-1] + "+00:00" if since.endswith("Z") else since)
-        except ValueError:
-            parsed = None
-        if parsed is None or parsed.tzinfo is None or "T" not in since:
-            raise RunRefused(f"query {qid}: the since filter must be an RFC 3339 time")
+        elif name in ("project", "number_project") and not PROJECT_KEY.fullmatch(value):
+            raise RunRefused(f"query {qid}: the {name} filter must be a project key")
+        elif name in ("since", "as_of") and not _rfc3339(value):
+            raise RunRefused(f"query {qid}: the {name} filter must be an RFC 3339 time")
     try:
         text.encode("utf-8")
         for value in named.values():
-            value.encode("utf-8")
+            for part in value if isinstance(value, list) else [value]:
+                part.encode("utf-8")
     except UnicodeError as error:
         raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
+
+
+def _rfc3339(value):
+    match = RFC3339.fullmatch(value)
+    if match is None:
+        return False
+    moment, fraction, offset = match.groups()
+    try:
+        # fromisoformat reads at most microseconds; the route keeps nanoseconds, so only the range of
+        # each field is checked here.
+        datetime.fromisoformat(moment + (fraction or "")[:7] + ("+00:00" if offset == "Z" else offset))
+    except ValueError:
+        return False
+    return True
 
 
 def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
@@ -275,7 +300,8 @@ class _SearchDispatch(ReadOnlyDispatch):
             return error.code, None, f"{type(error).__name__} {error.code}"
 
     def search(self, parameters, *, result_hook=None):
-        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+        # doseq: a list filter (kinds) goes as one parameter per value, as the route reads kind.
+        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters, doseq=True)
         at, started = _now(), time.monotonic()
         try:
             status, body, error_name = self._answer(path)

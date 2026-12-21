@@ -113,13 +113,20 @@ FROM items;
 # A search of the present reads search_items alone for its keywords, and refuses with 503 until
 # search_items_fill records the fill done. The copy carries both tables from the export night, so
 # the Job reads them back after the restore: the fill's rows, and search_items' rows per kind beside
-# the rows of each source table that kind is made from (store.FillSearchItems).
+# the rows each of its five kinds is made from (store.searchItemSources): a document is an artifact
+# of kind doc with a project, a document_search row and the version that row names.
 RESTORED_SEARCH_ITEMS_SQL = """
 SELECT json_build_object(
   'fill', (SELECT coalesce(json_agg(done), '[]'::json) FROM public.search_items_fill),
   'items', (SELECT coalesce(json_object_agg(kind, n), '{}'::json)
             FROM (SELECT kind, count(*) AS n FROM public.search_items GROUP BY kind) k),
   'sources', json_build_object('issue', (SELECT count(*) FROM public.issues),
+                               'document', (SELECT count(*) FROM public.artifacts a
+                                            JOIN public.projects p ON p.key = a.project_key
+                                            JOIN public.document_search d ON d.artifact_id = a.id
+                                            JOIN public.artifact_versions v
+                                              ON v.artifact_id = a.id AND v.number = d.number
+                                            WHERE a.kind = 'doc'),
                                'comment', (SELECT count(*) FROM public.comments),
                                'message', (SELECT count(*) FROM public.messages),
                                'ask', (SELECT count(*) FROM public.asks)));
@@ -1173,14 +1180,18 @@ class CopyJob:
         # keyword-only hits of any kind but issue: those come only through search_items, while an
         # issue hit can come from the named-key arm, which reads issues directly and answers a
         # query that is only a key (the set's key class) even with search_items empty. Main's
-        # build is the first whose commit is main's; the deliberately worse build is never it.
+        # build is the plan's (copy_run.main_build), the one the run record's keyword control reads,
+        # found by its place in the plan, which its runs' labels carry (run_mode).
         with self.stage("keyword-hits"):
             keyword = [run for run in runs if run.mode == "keywords_only"]
-            main = next((run for run in keyword if run.header.get("commit") == self.plan["main_commit"]),
-                        keyword[0] if keyword else None)
+            name = self.plan["main_build"]
+            place = next((index for index, build in enumerate(self.plan["builds"], 1) if build["name"] == name), None)
+            label = f"{self.plan['run_id']}-build-{place}-keywords_only"
+            main = next((run for run in keyword if run.header.get("label") == label), None)
             hits = 0 if main is None else sum(
                 1 for line in main.lines if any(result["kind"] != "issue" for result in line["results"]))
-            self.emit("keyword_hits", runs=len(keyword), build_commit=main.header.get("commit") if main else None,
+            commit = self.plan["builds"][place - 1]["commit"] if place else None
+            self.emit("keyword_hits", runs=len(keyword), main_build=name, build_commit=commit,
                       queries_with_hits=hits)
             if hits == 0:
                 raise JobError("main's keyword-only answers on the restored copy hold no hit but issues: "

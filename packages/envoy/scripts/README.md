@@ -2062,18 +2062,20 @@ The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
 The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
 The server migrates its database at startup. Give it only a disposable database.
 
-In the build's `scripts` list, use an entry like this:
+In the build's `scripts` list, use an entry like this.
+On a copy of the export the Job records a script's output only when its entry sets `"snippet_safe": true`, which `--no-snippets` makes true here:
 
 ```json
 {
   "path": "packages/envoy/scripts/search-smoke.sh",
   "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
-  "starts_server": true
+  "starts_server": true,
+  "snippet_safe": true
 }
 ```
 
 To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
-to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
+to the `head` build's `scripts` list with `["{main_tree}"]` as its `args` and `"snippet_safe": true`, since it prints timings and no item text.
 The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
 It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
