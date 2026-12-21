@@ -112,10 +112,15 @@ type owed struct {
 	requests  int
 }
 
-// key is the object a need reads: one read an object a pass.
+// key is the object a need reads: one read an object a pass. A check run, suite, workflow run or
+// job is its id, whatever head names it; a status context is its repository, commit and context,
+// since every status object's id is 0.
 func (n owed) key() lanerepair.Object {
 	o := n.object
-	o.Repo, o.HeadSHA = strings.ToLower(o.Repo), ""
+	o.Repo = strings.ToLower(o.Repo)
+	if o.Kind != contracts.GithubStatusKind {
+		o.HeadSHA = ""
+	}
 	return o
 }
 
