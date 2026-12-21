@@ -51,18 +51,16 @@ function documentOf(id: string): string {
 }
 
 /**
- * Each chart shows one issue's plan. `needs` within an issue points to the task's own document,
- * so look up the block id there only after matching the issue key. Use the drawing's document
- * slug rather than the reference's document name: the primary document's reference spells it
- * `spec`. A pinned and an unpinned reference to the same block draw one edge.
+ * The chart follows only pointers in the task's own document. The primary document may be
+ * spelled `spec` or addressed by its artifact slug. A pin does not change the node's identity.
  */
-function neededIds(task: TreeNode): readonly string[] {
+function neededIds(task: TreeNode, specSlug: string): readonly string[] {
   const issue = planTaskIssue(task);
   if (issue === undefined) return [];
   const document = documentOf(task.id);
   const ids = new Set<string>();
   for (const chip of task.chips) {
-    const id = neededId(chip, issue, document);
+    const id = neededId(chip, issue, document, specSlug);
     if (id !== undefined) ids.add(id);
   }
   return [...ids];
@@ -75,12 +73,24 @@ function planTaskIssue(task: TreeNode): string | undefined {
   return route !== undefined && "key" in route ? route.key : undefined;
 }
 
-function neededId(chip: NodeChip, issue: string, document: string): string | undefined {
+function neededId(
+  chip: NodeChip,
+  issue: string,
+  document: string,
+  specSlug: string
+): string | undefined {
   if (chip.label !== BLOCK_ATTRIBUTE_LABELS.needs) return undefined;
   const route = parseNodeReference(chip.ref);
-  if (route === undefined || !("key" in route) || route.key !== issue || !("block" in route))
+  if (
+    route === undefined ||
+    (route.kind !== "spec" && route.kind !== "artifact") ||
+    route.key !== issue
+  )
     return undefined;
-  return route.block === undefined ? undefined : blockNodeId(document, route.block.id);
+  const targetDocument = route.kind === "spec" ? specSlug : route.slug;
+  if (targetDocument === "" || targetDocument !== document || route.block === undefined)
+    return undefined;
+  return blockNodeId(document, route.block.id);
 }
 
 /**
@@ -153,7 +163,7 @@ export function writtenOrder(
  * its first place: a plan holds each task once, and its second statement is its "Also under" chip,
  * so the task is not drawn twice.
  */
-export function planOrder(drawn: readonly TreeNode[]): readonly PlanEntry[] {
+export function planOrder(drawn: readonly TreeNode[], specSlug = ""): readonly PlanEntry[] {
   const seen = new Set<string>();
   const nodes = drawn.filter((node) => {
     if (seen.has(node.id)) return false;
@@ -164,7 +174,7 @@ export function planOrder(drawn: readonly TreeNode[]): readonly PlanEntry[] {
   // What each node needs, by index. A need naming a task this plan does not hold is no edge,
   // and puts the task under no order.
   const needs = nodes.map((node) =>
-    neededIds(node).flatMap((needed) => {
+    neededIds(node, specSlug).flatMap((needed) => {
       const index = at.get(needed);
       return index === undefined || nodes[index]?.type !== "plan_task" ? [] : [index];
     })
@@ -273,7 +283,7 @@ export interface PlanChart {
  * after whatever its tasks need from outside it, since the order cannot say more of tasks that
  * need each other.
  */
-export function planChart(entries: readonly PlanEntry[]): PlanChart {
+export function planChart(entries: readonly PlanEntry[], specSlug = ""): PlanChart {
   const ends = new Map<string, number>();
   const tasks = new Map<string, TreeNode>();
   const endOf = (ids: readonly string[]): number =>
@@ -282,7 +292,7 @@ export function planChart(entries: readonly PlanEntry[]): PlanChart {
     if (entry.kind === "cycle") {
       const inside = new Set(entry.tasks.map((task) => task.id));
       const start = endOf(
-        entry.tasks.flatMap((task) => neededIds(task).filter((id) => !inside.has(id)))
+        entry.tasks.flatMap((task) => neededIds(task, specSlug).filter((id) => !inside.has(id)))
       );
       for (const task of entry.tasks) {
         ends.set(task.id, start + 1);
@@ -290,7 +300,7 @@ export function planChart(entries: readonly PlanEntry[]): PlanChart {
       }
       return entry;
     }
-    const needs = neededIds(entry.task).flatMap((id) => {
+    const needs = neededIds(entry.task, specSlug).flatMap((id) => {
       const needed = tasks.get(id);
       return needed === undefined ? [] : [needed];
     });
@@ -313,9 +323,9 @@ export function planChart(entries: readonly PlanEntry[]): PlanChart {
  * renamed by the chart's line for the task, which would be a second naming of what the tree
  * already names.
  */
-export function needsChip(task: TreeNode, needed: TreeNode): NodeChip | undefined {
+export function needsChip(task: TreeNode, needed: TreeNode, specSlug = ""): NodeChip | undefined {
   const issue = planTaskIssue(task);
   if (issue === undefined) return undefined;
   const document = documentOf(task.id);
-  return task.chips.find((chip) => neededId(chip, issue, document) === needed.id);
+  return task.chips.find((chip) => neededId(chip, issue, document, specSlug) === needed.id);
 }

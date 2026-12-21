@@ -367,6 +367,7 @@ function renderBody(
                     reveal={reveal}
                     root={shown}
                     rootRow={false}
+                    specSlug=""
                   />
                 </ViewStage>
               </FocusedNodeProvider>

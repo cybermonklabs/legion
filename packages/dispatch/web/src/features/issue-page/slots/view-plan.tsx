@@ -175,6 +175,7 @@ export function ViewPlanSlot({
           reveal={reveal}
           root={view.root}
           rootRow={view.rootRow}
+          specSlug={spec?.slug ?? ""}
         />
       </div>
       {panels}

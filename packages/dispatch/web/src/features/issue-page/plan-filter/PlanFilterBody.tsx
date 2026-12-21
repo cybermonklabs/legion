@@ -142,6 +142,7 @@ export function PlanFilterBody({
   published,
   reads,
   root,
+  specSlug,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
   /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
@@ -164,6 +165,8 @@ export function PlanFilterBody({
   published: PublishedReferences;
   /** How the plan's and the spec's blocks reads stand, which the body draws its tasks after. */
   reads: PlanReads;
+  /** The primary document's artifact slug, or an empty string if the issue has none. */
+  specSlug: string;
 }): ReactNode {
   // Which of the two the reader is looking at: the chart, which the filter opens on, or the
   // ordered steps.
@@ -185,8 +188,8 @@ export function PlanFilterBody({
       const blocks = written[rank];
       if (blocks !== undefined) held.set(id, blocks);
     }
-    return planOrder(writtenOrder(plan, artifacts, held));
-  }, [artifacts, documentIds, plan, written]);
+    return planOrder(writtenOrder(plan, artifacts, held), specSlug);
+  }, [artifacts, documentIds, plan, specSlug, written]);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the
   // places drawn are those holding one of them, and none until the reads have answered
   // (`slots/view-plan.tsx`).
@@ -366,6 +369,7 @@ export function PlanFilterBody({
           onLanded={setTaken}
           readings={published.readings}
           reveal={revealed}
+          specSlug={specSlug}
         />
       )}
     </div>
@@ -567,6 +571,7 @@ function PlanChart({
   onLanded,
   readings,
   reveal,
+  specSlug,
 }: {
   addressActs?: RefObject<AbortController | undefined>;
   entries: readonly PlanEntry[];
@@ -586,11 +591,12 @@ function PlanChart({
   readings: PublishedReferences["readings"];
   /** The node the address names: the task a cycle's row stands for where it is one of its own. */
   reveal: string | undefined;
+  specSlug: string;
 }): ReactNode {
   const navigate = useNavigate();
   const setFocusedNode = useSetFocusedNode();
   const chart = useRef<HTMLDivElement | null>(null);
-  const { end, rows: places } = useMemo(() => planChart(entries), [entries]);
+  const { end, rows: places } = useMemo(() => planChart(entries, specSlug), [entries, specSlug]);
   const rows = useMemo(
     () =>
       places.flatMap((row): DrawnPlace[] => {
@@ -911,6 +917,7 @@ function PlanChart({
               key={place.key}
               onFocus={() => takeFocus(place.key, place.task)}
               readings={readings}
+              specSlug={specSlug}
               tabStop={tabStop === place.key}
             />
           )
@@ -1006,7 +1013,6 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
       {Array.from({ length: end + 1 }, (_unused, tick) => (
         <i
           className="absolute inset-y-0 w-px bg-page-line"
-          // biome-ignore lint/suspicious/noArrayIndexKey: a line is its unit and nothing else.
           key={tick}
           style={tick === end ? { right: 0 } : { left: `${tick * unit}%` }}
         />
@@ -1051,6 +1057,7 @@ function BarRow({
   focused,
   onFocus,
   readings,
+  specSlug,
   tabStop,
 }: {
   bar: PlanBar;
@@ -1062,6 +1069,7 @@ function BarRow({
    *  the reading the statement the row is drawn under is named by, as the tree's chip of it would
    *  carry it (`target-naming.ts`'s `targetNaming`). */
   readings: PublishedReferences["readings"];
+  specSlug: string;
   tabStop: boolean;
 }): ReactNode {
   const task = bar.task;
@@ -1116,7 +1124,7 @@ function BarRow({
   // `planChart` reads each need from one of the task's `needs` chips, so every need has its chip;
   // one with no words is drawn as none.
   const needs = bar.needs.flatMap((needed) => {
-    const words = chipLine(needsChip(task, needed), known);
+    const words = chipLine(needsChip(task, needed, specSlug), known);
     const marks =
       needed.reference !== undefined && known.lines.has(needed.reference) ? authorText : pageChrome;
     return words === "" ? [] : [{ marks, needed, words }];
