@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -701,6 +702,122 @@ func wtobWB35Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 // wtobWB35Observation permits the same at an R4 observation's own events rows.
 func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	return wtobFxProjectVisibility.observation(c, out)
+}
+
+// ---- WB-36: B's runs listing names a failed page in go-github's words ----
+
+// wtobWB36WPage and wtobWB36BPage are a failed runs-listing page's prefix in W's words, "page N
+// (after 3 attempts): " (delivery/github_runs.go:269,272 and delivery/github_pages.go:140 at W),
+// and in B's, "list workflow runs (page N): " (githubapp/pages.go:313,318,325 at B, 6261507ab4,
+// #9595), as census 21 recorded them, W's after 3 attempts alone.
+var (
+	wtobWB36WPage = regexp.MustCompile(`page (\d+) \(after 3 attempts\): `)
+	wtobWB36BPage = regexp.MustCompile(`list workflow runs \(page (\d+)\): `)
+)
+
+// wtobFxPageError puts W's words for each failed page in B's text, where B's text names the same
+// pages, in order, in its own words as W's names in W's, so the bindings that follow judge the rest
+// of the text as before. A B text that names none passes on.
+func wtobFxPageError(left, right any) (any, any, bool, error) {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	bPages := wtobWB36BPage.FindAllStringSubmatch(r, -1)
+	if len(bPages) == 0 {
+		return left, right, false, nil
+	}
+	wPages := wtobWB36WPage.FindAllStringSubmatch(l, -1)
+	if len(wPages) != len(bPages) {
+		return nil, nil, false, fmt.Errorf("B's text names %d failed pages in go-github's words, W's %d in its own", len(bPages), len(wPages))
+	}
+	for i := range bPages {
+		if bPages[i][1] != wPages[i][1] {
+			return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPages[i][1], wPages[i][1])
+		}
+	}
+	return l, wtobWB36BPage.ReplaceAllString(r, "page ${1} (after 3 attempts): "), false, nil
+}
+
+// wtobWB36Holds reports whether W's value names a failed page in W's words and B's in B's.
+func wtobWB36Holds(w, b any) bool {
+	ws, wok := w.(string)
+	bs, bok := b.(string)
+	return wok && bok && wtobWB36WPage.MatchString(ws) && wtobWB36BPage.MatchString(bs)
+}
+
+// wtobFxMemberAt is the value at path, "$" and dotted member names, of a decoded JSON value.
+func wtobFxMemberAt(v any, path string) any {
+	for _, name := range strings.Split(strings.TrimPrefix(path, "$"), ".")[1:] {
+		obj, _ := v.(map[string]any)
+		v = obj[name]
+	}
+	return v
+}
+
+// wtobWB36Answer permits B's words for a failed runs-listing page where W's text at the same place
+// has W's: in a delivery read's last_error and freshness members, and in the delivery_settings
+// last_error and github_read_attempts cause a window wrote or found.
+func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
+	for _, at := range []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error"} {
+		if wtobWB36Holds(wtobFxMemberAt(w, at), wtobFxMemberAt(b, at)) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-36", at, wtobFxPageError))
+		}
+	}
+	wd, bd, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	for _, place := range [][2]string{{"delivery_settings", "last_error"}, {"github_read_attempts", "cause"}} {
+		for _, image := range []string{"before", "after"} {
+			holds := func(d *identifierRequestEffectDelta, page *regexp.Regexp) bool {
+				return slices.ContainsFunc(d.Tables[place[0]], func(row r4TableRow) bool {
+					text, _ := wtobFxImage(row, image)[place[1]].(string)
+					return page.MatchString(text)
+				})
+			}
+			if holds(wd, wtobWB36WPage) && holds(bd, wtobWB36BPage) {
+				out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+place[0]+"[*]."+image+"."+place[1], wtobFxPageError))
+			}
+		}
+	}
+	return nil
+}
+
+// wtobWB36Columns are, by an R4 observation table's name after its case's prefix, the column that
+// holds a failed pass's text.
+var wtobWB36Columns = map[string]string{"delivery_settings": "last_error", "github_read_attempts": "cause", "healthz": "cause"}
+
+// wtobWB36Observation permits the same words in an R4 observation's own delivery_settings,
+// github_read_attempts and healthz rows and in the error attribute of its error-log lines.
+func wtobWB36Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	base := func(name string) string { return name[strings.LastIndex(name, "|")+1:] }
+	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
+		column := wtobWB36Columns[base(name)]
+		holds := func(rows []r4TableRow, page *regexp.Regexp) bool {
+			return slices.ContainsFunc(rows, func(row r4TableRow) bool {
+				text, _ := row.Columns[column].(string)
+				return page.MatchString(text)
+			})
+		}
+		if column != "" && holds(c.W.Tables[name], wtobWB36WPage) && holds(c.B.Tables[name], wtobWB36BPage) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+name+"[*]."+column, wtobFxPageError))
+		}
+	}
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		holds := func(lines []r4LogEntry, page *regexp.Regexp) bool {
+			return slices.ContainsFunc(lines, func(line r4LogEntry) bool {
+				text, _ := line.Attrs["error"].(string)
+				return page.MatchString(text)
+			})
+		}
+		if base(stream) == "error-log" && holds(c.W.Logs[stream], wtobWB36WPage) && holds(c.B.Logs[stream], wtobWB36BPage) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-36", "log:"+stream+"[*].error", wtobFxPageError))
+		}
+	}
+	return nil
 }
 
 // ---- WB-37: B's held-delivery warning names the role the send was kept for ----

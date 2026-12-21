@@ -25,6 +25,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-29", wtobV3TestWB29)
 	t.Run("WB-33", wtobV3TestWB33)
 	t.Run("WB-34-35", wtobV3TestWB34WB35)
+	t.Run("WB-36", wtobV3TestWB36)
 	t.Run("WB-37", wtobV3TestWB37)
 }
 
@@ -524,4 +525,84 @@ func wtobV3TestWB37(t *testing.T) {
 	wtobFxExpect(t, "another attribute that differs", false,
 		wtobFxR4(compareWToB, build(line(wtobWB37HeldWarning), line(wtobWB37HeldWarning, "kept_role", "", "session", "ses-b")), wtobWB37Observation))
 	wtobFxExpect(t, "the attribute on another line", false, wtobFxR4(compareWToB, build(line("dispatch: other"), line("dispatch: other", "kept_role", "")), wtobWB37Observation))
+}
+
+func wtobV3TestWB36(t *testing.T) {
+	const head = "reconcile deploy workflow runs: list deploy workflow runs: .github/workflows/deploy.yaml workflow runs for acme/deploy in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
+	const w, b = head + "page 1 (after 3 attempts): status 422: R4P10CAL1REPAIRSHRINKS", head + "list workflow runs (page 1): status 422: R4P10CAL1REPAIRSHRINKS"
+	read := func(wText, bText string) identifierWToBCase {
+		body := func(text string) string {
+			raw, err := json.Marshal(map[string]any{"last_error": text, "freshness": map[string]any{"last_error": text}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw)
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/last-error/repair-shrinks", Answer: "repair-shrinks|copy|/api/v2/settings/delivery",
+			W: wtobFxAnswer(http.MethodGet, http.StatusOK, body(wText), nil, nil, nil), B: wtobFxAnswer(http.MethodGet, http.StatusOK, body(bText), nil, nil, nil)}
+	}
+	wtobFxExpect(t, "the recorded read", true, wtobFxAnswers(compareWToB, read(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the read in B-to-H", false, wtobFxAnswers(compareBToH, read(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the read with no rule", false, wtobFxAnswers(compareWToB, read(w, b)))
+	for name, bText := range map[string]string{
+		"go-github's mint words":    head + "mint installation token for workflow runs (page 1): status 422: R4P10CAL1REPAIRSHRINKS",
+		"another page":              head + "list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS",
+		"another error after it":    head + "list workflow runs (page 1): status 500: R4P10CAL1REPAIRSHRINKS",
+		"two pages where W has one": head + "list workflow runs (page 1): list workflow runs (page 1): status 422: R4P10CAL1REPAIRSHRINKS",
+	} {
+		wtobFxExpect(t, name, false, wtobFxAnswers(compareWToB, read(w, bText), wtobWB36Answer))
+	}
+	wtobFxExpect(t, "W after 2 attempts", false, wtobFxAnswers(compareWToB, read(head+"page 1 (after 2 attempts): status 422: R4P10CAL1REPAIRSHRINKS", b), wtobWB36Answer))
+
+	window := func(wText, bText string) identifierWToBCase {
+		row := func(text string) r4TableRow {
+			return wtobFxRow("singleton=true", "changed", map[string]any{"singleton": true, "last_error": nil}, map[string]any{"singleton": true, "last_error": text})
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/last-error/repair-shrinks", Answer: "window:repair-shrinks|calibration pass",
+			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"delivery_settings": {row(wText)}}, nil, nil), nil),
+			B: wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"delivery_settings": {row(bText)}}, nil, nil), nil)}
+	}
+	wtobFxExpect(t, "the recorded window row", true, wtobFxEffects(compareWToB, window(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the window row with another page", false, wtobFxEffects(compareWToB, window(w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"), wtobWB36Answer))
+
+	observed := func(wText, bText string) identifierWToBObservationCase {
+		rows := func(text string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"repair-shrinks|healthz": {{Key: "read=delivery_reconcile", Columns: map[string]any{"read": "delivery_reconcile", "cause": text}}}}
+		}
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/last-error/repair-shrinks", W: r4Observation{Tables: rows(wText)}, B: r4Observation{Tables: rows(bText)}}
+	}
+	wtobFxExpect(t, "the recorded healthz row", true, wtobFxR4(compareWToB, observed(w, b), wtobWB36Observation))
+	wtobFxExpect(t, "the healthz row in B-to-H", false, wtobFxR4(compareBToH, observed(w, b), wtobWB36Observation))
+	wtobFxExpect(t, "the healthz row with go-github's mint words", false,
+		wtobFxR4(compareWToB, observed(w, head+"mint installation token for workflow runs (page 1): status 422: R4P10CAL1REPAIRSHRINKS"), wtobWB36Observation))
+
+	t.Run("error-log", func(t *testing.T) {
+		const stream = "repair-shrinks|error-log"
+		// The case judges the line's error by a run-scoped check, exact here, which the entry's path
+		// rule must reach before it.
+		exact := func(left, right string) error {
+			if left != right {
+				return fmt.Errorf("differs outside its window fragments")
+			}
+			return nil
+		}
+		compare := func(mode identifierComparisonMode, wText, bText string) identifierComparisonResult {
+			observe := func(text string) r4Observation {
+				return r4Observation{Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{}, Probes: map[string]int64{},
+					Logs: map[string][]r4LogEntry{stream: {wtobFxLogLine("ERROR", "dispatch: delivery reconcile failed", "error", text)}}}
+			}
+			c := identifierWToBObservationCase{Mode: mode, CaseID: "r4/last-error/repair-shrinks", W: observe(wText), B: observe(bText)}
+			var rules identifierWToBRules
+			var errs []string
+			if err := wtobWB36Observation(&c, &rules); err != nil {
+				errs = append(errs, "compat rule: "+err.Error())
+			}
+			cfg := r4ComparisonConfig{Mode: mode, LogRunScopedAttrs: map[string]func(left, right string) error{stream + ".error": exact}}
+			identifierWToBApplyR4(&cfg, identifierWToBObservationRules{Observation: rules}, errs)
+			return compareR4ObservationsUnrecorded(c.W, c.B, cfg)
+		}
+		wtobFxExpect(t, "the recorded error-log line", true, compare(compareWToB, w, b))
+		wtobFxExpect(t, "the error-log line in B-to-H", false, compare(compareBToH, w, b))
+		wtobFxExpect(t, "the error-log line with another page", false, compare(compareWToB, w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"))
+	})
 }
