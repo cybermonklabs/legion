@@ -628,7 +628,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			// App, which upgraded and its B serve none of (409 SOURCE_ACCESS). Every stack stops
 			// with this subtest.
 			db := storetest.Empty(h.ownerT(t))
-			reference := famMiscReference(t, db)
+			reference := famMiscReference(t, db, "_ref")
 			appBase := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Base.Role, h.Inputs.Base, db, entry.TestHook)
 			if !entry.TestHook {
 				famMiscAwaitOutboxHold(t, appBase)
@@ -3419,13 +3419,14 @@ func famMiscOwnOn(t *testing.T, h *identifierRefusalsHarness, phase, reference s
 	return famMiscBuild{name: "B-own", stack: s, project: project}
 }
 
-// famMiscReference copies source, the database a phase's H and B serve, for B-own, and answers the
-// copy's URL. The copy is a file copy on source's server, taken once W has stopped and before any
-// other build served source (famMiscReferenceRefusal), so it holds W's rows with their ids, a
-// request built for source means the same there, and B alone migrates it. Like every test database
-// it runs with JIT off; t's end drops it with force. A copy Postgres refuses fails t, naming the
-// sessions still connected to source where that is why (famMiscReferenceFailure).
-func famMiscReference(t *testing.T, source string) string {
+// famMiscReference copies source, the database a phase's H and B serve, for B alone to migrate, and
+// answers the copy's URL: source's name with suffix. The copy is a file copy on source's server,
+// taken once W has stopped and before any other build served source (famMiscReferenceRefusal), so it
+// holds W's rows with their ids, a request built for source means the same there, and B alone
+// migrates it. Like every test database it runs with JIT off; t's end drops it with force. A copy
+// Postgres refuses fails t, naming the sessions still connected to source where that is why
+// (famMiscReferenceFailure).
+func famMiscReference(t *testing.T, source, suffix string) string {
 	t.Helper()
 	server, err := url.Parse(source)
 	if err != nil {
@@ -3439,7 +3440,7 @@ func famMiscReference(t *testing.T, source string) string {
 	if err := famMiscReferenceRefusal(from, source, stacks); err != nil {
 		t.Fatal(err)
 	}
-	name := from + "_ref"
+	name := from + suffix
 	ctx := context.Background()
 	admin := famMiscAdmin(t, *server)
 	defer func() { _ = admin.Close(ctx) }()
@@ -4290,7 +4291,7 @@ func TestMixedBuildHeadBuildsInAProjectOfItsOwn(t *testing.T) {
 func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, headProject, baseProject string) (head, base, own famMiscBuild) {
 	t.Helper()
 	db := storetest.Empty(t)
-	reference := famMiscReference(t, db)
+	reference := famMiscReference(t, db, "_ref")
 	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
 	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-hook", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
 	famKeyedCreateProject(t, headStack, headProject)
@@ -4363,7 +4364,7 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders 
 		w.quiesce(t, "mixed-build group W seeds")
 		return built
 	}()
-	reference := famMiscReference(t, db)
+	reference := famMiscReference(t, db, "_ref")
 	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db})
 	famMiscAwaitOutboxHold(t, baseStack)
 	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})

@@ -108,11 +108,28 @@ var famLegacyState = &famLegacySeeded{}
 
 var famLegacyStateMu sync.Mutex
 
+// famLegacyFamily is the legacy family's name.
+const famLegacyFamily = "legacy"
+
+// famLegacyReferences is, by harness, the copy of W's seeded database that legacy's B upgrades and
+// reads, taken where ensureUpgradedFromWarning takes it, before H boots on that database.
+var famLegacyReferences sync.Map
+
+func famLegacyKeepReference(h *identifierRefusalsHarness, databaseURL string) {
+	famLegacyReferences.Store(h, databaseURL)
+}
+
+func famLegacyReference(h *identifierRefusalsHarness) string {
+	databaseURL, _ := famLegacyReferences.Load(h)
+	reference, _ := databaseURL.(string)
+	return reference
+}
+
 func init() {
 	// Its deploy write reads its commit from GitHub through the App (POST /api/v1/deploys).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famLegacySeed", App: true, Seed: famLegacySeedOnWarning})
 	registerIdentifierFamily(identifierFamilyHook{
-		Name:            "legacy",
+		Name:            famLegacyFamily,
 		Modes:           []string{idRefModeComplete, idRefModeProduction},
 		Implemented:     true,
 		NeedsUpgradedDB: true,
@@ -358,6 +375,9 @@ func famLegacySeedOnWarning(t *testing.T, w *identifierRoleStack) {
 	famLegacyStateMu.Unlock()
 }
 
+// famLegacyRun has H, upgraded on W's seeded database, and in complete mode B, upgraded on its own
+// copy of that database, run the legacy reads, and then judges each build's whole rows of them
+// against W's (famLegacyJudge).
 func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	stack := h.ensureUpgradedFromWarning(t)
 	famLegacyStateMu.Lock()
@@ -366,7 +386,37 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	if !st.seeded {
 		t.Fatalf("legacy fixtures were not seeded before running")
 	}
+	famLegacyReads(t, h, stack, &st)
+	var base *identifierRoleStack
+	if h.Inputs.Mode == idRefModeComplete {
+		reference := famLegacyReference(h)
+		if reference == "" {
+			t.Fatal("legacy: no copy of W's seeded database was taken for B before H booted on it")
+		}
+		base = startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-legacy", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: reference, inventoryPhase: "migration"})
+		t.Run("base", func(t *testing.T) { famLegacyReads(t, h, base, &st) })
+	}
+	t.Run("unchanged", func(t *testing.T) {
+		var bImage *r4NotRemovableKeyImage
+		if base != nil {
+			image := famLegacyReadImage(t, base, &st)
+			bImage = &image
+		}
+		effects, failures := famLegacyJudge(st.preBootImage, bImage, famLegacyReadImage(t, stack, &st), r4NotRemovableEmbeddedMigration)
+		for _, effect := range effects {
+			t.Logf("legacy row %s", effect)
+		}
+		for _, failure := range failures {
+			t.Errorf("legacy row %s", failure)
+		}
+		t.Logf("verified the whole rows of %d legacy reads of W, B (%t) and %s: %d W-to-%s differences a listed migration wrote, %d unexplained differences",
+			len(st.preBootImage.rows), base != nil, stack.Role, len(effects), stack.Role, len(failures))
+	})
+}
 
+// famLegacyReads has stack, a build upgraded on W's seeded rows, read each legacy row's surfaces,
+// each read held to W's exact bytes.
+func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifierRoleStack, st *famLegacySeeded) {
 	getJSON := func(t *testing.T, path string) httpAnswer {
 		t.Helper()
 		ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
@@ -800,49 +850,106 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		})
 	})
-
-	t.Run("unchanged", func(t *testing.T) {
-		effects, failures := famLegacyJudge(st.preBootImage, nil, famLegacyReadImage(t, stack, &st), r4NotRemovableEmbeddedMigration)
-		for _, effect := range effects {
-			t.Logf("legacy row %s", effect)
-		}
-		for _, failure := range failures {
-			t.Errorf("legacy row %s", failure)
-		}
-		t.Logf("verified the whole rows of %d legacy reads between pre-head-boot and post-read: %d columns a migration wrote, %d unexplained differences",
-			len(st.preBootImage.rows), len(effects), len(failures))
-	})
 }
 
-// famLegacyJudge judges the whole rows of the legacy reads: w as W left them, b as B left them
-// after upgrading its own copy of W's database and running the reads (nil where the run has no B),
-// and h as the head left them.
+// famLegacyJudge judges the whole rows of the legacy reads: w as W left them, b as B left them after
+// upgrading its own copy of W's database and running the reads (nil where the run has no B, as in
+// production mode), and h as the head left them. A place where b and h differ fails: this tree adds
+// no migration to main's, so B applies every migration the head does. A place where w and h differ
+// passes only where b holds h's value there, a migration the head applied and W had not writes it
+// (r4NotRemovablePlace.writtenBy), and an entry of the W-to-B list names the member
+// (identifierWToBListedMembers): it is reported with the entry and each such migration's file, and
+// fails by name otherwise. No message names a stored value.
 func famLegacyJudge(w r4NotRemovableKeyImage, b *r4NotRemovableKeyImage, h r4NotRemovableKeyImage, migration func(version int64) (r4NotRemovableMigration, error)) (effects, failures []string) {
-	return r4NotRemovableMigrationEffects(w, h, migration)
+	var applied []r4NotRemovableMigration
+	for _, version := range h.versions {
+		if slices.Contains(w.versions, version) {
+			continue
+		}
+		m, err := migration(version)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("migration %d that the head applied cannot be read: %v", version, err))
+			continue
+		}
+		applied = append(applied, m)
+	}
+	differsOnBAndH := map[r4NotRemovablePlace]bool{}
+	if b != nil {
+		for _, place := range r4NotRemovableImageDiff(*b, h) {
+			differsOnBAndH[place] = true
+			failures = append(failures, fmt.Sprintf("%s differs between B's rows and the head's", place))
+		}
+	}
+	for _, place := range r4NotRemovableImageDiff(w, h) {
+		if differsOnBAndH[place] {
+			continue
+		}
+		var by []string
+		for _, m := range applied {
+			if place.writtenBy(m.text) {
+				by = append(by, m.name)
+			}
+		}
+		table, column, _ := strings.Cut(place.at, ".")
+		table, _, _ = strings.Cut(table, "[")
+		var entries []string
+		for _, listed := range identifierWToBListedMembers {
+			if listed.Table == table && listed.Member == column {
+				entries = append(entries, listed.Entry)
+			}
+		}
+		switch {
+		case len(by) == 0:
+			failures = append(failures, fmt.Sprintf("%s differs from the row W wrote, and no migration the head applied writes it", place))
+		case len(entries) == 0:
+			failures = append(failures, fmt.Sprintf("%s differs from the row W wrote, written by migration %s, and no W-to-B list entry names %s.%s", place, strings.Join(by, ", "), table, column))
+		default:
+			effects = append(effects, fmt.Sprintf("%s written by migration %s, the W-to-B difference list entry %s names", place, strings.Join(by, ", "), strings.Join(entries, ", ")))
+		}
+	}
+	return effects, failures
 }
 
-// TestLegacyJudgeHoldsBsRowsToHs holds the legacy judgment (famLegacyJudge) to B's rows: a column
-// the head alone changed fails even though a migration both builds applied writes that column, and
-// rows the three builds hold alike pass with no effect.
+// TestLegacyJudgeHoldsBsRowsToHs holds the legacy judgment (famLegacyJudge) to B's rows and to the
+// W-to-B list: rows the three builds hold alike pass with no effect; a column the head alone changed
+// fails even though a migration both builds applied writes that column; a column a migration both
+// applied rewrote fails where no list entry names it, and passes, named with its entry and the
+// migration's file, where one does.
 func TestLegacyJudgeHoldsBsRowsToHs(t *testing.T) {
 	const added = int64(20270101000000)
+	migrations := map[int64]r4NotRemovableMigration{added: {
+		name: "20270101000000_render_stamp_fold.up.sql",
+		text: "update issues set labels = lower(labels::text)::jsonb; update artifact_versions set renderer_version = 2;",
+	}}
 	migration := func(version int64) (r4NotRemovableMigration, error) {
-		if version != added {
+		m, ok := migrations[version]
+		if !ok {
 			return r4NotRemovableMigration{}, fmt.Errorf("no migration %d", version)
 		}
-		return r4NotRemovableMigration{name: "20270101000000_issue_labels_fold.up.sql", text: "update issues set labels = lower(labels::text)::jsonb;"}, nil
+		return m, nil
 	}
-	image := func(labels string, versions ...int64) r4NotRemovableKeyImage {
-		return r4NotRemovableKeyImage{versions: versions, rows: map[string]map[string]string{"labels": {
-			"issues[0].key": `"FLG0-1"`, "issues[0].labels": labels,
-		}}}
+	image := func(labels, renderer string, versions ...int64) r4NotRemovableKeyImage {
+		return r4NotRemovableKeyImage{versions: versions, rows: map[string]map[string]string{
+			"labels":         {"issues[0].key": `"FLG0-1"`, "issues[0].labels": labels},
+			"issue-artifact": {"artifact_versions[0].number": "1", "artifact_versions[0].renderer_version": renderer},
+		}}
 	}
-	w, b := image(`["LGA\rLGB"]`, 1), image(`["LGA\rLGB"]`, 1, added)
-	if effects, failures := famLegacyJudge(w, &b, image(`["LGA\rLGB"]`, 1, added), migration); len(effects) != 0 || len(failures) != 0 {
+	w := image(`["LGA\rLGB"]`, "1", 1)
+	alike := image(`["LGA\rLGB"]`, "1", 1, added)
+	if effects, failures := famLegacyJudge(w, &alike, image(`["LGA\rLGB"]`, "1", 1, added), migration); len(effects) != 0 || len(failures) != 0 {
 		t.Fatalf("rows the three builds hold alike: effects %q failures %q, want none", effects, failures)
 	}
-	if _, failures := famLegacyJudge(w, &b, image(`["lga\rlgb"]`, 1, added), migration); len(failures) == 0 {
+	if _, failures := famLegacyJudge(w, &alike, image(`["lga\rlgb"]`, "1", 1, added), migration); len(failures) == 0 {
 		t.Error("a legacy column the head alone changed passed as the effect of a migration B applied too")
+	}
+	unlisted := image(`["lga\rlgb"]`, "1", 1, added)
+	if _, failures := famLegacyJudge(w, &unlisted, image(`["lga\rlgb"]`, "1", 1, added), migration); len(failures) != 1 || !strings.Contains(failures[0], "no W-to-B list entry names issues.labels") {
+		t.Errorf("a column a migration both applied rewrote, which no list entry names: failures %q, want the one naming issues.labels", failures)
+	}
+	listed := image(`["LGA\rLGB"]`, "2", 1, added)
+	effects, failures := famLegacyJudge(w, &listed, image(`["LGA\rLGB"]`, "2", 1, added), migration)
+	if len(failures) != 0 || len(effects) != 1 || !strings.Contains(effects[0], "WB-19") || !strings.Contains(effects[0], migrations[added].name) {
+		t.Errorf("a column a migration both applied rewrote, which WB-19 names: effects %q failures %q, want one effect naming WB-19 and the migration's file", effects, failures)
 	}
 }
 
