@@ -147,8 +147,7 @@ func (h *helper) ended() (int, string) {
 
 // oneAnswer is the single line op answered, read into answer, failing the row where the helper
 // wrote another number of lines or exited other than 0, and by name where the helper has not ended
-// its output by the end of testwait.DefaultSpan, or the test binary's deadline less testwait's
-// margin when that is sooner (testwait.Receive).
+// its output before testwait.Receive gives up.
 func oneAnswer(t *testing.T, h *helper, answer any) {
 	t.Helper()
 	every := make(chan []string, 1)
@@ -258,9 +257,8 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// waitForTheGroupToGo fails t unless every pid goes within testwait.DefaultSpan, or before the test
-// binary's deadline less testwait's margin when that is sooner (testwait.Until): the end of a group
-// takes the stop's grace and delay and its processes' exits, each as long as a loaded machine
+// waitForTheGroupToGo fails t unless every pid goes before testwait.Until gives up: the end of a
+// group takes the stop's grace and delay and its processes' exits, each as long as a loaded machine
 // makes it.
 func waitForTheGroupToGo(t testing.TB, pids []int) {
 	t.Helper()
@@ -563,14 +561,13 @@ func endsTheGroupThroughTheSwitch(t *testing.T, report testing.TB, host paneuser
 // its child: that run's program wrote fewer than both pids, so the row cannot read that the
 // child's group ended, and it tested nothing of the child. The row then runs again with the
 // deadline doubled — 5 s, 10 s, 20 s — and fails by name once twice the span would pass the run
-// op's own bound (paneuser.Bound, which the switch holds the op to) or half of testwait.Remaining
-// (testwait.DefaultSpan, or what is left of the test binary's deadline less testwait's margin when
-// that is sooner). A run whose program wrote both pids is the one the row judges, whatever its
-// answer, and the row then reads that both processes went. A run that ended before its deadline
-// fails the row at once, whatever it answered or wrote: a timer never fires early and load only
-// ends a run later, so such a run is a helper that cut its deadline short, refused the run or
-// never started, not a late start. testwait.Remaining bounds the runs, and each check reports to
-// report: t itself in a row, and a fatalRecorder in a control of the row.
+// op's own bound (paneuser.Bound, which the switch holds the op to) or half of testwait.Remaining.
+// A run whose program wrote both pids is the one the row judges, whatever its answer, and the row
+// then reads that both processes went. A run that ended before its deadline fails the row at once,
+// whatever it answered or wrote: a timer never fires early and load only ends a run later, so such
+// a run is a helper that cut its deadline short, refused the run or never started, not a late
+// start. testwait.Remaining bounds the runs, and each check reports to report: t itself in a row,
+// and a fatalRecorder in a control of the row.
 func atItsDeadline(t *testing.T, report testing.TB, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
 	report.Helper()
 	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {

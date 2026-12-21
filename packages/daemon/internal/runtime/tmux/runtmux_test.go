@@ -173,12 +173,11 @@ func startRunTmux(t *testing.T, r *Runtime, argv []string) <-chan ranTmux {
 // startCall runs call on a goroutine of its own and answers the channel its one answer arrives
 // on. The call is the row's to end on every exit: the row's cleanup cancels the call's context and
 // waits for it to return, so a row that fails before it moves a fake clock leaves no call waiting
-// on a clock nobody moves, and no client running. That wait is testwait's, bounded by
-// testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner
-// (testwait.Receive): a call that blocks outside its context (a read that never returns) fails the
-// row by name in its cleanup, rather than holding the binary to its alarm with no FAIL line. After
-// an earlier wait of the row gave up at the deadline less the margin, that end is spent and the
-// join gives up at once, the second give-up line in time order, as testwait's are.
+// on a clock nobody moves, and no client running. That wait is testwait.Receive's: a call that
+// blocks outside its context (a read that never returns) fails the row by name in its cleanup,
+// rather than holding the binary to its alarm with no FAIL line. After an earlier wait of the row
+// gave up at the deadline less the margin, that end is spent and the join gives up at once, the
+// second give-up line in time order, as testwait's are.
 func startCall[T any](t *testing.T, call func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

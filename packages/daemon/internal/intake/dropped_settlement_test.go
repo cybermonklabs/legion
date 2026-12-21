@@ -183,13 +183,12 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 // connection. Any fixed window loses that race on a machine slow enough: at consumerSpec's 200 ms
 // a loaded runner's connection outran it, and at one minute a connection made in 61 s did, under
 // a -timeout of 4 minutes, so the read was cut, the delivery naked and the row's verdict was the
-// machine's. The window is testwait.DefaultSpan, or what is left of the test binary's deadline
-// less 30 s when that is sooner (testwait.Remaining), so a read a loaded machine makes slow is
-// waited out. A window is a span from each read's start, though, and a row hands several messages
-// to the consumer one after another: after a read that took most of it, the next read's window
-// would run past that bound's end. So the handlings also run under the returned context, whose
-// deadline is that same end, fixed when the spec is made: only a read that outlasts it is cut,
-// there, failing the row by its nak (deliveredMessage) before the binary's own timeout would. The
+// machine's. The window is testwait.Remaining, so a read a loaded machine makes slow is waited
+// out. A window is a span from each read's start, though, and a row hands several messages to the
+// consumer one after another: after a read that took most of it, the next read's window would run
+// past the end of the bound Remaining gave when the spec was made. So the handlings also run under
+// the returned context, whose deadline is that end: only a read that outlasts it is cut, there,
+// failing the row by its nak (deliveredMessage) before the binary's own timeout would. The
 // progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3 in
 // consume.go), and each handling here ends long before that.
 func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {

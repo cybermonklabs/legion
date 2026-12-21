@@ -27,16 +27,15 @@ func recordsChild(pidFile, seconds string) string {
 // group of its own, the way a shell's job control starts a command, waits for the stand-in that
 // holds its work (ghroutetest.HoldsStandIn, under pidFile and seconds) to be running, and sends sig
 // to that group, as a terminal does. It fails the test unless command ends with 128+sig, having
-// printed nothing, and the stand-in is gone after it; what names the held work in a failure. Its
-// waits for the stand-in and for the stand-in's end have the test binary's deadline less
-// testBoundMargin as their only bound, and its wait for the command's end has testwait.DefaultSpan,
-// or that deadline less testwait's margin when that is sooner (testwait.Receive), so a step a
-// loaded machine makes slow passes, and a stop that never comes fails the row by name. The command
-// itself gets a deadline two days off (testDeadlineEnv), so the bounds of the work it holds, its
-// help read's and its guard's reads, outlast every wait here: only the signal can end the held
-// work before the row gives up, and a command whose signal path let the held work run on to its
-// own bound fails the row. A stand-in or a command still running when the test ends is killed, so
-// a failure leaves nothing behind.
+// printed nothing, and the stand-in is gone after it; what names the held work in a failure. Each
+// of its waits, for the stand-in, the command's end and the stand-in's, is under
+// testwait.DefaultSpan (testwait.Bounded, testwait.Receive), so a step a loaded machine makes slow
+// passes, and a stop that never comes fails the row by name. The command itself gets a deadline two
+// days off (testDeadlineEnv), so the bounds of the work it holds, its help read's and its guard's
+// reads, outlast every wait here: only the signal can end the held work before the row gives up,
+// and a command whose signal path let the held work run on to its own bound fails the row. A
+// stand-in or a command still running when the test ends is killed, so a failure leaves nothing
+// behind.
 func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, what string, sig syscall.Signal) {
 	t.Helper()
 	ghroutetest.KillRecordedHelper(t, pidFile, seconds)
@@ -74,7 +73,7 @@ func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, wh
 		}
 	})
 	var pid int
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "the stand-in to hold "+what, func() bool {
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, testBoundMargin), testwait.Poll, "the stand-in to hold "+what, func() bool {
 		var running bool
 		pid, running = ghroutetest.RecordedHelper(pidFile, seconds)
 		return running
@@ -101,7 +100,7 @@ func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, wh
 	if out := readRecord(t, printed.Name()); out != "" {
 		t.Errorf("%s after signal %d (%v) to its group while %s was held printed %q; want nothing", name, int(sig), sig, what, out)
 	}
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll,
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, testBoundMargin), testwait.Poll,
 		fmt.Sprintf("the stand-in (pid %d) holding %s to end after signal %d (%v) to %s's group: want its process group stopped", pid, what, int(sig), sig, name),
 		func() bool { return !ghroutetest.HelperRunning(pid, seconds) })
 }

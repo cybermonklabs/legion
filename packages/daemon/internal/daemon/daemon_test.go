@@ -1505,14 +1505,12 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // last pass rather than two seconds of the wall clock after it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
-// within a fixed time of its own: a loaded machine makes the boot slow, and a bound of the
-// helper's own failed a test whose daemon was only slow. The signal is the
-// seam the boot runs once the goroutine that serves the API has begun (beforeServingLatched,
-// wrapped here around any hook the test set). The wait ends there, at the daemon's exit, which
-// fails fail naming the exit's error, or when testwait.Context ends, at the end of
-// testwait.DefaultSpan or at the test binary's deadline less testwait's margin, whichever is
-// sooner; with no deadline (-timeout 0) testwait.Context ends with testwait.DefaultSpan.
-// Once the daemon serves, one GET /healthz confirms the route answers 200.
+// within a fixed time of its own: a loaded machine makes the boot slow, and a bound of the helper's
+// own fails a test whose daemon is only slow. The signal is the seam the boot runs once the
+// goroutine that serves the API has begun (beforeServingLatched, wrapped here around any hook the
+// test set). The wait ends there, at the daemon's exit, which fails fail naming the exit's error,
+// or when testwait.Context ends. Once the daemon serves, one GET /healthz confirms the route
+// answers 200.
 //
 // The daemon's own log is kept beside log, and printed when t fails, its stop included,
 // since a test's own logger is most often quietLogger. Once the daemon answers /healthz, the test
@@ -1663,15 +1661,14 @@ func (d *daemon) stop() {
 
 // replySpare is how long before the test binary's deadline a reply waited for under replyContext
 // stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
-// a wait bounded by Remaining give up no later than testwait's margin, 30 s, before the deadline
-// (sooner where testwait.DefaultSpan ends first), and a poll among them asks its question once
-// more as it does, so a question that is a request must still be answered then: a request that
-// ended with the waits would fail its test as a request error from inside the wait, and the
-// wait's own failure, which names what it waited for, would never be written. Receive gives up no
-// later than the smaller of 30 s and a quarter of -timeout before the deadline, so a reply is sure
-// to end after every testwait wait has given up only when the test binary's -timeout is more
-// than 60 s. Ending 15 s before the deadline still leaves the failure and the cleanups time to
-// run before Go's alarm.
+// a wait bounded by Remaining give up no later than testwait's margin, 30 s, before the deadline,
+// and a poll among them asks its question once more as it does, so a question that is a request
+// must still be answered then: a request that ended with the waits would fail its test as a request
+// error from inside the wait, and the wait's own failure, which names what it waited for, would
+// never be written. Receive gives up no later than the smaller of 30 s and a quarter of -timeout
+// before the deadline, so a reply is sure to end after every testwait wait has given up only when
+// the test binary's -timeout is more than 60 s. Ending 15 s before the deadline still leaves the
+// failure and the cleanups time to run before Go's alarm.
 const replySpare = 15 * time.Second
 
 // replyContext is the context one request or read a test makes of a server it started (a daemon,

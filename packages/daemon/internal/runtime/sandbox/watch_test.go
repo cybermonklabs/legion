@@ -18,10 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// next is the next observation, failing the test when none arrives within testwait.DefaultSpan, or
-// before the test binary's deadline less testwait's margin when that is sooner (testwait.Context):
-// Observe evaluates on a goroutine of its own, which a loaded machine may take longer than a short
-// fixed span to run.
+// next is the next observation, failing the test when none arrives before its testwait.Context
+// ends: Observe evaluates on a goroutine of its own, which a loaded machine may take longer than a
+// short fixed span to run.
 func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	select {
@@ -31,7 +30,7 @@ func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observa
 		}
 		return obs
 	case <-testwait.Context(t).Done():
-		t.Fatal("no observation by the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner)")
+		t.Fatal("no observation before its testwait bound expired")
 	}
 	return runtime.Observation{}
 }
@@ -367,7 +366,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 				t.Fatalf("%s at %+v (open %t) before Observe began evaluating the ended pod, want only a repeat of the first Alive", obs.Kind, obs.Locator, ok)
 			}
 		case <-ended.Done():
-			t.Fatal("Observe never began evaluating the ended pod by the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner)")
+			t.Fatal("Observe never began evaluating the ended pod before its testwait bound expired")
 		}
 	}
 	if err := g.r.Suspend(g.ctx, loc); err != nil {

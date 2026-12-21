@@ -685,11 +685,9 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 	return text, at, nil
 }
 
-// stopDaemon stops the running daemon, if one runs, and waits for its run to return. The wait is
-// under testwait.DefaultSpan (testwait.Receive): a stop a loaded machine makes slow is waited for,
-// and a run that never returns fails by name at the end of that span, or testwait's margin, the
-// smaller of 30 s and a quarter of -timeout, before the test binary's deadline when that is
-// sooner.
+// stopDaemon stops the running daemon, if one runs, and waits for its run to return with
+// testwait.Receive: a stop a loaded machine makes slow is waited for, and a run that never returns
+// fails by name when testwait.Receive gives up.
 func (r *idleWakeRig) stopDaemon() {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
@@ -1319,20 +1317,18 @@ func (r *idleWakeRig) loggedEntries(msg string) []map[string]any {
 const idleRigPoll = idleRigTick
 
 // idleRigWaiting waits for condition until it holds, asking it once every pace, and fails naming
-// what it waited for. Its bound is testwait.Remaining's: testwait.DefaultSpan, or the test
-// binary's deadline less testwait's margin when that is sooner, so the work behind a wait, which
-// a loaded runner with every pod of the rig and a launcher for each, a nats-server, a Postgres
-// and an Envoy listener on it makes slow, is waited for, and a fault (a release that never
-// happens) fails the wait by name before Go's alarm. A condition that asks the listener or the
-// daemon is answered as the wait gives up, because the rig's requests to them end only
-// replySpare, 15 s, before the deadline, after the wait has given up, no later than 30 s before
-// it (replyContext).
-// The cost is testwait's own (its package comment): a fault holds its test until that moment,
-// and where that moment is the deadline less the margin, every later wait in the binary begins
-// with the moment passed, asks its question once and fails; a span of its own once failed one
-// row and left the rest of the binary its time. Each wait once carried such a span (150 s for a
-// pod, a minute for a record), and on a machine at load5 1,100 to 2,000 a pod whose role process
-// registered late outlasted its span.
+// what it waited for. Its bound is testwait.Remaining's, so the work behind a wait, which a loaded
+// runner with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
+// listener on it makes slow, is waited for, and a fault (a release that never happens) fails the
+// wait by name before Go's alarm. A condition that asks the listener or the daemon is answered as
+// the wait gives up, because the rig's requests to them end only replySpare, 15 s, before the
+// deadline, after the wait has given up, no later than 30 s before it (replyContext).
+// The cost is testwait's own (its package comment): a fault holds its test until the wait ends, and
+// where that end is the deadline less the margin, every later wait in the binary begins with it
+// passed, asks its question once and fails. A span of the wait's own shorter than testwait's, 150 s
+// for a pod or a minute for a record, would fail one row and leave the rest of the binary its time,
+// but on a machine at load5 1,100 to 2,000 a pod whose role process registers late can outlast
+// 150 s.
 // idleRigEventually and idleRigUntil are this wait, each at the pace its callers need.
 func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition func() bool) {
 	t.Helper()

@@ -236,12 +236,11 @@ func (l *idleRigListener) send(body map[string]any) (int, string) {
 }
 
 // stored makes a send or publish of the listener, and makes it again under the same body while
-// the listener answers 503 maybe_stored, until the end of testwait.Remaining (testwait.DefaultSpan,
-// or the test binary's deadline less testwait's margin when that is sooner): the stream did not
+// the listener answers 503 maybe_stored, until the end of testwait.Remaining: the stream did not
 // acknowledge the publish in time, so it may hold the message. The daemon sends such a message
-// again too (its publisher reads that answer as one to retry, notify.HTTPPublisher), and the
-// stream drops the repeat of a copy it stored as a duplicate of its idempotency key. Every other
-// answer is the caller's to read, and so is a maybe_stored one still standing at that end.
+// again too (its publisher reads that answer as one to retry, notify.HTTPPublisher), and the stream
+// drops the repeat of a copy it stored as a duplicate of its idempotency key. Every other answer is
+// the caller's to read, and so is a maybe_stored one still standing at that end.
 func (l *idleRigListener) stored(path string, body map[string]any) (int, string) {
 	l.t.Helper()
 	var status int

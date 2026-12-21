@@ -22,9 +22,8 @@ import (
 // daemon before dispatch_token_broker built (builtBeforeTheBroker), so neither pod carries an exchange
 // identity. Each generation's address record is rewritten as that daemon wrote it
 // (recordedTheSharedBearer): told DISPATCH_URL, and started with the shared bearer. Its launches,
-// and those of every daemon restartedUnder restarts over it, must not give up, so their waits are
-// bounded by testwait.DefaultSpan, or the test binary's deadline less 30 s when that is sooner
-// (withWaitsToTheDeadline).
+// and those of every daemon restartedUnder restarts over it, must not give up, so their waits take
+// the rig's default boot timeout (withWaitsToTheirSpan).
 func beforeTheBroker(t *testing.T) (*rig, runtime.Locator, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
@@ -126,9 +125,8 @@ func adoptedAndObserved(t *testing.T, g *rig, r *Runtime, locs ...runtime.Locato
 // replacedByItsRound ends loc's pod as its update round does (ReplacePod) and waits for the Gone
 // that pod's end is observed as, which lets loc's process go from the watch. Observe delivers that
 // Gone from a goroutine of its own once the pod store has lost the pod, and blocks until it is read,
-// so it is never dropped; the wait is bounded by testwait.DefaultSpan, or the test binary's
-// deadline less testwait's margin when that is sooner (testwait.Context), as next's is, never by
-// a short span a loaded machine can put the observer off past.
+// so it is never dropped; the wait is bounded by testwait.Context, as next's is, never by a short
+// span a loaded machine can put the observer off past.
 func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan runtime.Observation, loc runtime.Locator) {
 	t.Helper()
 	if err := r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue); err != nil {
@@ -145,16 +143,15 @@ func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan ru
 				return
 			}
 		case <-ended.Done():
-			t.Fatalf("no Gone of %s by the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner) after its pod's replacement", loc.Claim)
+			t.Fatalf("no Gone of %s after its pod's replacement before its testwait bound expired", loc.Claim)
 		}
 	}
 }
 
 // liveLaunches waits for r's count of live launches carrying a Dispatch token to reach want: the
 // observer lets a process go (forgetIf) once it has delivered the process's Gone, so the count can
-// fall a moment after replacedByItsRound returns. The wait is bounded by testwait.DefaultSpan, or
-// the test binary's deadline less testwait's margin when that is sooner (testwait.Until), and its
-// failure prints the count it last read.
+// fall a moment after replacedByItsRound returns. The wait is testwait.Until's, and its failure
+// prints the count it last read.
 func liveLaunches(t *testing.T, r *Runtime, want int, when string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s, the live launches carrying a Dispatch token to number %d", when, want), func() (int, bool) {

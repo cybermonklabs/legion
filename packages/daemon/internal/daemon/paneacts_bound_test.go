@@ -229,8 +229,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	}()
 
 	// An act that holds the store lock past its op's bound holds it for ever: its helper is
-	// stopped. testwait.Receive catches that, at the end of testwait.DefaultSpan or at the test
-	// binary's deadline less testwait's margin, whichever is sooner.
+	// stopped. testwait.Receive catches that.
 	err := testwait.Receive(t, "the stopped helper's act's answer", first)
 	var bound *paneuser.BoundError
 	if !errors.As(err, &bound) || bound.Op != paneuser.OpWorkspace || bound.Bound != paneusertest.RowBound {
@@ -238,8 +237,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	}
 	stopped.Gone(t)
 	// A second provision whose lock the stopped act never let go waits the workspace op's four
-	// hours, past testwait.Receive's bound (testwait.DefaultSpan, or the test binary's deadline less
-	// testwait's margin when that is sooner), which catches it.
+	// hours, past testwait.Receive's bound, which catches it.
 	if err := testwait.Receive(t, "the second provision's answer", finished); err != nil {
 		t.Fatalf("the second provision of the repository failed: %v", err)
 	}
@@ -260,8 +258,7 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 	defer stop()
 	// An act that waits for the store lock past its context's end waits for ever: the row holds
-	// the lock until the act has answered. Ended catches that, at the end of testwait.DefaultSpan or
-	// at the test binary's deadline less testwait's margin, whichever is sooner (testwait.Receive).
+	// the lock until the act has answered. paneusertest.Ended catches that, with testwait.Receive.
 	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
 		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
 		return err

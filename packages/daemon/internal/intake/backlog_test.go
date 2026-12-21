@@ -45,9 +45,8 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 	// the machine decide that: at consumerSpec's 200 ms it could free the backlog's first fact
 	// before the read is made, and at one minute, or at any window, a read the machine delayed
 	// past it was made after the release, once the rest of the backlog had drained, so the row
-	// passed whatever the consumer had fetched. The window is testwait.DefaultSpan, or what is left
-	// of the test binary's deadline less 30 s when that is sooner (testwait.Remaining). While the
-	// hold lasts nothing else reaches this consumer, a reconnect excepted (the delivery mechanism:
+	// passed whatever the consumer had fetched. The window is testwait.Remaining. While the hold
+	// lasts nothing else reaches this consumer, a reconnect excepted (the delivery mechanism:
 	// ConsumerSpec.HandlerLimit's comment in consume.go), and the progress keeper reports the held
 	// fact in progress every third of the window (spec.AckWait/3 in consume.go). The stop deferred
 	// further down ends the hold by cancelling the handling, so the fact's transaction fails on the

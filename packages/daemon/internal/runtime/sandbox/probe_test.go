@@ -259,11 +259,10 @@ func probeOptions(t *testing.T) ImageProbe {
 	}
 }
 
-// probeOptionsToDeadline is probeOptions with an attempt budget of testwait.DefaultSpan, or what is
-// left before the test's margin when that is sooner (testwait.Remaining), rather than
-// probeOptions' 10 s budget. newProbeRig's parent context still ends all attempts at testwait's
-// bound (testwait.Context); this larger per-attempt budget lets its probe pod finish on the event
-// the rig brings when a loaded machine delays it.
+// probeOptionsToDeadline is probeOptions with an attempt budget of testwait.Remaining, rather than
+// probeOptions' 10 s budget. newProbeRig's parent context, a testwait.Context, still ends all
+// attempts; this larger per-attempt budget lets its probe pod finish on the event the rig brings
+// when a loaded machine delays it.
 func probeOptionsToDeadline(t *testing.T) ImageProbe {
 	t.Helper()
 	p := probeOptions(t)

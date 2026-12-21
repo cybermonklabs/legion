@@ -10,11 +10,11 @@
 // goes (Gone) or goes and is reaped (Reaped), and what it said of a long text the helper wrote is
 // cut to the bound (CutToTheBound).
 //
-// No read of a verdict holds a call to a span of its own: the end of a helper takes the stop's
-// grace and delay, the end op's start and its scan of /proc, each as long as a loaded machine
-// makes it, and a call that waits on the pane user past its bound waits for ever. So each wait is
-// testwait's, testwait.DefaultSpan or the test binary's deadline less testwait's margin when that
-// is sooner, and a call that waits for ever fails by name there (INFRA-7852).
+// No read of a verdict holds a call to a short span of its own: the end of a helper takes the
+// stop's grace and delay, the end op's start and its scan of /proc, each as long as a loaded
+// machine makes it, and a call that waits on the pane user past its bound waits for ever. So each
+// wait is testwait's (testwait.Receive, testwait.Until), and a call that waits for ever fails by
+// name there (INFRA-7852).
 package paneusertest
 
 import (
@@ -256,10 +256,8 @@ func written(lines []string) string {
 }
 
 // Ended runs act, which sends op through a stand-in, and answers its error. It waits for the
-// answer under testwait.DefaultSpan, or until the test binary's deadline less testwait's margin
-// when that is sooner (testwait.Receive): a call that waits on a helper of the pane user's past
-// op's bound waits for ever, so it fails there by name, and one a loaded machine makes slow
-// passes.
+// answer with testwait.Receive: a call that waits on a helper of the pane user's past op's bound
+// waits for ever, so it fails there by name, and one a loaded machine makes slow passes.
 func Ended(t *testing.T, op string, act func() error) error {
 	t.Helper()
 	done := make(chan error, 1)
@@ -286,8 +284,7 @@ func NamesTheBound(t *testing.T, err error, op string) {
 // pid, or one that has exited and is not yet reaped. A call whose bound ended its helper answers
 // once that helper is gone, unless the kill did not end it within the stop's delay, as a loaded
 // machine can make a killed process's exit take; the call then answers at once and reaps it
-// whenever it does end (finish). So Gone waits for it under testwait.DefaultSpan, or until the
-// test binary's deadline less testwait's margin when that is sooner (testwait.Until).
+// whenever it does end (finish). So Gone waits for it with testwait.Until.
 func (h *Helper) Gone(t *testing.T) {
 	t.Helper()
 	pid, ok := PIDIn(h.pids)

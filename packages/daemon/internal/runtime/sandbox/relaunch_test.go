@@ -1588,8 +1588,7 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 
 // failedLaunch is a launch of spec expected to fail, its panic turned into the test's failure, so a
 // launch that panics fails its own subtest by name rather than the binary. Its bound is
-// testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner
-// (testwait.Context): a loaded machine may take a launch longer than a short fixed span to reach
+// testwait.Context's: a loaded machine may take a launch longer than a short fixed span to reach
 // the failure its row plants, and a short bound of its own that ran out first would end the launch
 // with that bound's error instead of the row's.
 func failedLaunch(t *testing.T, g *rig, spec runtime.SpawnSpec) error {
@@ -1835,10 +1834,10 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 			start := time.Now()
 			err := machine.Handle(g.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *first, Kind: runtime.StaleAddress, At: rigNow}})
 			// Remove the two-second bound and each throttled try runs to the rig's default boot
-			// timeout, testwait.DefaultSpan or what is left of the test deadline when that is
-			// sooner: this row then passes vacuously after about 200 s, the 845 s CI failure's
-			// shape. The guard fails it by name instead. One minute is far above the three tries'
-			// ~6 s at the bound and below one try at the rig's default.
+			// timeout (withWaitsToTheirSpan), testwait.DefaultSpan where the test deadline allows:
+			// this row then passes vacuously after about 200 s, the 845 s CI failure's shape. The
+			// guard fails it by name instead. One minute is far above the three tries' ~6 s at the
+			// bound and below one try at the rig's default.
 			if elapsed := time.Since(start); elapsed > time.Minute {
 				t.Fatalf("the relaunch took %s, want its tries bounded by the two-second boot timeout", elapsed)
 			}
@@ -2039,10 +2038,9 @@ func startSupervisedSandboxRole(
 // the launcher holds the Start: on the wall clock's one second, a loaded CI runner once got the
 // deadline's error without the launcher ever receiving the Start (run 45723523570). The waits that
 // stay on the wall clock, the first spawn's and the issued generation's Stop (stopIssuedChild), run
-// under the rig's default boot timeout, testwait.DefaultSpan or what is left of the test binary's
-// deadline when that is sooner (withWaitsToTheDeadline): under the one second they had, a Stop
-// whose write a loaded machine held past it failed, the runtime closed the launcher's connection,
-// and the launcher never received the Stop this test is about.
+// under the rig's default boot timeout (withWaitsToTheirSpan): under one second, a Stop whose write
+// a loaded machine holds past it fails, the runtime closes the launcher's connection, and the
+// launcher never receives the Stop this test is about.
 func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t *testing.T) {
 	t.Parallel()
 	for name, previous := range map[string]bool{
@@ -2217,8 +2215,7 @@ func (g *rig) scriptedStartLauncherOver(
 }
 
 // start is the scripted launcher's first Start of generation, failing the test when none comes
-// within testwait.DefaultSpan, or before the test binary's deadline less testwait's margin when
-// that is sooner (testwait.Context).
+// before its testwait.Context ends.
 func (d *scriptedStartLauncher) start(t *testing.T, generation uint64) shimwire.LauncherStart {
 	t.Helper()
 	ended := testwait.Context(t)
@@ -2229,14 +2226,13 @@ func (d *scriptedStartLauncher) start(t *testing.T, generation uint64) shimwire.
 				return command
 			}
 		case <-ended.Done():
-			t.Fatalf("no generation-%d Start by the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner)", generation)
+			t.Fatalf("no generation-%d Start before its testwait bound expired", generation)
 		}
 	}
 }
 
 // stop is the scripted launcher's first Stop of generation, failing the test when none comes
-// within testwait.DefaultSpan, or before the test binary's deadline less testwait's margin when
-// that is sooner (testwait.Context).
+// before its testwait.Context ends.
 func (d *scriptedStartLauncher) stop(t *testing.T, generation uint64) shimwire.LauncherStop {
 	t.Helper()
 	ended := testwait.Context(t)
@@ -2247,7 +2243,7 @@ func (d *scriptedStartLauncher) stop(t *testing.T, generation uint64) shimwire.L
 				return command
 			}
 		case <-ended.Done():
-			t.Fatalf("no generation-%d Stop by the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner)", generation)
+			t.Fatalf("no generation-%d Stop before its testwait bound expired", generation)
 		}
 	}
 }

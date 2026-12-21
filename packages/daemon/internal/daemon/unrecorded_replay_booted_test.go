@@ -48,8 +48,7 @@ import (
 // live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
 // bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
-// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds
-// (testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner),
+// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
 // since the start read reads the rows one after another and that wait grows with the rows of the
 // boot.
 const bootedReplayWait = 60 * time.Second

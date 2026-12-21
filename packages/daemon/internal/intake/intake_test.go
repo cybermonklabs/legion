@@ -1771,8 +1771,7 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 }
 
 // consumerInfo reads the named consumer's info. A failed read fails the row, so the read waits
-// for the server until its hang guard ends, testwait.DefaultSpan or the test binary's deadline
-// less 30 s when that is sooner (testwait.Context), in place of the five seconds nats.go gives a
+// for the server until its testwait.Context ends, in place of the five seconds nats.go gives a
 // request whose context has no deadline (its defaultAPITimeout), which would let a NATS server the
 // machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
@@ -1938,8 +1937,7 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 }
 
 // publish publishes data on subject and returns its acknowledgement. The publish waits for the
-// server's answer until its hang guard ends, testwait.DefaultSpan or the test binary's deadline
-// less 30 s when that is sooner (testwait.Context), in place of the five seconds nats.go gives a
+// server's answer until its testwait.Context ends, in place of the five seconds nats.go gives a
 // request whose context has no deadline (its defaultAPITimeout), so a NATS server the machine
 // holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
@@ -2607,10 +2605,10 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// this handler's own work on a loaded runner - two pool reads and the fact's
 			// transaction - and a minute cuts a permission read of 61 s, whose nak brings a third
 			// read. So the window, and the row's wait for the review to be applied, are
-			// testwait.DefaultSpan, or what is left of the test binary's deadline less 30 s when that
-			// is sooner (testwait.Remaining): a read a loaded machine makes slow is waited out,
-			// leaving the failed read and its retry as the only two reads, and only one that outlasts
-			// the window fails the row, by name, before the binary's own timeout.
+			// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a
+			// read a loaded machine makes slow is waited out, leaving the failed read and its retry
+			// as the only two reads, and only one that outlasts the window fails the row, by name,
+			// before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
 			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the

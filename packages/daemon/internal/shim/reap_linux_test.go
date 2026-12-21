@@ -142,9 +142,7 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	return h
 }
 
-// wait waits for the helper and answers the status its shim.Run returned. Its bound is
-// testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner
-// (testwait.Receive), as for the package's other waits.
+// wait waits for the helper with testwait.Receive and answers the status its shim.Run returned.
 func (h *reapHelper) wait(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, "the helper's shim to end", h.done)

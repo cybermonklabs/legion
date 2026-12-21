@@ -356,8 +356,7 @@ func TestAnInjectedSidecarLeavesAPodOfTheEarlierLayout(t *testing.T) {
 // installs nothing; the pod it makes runs one container, the siblings' old processes read as the
 // daemon's replacement (Displaced), and a sibling resumes into the same new pod. Each launch here
 // must succeed, so its waits end on the rig's controller ending and making a pod, under the rig's
-// boot timeout, testwait.DefaultSpan or what is left of the test binary's deadline when that is
-// sooner (withWaitsToTheDeadline), not a short one a loaded machine outruns.
+// boot timeout (withWaitsToTheirSpan), not a short one a loaded machine outruns.
 func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaunch(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

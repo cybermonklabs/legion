@@ -404,10 +404,9 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 // in all.
 //
 // The negative control is a row that takes the lock with waiting: the run below does not return
-// while the relaunch is held inside its Resume, and the wait for its answer gives up by name at the
-// end of testwait.DefaultSpan, or at the test binary's deadline less testwait's margin when that is
-// sooner (testwait.Receive). On 74ab1cd3, which published with no lock held, the row publishes
-// while the relaunch holds the claim.
+// while the relaunch is held inside its Resume, and the wait for its answer, testwait.Receive,
+// gives up by name. On 74ab1cd3, which published with no lock held, the row publishes while the
+// relaunch holds the claim.
 func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))

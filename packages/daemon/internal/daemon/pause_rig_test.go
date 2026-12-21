@@ -738,10 +738,9 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 }
 
 // eventually waits until holds reports true, under the rig's own wait where the test set one
-// (waitFor), and otherwise under testwait.DefaultSpan, or until the binary's deadline less
-// testwait's margin when that is sooner (testwait.Eventually). The rig's waits for its daemon
-// (boot, awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
-// awaitState) wait through it.
+// (waitFor), and otherwise under testwait.Eventually. The rig's waits for its daemon (boot,
+// awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through awaitState)
+// wait through it.
 func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
 	r.t.Helper()
 	if r.waitFor != nil {

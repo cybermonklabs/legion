@@ -191,8 +191,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			done <- err
 		}()
 		// A start that ends before NATS refuses its delete sent no delete that could wait, and
-		// fails the row at once rather than holding the wait for testwait.DefaultSpan, or to the
-		// binary's deadline when that is sooner.
+		// fails the row at once rather than holding the wait until testwait.Eventually gives up.
 		subject := consumerDeleteSubject(earlier[0])
 		var ended error
 		endedFirst := false

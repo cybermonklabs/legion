@@ -148,9 +148,8 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	feed := &dispatchtest.Feed{}
 	// The window bounds the review's store read (whether its pull request is recorded) and is not
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
-	// message delivered a second time, which these rows count. It is testwait.DefaultSpan, or what
-	// is left of the test binary's deadline less 30 s when that is sooner (testwait.Remaining), so
-	// a read a loaded machine makes slow is waited out.
+	// message delivered a second time, which these rows count. It is testwait.Remaining, so a read
+	// a loaded machine makes slow is waited out.
 	consumers, err := intake.OpenConsumers(testwait.Context(t), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
@@ -177,8 +176,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 // test unless it delivered that message once and acknowledged it, with what the consumer logged.
 // A fact PostgreSQL refuses is naked and delivered again every NakDelay for as long as the
 // consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait's
-// bound is testwait.DefaultSpan, or what is left of the test binary's deadline less 30 s when that
-// is sooner (testwait.Remaining): a fixed one of its own let a slow store read fail the row. Its
+// bound is testwait.Remaining: a fixed one of its own lets a slow store read fail the row. Its
 // reads of the consumer end there too (testwait.Context).
 func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
 	t.Helper()

@@ -170,9 +170,8 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	}
 	// A later event in the same machine inbox gives us an ordering fence, even if the report
 	// was ignored. Do not wait on a mark itself: the FIFO control must fail on launch order.
-	// The wait's bound is testwait.DefaultSpan, or the test binary's deadline less testwait's
-	// margin when that is sooner, so a drain the load of the tests beside it makes slow does not
-	// fail it (docs/testing.md, testwait.Receive).
+	// The wait is testwait.Receive, so a drain the load of the tests beside it makes slow does not
+	// fail it (docs/testing.md).
 	fence := make(chan struct{})
 	r.sup.drained(c.Token, fence)
 	testwait.Receive(r.t, "supervision to drain the listener report", fence)

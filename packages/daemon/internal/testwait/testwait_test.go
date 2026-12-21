@@ -83,12 +83,12 @@ var children = map[string]child{
 		waitPast(t, left+pastSpanGrace)
 		t.Fatalf("a wait of its own under Remaining's %s ended", left)
 	}},
-	"slow": {timeout: "10m", span: 2 * time.Second, run: func(t *testing.T) {
-		slowFacts(t, defaultSpan/2)
+	"slow": {timeout: "10m", span: 4 * time.Second, run: func(t *testing.T) {
+		slowFacts(t, defaultSpan/4)
 		t.Log(childEnd)
 	}},
 	"raised/passes": {timeout: "10m", span: time.Second, run: func(t *testing.T) {
-		raised := Span(4 * defaultSpan)
+		raised := Span(8 * defaultSpan)
 		slowFacts(t, 2*defaultSpan, raised)
 		if left := Remaining(t, raised); left != time.Duration(raised) {
 			t.Fatalf("Remaining = %s, want the Span %s", left, time.Duration(raised))
@@ -299,14 +299,18 @@ func requireFailedOnce(t *testing.T, run childRun, line string) string {
 	return below
 }
 
-// requireStacks fails t unless below holds the goroutine stacks, from a line that begins with
-// header and holds inHeader to the line that ends them.
+// goroutineTrace begins the trace of one goroutine in a dump of the goroutine stacks.
+var goroutineTrace = regexp.MustCompile(`(?m)^[\t ]*goroutine [0-9]+ \[`)
+
+// requireStacks fails t unless below holds the goroutine stacks: a line that begins with header
+// and holds inHeader, at least one goroutine's trace, and the line that ends them.
 func requireStacks(t *testing.T, run childRun, below, header, inHeader string) {
 	t.Helper()
 	_, stacks, found := strings.Cut(below, header)
-	headerLine, _, _ := strings.Cut(stacks, "\n")
-	if !found || !strings.Contains(headerLine, inHeader) || !strings.Contains(stacks, stacksEnd) {
-		t.Fatalf("want the goroutine stacks after the failure, headed %q and %q; %s", header, inHeader, run)
+	headerLine, body, _ := strings.Cut(stacks, "\n")
+	body, _, ended := strings.Cut(body, stacksEnd)
+	if !found || !ended || !strings.Contains(headerLine, inHeader) || !goroutineTrace.MatchString(body) {
+		t.Fatalf("want the goroutine stacks after the failure, headed %q and %q, with a goroutine's trace before their end line; %s", header, inHeader, run)
 	}
 }
 
@@ -407,7 +411,7 @@ func TestAWaitWhoseFactNeverComesGivesUpAtTheEndOfItsSpan(t *testing.T) {
 }
 
 // The control of the cases above: Eventually, Until, Receive and a call under Context, each on a
-// fact that comes once half its span of 2 s has passed, pass.
+// fact that comes once a quarter of its span of 4 s has passed, pass.
 func TestASlowFactThatComesWithinTheSpanPasses(t *testing.T) {
 	t.Parallel()
 	run := runChild(t, "slow")
@@ -416,8 +420,8 @@ func TestASlowFactThatComesWithinTheSpanPasses(t *testing.T) {
 }
 
 // A call's Span replaces the default span: under a default span of 1 s, each wait given a Span of
-// 4 s passes on a fact that comes after 2 s, Remaining gives the Span, and a wait whose fact never
-// comes gives up at the end of the Span, naming it.
+// 8 s passes on a fact that comes after 2 s, Remaining gives the Span, and a wait given a Span of
+// 4 s whose fact never comes gives up at the end of that Span, naming it.
 func TestASpanACallGivesOutlastsTheDefaultSpan(t *testing.T) {
 	t.Parallel()
 	t.Run("a fact that comes after the default span", func(t *testing.T) {

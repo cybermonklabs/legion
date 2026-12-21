@@ -21,13 +21,18 @@ func lockKey(url string) string {
 }
 
 // lockExternal holds the external server at url for t under its lock, waiting while a test of
-// another binary holds it, and returns its release. The wait gives up as testwait.Context ends, at
-// the end of testwait.DefaultSpan or testwait.Margin before the test binary's deadline, whichever
-// is sooner, and then fails t; under -timeout 0 it gives up at the end of testwait.DefaultSpan.
+// another binary holds it, and returns its release. The wait is a queue behind other binaries'
+// tests, any one of which can hold the server for its whole NATS run, so it is testwait.Context's
+// with its span raised to 24 h: it gives up testwait.Margin before the test binary's deadline, or
+// after 24 h under -timeout 0, and then fails t.
 func lockExternal(t testing.TB, url string) (release func()) {
 	t.Helper()
 	name := externalLockName(url)
-	end := testwait.Context(t)
+	// The wait is a queue behind other binaries' tests, not a fact of this test. Run by go test
+	// outside Bazel, every binary shares one server under this lock, and another binary can hold it
+	// for its whole NATS run, about 908 s under -race. So the span is raised to 24 h: the wait ends
+	// testwait.Margin before the test binary's deadline, or after 24 h under -timeout 0.
+	end := testwait.Context(t, testwait.Span(24*time.Hour))
 	began := time.Now()
 	waiting := false
 	for {
@@ -44,7 +49,7 @@ func lockExternal(t testing.TB, url string) (release func()) {
 		}
 		select {
 		case <-end.Done():
-			t.Fatalf("testnats: gave up after %s waiting for %s, the lock on the external NATS server %s, which a test of another binary still holds: the wait gives up at the end of its testwait bound (testwait.DefaultSpan, or %s before the test binary's deadline when that is sooner)", time.Since(began).Round(time.Millisecond), name, url, testwait.Margin)
+			t.Fatalf("testnats: gave up after %s waiting for %s, the lock on the external NATS server %s, which a test of another binary still holds: the wait ended as testwait.Context ended, its span raised to 24 h", time.Since(began).Round(time.Millisecond), name, url)
 		case <-time.After(lockPoll):
 		}
 	}

@@ -849,8 +849,7 @@ func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 	})
 }
 
-// admitted is the next peer that the proxy's Admit was given. Its bound is testwait.DefaultSpan,
-// or the test binary's deadline less testwait's margin when that is sooner (testwait.Receive), so
+// admitted is the next peer that the proxy's Admit was given, waited for with testwait.Receive, so
 // a child process a loaded machine starts slowly is still waited for, and an Admit never asked
 // fails the row by name.
 func admitted(t *testing.T, asked <-chan Peer) Peer {

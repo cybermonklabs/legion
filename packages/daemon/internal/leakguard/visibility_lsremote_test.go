@@ -180,8 +180,7 @@ func TestLsRemoteSendsNoNetrcCredential(t *testing.T) {
 // The read with no credential ends at its own cap when git never answers, inside a caller's bound
 // that would let it run longer, and the call is refused naming the spent limit and git's stop by
 // a bound no longer than that cap. GraphQL's own limit is spent, which is what sends the read on
-// to git. The caller's bound is testwait.DefaultSpan, or what is left of the test binary's
-// deadline when that is sooner (testwait.Remaining), minutes past the cap, so a stand-in a loaded
+// to git. The caller's bound is testwait.Remaining, minutes past the cap, so a stand-in a loaded
 // machine starts slowly still reaches git inside it, and the cap is the only bound that can stop
 // git.
 func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
