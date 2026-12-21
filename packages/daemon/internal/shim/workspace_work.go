@@ -53,5 +53,5 @@ func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, c
 		return "", false, nil, err
 	}
 	run := func(args ...string) (string, error) { return runIn(opened.dir, args...) }
-	return workspace.ReadWork(run, opened.jj, opened.dir, request.MergedHeads)
+	return workspace.ReadWork(run, opened.jj, opened.dir, "", request.MergedHeads)
 }

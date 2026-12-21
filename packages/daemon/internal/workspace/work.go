@@ -84,6 +84,28 @@ func commitIDs(ids []string) string {
 	return strings.Join(named, " | ")
 }
 
+const revsetAlias = "legion_internal_workspace_work()"
+
+// runWithRevset puts the generated revision set in a private config file because it can exceed
+// Linux's per-argument limit. tempDir is the read's scratch directory; an empty value uses the
+// process's temporary directory. A launcher supplies its private read home so a growing query
+// does not fill the small filesystem that covers the role's temporary directory.
+func runWithRevset(run func(args ...string) (string, error), tempDir, revset string, command []string) (string, error) {
+	file, err := os.CreateTemp(tempDir, "legion-revset-*.toml")
+	if err != nil {
+		return "", fmt.Errorf("make the file of a jj read's revision set: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, err = fmt.Fprintf(file, "[revset-aliases]\n%s = %s\n", TOMLString(revsetAlias), TOMLString(revset))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("write the file of a jj read's revision set: %w", err)
+	}
+	return run(slices.Concat(command[:1], []string{"--config-file", file.Name()}, command[1:])...)
+}
+
 // ownSideHeads is each side head the clone made (sideHeadCandidates, less mergedHeads and their
 // ancestors, lessMerged), in jj's order. It leaves out a candidate that origin's branches or tags
 // reached at the operation that made it, such as a fetch or import that brought it into the clone.
@@ -93,7 +115,7 @@ func commitIDs(ids []string) string {
 // renders an entry whose operation it does not hold as an error in the operation's place, never as
 // an id. command builds one jj command with the caller's options; every command here is
 // --ignore-working-copy, after the read's one snapshot.
-func ownSideHeads(run func(args ...string) (string, error), command func(args ...string) []string, dir string, mergedHeads []string) ([]string, error) {
+func ownSideHeads(run func(args ...string) (string, error), command func(args ...string) []string, dir, tempDir string, mergedHeads []string) ([]string, error) {
 	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the side heads: %w", err)
@@ -107,7 +129,7 @@ func ownSideHeads(run func(args ...string) (string, error), command func(args ..
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	entries, err := run(command("evolog", "-R", dir, "--ignore-working-copy", "-r", commitIDs(candidates), "--no-graph", "-T", `commit.commit_id() ++ " " ++ operation.id() ++ "\n"`)...)
+	entries, err := runWithRevset(run, tempDir, commitIDs(candidates), command("evolog", "-R", dir, "--ignore-working-copy", "-r", revsetAlias, "--no-graph", "-T", `commit.commit_id() ++ " " ++ operation.id() ++ "\n"`))
 	if err != nil {
 		return nil, fmt.Errorf("read the operations that made the side heads: %w", err)
 	}
@@ -142,7 +164,7 @@ func ownSideHeads(run func(args ...string) (string, error), command func(args ..
 		for i, op := range ops {
 			terms[i] = "((" + commitIDs(byOp[op]) + ") & ::at_operation(" + op + ", " + originRevset + "))"
 		}
-		held, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", strings.Join(terms, " | "), "--no-graph", "-T", `commit_id ++ "\n"`)...)
+		held, err := runWithRevset(run, tempDir, strings.Join(terms, " | "), command("log", "-R", dir, "--ignore-working-copy", "-r", revsetAlias, "--no-graph", "-T", `commit_id ++ "\n"`))
 		if err != nil {
 			return nil, fmt.Errorf("read which side heads origin held at their creating operations: %w", err)
 		}
@@ -254,11 +276,13 @@ func leftBehindRevset(mergedHead string) string {
 // origin's refs at each one's making tell from a commit a fetch left visible, in at most three
 // commands, two of them only where a side head is visible (ownSideHeads). The next command lists
 // the work. It answers the working copy's commit, whether that commit holds a change, and every
-// work commit (workRevsetWith, lessMerged), newest first. The
-// snapshot is what the read writes, as every jj command that reads the working copy does: jj
-// records an operation and, where files of the working copy changed, a new working-copy commit and
-// the git ref jj keeps for it (refs/jj/keep). The read changes no file of the working copy, moves
-// no bookmark and pushes nothing.
+// work commit (workRevsetWith, lessMerged), newest first. A command that names each side head or
+// each commit of the work, of which a clone can hold thousands, takes that revision from a file of
+// its own in tempDir, removed after the command (runWithRevset). The snapshot is what the read
+// writes in the workspace and the clone, as every jj command that reads the working
+// copy does: jj records an operation and, where files of the working copy changed, a new
+// working-copy commit and the git ref jj keeps for it (refs/jj/keep). The read changes no file of
+// the working copy, moves no bookmark and pushes nothing.
 //
 // Where jj lists work, the read asks jj for the tag targets it knows came from origin
 // (originTagHeads), failing the read if that query fails. It then asks Git which of the listed work
@@ -278,9 +302,9 @@ func leftBehindRevset(mergedHead string) string {
 // with gitReadOptions. In a role's shim the environment names no graft file, so a graft a role
 // writes into the clone can change the parents that read walks, as a ref the role writes under
 // refs/remotes/origin can change what the read knows of origin.
-func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	head, changed, listed, work, err := readWork(run, jj, dir, func(command func(args ...string) []string) (string, error) {
-		sideHeads, err := ownSideHeads(run, command, dir, mergedHeads)
+func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
+	head, changed, listed, work, err := readWork(run, jj, dir, tempDir, func(command func(args ...string) []string) (string, error) {
+		sideHeads, err := ownSideHeads(run, command, dir, tempDir, mergedHeads)
 		return workRevsetWith(sideHeads), err
 	}, mergedHeads, global...)
 	if err != nil || len(work) == 0 {
@@ -300,7 +324,7 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHe
 		return "", false, nil, err
 	}
 	origin := slices.Concat([]string{"--remotes=origin"}, tags, held)
-	if work, err = lessGitReaches(run, jj, dir, git, listed, work, origin, global...); err != nil {
+	if work, err = lessGitReaches(run, jj, dir, tempDir, git, listed, work, origin, global...); err != nil {
 		return "", false, nil, err
 	}
 	if err := historyWhole(git, located.Clone, work, origin); err != nil {
@@ -363,8 +387,8 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 //
 // Each of them takes a deliberate write by a role that could delete the work as easily. A git that
 // fails fails the read, and so does a git that does not know an option of gitReadOptions.
-func ReadAllWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	head, changed, listed, work, err := readWork(run, jj, dir, func(func(args ...string) []string) (string, error) {
+func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
+	head, changed, listed, work, err := readWork(run, jj, dir, tempDir, func(func(args ...string) []string) (string, error) {
 		return allWorkRevset, nil
 	}, mergedHeads, global...)
 	if err != nil {
@@ -389,7 +413,7 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir string, merge
 	}
 	origin := slices.Concat([]string{"--remotes=origin"}, tags, held)
 	if len(work) > 0 {
-		if work, err = lessGitReaches(run, jj, dir, git, listed, work, origin, global...); err != nil {
+		if work, err = lessGitReaches(run, jj, dir, tempDir, git, listed, work, origin, global...); err != nil {
 			return "", false, nil, err
 		}
 	}
@@ -471,8 +495,8 @@ func originTagHeads(run func(args ...string) (string, error), jj, dir string, gl
 // Git's, or none where jj read the commit while .git/shallow listed it (ReadWork), so every listed
 // commit is under one of those heads in Git too. An answer of no head, or of a head that is not a
 // listed commit, fails the read: a walk from no head would leave out every listed commit.
-func lessGitReaches(run func(args ...string) (string, error), jj, dir string, git func(args ...string) (string, error), revset string, listed, origin []string, global ...string) ([]string, error) {
-	answered, err := run(slices.Concat([]string{jj}, global, []string{"log", "-R", dir, "--ignore-working-copy", "-r", "heads(" + revset + ")", "--no-graph", "-T", `commit_id ++ "\n"`})...)
+func lessGitReaches(run func(args ...string) (string, error), jj, dir, tempDir string, git func(args ...string) (string, error), revset string, listed, origin []string, global ...string) ([]string, error) {
+	answered, err := runWithRevset(run, tempDir, "heads("+revset+")", slices.Concat([]string{jj}, global, []string{"log", "-R", dir, "--ignore-working-copy", "-r", revsetAlias, "--no-graph", "-T", `commit_id ++ "\n"`}))
 	if err != nil {
 		return nil, fmt.Errorf("read the heads of the work: %w", err)
 	}
@@ -575,7 +599,7 @@ func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool,
 // as listed. A check of the working copy against the merged heads that answers anything but the
 // working copy's commit leaves the change counted, so a reading jj does not answer as expected
 // keeps the pod rather than taking it.
-func readWork(run func(args ...string) (string, error), jj, dir string, revset func(command func(args ...string) []string) (string, error), mergedHeads []string, global ...string) (head string, changed bool, listed string, work []string, err error) {
+func readWork(run func(args ...string) (string, error), jj, dir, tempDir string, revset func(command func(args ...string) []string) (string, error), mergedHeads []string, global ...string) (head string, changed bool, listed string, work []string, err error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return "", false, "", nil, err
 	}
@@ -603,7 +627,7 @@ func readWork(run func(args ...string) (string, error), jj, dir string, revset f
 		return "", false, "", nil, err
 	}
 	listed = lessMerged(counted, mergedHeads)
-	out, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", listed, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	out, err := runWithRevset(run, tempDir, listed, command("log", "-R", dir, "--ignore-working-copy", "-r", revsetAlias, "--no-graph", "-T", `commit_id ++ "\n"`))
 	if err != nil {
 		return "", false, "", nil, err
 	}

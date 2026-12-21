@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -110,6 +111,35 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	run := fixturegit.Isolated(t, home)
 	clone, ws := layIssueDisk(t, run, root)
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
+}
+
+func TestTheWorkspaceReadStagesRevsetsInItsOwnHome(t *testing.T) {
+	t.Parallel()
+	requireAllHeadsGit(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	var files int
+	start := func(cmd *exec.Cmd) (func(), error) {
+		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+			files++
+			if path := cmd.Args[i+1]; filepath.Dir(path) != home {
+				return nil, fmt.Errorf("revset file %q is outside the read home %q", path, home)
+			}
+		}
+		return procgroup.NoReaper(cmd)
+	}
+	for _, allHeads := range []bool{false, true} {
+		if _, _, _, err := readWith(t.Context(), start, f.ws, "LEGION-208", home, time.Minute, allHeads, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files < 2 {
+		t.Fatalf("saw %d config files for two reads, want at least one for each scope", files)
+	}
 }
 
 // The contained pause read finds an unpublished archive head that the ordinary read omits.

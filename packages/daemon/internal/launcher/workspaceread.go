@@ -417,9 +417,9 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 	}
 	run := func(args ...string) (string, error) { return runIn(dir, args...) }
 	if allHeads {
-		return workspace.ReadAllWork(run, jj, dir, mergedHeads, launcherReadConfig...)
+		return workspace.ReadAllWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 	}
-	return workspace.ReadWork(run, jj, dir, mergedHeads, launcherReadConfig...)
+	return workspace.ReadWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 }
 
 // guardRead runs the workspace guards (workspace.GuardJJ) on a working copy the read runs jj in,
