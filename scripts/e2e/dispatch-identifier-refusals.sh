@@ -1429,6 +1429,12 @@ print(f"   difference inventory: {s['w_to_b_comparisons']} W-to-B comparisons, {
 failed_by_family = s["failed_before_comparison_by_family"]
 print("   families not complete, by cases that failed before comparison: "
       f"{' '.join(f'{family}={n}' for family, n in sorted(failed_by_family.items())) or 'none'}")
+compat = s["compat_rule_failures"]
+print(f"   compat-rule failures: {len(compat)} texts")
+for f in compat:
+    families = " ".join(f"{family}={n}" for family, n in sorted(f["cases_by_family"].items()))
+    print(f"   compat-rule failure {f['rule']} message_sha256={f['message_sha256']}: {f['count']} records in {f['case_count']} cases; "
+          f"cases by family {families}; text {json.dumps(f['message'])}")
 print(f"   uncompared areas: {s['cases_with_uncompared_areas']} cases; "
       f"cases by area={json.dumps(s['cases_by_uncompared_area'], sort_keys=True)}; "
       f"comparisons by area={json.dumps(s['comparisons_by_uncompared_area'], sort_keys=True)}; "
