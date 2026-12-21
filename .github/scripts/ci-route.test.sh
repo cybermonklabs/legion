@@ -944,11 +944,9 @@ def quality_kind(job, step):
             return "base"
         if action == "actions/setup-go":
             return "setup-go"
-        # The two lint steps that decide on a ready pull request.
+        # The lint step that decides on a ready pull request.
         if "check-biome-tree.sh" in command:
             return "biome"
-        if "shellcheck-changed.sh" in command:
-            return "shellcheck"
     return None
 
 
@@ -986,9 +984,9 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=
 class QualityReport(unittest.TestCase):
     REPORT = ["base", "setup-go", "restore", "setup-bun", "dependencies",
               "producer", "wait", "provenance", "upload"]
-    # The two lint steps, which run among the report's steps on a ready pull request alone, and
-    # alone of them fail the job.
-    LINT = ["biome", "shellcheck"]
+    # The lint step, which runs among the report's steps on a ready pull request alone, and alone of
+    # them fails the job. ShellCheck decides in the legs (//.github/scripts:shellcheck_tree).
+    LINT = ["biome"]
     READY = ["base", "setup-go", "restore", "setup-bun", "dependencies", *LINT,
              "producer", "wait", "provenance", "upload"]
 
@@ -997,7 +995,7 @@ class QualityReport(unittest.TestCase):
 
     def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
         # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
-        # quality-report-post.yaml, finding none, posts no check.
+        # quality-report-post.yaml starts no posting job (QualityReportPost below).
         document = load(CI_TEXT)
         for name in ("pull request", "draft pull request"):
             case = next(case for case in CASES if case.name == name)
@@ -1083,11 +1081,10 @@ class QualityReport(unittest.TestCase):
         self.assertNotIn(None, kinds, "a pr-title step after the text check that quality_kind does not name")
         return [kind for kind in kinds if walked_steps(document, case, "pr-title", failed={kind})[1]]
 
-    def test_the_lint_steps_alone_decide_after_the_text_check(self):
+    def test_the_lint_step_alone_decides_after_the_text_check(self):
         # Every pr-title step after the text check is the quality report's, which decides nothing,
-        # but Biome over the whole tree and ShellCheck over the changed shell files: on a ready pull
-        # request each fails the job, after a failed text check too, and a draft's run starts
-        # neither.
+        # but Biome over the whole tree: on a ready pull request it fails the job, after a failed
+        # text check too, and a draft's run does not start it.
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         draft = next(case for case in CASES if case.name == "draft pull request")
@@ -1100,13 +1097,13 @@ class QualityReport(unittest.TestCase):
             broken = load(CI_TEXT)
             change(next(step for step in broken["jobs"]["pr-title"]["steps"] if quality_kind("pr-title", step) == kind))
             return broken
-        # The controls: Biome under continue-on-error decides nothing; ShellCheck without its draft
+        # The controls: Biome under continue-on-error decides nothing; Biome without its draft
         # clause decides a draft's run; Biome without !cancelled() skips after a failed text check.
         self.assertEqual(self.deciding(planted("biome", lambda step: step.update({"continue-on-error": True})), pull),
-                         ["shellcheck"])
-        undrafted = planted("shellcheck", lambda step: step.update(
+                         [])
+        undrafted = planted("biome", lambda step: step.update(
             {"if": step["if"].replace(" && !github.event.pull_request.draft", "")}))
-        self.assertEqual(self.deciding(undrafted, draft), ["shellcheck"])
+        self.assertEqual(self.deciding(undrafted, draft), ["biome"])
         uncancelled = planted("biome", lambda step: step.update({"if": step["if"].replace("!cancelled() && ", "")}))
         self.assertNotIn("biome", self.trace(uncancelled, pull, failed={"title"}))
 
@@ -1170,6 +1167,40 @@ class QualityReport(unittest.TestCase):
                                          Evaluator(case.context(load(CI_TEXT)))), sparse)
         self.assertNotIn("ref", checkout["with"])
         self.assertIs(checkout["with"]["persist-credentials"], False)
+
+
+class QualityReportPost(unittest.TestCase):
+    @staticmethod
+    def context(event="pull_request", conclusion="success", repository="cybermonklabs/legion", variables=None):
+        context = {"github": {"repository": "cybermonklabs/legion", "event": {"workflow_run": {
+            "event": event, "conclusion": conclusion, "head_repository": {"full_name": repository},
+        }}}}
+        if variables is not None:
+            context["vars"] = variables
+        return context
+
+    @staticmethod
+    def job():
+        path = REPO / ".github/workflows/quality-report-post.yaml"
+        return load(path.read_text())["jobs"]["post"]
+
+    def test_only_non_skipped_same_repository_pull_request_runs_post(self):
+        job = self.job()
+        for conclusion in ("success", "failure", "timed_out", "action_required", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.assertTrue(runs(job, Evaluator(self.context(conclusion=conclusion)), "post"))
+        for context in (self.context(conclusion="skipped"),
+                        self.context(event="push"), self.context(repository="other/legion")):
+            with self.subTest(context=context):
+                self.assertFalse(runs(job, Evaluator(context), "post"))
+
+    def test_no_job_starts_while_the_report_is_off(self):
+        # QUALITY_REPORT=off uploads no artifact (QualityReport above), so a job would find none.
+        job = self.job()
+        self.assertFalse(runs(job, Evaluator(self.context(variables={"QUALITY_REPORT": "off"})), "post"))
+        for variables in (None, {}, {"QUALITY_REPORT": "on"}):
+            with self.subTest(variables=variables):
+                self.assertTrue(runs(job, Evaluator(self.context(variables=variables)), "post"))
 
 
 class QualityGoCache(unittest.TestCase):
@@ -1829,6 +1860,93 @@ class EmptyLegs(unittest.TestCase):
         install["if"] = "steps.restores.outputs.empty != 'true'"
         ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
+
+    # The host Go caches, with the chmod before each restore that follows another, and the families
+    # each test job restores on restores' host-go alone (ci-leg.sh writes false on a pull request).
+    HOST_GO = {"test-arm64": ["go-daemon-", "go-envoy-test-", "go-envoy-race-"],
+               "test-x86_64": ["go-daemon-", "go-envoy-test-"]}
+    HOST_GO_CHMODS = {"test-arm64": 2, "test-x86_64": 1}
+
+    def host_go_steps(self, steps, job):
+        restores = [step for step in steps if str(step.get("with", {}).get("key", "")).startswith(tuple(self.HOST_GO[job]))]
+        chmods = [step for step in steps if str(step.get("name", "")).startswith("Make the module cache writable for the go-envoy-")
+                  and "infra" not in str(step.get("name"))]
+        return restores, chmods
+
+    def host_go_problems(self, document):
+        """Each way the host Go caches' steps of document fail to run on restores' host-go alone:
+        a family or chmod missing, one that does not run where host-go is true on a pull request or
+        a merge group, or one that runs where it is false."""
+        problems = []
+        for job, families in self.HOST_GO.items():
+            restores, chmods = self.host_go_steps(document["jobs"][job]["steps"], job)
+            found = sorted(next(f for f in families if str(step["with"]["key"]).startswith(f)) for step in restores)
+            if found != sorted(families):
+                problems.append(f"{job} restores {found}, not {sorted(families)}")
+            if len(chmods) != self.HOST_GO_CHMODS[job]:
+                problems.append(f"{job} holds {len(chmods)} chmod(s), not {self.HOST_GO_CHMODS[job]}")
+            for case_name in ("pull request", "merge group"):
+                wanted = self.ran(document, job, 1, "false", case_name=case_name, host_go="true")
+                unwanted = self.ran(document, job, 1, "false", case_name=case_name, host_go="false")
+                for step in restores + chmods:
+                    what = step.get("name") or step["with"]["key"]
+                    if step not in wanted:
+                        problems.append(f"{job} on a {case_name}: {what} does not run where host-go is true")
+                    if step in unwanted:
+                        problems.append(f"{job} on a {case_name}: {what} runs where host-go is false")
+        return problems
+
+    def test_the_host_go_caches_restore_only_where_restores_says_host_go(self):
+        self.assertEqual(self.host_go_problems(load(CI_TEXT)), [])
+
+    def test_a_host_go_restore_gated_on_empty_alone_is_caught(self):
+        document = load(CI_TEXT)
+        restores, _ = self.host_go_steps(document["jobs"]["test-x86_64"]["steps"], "test-x86_64")
+        restores[0]["if"] = "steps.restores.outputs.empty != 'true'"
+        self.assertIn("test-x86_64 on a pull request: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }} "
+                      "runs where host-go is false", self.host_go_problems(document))
+
+    def test_a_host_go_restore_dropped_on_the_group_route_is_caught(self):
+        for planted in ("steps.restores.outputs.host-go == 'true' && github.event_name == 'pull_request'", None):
+            with self.subTest(planted=planted):
+                document = load(CI_TEXT)
+                steps = document["jobs"]["test-arm64"]["steps"]
+                restores, _ = self.host_go_steps(steps, "test-arm64")
+                race = next(step for step in restores if str(step["with"]["key"]).startswith("go-envoy-race-"))
+                if planted:
+                    race["if"] = planted
+                else:
+                    steps.remove(race)
+                self.assertTrue([problem for problem in self.host_go_problems(document)
+                                 if problem.startswith("test-arm64") and ("merge group" in problem or "restores [" in problem)])
+
+    def buildx_problems(self, document):
+        """Each way test-x86_64's buildx setup fails to run on restores' buildx alone, on a pull
+        request and on a merge group (ci-leg.sh writes false on a pull request)."""
+        steps = [step for step in document["jobs"]["test-x86_64"]["steps"]
+                 if str(step.get("uses", "")).startswith("docker/setup-buildx-action@")]
+        if len(steps) != 1:
+            return [f"test-x86_64 holds {len(steps)} buildx setup step(s), not 1"]
+        problems = []
+        for case_name in ("pull request", "merge group"):
+            if steps[0] not in self.ran(document, "test-x86_64", 1, "false", case_name=case_name, buildx="true"):
+                problems.append(f"on a {case_name} it does not run where buildx is true")
+            if steps[0] in self.ran(document, "test-x86_64", 1, "false", case_name=case_name, buildx="false"):
+                problems.append(f"on a {case_name} it runs where buildx is false")
+        return problems
+
+    def test_the_buildx_builder_starts_only_where_restores_says_buildx(self):
+        self.assertEqual(self.buildx_problems(load(CI_TEXT)), [])
+
+    def test_a_buildx_setup_dropped_on_the_group_route_or_gated_on_empty_is_caught(self):
+        for planted in ("steps.restores.outputs.buildx == 'true' && github.event_name == 'pull_request'",
+                        "steps.restores.outputs.empty != 'true'"):
+            with self.subTest(planted=planted):
+                document = load(CI_TEXT)
+                step = next(step for step in document["jobs"]["test-x86_64"]["steps"]
+                            if str(step.get("uses", "")).startswith("docker/setup-buildx-action@"))
+                step["if"] = planted
+                self.assertTrue(self.buildx_problems(document))
 
 
 class FreshPacking(unittest.TestCase):

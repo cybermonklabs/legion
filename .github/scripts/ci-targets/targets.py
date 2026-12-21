@@ -65,15 +65,21 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
-     cache check, an external or reached exclusive test its full estimate, and other reached tests
-     a quarter of it. A change to a CI runtime-option writer or identity producer prices every
+     cache check, an external test its full estimate, and a reached test its estimate times the
+     share of the 4-CPU machine it holds: the larger of the CPUs it reserves (one, or a cpu: or
+     resources:cpu: tag's) out of four and the memory it reserves (its size's, or a
+     resources:memory: tag's) out of the leg's memory budget, at most the whole machine, which an
+     exclusive test holds. A change to a CI runtime-option writer or identity producer prices every
      selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
      reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
      count the full uncached work. Each class takes enough legs for its
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
      that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     external work, then the rest. The listener image's readers
+     serial work (external, or holding the whole machine), then the rest, and keeps two reached
+     tests whose resources:memory reservations together exceed the leg's memory budget (.bazelrc's
+     build:ci --local_resources=memory) on different legs, adding a leg where that is needed and
+     the job's cap allows. The listener image's readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
      (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -162,6 +168,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -189,12 +196,38 @@ BUILD_MAX_LEGS = 6
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag keeps its
-# whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
-# execution rates for slow tests and exclusive browser shards; the event is a proxy for each.
+# The hosted test runners have four CPUs, and a leg's Bazel hands its local actions all four (no rc
+# line sets --local_resources=cpu). A running test holds a share of its leg's machine
+# (machine_share): the larger of the CPUs it reserves out of these four and the memory it reserves
+# out of the leg's memory budget (BAZELRC below), at most the whole machine, so a leg's packed work
+# is never less than the CPU-seconds or the memory its tests reserve over that time allow. An
+# exclusive test holds the whole machine, since Bazel runs it alone; an external test also counts
+# whole, which spreads the work no cache answers (#10986). Group run 50688967040's packing counted
+# each test that was neither exclusive nor external at a quarter of its run, whatever it reserved:
+# //packages/pi-legion:bun_test (cpu:4, 726.8 s uncached) had a run cost of 181.7 s.
+# INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser shards;
+# the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
 EXCLUSIVE_TAG = "exclusive"
+# The tags through which a test reserves CPUs from Bazel's local resources, in place of its one CPU
+# (Bazel 8.9.0's TestTargetProperties: a test may carry one of them).
+CPU_TAG_PREFIXES = ("cpu:", "resources:cpu:")
+# The MB Bazel 8.9.0 reserves for a test of each size whose tags reserve no memory
+# (TestTargetProperties' SMALL_RESOURCES to ENORMOUS_RESOURCES); a test that sets no size is medium.
+SIZE_MEMORY_MB = {"small": 20, "medium": 100, "large": 300, "enormous": 800}
+# The memory a test leg's Bazel hands its local actions at once: `--local_resources=memory=<MB>` (or
+# the deprecated `--local_ram_resources=<MB>`) as `bazel test --config=ci` reads it from .bazelrc
+# and the files it imports. Two tests whose resources:memory reservations together exceed it cannot
+# run at once on a leg, so on one leg they run one after the other: in the merged tree of
+# INFRA-6469, go_vet_linux (7,100 MB, 572 s) and dispatch_checkout_builds_test (5,800 MB, 307 s)
+# shared a leg, and it was the longest. The packing keeps such tests on different legs.
+BAZELRC = Path(".bazelrc")
+# The rc lines `bazel test --config=ci` applies, in Bazel's order: the lines of no config, then the
+# expansion of --config=ci; within each, common (or always), then build, then test lines, each in
+# the order the files hold them. The last value set wins.
+RC_ORDER = [(config, commands) for config in ("", "ci") for commands in (("always", "common"), ("build",), ("test",))]
+MEMORY_TAG = "resources:memory:"
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -666,6 +699,127 @@ def read_table(path=TIMES):
     return table
 
 
+def rc_lines(path, workspace):
+    """The lines of an rc file, each import's (or try-import's) lines standing where its line does,
+    as Bazel reads them. A missing import is refused, as Bazel refuses it; a missing try-import is
+    skipped."""
+    lines = []
+    for line in path.read_text().splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = None
+        if words and words[0] in ("import", "try-import") and len(words) > 1:
+            imported = Path(words[1].replace("%workspace%", str(workspace)))
+            if imported.exists():
+                lines.extend(rc_lines(imported, workspace))
+            elif words[0] == "import":
+                raise Refusal(f"{path}: {line!r} imports {imported}, which does not exist")
+            continue
+        lines.append(line)
+    return lines
+
+
+def memory_settings(line):
+    """The memory values the options of one rc line set, in order: each `--local_resources=memory=V`
+    or `--local_resources memory=V`, and each `--local_ram_resources=V` or `--local_ram_resources V`,
+    anywhere on the line. A line that names local_resources and memory, or local_ram_resources, in no
+    form this reads, is refused: Bazel may read a budget from it that this would miss."""
+    try:
+        words = shlex.split(line, comments=True)
+    except ValueError:
+        words = None
+    values = []
+    for index, word in enumerate(words or []):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word.startswith("--local_resources="):
+            given = word[len("--local_resources="):]
+        elif word == "--local_resources":
+            given = following
+        elif word.startswith("--local_ram_resources="):
+            given = "memory=" + word[len("--local_ram_resources="):]
+        elif word == "--local_ram_resources":
+            given = "memory=" + following
+        else:
+            continue
+        if given.startswith("memory="):
+            values.append(given[len("memory="):])
+    text = line if words is None else " ".join(words)
+    names_memory = ("local_resources" in text and "memory" in text) or "local_ram_resources" in text
+    if names_memory and not values:
+        raise Refusal(f"the rc line {line!r} names the local memory resource in no form this reads, so the "
+                      f"memory budget of a test leg is unknown: write it as --local_resources=memory=<MB>")
+    for value in values:
+        if not value.isdigit():
+            raise Refusal(f"the rc line {line!r} sets the local memory resource to {value!r}, no whole number of "
+                          f"MB, so which reached tests can share a test leg is unknown: write the MB")
+    return [int(value) for value in values]
+
+
+def leg_memory_budget(path=BAZELRC, workspace=None):
+    """The MB of memory a leg's Bazel hands its local actions at once under `bazel test --config=ci`:
+    the last memory value of .bazelrc and the files it imports, in RC_ORDER, or None where they set
+    none (Bazel's default then depends on the machine, so no pair is known to clash). Every line is
+    checked, so a malformed one is refused whichever config it names."""
+    if not path.exists():
+        return None
+    lines = rc_lines(path, workspace or path.resolve().parent)
+    settings = [(line, memory_settings(line)) for line in lines]
+    budget = None
+    for config, commands in RC_ORDER:
+        for line, values in settings:
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if values and words and words[0].partition(":")[::2] in [(command, config) for command in commands]:
+                budget = values[-1]
+    return budget
+
+
+def reserved(label, tags, prefixes, unit):
+    """The amount label reserves through a tag of one of prefixes, or None where none does."""
+    for tag in tags:
+        prefix = next((prefix for prefix in prefixes if tag.startswith(prefix)), None)
+        if prefix is not None:
+            try:
+                return float(tag[len(prefix):])
+            except ValueError:
+                raise Refusal(f"{label} carries {tag}, whose value is no number of {unit}") from None
+    return None
+
+
+def memory_reservations(labels, tests):
+    """The MB each label reserves through a resources:memory tag; labels with none are left out."""
+    reservations = {label: reserved(label, tests[label]["tags"], (MEMORY_TAG,), "MB") for label in labels}
+    return {label: mb for label, mb in reservations.items() if mb is not None}
+
+
+def machine_share(label, rule, memory_limit):
+    """The share of a leg's machine a test holds while it runs: the larger of the CPUs it reserves
+    out of TEST_PARALLELISM and the MB it reserves out of memory_limit, the leg's budget, at most 1,
+    the whole machine. An exclusive test holds the whole machine. A test reserves one CPU and its
+    size's memory (SIZE_MEMORY_MB) unless a tag reserves another amount (CPU_TAG_PREFIXES,
+    MEMORY_TAG). Where .bazelrc names no budget, Bazel's own depends on the machine, and memory
+    counts nothing."""
+    tags = rule["tags"]
+    if EXCLUSIVE_TAG in tags:
+        return 1
+    cpus = reserved(label, tags, CPU_TAG_PREFIXES, "CPUs")
+    share = (1 if cpus is None else cpus) / TEST_PARALLELISM
+    if memory_limit:
+        memory = reserved(label, tags, (MEMORY_TAG,), "MB")
+        share = max(share, (SIZE_MEMORY_MB[rule.get("size") or "medium"] if memory is None else memory) / memory_limit)
+    return min(1, share)
+
+
+def memory_clash(label, part, memory, limit):
+    """Whether label's memory reservation and that of a test already in part exceed limit together,
+    so Bazel would run the two one after the other on a leg."""
+    return (limit is not None and label in memory
+            and any(item in memory and memory[item] + memory[label] > limit for item in part))
+
+
 def nearest_rank_p90(values):
     ordered = sorted(values)
     return ordered[math.ceil(0.9 * len(ordered)) - 1]
@@ -709,15 +863,19 @@ def estimates(labels, table, job):
     return times
 
 
-def expected_costs(times, tests, reached, fresh):
-    """Expected work for packing; `reached=None` means the change's reach is unknown."""
+def expected_costs(times, tests, reached, fresh, memory_limit):
+    """Expected work for packing; `reached=None` means the change's reach is unknown. A test's run
+    costs its estimate times the share of the machine it holds (machine_share), or its whole
+    estimate where it is tagged external. Returns each test's cost; the serial work, each test that
+    may run and holds the whole machine (exclusive, external, or reserving all of a resource), by
+    its cost; and the tests that may run, every one but a sure cache hit."""
     event = os.environ.get("GITHUB_EVENT_NAME")
     other, browser = RUN_CHANCE["merge_group" if event == "merge_group" else "window"]
-    costs, serial = {}, {}
+    costs, serial, running = {}, {}, set()
     for label, seconds in times.items():
         tags = tests[label]["tags"]
-        is_serial = EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
-        run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
+        share = 1 if EXTERNAL_TAG in tags else machine_share(label, tests[label], memory_limit)
+        run_cost = seconds * share
         if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
             cost = run_cost
         elif reached is not None:
@@ -726,13 +884,16 @@ def expected_costs(times, tests, reached, fresh):
             probability = browser if "browser" in tags and EXCLUSIVE_TAG in tags else other
             cost = probability * run_cost + (1 - probability) * CACHE_SECONDS
         costs[label] = cost
-        if is_serial and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
-            serial[label] = cost
-    return costs, serial
+        if fresh or EXTERNAL_TAG in tags or reached is None or label in reached:
+            running.add(label)
+            if share >= 1:
+                serial[label] = cost
+    return costs, serial, running
 
 
-def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """At most `most` legs; give expensive serial work room before packing it."""
+def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """At most `most` legs; give expensive serial work room before packing it, and a leg more where
+    the packing would leave two tests whose memory reservations clash on one leg."""
     if not times:
         return 0
     share = max(LEG_SECONDS, max(times.values()))
@@ -751,19 +912,30 @@ def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=No
             if all(len(part) <= 1 or math.fsum(cold[label] for label in part) <= cold_limit for part in parts):
                 break
             count += 1
+    if memory and memory_limit is not None:
+        while count < min(most, len(times)):
+            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit, memory, memory_limit)
+            if not any(memory_clash(label, part[:index], memory, memory_limit)
+                       for part in parts for index, label in enumerate(part)):
+                break
+            count += 1
     return count
 
 
-def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """LPT packing: exclusive, then other serial, then parallel work."""
+def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """LPT packing: exclusive, then other serial, then parallel work. A test whose memory reservation
+    clashes with one already on a leg (memory_clash) goes to a leg without such a test where one
+    exists."""
     parts, loads, cold_loads = [[] for _ in range(legs)], [0] * legs, [0] * legs
-    serial, exclusive = serial or {}, exclusive or set()
+    serial, exclusive, memory = serial or {}, exclusive or set(), memory or {}
     for label in sorted(times, key=lambda label: (not (cold is not None and cold[label] > cold_limit),
                                                    label not in exclusive, label not in serial, -times[label], label)):
         candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
                       or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
-        leg = min(candidates, key=lambda leg: (loads[leg], bool(parts[leg]), leg)) if candidates else min(
-            range(legs), key=lambda leg: (cold_loads[leg], loads[leg], leg))
+        leg = min(candidates, key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), loads[leg],
+                                               bool(parts[leg]), leg)) if candidates else min(
+            range(legs), key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), cold_loads[leg],
+                                          loads[leg], leg))
         parts[leg].append(label)
         loads[leg] += times[label]
         if cold is not None:
@@ -970,13 +1142,14 @@ def select(args):
     pair = daily_pair == "true"
 
     out = Path(args.out)
+    memory_limit = leg_memory_budget()
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
-        costs, serial = expected_costs(times, tests, reached_tests, pair or fresh == "true")
+        costs, serial, running = expected_costs(times, tests, reached_tests, pair or fresh == "true", memory_limit)
         image = sorted(label for label in readers if label in times)
         others = {label: cost for label, cost in costs.items() if label not in image}
         other_serial = {label: cost for label, cost in serial.items() if label not in image}
@@ -984,8 +1157,13 @@ def select(args):
         cold = {label: times[label] for label in others}
         budget = cold_budget_seconds(limit, setup, pair)
         capacity = budget
-        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity)
-        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity)
+        # A test that runs alone (exclusive) or is a sure cache hit holds no memory beside another
+        # test.
+        memory = memory_reservations([label for label in others if label in running and label not in exclusive],
+                                     tests)
+        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity, memory,
+                          memory_limit)
+        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity, memory, memory_limit)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)

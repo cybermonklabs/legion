@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -60,13 +59,7 @@ func (j runJob) checkRunID() int64 {
 
 func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouchedRecord) error {
 	r.Repo, r.Run, r.Self, r.Staging = o.repo, o.run, o.self, o.staging
-	// Under `bazel run` the working directory is the binary's runfiles, and the checkout is
-	// BUILD_WORKSPACE_DIRECTORY.
-	dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
-	if dir == "" {
-		dir = "."
-	}
-	change, err := diffChange(dir, o.base, o.head)
+	change, err := diffChange(checkoutDir(), o.base, o.head)
 	if err != nil {
 		return err
 	}
@@ -195,7 +188,10 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 	}
 	for _, t := range cause.Targets {
 		reached := "the group's change does not reach it"
-		if len(t.Members) > 0 {
+		switch {
+		case t.Unknown != "":
+			reached = "it names no member: it failed to build " + t.Unknown
+		case len(t.Members) > 0:
 			reached = "the group's change reaches it"
 		}
 		out.summary = append(out.summary, fmt.Sprintf("failed target %s (%s): %s", t.Label, t.Status, reached))
