@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1086,11 +1088,13 @@ func TestIdentifierR4NativeReregistrationBindsFromTheFirstRegistration(t *testin
 
 // r4NativeHelperAnswer is one answer a shared setup helper got (r4NativeRecordHelper): the test it
 // ran in, the step it took there, which names its stack's role past its side and what it made, the
-// side whose stack answered, and for a registration what that answer names of its own side.
+// side whose stack answered, for a registration what that answer names of its own side, and
+// whether the stack's Envoy refused connections (r4NativeRefusedEnvoys).
 type r4NativeHelperAnswer struct {
 	test, step, side string
 	answer           identifierObservedAnswer
 	registration     *r4NotRemovableRegistration
+	envoyRefused     bool
 }
 
 var (
@@ -1105,8 +1109,9 @@ func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string,
 	side, identity := r4NativeHelperStep(stack.Role, step)
 	r4NativeHelperMu.Lock()
 	defer r4NativeHelperMu.Unlock()
+	_, envoyRefused := r4NativeRefusedEnvoys.Load(stack)
 	r4NativeHelperAnswers = append(r4NativeHelperAnswers, r4NativeHelperAnswer{
-		test: t.Name(), step: identity, side: side, answer: answer, registration: registration,
+		test: t.Name(), step: identity, side: side, answer: answer, registration: registration, envoyRefused: envoyRefused,
 	})
 }
 
@@ -1204,6 +1209,11 @@ func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 		var wToB r4ComparisonConfig
 		if w != nil && b != nil {
 			wToB = config(w, b)
+			if sides["B"].envoyRefused {
+				wToB = r4WithWToB(wToB, func(c *identifierWToBObservationCase) {
+					c.Fixture.EnvoyRefused = map[string]bool{name: true}
+				})
+			}
 		}
 		r4NativeAssertHead(t, r4ExpectsRaw(h), caseID, w, b, *head, wToB, config(left, head))
 	}
@@ -1829,6 +1839,10 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		without:       append([]string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}, opts.WithoutEnv...),
 	}
 	stack := eph.Stack
+	if opts.NoListener && opts.CustomEnvoyURL != "" && r4NativeEnvoyRefuses(opts.CustomEnvoyURL) {
+		r4NativeRefusedEnvoys.Store(stack, true)
+		t.Cleanup(func() { r4NativeRefusedEnvoys.Delete(stack) })
+	}
 	eph.launch(t)
 
 	pool, err := pgxpool.New(context.Background(), dbURL)
@@ -1852,6 +1866,26 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	}
 	t.Cleanup(func() { eph.stop(t) })
 	return eph
+}
+
+// r4NativeRefusedEnvoys holds each stack whose Envoy URL, the case's own for a stack with no
+// listener (r4NativeEphemeralOpts.NoListener and CustomEnvoyURL), refused a connection when the
+// stack started; a shared setup answer the stack gives names it to WB-1
+// (identifierWToBFixture.EnvoyRefused), so the claim comes from the stack and not from a list.
+var r4NativeRefusedEnvoys sync.Map
+
+// r4NativeEnvoyRefuses is whether a TCP connection to rawURL's host is refused.
+func r4NativeEnvoyRefuses(rawURL string) bool {
+	target, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", target.Host, time.Second)
+	if err == nil {
+		_ = conn.Close()
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // launch starts the stack's Dispatch process with its settings and binds it to its build, with an
