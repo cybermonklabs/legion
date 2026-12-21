@@ -392,8 +392,11 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
 		file, fileSession)
-	fileAsk := f.ask(eventOwner{artifactID: new(file), key: file}, alice, "Where did the notes go?", f.now.Add(-time.Hour))
-	f.answer(fileAsk, alice, "In the archive.", f.now.Add(-time.Minute), topic)
+	fileComment := f.comment(fixtureComment{
+		document: &fixtureDocument{id: file, slug: "notes-png", name: "notes.png"},
+		author:   alice, body: "The notes are in the archive.", at: f.now.Add(-time.Minute),
+	})
+	f.commentCreated(fileComment, topic)
 	f.send()
 	delivered := f.delivered(answersReader, since)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)

@@ -147,39 +147,81 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	}
 }
 
-func TestSessionAnswersUseTheConversationFilesOwnerRule(t *testing.T) {
+func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	seedMember(t, f.database, f.deps, "alice", "full", "")
+	token := mintPersonalToken(t, f.handler, "alice", "conversation-answers", nil).Token
+	comment := seedConversationFileComment(t, f.database)
+	makeAnswersProjectPrivate(t, f)
+	cursor := f.list(t, conversationSession, "").Cursor
+	seedExec(t, f.database, "delivered history of two legacy conversation-file asks", `
+		with first_ask as (
+			insert into asks (artifact_id, author, question, state, answer)
+			select artifact_id, jsonb_build_object('kind', 'session', 'id', $2::text), 'Where is the spare key?',
+				'answered', jsonb_build_object('user', 'alice', 'text', 'In the shed.', 'at', now())
+			from comments where id = $1 returning *
+		), declined_ask as (
+			insert into asks (artifact_id, author, question, state, resolution)
+			select artifact_id, author, 'Should we move it?', 'resolved',
+				jsonb_build_object('kind', 'declined', 'reason', 'Keep it there.', 'actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', now())
+			from first_ask returning *
+		), reply as (
+			update comments c set ask_id = first_ask.id from first_ask where c.id = $1 returning c.*
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
+		select artifact_id, seq, kind, '{"kind":"user","id":"alice"}', payload, true, now(), array[$3::text]
+		from (
+			select artifact_id, 1 as seq, 'ask.answered' as kind, to_jsonb(first_ask) as payload from first_ask
+			union all
+			select artifact_id, 2, 'ask.resolved', to_jsonb(declined_ask) from declined_ask
+			union all
+			select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
+		) written`, comment, conversationSession, contracts.LegacyAgentSubject(conversationSession))
+
+	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
+	}, 3, func(t *testing.T, items []model.SessionAnswer) {
+		want := map[string]string{
+			model.SessionAnswerKindAnswer: "In the shed.", model.SessionAnswerKindDeclined: "Keep it there.",
+			model.SessionAnswerKindComment: "Zebraquill wording here.",
+		}
+		for _, item := range items {
+			if item.Ask == nil || item.Text != want[item.Kind] {
+				t.Errorf("read %+v, want the %s on a conversation-file ask", item, item.Kind)
+			}
+			delete(want, item.Kind)
+		}
+		if len(want) != 0 {
+			t.Errorf("missing conversation history: %v", want)
+		}
+	})
+}
+
+func TestSessionAnswersUseTheConversationFilesOwnerRuleForStandaloneComments(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	createInteractionIssue(t, rig.handler, "ANS", "Session answers", "The issue's spec.")
 	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps}
 	seedMember(t, f.database, f.deps, "bob", "full", "")
-	seedConversationFileComment(t, f.database)
+	comment := seedConversationFileComment(t, f.database)
 	cursor := f.list(t, conversationSession, "").Cursor
-	var askID string
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		with written as (
-			insert into asks (artifact_id, author, question, state, answer)
-			select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Where is the spare key?',
-				'answered', jsonb_build_object('user', 'alice', 'text', 'In the shed.', 'at', now())
-			from artifacts where session_id = $1 returning *
-		)
+	seedExec(t, f.database, "a delivered standalone comment on the conversation file", `
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select artifact_id, 1, 'ask.answered', '{"kind":"user","id":"alice"}', to_jsonb(written), true, now(), array[$2::text]
-		from written returning payload->>'id'`, conversationSession, contracts.LegacyAgentSubject(conversationSession)).Scan(&askID); err != nil {
-		t.Fatalf("store an answered ask on the conversation file: %v", err)
-	}
+		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
+		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(conversationSession))
 
-	requireAnswer := func(t *testing.T, items []model.SessionAnswer) {
+	requireComment := func(t *testing.T, items []model.SessionAnswer) {
 		t.Helper()
-		if item := items[0]; item.ID != askID || item.Ask == nil || item.Ask.Question != "Where is the spare key?" {
-			t.Errorf("read %+v, want the conversation file's answer %s", item, askID)
+		if item := items[0]; item.ID != comment || item.Ask != nil || item.Text != "Zebraquill wording here." {
+			t.Errorf("read %+v, want the conversation file's standalone comment %s", item, comment)
 		}
 	}
 	readAsBob := func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
 	}
 	t.Run("full member with no private projects", func(t *testing.T) {
-		checkAnswerAccessReads(t, conversationSession, cursor, readAsBob, 1, requireAnswer)
+		checkAnswerAccessReads(t, conversationSession, cursor, readAsBob, 1, requireComment)
 	})
 	makeAnswersProjectPrivate(t, f)
 
@@ -193,7 +235,7 @@ func TestSessionAnswersUseTheConversationFilesOwnerRule(t *testing.T) {
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, path, token, nil))
 			return response
-		}, 1, requireAnswer)
+		}, 1, requireComment)
 	})
 	t.Run("unrelated member with a private project", func(t *testing.T) {
 		checkAnswerAccessReads(t, conversationSession, cursor, readAsBob, 0, nil)
@@ -202,7 +244,7 @@ func TestSessionAnswersUseTheConversationFilesOwnerRule(t *testing.T) {
 	t.Run("project member with session access", func(t *testing.T) {
 		checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
-		}, 1, requireAnswer)
+		}, 1, requireComment)
 	})
 }
 
