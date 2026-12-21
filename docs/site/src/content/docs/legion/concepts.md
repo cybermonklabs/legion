@@ -848,11 +848,13 @@ bypasses none of them and waits for a review only a person can give.
 They are not CI evidence and do not hold an implementation handoff, a test or review verdict, or acceptance.
 Before a native merge or enqueue, the merger reads the newest run of each required `merge-window` or `Dispatch verification` check.
 It reads each run from the App the base names for that check, or from any App if the base names none.
-The merger waits if it cannot read a pass. An advisory verdict or cap adds no gate.
+If the merger cannot read a pass, it waits to merge or enqueue. An advisory verdict or cap adds no gate.
+The hold does not stop the merger from resolving a confirmed conflict or acting on a failed required CI check.
 A success titled `Could not judge, holds nothing:` is a pass, not a hold.
 A pull request already in the merge queue stays there.
 When the rules require `merge-bot`, Dispatch's merge bot merges the pull request.
 The merger waits for that merge, not for the `merge-bot` check to finish.
+A failed test in a staging run named by the bot is a CI failure, not a failure of the `merge-bot` check itself.
 On an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
