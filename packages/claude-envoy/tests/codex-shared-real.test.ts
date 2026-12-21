@@ -518,7 +518,7 @@ async function daemon(home: Home) {
       ...home.env,
       ENVOY_SESSION_TITLE: SHARED_SERVER_TITLE_DECOY,
       // A timed-out SessionEnd wait quotes these two targets' spans (codex-daemon-records.ts);
-      // `error` keeps what Codex writes to daemon.stderr.log with no RUST_LOG.
+      // `error` keeps what Codex 0.172.0 writes to daemon.stderr.log with no RUST_LOG.
       RUST_LOG: "error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace",
       LOG_FORMAT: "json",
     },

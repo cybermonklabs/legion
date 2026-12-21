@@ -6,6 +6,8 @@
  * by its target, level and message): a line that carries a SessionEnd mark and reads as no such
  * record is listed, as not in the catalogue where its target is one the catalogue holds and as
  * unreadable otherwise, never matched loosely and never passed over.
+ * It also picks which daemon.stderr.log lines the failure dump in codex-shared-real.test.ts
+ * prints: the last 12 (DUMP_LINES) of those it would print with no RUST_LOG.
  */
 import { Database } from "bun:sqlite"
 import { closeSync, openSync, readdirSync, readSync } from "node:fs"
@@ -177,6 +179,11 @@ function timestampNanos(timestamp: string): bigint | undefined {
 
 function msNanos(ms: number): bigint {
   return BigInt(ms) * 1_000_000n
+}
+
+/** Whether `at` lies in the close's window, both ends included. */
+function inWindow(close: ThreadClose, at: bigint): boolean {
+  return msNanos(close.from) <= at && at <= msNanos(close.to)
 }
 
 /** A run_session_end_hooks or SessionEnd command span's new or close line, undefined for a line
@@ -432,9 +439,7 @@ function readLogs(close: ThreadClose): Read<Logs> {
     const unloads = unloadQuery.all(UNLOAD_TARGET, unloadMessage(close.thread), low, high)
     const rowQuery = database.query<LogRow, [string, number, number]>(THREAD_ROWS_SQL)
     const rows = rowQuery.all(close.thread, low, high)
-    const start = msNanos(close.from)
-    const end = msNanos(close.to)
-    const within = (row: LogRow) => start <= rowNanos(row) && rowNanos(row) <= end
+    const within = (row: LogRow) => inWindow(close, rowNanos(row))
     const inside = rows.filter((row) => RUN_SPAN_PATH.test(row.feedback_log_body ?? ""))
     return {
       value: {
@@ -557,10 +562,8 @@ function spanItems(trace: Read<Trace>, close: ThreadClose, hook: boolean): strin
   const label = hook ? "SessionEnd hook" : RUN_SPAN
   if ("why" in trace) return [`  ${label}: not known: the trace was not read`]
   if (!trace.value.traced) return [`  ${label}: not recorded: ${NO_TARGET_LINE}`]
-  const from = msNanos(close.from)
-  const to = msNanos(close.to)
   const groups = hook ? trace.value.commands : trace.value.runs
-  const shown = groups.filter((group) => meets(group, from, to))
+  const shown = groups.filter((group) => meets(group, msNanos(close.from), msNanos(close.to)))
   return listed(
     label,
     shown.flatMap((group) => spanText(group, close.to, hook)),
@@ -626,7 +629,11 @@ function hookRefusal(meeting: readonly SpanGroup[], span: string): string {
   if (unopened !== undefined) {
     return `${span}: its time range meets the time range, unbounded at its start, of the read-line group of SessionEnd hook close line trace:${unopened.number}, which has no read new line`
   }
-  return `${span}: its time range meets ${groupRange(meeting, "SessionEnd hook")}; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`
+  const tail =
+    meeting.length === 1
+      ? "the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it"
+      : "more than one read-line group meets it"
+  return `${span}: its time range meets ${groupRange(meeting, "SessionEnd hook")}; ${tail}`
 }
 
 /** Which run_session_end_hooks span and SessionEnd hook are this close's, by the read lines: the
@@ -653,11 +660,7 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
   // Only a timed line inside the window may be this close's own span or hook line. One outside it
   // can still be a span line that would change how the read lines group, so every sentence below
   // claims only what the read lines give.
-  const start = msNanos(close.from)
-  const end = msNanos(close.to)
-  const here = unplaced.filter(
-    (line) => line.at !== undefined && start <= line.at && line.at <= end,
-  )
+  const here = unplaced.filter((line) => line.at !== undefined && inWindow(close, line.at))
   if (here.length > 0) {
     const { subject, each } = candidates(here)
     const times = here.length === 1 ? "its own time lies" : "their own times lie"
@@ -710,7 +713,8 @@ function recordLines(close: ThreadClose): string[] {
   } else {
     const [unload, ...more] = logs.value.unloads
     const limited = logs.value.unloadsLimited
-    const such = `more such${limited ? " read" : ""} row${more.length === 1 ? "" : "s"}`
+    const among = limited ? " in this window among those read" : ""
+    const such = `more such row${more.length === 1 ? "" : "s"}${among}`
     const count = more.length === 0 ? `no ${such}` : `and ${more.length} ${such}`
     const others = limited
       ? ` (${count}; read from ${UNLOADS_READ})`
@@ -791,9 +795,9 @@ export function sessionEndRecords(close: ThreadClose): string {
 }
 
 /** Whether the failure dump prints a daemon.stderr.log line as it did with no RUST_LOG: one that
- *  names the plugin's server, a hook or an error. With no RUST_LOG Codex writes only its ERROR
- *  events there, so a trace event at any other level is one the hook trace's RUST_LOG adds; the
- *  wait's own message gives that trace's SessionEnd records. */
+ *  names the plugin's server, a hook or an error. With no RUST_LOG Codex 0.172.0 writes only its
+ *  ERROR events there, so a trace event at any other level is one the hook trace's RUST_LOG adds;
+ *  the wait's own message gives that trace's SessionEnd records. */
 function dumpedDaemonLine(line: string): boolean {
   if (!/envoy-channel|hook|ERROR/.test(line)) return false
   try {
