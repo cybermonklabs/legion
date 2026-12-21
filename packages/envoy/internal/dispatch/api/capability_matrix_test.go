@@ -85,7 +85,10 @@ import (
 // capabilityMatrixFamily is one family's part of the matrix: its name, its servers' options
 // (nil for none), the states it writes into the fixture and the cases it asks.
 type capabilityMatrixFamily struct {
-	name    string
+	name string
+	// private is the private project whose rows the family's fill writes, which the
+	// project-scoped-unseen class's token names; privateTestProject where it is empty.
+	private string
 	options func(t *testing.T) testServerOptions
 	fill    func(t *testing.T, fill capabilityMatrixFill) error
 	cases   []capabilityMatrixCase
@@ -150,10 +153,12 @@ func capabilityMatrixFixture(t *testing.T) storetest.Filled {
 }
 
 // capabilityMatrixClasses are the names of the credential classes the matrix asks as, in the
-// order credentialClasses gives them.
+// order credentialClasses gives them, and then the family's project-scoped-unseen class
+// (unseenCredentialClass).
 var capabilityMatrixClasses = []string{
-	"browser", "person-broker", "person-pod", "project-scoped", "project-scoped-unseen", "service-broker", "box-sign-in", "results-only", "approve-only",
+	"browser", "person-broker", "person-pod", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
 	"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
+	"project-scoped-unseen",
 }
 
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
@@ -191,8 +196,8 @@ type capabilityMatrixCase struct {
 // credential proving the same session, and where the case names the delegated class's own want: a
 // text answer the delegation admits (matrixDelegatedAllowed).
 //
-// The project-scoped-unseen class's token names only the private projects, whose rows its person
-// reads none of. A write to brokerTestProject, and one whose target no row holds, is refused 403
+// The project-scoped-unseen class's token names only its family's private project, whose rows its
+// person reads none of. A write to any other project, and one whose target no row holds, is refused 403
 // PROJECT_SCOPE (projectScopeRefusal), as is a hidden row on a route whose own check answers it as
 // a missing one (hiddenRowRefusal). So the class wants that refusal, but where no step is planned
 // or a layer before the project gate refuses it, which the project-scoped class's want shows, and
@@ -233,6 +238,24 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 // its list names the target's project (access.CredentialCovers), and the route then finds a row
 // its person does not read.
 var matrixUnseenTarget = wantTargetNotReadable()
+
+// unseenCredentialClass is the project-scoped-unseen class on rigs: a broker token naming project,
+// a private project, and acting for unlistedPerson, whom its access list does not name. The list
+// covers the project (access.CredentialCovers), so the project gate lets the token through to a
+// row of it, which its person still does not read. A named token names one project, so each
+// family's class names the family's own.
+func unseenCredentialClass(t *testing.T, project string, rigs ...*brokerTokenRig) credentialClass {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Projects = unlistedPerson, []string{project}
+	for _, rig := range rigs {
+		rig.broker.Says("unseen", answer)
+	}
+	return credentialClass{name: "project-scoped-unseen", session: brokerTestSession, request: func(t *testing.T, method, path string, body any) *http.Request {
+		return caller.presenting(t, method, path, "unseen", body)
+	}}
+}
 
 // matrixBeforeTheProjectGate are the codes of the layers a write meets before the project gate,
 // in judgeStep's order: the route's OAuth scopes (routeScopeRefusal) and the session a token proves
@@ -357,7 +380,12 @@ func newCapabilityMatrixRig(t *testing.T, fill storetest.Filled, family capabili
 	options.oidc = issuer.verifier(t)
 	check, call := capabilityTwins(t, fill, options)
 	cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
-	rig := capabilityRig{check: check, call: call, classes: credentialClasses(t, issuer, cut, check, call)}
+	private := family.private
+	if private == "" {
+		private = privateTestProject
+	}
+	classes := append(credentialClasses(t, issuer, cut, check, call), unseenCredentialClass(t, private, check, call))
+	rig := capabilityRig{check: check, call: call, classes: classes}
 	var names []string
 	for _, class := range rig.classes {
 		names = append(names, class.name)

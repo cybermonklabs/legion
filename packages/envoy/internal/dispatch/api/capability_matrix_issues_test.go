@@ -73,7 +73,8 @@ var (
 const matrixNearCopiedTitle = "Rotate the signing keys of the matrix deployment every week"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "issues",
+	name:    "issues",
+	private: matrixIssuesPrivate,
 	options: func(*testing.T) testServerOptions {
 		return testServerOptions{parentStatusRule: true, issueCreateScope: true}
 	},

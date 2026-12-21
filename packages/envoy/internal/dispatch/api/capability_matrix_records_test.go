@@ -73,7 +73,8 @@ var (
 const matrixRecordsAssignee = "matrix-records-assignee@example.com"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "records",
+	name:    "records",
+	private: matrixRecordsPrivate,
 	options: func(t *testing.T) testServerOptions {
 		return matrixRecordsServers(t, nil)
 	},

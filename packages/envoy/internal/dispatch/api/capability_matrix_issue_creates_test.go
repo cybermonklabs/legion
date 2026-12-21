@@ -8,9 +8,10 @@ import "testing"
 // the create asks about a parent or a blocker of another project (foreignDependencyTargets). Its
 // cases name capabilityFixture's private issue, so its fill writes nothing.
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name:  "issue-creates",
-	fill:  func(*testing.T, capabilityMatrixFill) error { return nil },
-	cases: capabilityMatrixIssueCreatesCases,
+	name:    "issue-creates",
+	private: privateTestProject,
+	fill:    func(*testing.T, capabilityMatrixFill) error { return nil },
+	cases:   capabilityMatrixIssueCreatesCases,
 })
 
 func TestCapabilityMatrixIssueCreates(t *testing.T) {

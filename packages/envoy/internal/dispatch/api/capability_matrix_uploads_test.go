@@ -58,9 +58,10 @@ const (
 var matrixStaleToken = "sha256:" + strings.Repeat("0", 64)
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name:  "uploads",
-	fill:  fillCapabilityMatrixUploads,
-	cases: capabilityMatrixUploadsCases,
+	name:    "uploads",
+	private: matrixUploadsPrivate,
+	fill:    fillCapabilityMatrixUploads,
+	cases:   capabilityMatrixUploadsCases,
 })
 
 func TestCapabilityMatrixUploads(t *testing.T) {

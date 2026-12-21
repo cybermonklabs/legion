@@ -103,9 +103,10 @@ var (
 )
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name:  "asks",
-	fill:  fillCapabilityMatrixAsks,
-	cases: capabilityMatrixAsksCases,
+	name:    "asks",
+	private: matrixAsksPrivate,
+	fill:    fillCapabilityMatrixAsks,
+	cases:   capabilityMatrixAsksCases,
 })
 
 func TestCapabilityMatrixAsks(t *testing.T) {

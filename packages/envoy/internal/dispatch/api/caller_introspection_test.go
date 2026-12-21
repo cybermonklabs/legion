@@ -257,22 +257,21 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 		refusal string
 		want    meV2
 	}{
-		"browser":               {want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
-		"person-broker":         {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
-		"person-pod":            {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
-		"project-scoped":        {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
-		"project-scoped-unseen": {want: meV2{Kind: "agent", Person: new(unlistedPerson), Session: new(brokerTestSession)}},
-		"service-broker":        {want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
-		"box-sign-in":           {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
-		"results-only":          {refusal: "RESULTS_ONLY_TOKEN"},
-		"approve-only":          {refusal: "APPROVE_ONLY_TOKEN"},
-		"delegated":             {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
-		"read-only-broker":      {want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
-		"cut":                   {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
-		"read-only-personal":    {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
-		"writing-personal":      {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
-		"shared-agent":          {want: meV2{Kind: "agent"}},
-		"service-token":         {want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
+		"browser":            {want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
+		"person-broker":      {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"person-pod":         {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"project-scoped":     {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"service-broker":     {want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
+		"box-sign-in":        {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
+		"results-only":       {refusal: "RESULTS_ONLY_TOKEN"},
+		"approve-only":       {refusal: "APPROVE_ONLY_TOKEN"},
+		"delegated":          {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"read-only-broker":   {want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
+		"cut":                {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
+		"read-only-personal": {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
+		"writing-personal":   {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
+		"shared-agent":       {want: meV2{Kind: "agent"}},
+		"service-token":      {want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
 	}
 	for _, class := range credentialClasses(t, issuer, cut, rig) {
 		credential, named := expected[class.name]

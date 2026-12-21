@@ -98,9 +98,10 @@ const (
 )
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name:  "comments",
-	fill:  fillCapabilityMatrixComments,
-	cases: capabilityMatrixCommentsCases,
+	name:    "comments",
+	private: privateTestProject,
+	fill:    fillCapabilityMatrixComments,
+	cases:   capabilityMatrixCommentsCases,
 })
 
 func TestCapabilityMatrixComments(t *testing.T) {
