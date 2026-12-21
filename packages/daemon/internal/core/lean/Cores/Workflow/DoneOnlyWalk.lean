@@ -816,21 +816,24 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
       (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
+/-- One iteration of the settle's last pass keeps the done-task rule. -/
+theorem KeepsDone.lackingStep {a p : Stepping} {s0 : State} {t : Task} (h : KeepsDone a p) :
+    KeepsDone a (lackingStep s0 t p) := by
+  unfold lackingStep
+  split
+  · exact KeepsDone.returnMoved h
+  · split
+    · exact KeepsDone.rejoinAttester h
+    · split
+      · exact KeepsDone.readForward h
+      · exact h
+
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
   rw [returnLacking_eq]
   split
   · exact h
-  · exact kd_forIn h fun t _ p hp => by
-      show KeepsDone a (lackingStep x.s t p)
-      unfold lackingStep
-      split
-      · exact KeepsDone.returnMoved hp
-      · split
-        · exact KeepsDone.rejoinAttester hp
-        · split
-          · exact KeepsDone.readForward hp
-          · exact hp
+  · exact kd_forIn h fun _ _ _ hp => KeepsDone.lackingStep hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :

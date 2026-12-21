@@ -1151,10 +1151,16 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.StartAgentRelease",
     ],
-    "Cores.Workflow.LackingOnce": [
+    "Cores.Workflow.LackingForward": [
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.ProgressCloseSettle",
+        "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.LackingOnce": [
+        "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.LackingForward",
+        "Cores.Workflow.LackingRules",
         "Cores.Workflow.RejoinMono",
         "Cores.Workflow.SettleKeeps",
     ],
