@@ -440,6 +440,7 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
   Then `fixture.ts --gap-head-results <evidence> --head <pre-gap-head>` checks each pin's actual failures: no gap row exists, and the next request lacks the lost blocks while keeping the later Send and its answer.
   For `owned-persistent` the checker records the restored shape: with the older-checkpoint/missing-parent shape the resumed-request comparison must fail; without that shape the row must pass and the checker reports no killed control.
   Copy only the fixture (`claude-crash-recovery/*.ts`) and its driver, `claude-crash-recovery.sh`, from the combined head; the bridge and every other product file remain those of the pre-gap head.
+  The driver builds and hashes its two helpers as `_test.go` files in their packages (`claudebridge/crashfixture_test.go`, `launcher/crashkeeper_test.go`), but the pre-gap head keeps them only as `.go.txt` copies under `scripts/e2e/claude-crash-recovery/`: place those copies in their packages as `_test.go` files, never the combined head's, whose helpers the pre-gap product was never built with.
 
 ## Evidence and exit
 

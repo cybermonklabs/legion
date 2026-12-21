@@ -23,6 +23,9 @@ export const ONE_RUN_SENDS: Record<string, true> = { "T/S0": true, "B1/S2": true
 export const UNTOLD_SENDS: Record<string, true> = { "B2/S3": true };
 /** The R2 cases, with the restarts each stages. */
 export const R2_RESTARTS: Record<string, number> = { T: 1, B0: 1, B1: 2, B2: 1 };
+/** The reason claude-envoy's cannot-tell reply carries (`NATIVE_WRITE_UNKNOWN_REPLY`), which
+ *  Dispatch's record of the attempt keeps as its `reply_reason`. */
+export const UNTOLD_REASON = "transcript_unread";
 
 /** What the driver recorded of a case's restarts (`restart.json`): each restart's kill, what the
  *  proxy held of the write-receipts route when it came, and the resume. */
@@ -77,7 +80,8 @@ export function readQueued(dir: string): QueuedRecord | undefined {
  *  transcript's user rows that carry the Send's token, and `acceptPosts`, `receiptPosts` and
  *  `replyPosts` Dispatch's log of the session's accept, write-receipt and reply posts of it. The
  *  log, not Dispatch's record, says whether and when each came: the record leaves `accepted_at`
- *  and `reply_id` empty even where the accept or the reply landed. */
+ *  and `reply_id` empty even where the accept or the reply landed, though it keeps a reply's
+ *  `reply_reason`. */
 export type ReceiptFacts = {
   id: string;
   deliveries: Record<string, unknown>[];
@@ -205,17 +209,22 @@ export function receiptVerdict(facts: ReceiptFacts): string {
   return faults.length === 0 ? "PASS" : `RECEIPT GATE: ${faults.join("; ")}`;
 }
 
-/** The cannot-tell gate (B2/S3): one cannot-tell reply (one 2xx reply post in Dispatch's log), no
- *  written receipt and no receipt post, and never twice: no transcript row of it at all, as the old
- *  bridge's queued copy died with it and the cannot-tell hands nothing over again. Whether Claude
- *  Code has such a Send is known neither way, so R3's cannot-tell is its outcome, not R2's one run,
- *  which governs a Send known not taken; the person can send it again. */
+/** The cannot-tell gate (B2/S3): one cannot-tell reply (one 2xx reply post in Dispatch's log, and an
+ *  attempt whose record carries the reply's reason, `UNTOLD_REASON`), no written receipt and no
+ *  receipt post, and never twice: no transcript row of it at all, as the old bridge's queued copy
+ *  died with it and the cannot-tell hands nothing over again. Whether Claude Code has such a Send is
+ *  known neither way, so R3's cannot-tell is its outcome, not R2's one run, which governs a Send
+ *  known not taken; the person can send it again. */
 export function untoldVerdict(facts: ReceiptFacts): string {
   const unstaged = staging(facts, "queued");
   if (unstaged) return unstaged;
   const faults: string[] = [];
   const replies = facts.replyPosts.filter(ok).length;
   if (replies !== 1) faults.push(`${replies} reply post(s), not one cannot-tell reply`);
+  if (!facts.deliveries.some((each) => each.reply_reason === UNTOLD_REASON))
+    faults.push(
+      `no attempt carries the cannot-tell reason ${UNTOLD_REASON} (${facts.deliveries.map((each) => `#${String(each.attempt)} ${String(each.reply_reason ?? "none")}`).join(", ")})`
+    );
   if (facts.deliveries.some((each) => each.write_receipt === "written"))
     faults.push("a written receipt");
   const receipts = facts.receiptPosts.filter(ok).length;

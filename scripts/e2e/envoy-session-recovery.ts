@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { connect } from "nats";
 import type {
   BrowserContext,
   BrowserType,
@@ -669,7 +670,6 @@ try {
   renameSync(`${mcpPath}.recovery`, mcpPath);
   const require = createRequire(join(root, "packages/dispatch/package.json"));
   const { chromium } = require("@playwright/test") as { chromium: BrowserType };
-  const { connect } = require("nats");
   const nats = await connect({ servers: configs.pi.envoy.natsUrls });
   closeBus = nats.close.bind(nats);
   const manager = await nats.jetstreamManager();
