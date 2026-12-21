@@ -112,45 +112,24 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 ## Readiness and issue acceptance
 
-A candidate needs an affirmative mergeability answer for its current head and base branch, not
-merely the window's readiness from being in the queue. Its current head needs strict success for
-each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any other; no
-repository adds a check of its own. While stage or land mode is active, the window uses the same
-head-check list and requires strict success, so neutral and skipped runs do not count. Off and
-print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. Each check counts only
-from the App that the rules name for it (`integration_id` in `/rules/branches/{branch}`, as the
-window's last read recorded it): a commit status of that name, or a check run of it by another
-App, counts for nothing, as GitHub's ruleset counts it. A newer run of the name by another App
-does not hide the run of the App the rules name, since the CI record and the window's view keep
-the newest run of each check name per App. A check that no rule pins to an App counts from every
-producer of its name, the newest run of each App and each commit status, and each must succeed:
-an older run of another App that failed keeps the pull request out beside a newer run that passed.
+A candidate needs GitHub's review decision, effective required checks, and conflict result at
+its current head and target base. A queue entry alone does not satisfy this test. For a stacked
+layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 
-The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
-no writer's request for changes standing, as many standing approvals as
-`required_approving_review_count` requires, by distinct reviewers, and, under
-`require_code_owner_review`, a standing approval by an owner of each owned file the pull
-request changes, by the CODEOWNERS file at main's head: a user it names, or, for a file a team
-owns, GitHub's review decision `APPROVED` at the current head, since the window reads no team's
-members. A standing approval is one GitHub has not dismissed, of the current head or of an earlier
-head, whatever commits followed it. A CODEOWNERS file or file list the window could not read, a review
-decision not read where a team owns a changed file, review rules no complete read of this release
-recorded, and `require_last_push_approval`, `required_review_thread_resolution` or a
-`required_reviewers` entry turned on, which the rule does not enforce, leave the pull request
-unread: it neither joins a group nor holds others. A required check that failed at the head answers
-first, so that pull request is not ready.
+GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
+do not. An explicit null passes only when the effective rule requires no general approvals.
+It does not prove code-owner approval. Dispatch does not count votes or resolve code owners.
 
-In every mode but off, the window judges each open pull request that is not a draft and lands on
-the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
-change or a close whose event was lost reaches the verdict at the next pass. A pull request holds
-others by its rank only while the bot would take it at its current head: every fact of this
-section holds there, and the bot did not exclude that head. A member of a group the bot tests or
-merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
-that the window cannot read, such as an issue's results or design gate whose read failed, leaves
-each verdict it could change not judged. The groups the bot records hold, as members or left
-out, only the pull requests that are queued or hold the approval evidence of the repository's
-mode.
+Each required context must pass with the producer GitHub's rules identify. An App-pinned check
+needs a run from that App, not a commit status of the same name. When GitHub reports a required
+context on the current test merge, Dispatch uses that result rather than the result on the head.
+The bot omits only `merge-bot` from its own App, and only for admission. The required check still
+applies to the merge. A stale or incomplete observation does not admit a candidate.
+
+In every mode but off, the window publishes a verdict for each open, non-draft pull request.
+A pull request holds others by rank only if the bot would take it at its current head. A member
+of a group in flight holds a conflicting pull request at any rank. An unread issue result or
+design gate leaves the verdicts it could change not judged.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
@@ -372,8 +351,8 @@ A moved head keeps the staging's existing run-verdict rule: the landing rereads 
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
 its staged head, or absent from the window's read because it merged, keeps the run's verdict the
 same way. In drain and land mode, a member absent from the window's read is not ready.
-Every other still-current staged head needs an admission and ordinary `Ready`, using the
-snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
+Every other still-current staged head needs an admission and fresh GitHub readiness at that
+head and base. Linked issue acceptance and `before_merge`
 results are reread using the member's own base. Still-current unreadiness ends the entire
 staging `not_ready` regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -507,6 +486,8 @@ each unit not merged yet it:
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
+   If the observed facts use an older base or the recorded window input changed, the bot waits
+   for a new evaluation. It posts no success in that step.
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a

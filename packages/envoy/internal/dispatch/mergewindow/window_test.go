@@ -677,7 +677,7 @@ func snapshotIssues() map[string]mergewindow.IssueFacts {
 // prs, with the issues of snapshotIssues.
 func snapshotOf(readAt, now time.Time, prs ...mergewindow.SnapshotPullRequest) mergewindow.Snapshot {
 	return mergewindow.BuildSnapshot(mergewindow.SnapshotInput{
-		Repo: "acme/widgets", ReadAt: &readAt, DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{"ci-ok"},
+		Repo: "acme/widgets", ReadAt: &readAt, GitHubReadinessCompleteAt: &readAt, DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{"ci-ok"},
 		PullRequests: prs, Issues: snapshotIssues(),
 	}, now)
 }

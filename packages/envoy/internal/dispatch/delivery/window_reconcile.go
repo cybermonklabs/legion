@@ -856,9 +856,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		}
 	}
 	complete := whole
+	var codeOwnersRead bool
 	if !r.observesReadiness(repo.full) {
 		stage = "code owners"
-		codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, complete || codeOwnersOwed, cost)
+		codeOwnersRead, err = r.readCodeOwners(ctx, repo, queue.base, rules, complete || codeOwnersOwed, cost)
 		if err != nil {
 			return whole, err
 		}
