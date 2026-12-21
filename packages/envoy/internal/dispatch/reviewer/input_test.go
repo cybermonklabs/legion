@@ -110,13 +110,10 @@ func TestTheDocumentShowsThePartAroundADecisionBlockOfAnotherWaitingType(t *test
 
 // Under a manifest where ask and poll both wait on a person, ask first, a text's decision block is
 // found whichever of the two types it is: an ask block alone, a poll block alone, and, where a poll
-// block and a later ask block both hold the id, the poll block, the first in the document, as the
+// block and an ask block both hold the id, the first in the document, in either order, as the
 // settlement takes the first holder of an id, whatever order the manifest gives the types.
 func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testing.T) {
-	schema := pmdoctest.WaitingCopySchema("poll")
-	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
-	schema.Types[at].WaitsOnPerson = true
-	pmdoctest.UseBlockSchema(t, schema)
+	pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))
 	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
 		t.Fatalf("the waiting types are %q, want ask before poll in the manifest", types)
 	}
@@ -127,6 +124,7 @@ func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testin
 		{name: "an ask block alone", blocks: ask},
 		{name: "a poll block alone", blocks: poll},
 		{name: "a poll block before an ask block", blocks: poll + "\n" + ask},
+		{name: "an ask block before a poll block", blocks: ask + "\n" + poll},
 	} {
 		document := Document{Name: "plan", Markdown: head + test.blocks, BlockID: "blk"}
 		if at := document.place(); at != len(head) {

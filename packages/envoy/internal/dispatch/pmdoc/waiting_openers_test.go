@@ -21,16 +21,13 @@ func useWaitingCopy(t *testing.T) {
 }
 
 // useAskAndPollWaiting makes the manifest the shipped one with poll, a copy of ask, waiting on a
-// person beside ask, ask first, for the rest of t: a reader of the waiting types that reads only the
-// first or only the last of them misses one of the two.
+// person beside ask, ask first (BothWaitingSchemaForTest), for the rest of t.
 func useAskAndPollWaiting(t *testing.T) {
 	t.Helper()
-	schema, err := WaitingCopySchemaForTest("poll")
+	schema, err := BothWaitingSchemaForTest("poll")
 	if err != nil {
-		t.Fatalf("make poll a waiting type: %v", err)
+		t.Fatalf("make ask and poll the waiting types: %v", err)
 	}
-	at := slices.IndexFunc(schema.Types, func(typ BlockTypeSchema) bool { return typ.Name == "ask" })
-	schema.Types[at].WaitsOnPerson = true
 	useTestBlockSchema(t, schema)
 	if types := WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
 		t.Fatalf("the waiting types are %q, want ask then poll", types)

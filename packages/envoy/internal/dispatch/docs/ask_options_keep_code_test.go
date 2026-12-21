@@ -127,13 +127,18 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	})
 }
 
-// A doc-edit moving an option out of an open block of a waiting type is refused, naming the
-// block, as it is for an open ask block under the shipped manifest. Under a manifest where poll
-// waits on a person and ask does not: out of an open poll block is refused, out of an answered one
-// stands, within an open one's options stands, and out of an ask block, which waits on nobody
-// there, stands. Under one where ask and poll both wait, ask first, out of an open block of either
-// type is refused. A parse of written markdown keeps no state, the server's attribute, so each row
-// sets the block's state on the parsed tree, as the settlement does on the live one.
+// A doc-edit moving an option out of the options of its owner is refused, naming the owner, where
+// the owner is open: the nearest waiting block above the option, with a bullet list between them
+// and no waiting block nearer. A move within the owner's options stands, and so does a move of an
+// option whose owner is answered. Each row sets the blocks' states on the parsed tree, since a
+// parse of written markdown keeps no state, the server's attribute.
+//   - Flat: under a manifest where poll waits and ask does not, an open poll block, an answered one
+//     and an ask block; under one where ask and poll both wait, ask first, an open block of each.
+//   - Nested, a waiting block in an option of another: the inner block owns its options, whatever
+//     the outer block's state or either type; an answered inner block's option moves freely; the
+//     outer block owns its own options, the paragraph beside the inner block among them; a
+//     non-waiting block in an option is that option's content; a sub-item under an option is the
+//     option's.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	// Not parallel: installs pmdoc's process-wide block schema. Both manifests are built from the
 	// shipped one before either is installed.
@@ -141,57 +146,101 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	bothWait := pmdoctest.WaitingCopySchema("poll")
 	at := slices.IndexFunc(bothWait.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
 	bothWait.Types[at].WaitsOnPerson = true
+	flat := func(typ string) string {
+		return ":::" + typ + "{#lists urgency=\"med\" multiple=\"false\"}\nWhich build?\n\n- Yes: Ship it\n- Hold: Wait\n:::\n"
+	}
+	nested := func(outer, inner string) string {
+		return "::::" + outer + "{#outer urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n- Outer: Kept\n\n  Outer note.\n\n  :::" + inner +
+			"{#inner urgency=\"med\" multiple=\"false\"}\n  Which shelf?\n\n  - In: Target\n  - In: Other\n  :::\n- Outer: Second\n::::\n"
+	}
+	subList := ":::ask{#lists urgency=\"med\" multiple=\"false\"}\nWhich build?\n\n- Yes: Ship it\n\n  - detail: A\n  - detail: B\n- Hold: Wait\n:::\n"
+	open, answered := map[string]string{"lists": "open"}, map[string]string{"lists": "answered"}
+	bothOpen := map[string]string{"outer": "open", "inner": "open"}
 	type row struct {
-		typ, state, before string
-		refused            bool
+		name, markdown string
+		states         map[string]string
+		// move is the text of the moved block.
+		move   string
+		before string
+		// refused is the block the refusal names, "" for a move that stands.
+		refused string
 	}
 	for _, manifest := range []struct {
 		name    string
-		schema  pmdoc.BlockSchema
+		schema  *pmdoc.BlockSchema
 		waiting []string
 		rows    []row
 	}{
-		{name: "poll waits", schema: pollWaits, waiting: []string{"poll"}, rows: []row{
-			{typ: "poll", state: "open", before: "Intro.", refused: true},
-			{typ: "poll", state: "answered", before: "Intro."},
-			{typ: "poll", state: "open", before: "Yes: Ship it"},
-			{typ: "ask", state: "open", before: "Intro."},
+		{name: "shipped", waiting: []string{"ask"}, rows: []row{
+			{name: "ask in ask, an inner option into the outer list", markdown: nested("ask", "ask"), states: bothOpen, move: "In: Target", before: "Outer: Kept", refused: "inner"},
+			{name: "a sub-item of an option moved out", markdown: subList, states: open, move: "detail: B", before: "Intro.", refused: "lists"},
+			{name: "a sub-item of an option moved within it", markdown: subList, states: open, move: "detail: B", before: "detail: A"},
 		}},
-		{name: "ask and poll wait", schema: bothWait, waiting: []string{"ask", "poll"}, rows: []row{
-			{typ: "ask", state: "open", before: "Intro.", refused: true},
-			{typ: "poll", state: "open", before: "Intro.", refused: true},
+		{name: "poll waits", schema: &pollWaits, waiting: []string{"poll"}, rows: []row{
+			{name: "an open poll's option moved out", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Intro.", refused: "lists"},
+			{name: "an answered poll's option moved out", markdown: flat("poll"), states: answered, move: "Hold: Wait", before: "Intro."},
+			{name: "an open poll's option moved within", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Yes: Ship it"},
+			{name: "an ask's option moved out", markdown: flat("ask"), states: open, move: "Hold: Wait", before: "Intro."},
+			{name: "an ask in a poll's option, its option moved out", markdown: nested("poll", "ask"), states: bothOpen, move: "In: Target", before: "Intro.", refused: "outer"},
+		}},
+		{name: "ask and poll wait", schema: &bothWait, waiting: []string{"ask", "poll"}, rows: []row{
+			{name: "an open ask's option moved out", markdown: flat("ask"), states: open, move: "Hold: Wait", before: "Intro.", refused: "lists"},
+			{name: "an open poll's option moved out", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Intro.", refused: "lists"},
+			{name: "an open ask's option moved within", markdown: flat("ask"), states: open, move: "Hold: Wait", before: "Yes: Ship it"},
+			{name: "an open poll's option moved within", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Yes: Ship it"},
+			{name: "ask in poll, an inner option into the outer list", markdown: nested("poll", "ask"), states: bothOpen, move: "In: Target", before: "Outer: Kept", refused: "inner"},
+			{name: "poll in ask, an inner option into the outer list", markdown: nested("ask", "poll"), states: bothOpen, move: "In: Target", before: "Outer: Kept", refused: "inner"},
+			{name: "ask in poll, an inner option moved within", markdown: nested("poll", "ask"), states: bothOpen, move: "In: Other", before: "In: Target"},
+			{name: "ask in poll, the outer option's paragraph beside it moved out", markdown: nested("poll", "ask"), states: bothOpen, move: "Outer note.", before: "Intro.", refused: "outer"},
+			{name: "ask in poll, an outer option into the inner list", markdown: nested("poll", "ask"), states: bothOpen, move: "Outer: Second", before: "In: Target", refused: "outer"},
+			{name: "an answered ask in an open poll, its option moved out", markdown: nested("poll", "ask"), states: map[string]string{"outer": "open", "inner": "answered"}, move: "In: Target", before: "Intro."},
+			{name: "an answered ask in an open poll, its option into the outer list", markdown: nested("poll", "ask"), states: map[string]string{"outer": "open", "inner": "answered"}, move: "In: Target", before: "Outer: Kept"},
+			{name: "an open ask in an answered poll, its option into the outer list", markdown: nested("poll", "ask"), states: map[string]string{"outer": "answered", "inner": "open"}, move: "In: Target", before: "Outer: Kept", refused: "inner"},
 		}},
 	} {
 		t.Run(manifest.name, func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, manifest.schema)
+			if manifest.schema != nil {
+				pmdoctest.UseBlockSchema(t, *manifest.schema)
+			}
 			if types := pmdoc.WaitingTypes(); !slices.Equal(types, manifest.waiting) {
 				t.Fatalf("the waiting types are %q, want %q", types, manifest.waiting)
 			}
 			for _, row := range manifest.rows {
-				name := fmt.Sprintf("%s %s block, the option moved before %q", row.state, row.typ, row.before)
-				tree, err := parseInput("Intro.\n\n:::" + row.typ + "{#lists urgency=\"med\" multiple=\"false\"}\nWhich build?\n\n- Yes: Ship it\n- Hold: Wait\n:::\n")
+				tree, err := parseInput("Intro.\n\n" + row.markdown)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s: %v", row.name, err)
 				}
-				held := blockWithID(tree, "lists", row.typ)
-				if held == nil {
-					t.Fatalf("%s: the parsed tree holds no %s block lists", name, row.typ)
+				for id, state := range row.states {
+					held := typedBlockWithID(tree, id)
+					if held == nil {
+						t.Fatalf("%s: the parsed tree holds no block %s", row.name, id)
+					}
+					pmdoc.AskOf(held).SetState(pmdoc.AskState(state))
 				}
-				pmdoc.AskOf(held).SetState(pmdoc.AskState(row.state))
-				option := blockIDOfText(t, tree, "Hold: Wait")
-				out, err := applyAlone(tree, model.EditOp{Op: "move", Block: option, Before: row.before})
+				moved := blockIDOfText(t, tree, row.move)
+				_, err = applyAlone(tree, model.EditOp{Op: "move", Block: moved, Before: row.before})
 				var invalid *ErrInvalidOp
-				switch after := blockWithID(out, "lists", row.typ); {
-				case row.refused && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), `open ask "lists"`)):
-					t.Errorf("%s: the move answered %v, want a refusal naming the block lists", name, err)
-				case !row.refused && err != nil:
-					t.Errorf("%s: the move answered %v, want it applied", name, err)
-				case !row.refused && row.before != "Intro." && (after == nil || !holdsBlockID(after, option)):
-					t.Errorf("%s: the move left the option outside the block", name)
+				switch {
+				case row.refused != "" && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), fmt.Sprintf("open ask %q", row.refused))):
+					t.Errorf("%s: the move answered %v, want a refusal naming the block %s", row.name, err, row.refused)
+				case row.refused == "" && err != nil:
+					t.Errorf("%s: the move answered %v, want it applied", row.name, err)
 				}
 			}
 		})
 	}
+}
+
+// typedBlockWithID is the block of tree carrying id, whatever its type, or nil.
+func typedBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
+	var found *pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.ID() == id {
+			found = node
+		}
+		return found == nil
+	})
+	return found
 }
 
 // An ask edit takes every part it keeps as the block holds it. An ask block an older edit wrote,

@@ -114,6 +114,20 @@ func WaitingCopySchemaForTest(name string) (BlockSchema, error) {
 	return value, nil
 }
 
+// BothWaitingSchemaForTest is WaitingCopySchemaForTest(name) with the copied type waiting on a
+// person too, so the installed manifest's waiting type and its copy name both wait, in that order:
+// a reader of the waiting types that reads only the first or only the last of them misses one.
+func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
+	waiting := WaitingTypes()
+	value, err := WaitingCopySchemaForTest(name)
+	if err != nil {
+		return BlockSchema{}, err
+	}
+	at := slices.IndexFunc(value.Types, func(typ BlockTypeSchema) bool { return typ.Name == waiting[0] })
+	value.Types[at].WaitsOnPerson = true
+	return value, nil
+}
+
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
