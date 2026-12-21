@@ -297,6 +297,8 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      // The deadline of the stack's waits to come up: this hook's own timeout, below.
+      useRowGuard(600_000);
       writeProbeSpec(specFiles);
       writeProbeSpec(unservedFiles);
       writeFileSync(
@@ -913,6 +915,8 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
   let stack: CIResultsStack | undefined;
 
   beforeAll(async () => {
+    // The deadline of the stack's waits to come up: this hook's own timeout, below.
+    useRowGuard(600_000);
     writeProbeSpec(specFiles);
     stack = await startCIResultsStack({
       work: shortGrantDirectory,

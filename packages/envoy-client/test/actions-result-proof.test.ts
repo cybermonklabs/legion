@@ -12,7 +12,12 @@ import {
   requireProbeOutcome,
   requireStoredProbe,
 } from "./actions-result-proof";
-import { untilStopped } from "./envoy-stack";
+import {
+  CANDIDATE_START_BOUND_MS,
+  candidateDeadline,
+  reportCandidateStartFailure,
+} from "./candidate-start";
+import { PartNotReady, untilStopped } from "./envoy-stack";
 import { GITHUB_ACTIONS_ISSUER } from "./fake-github-actions";
 
 const A = "a1".repeat(20);
@@ -242,6 +247,50 @@ describe("Actions result proof contract", () => {
       expect(audienceEnvironment(given)).toEqual({ DISPATCH_RESULTS_OIDC_AUDIENCE: given });
       expect(proofAudience(given, SERVER_URL)).toBe(given);
     }
+  });
+
+  test("with LEGION_PROOF_DEADLINE_MS set, the candidate's start takes that deadline alone", () => {
+    const env: Record<string, string | undefined> = { LEGION_PROOF_DEADLINE_MS: "1800000000000" };
+    const lines: string[] = [];
+    expect(candidateDeadline(env, (line) => lines.push(line))).toEqual({});
+    expect(env).toEqual({ LEGION_PROOF_DEADLINE_MS: "1800000000000" });
+    expect(lines).toEqual([]);
+  });
+
+  test("without it, the candidate's start keeps 120 s from its spawn and says so once", async () => {
+    const env: Record<string, string | undefined> = {};
+    const lines: string[] = [];
+    const start = candidateDeadline(env, (line) => lines.push(line));
+    // The stack reads a deadline before it builds the candidate, so one is named at once.
+    expect(Number(env.LEGION_PROOF_DEADLINE_MS)).toBeGreaterThan(Date.now());
+    expect(lines).toEqual([]);
+    const before = Date.now();
+    await start.portChosen?.("dispatch", 43210);
+    const after = Date.now();
+    const deadline = Number(env.LEGION_PROOF_DEADLINE_MS);
+    expect(CANDIDATE_START_BOUND_MS).toBe(120_000);
+    expect(deadline).toBeGreaterThanOrEqual(before + CANDIDATE_START_BOUND_MS);
+    expect(deadline).toBeLessThanOrEqual(after + CANDIDATE_START_BOUND_MS);
+    expect(lines).toEqual([
+      `actions-result-proof: LEGION_PROOF_DEADLINE_MS is not set, so the candidate's start waits 120000 ms from its spawn, until ${new Date(deadline).toISOString()}; set it to the step's start plus its timeout-minutes, less 30 s, in epoch milliseconds`,
+    ]);
+  });
+
+  test("the candidate's start failure names the stage, and a part and its reason, never child text", () => {
+    const secret = "child-log-secret-4f1c";
+    const lines: string[] = [];
+    const report = (failure: unknown) =>
+      reportCandidateStartFailure("Dispatch stack", failure, (line) => lines.push(line));
+    report(new PartNotReady("Dispatch", { kind: "guard" }, `booting ${secret}`));
+    report(new PartNotReady("Dispatch", { kind: "exited", status: 3 }, `panic ${secret}`));
+    report(new PartNotReady("Dispatch", { kind: "stopped" }, ""));
+    report(new Error(`go build ./cmd/dispatch exited 1: undefined: ${secret}`));
+    expect(lines).toEqual([
+      "actions-result-proof: candidate startup: Dispatch was not ready by the guard in force",
+      "actions-result-proof: candidate startup: Dispatch exited (3)",
+      "actions-result-proof: candidate startup: Dispatch was not ready: its wait was stopped",
+      "actions-result-proof: candidate startup: the Dispatch stack did not start",
+    ]);
   });
 
   test("a pending operation rejects with stopped once its signal aborts", async () => {
