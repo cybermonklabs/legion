@@ -152,7 +152,7 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 
 // A comment list's validator and the update of a kept list read as much of the database for a list
 // eight times as long. The validator reads the list's watermark alone, which every write a
-// comment's document is decided from raises (20261218021151_comment_list_scope_marks), and no
+// comment's document is decided from raises (20261221015005_comment_list_scope_marks), and no
 // comment; the update reads the comments marked since the kept list and nothing of the others. So a
 // 304 and a read after one comment is posted each touch the same buffers, give or take a page of an
 // index grown deeper, whether the issue holds 60 comments or 480: what a reader polling a large issue
