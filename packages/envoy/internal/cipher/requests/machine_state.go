@@ -223,6 +223,29 @@ func (e *LifetimeBoundError) Error() string { return e.err.Error() }
 
 func (e *LifetimeBoundError) Unwrap() error { return e.err }
 
+// SessionRefusal names the pending request that overlaps the same session's ask.
+type SessionRefusal struct {
+	RequestID, SessionID string
+	Reason               string
+	ThisSession          bool
+}
+
+func (e *SessionRefusal) Error() string { return e.Words("") }
+
+func (e *SessionRefusal) Unwrap() error { return ErrRequestPending }
+
+func (e *SessionRefusal) Words(title string) string {
+	words := fmt.Sprintf("%s: request %s is still pending", ErrRequestPending, e.RequestID)
+	if e.SessionID == "" {
+		return words + fmt.Sprintf("; it was made by a session that named no session id for %q: ask again once it is decided", e.Reason)
+	}
+	who := "session " + e.SessionID
+	if title != "" {
+		who += fmt.Sprintf(" (%q)", title)
+	}
+	return words + fmt.Sprintf("; it is this session's request, made by %s for %q: ask again once it is decided", who, e.Reason)
+}
+
 type notOwnerError string
 
 func (e notOwnerError) Error() string { return string(e) }
@@ -332,6 +355,12 @@ type Request struct {
 	// judge_until lies ahead. The broker's answer then names no approval page, since no person
 	// may decide it until the judge has given it up.
 	JudgeDeciding bool `json:"-"`
+	// SessionID is the session of the enrollment holding the request, or its body's session id
+	// if the enrollment names none. Reason comes from the signed request; CreatedAt is when the
+	// broker wrote it. Get reads all three.
+	SessionID *string   `json:"-"`
+	Reason    string    `json:"-"`
+	CreatedAt time.Time `json:"-"`
 }
 
 // Decision is ApplyPageDecision's and ApplyJudgeDecision's result: the request's new state and,
@@ -471,12 +500,10 @@ type Machine struct {
 	// enrollment records while that namespace's roster group lists them. A pod enrollment's
 	// operator is the person its pod acts for only while that answer still names that person
 	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and its
-	// requests are that person's to read and cancel (owner). It is read on every request,
-	// decision, release, read of a request and cancel, as ServicesByAccount is, and an enrolled
-	// pod's calls prove its enrollment key and never its login, so this is where a change of the
-	// settings or of the roster reaches a pod already enrolled: at its next call it acts as its
-	// account's own, and from then on its requests are its own enrollment's alone. Nil maps no pod
-	// to a person.
+	// requests are that person's to read and cancel (owner). The broker checks this mapping
+	// on every request, decision, release, read and cancel. An enrolled pod proves its key,
+	// not its login, so changes to the settings or roster take effect on its next call.
+	// Nil maps no pod to a person.
 	Persons *enroll.Service
 	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
 	// and each profile's, needs a person's approval (release), since its minter releases the
@@ -1364,7 +1391,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused = fmt.Errorf("%w: request %s is still pending", ErrRequestPending, kept.ID)
+		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, Reason: kept.Reason, ThisSession: kept.SessionID != ""}
 		referredTo = kept.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
@@ -3974,7 +4001,7 @@ func (m *Machine) rosterOf(e enrollmentRow) (podperson.RosterSnapshot, bool) {
 // that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS' accounts
 // are read there and ask no roster. Otherwise the pod acts for no person. It is false for every
 // other enrollment. requester and owner both read this one test, so the person a pod asks as and
-// the person whose requests it reads and cancels cannot differ.
+// the person whose requests it may read or cancel cannot differ.
 func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false

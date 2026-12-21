@@ -83,8 +83,10 @@ const frozenGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtim
 
 // mainGetRequestQuery is Get's first statement on main.
 const mainGetRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
-		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false),
+		coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), coalesce(r.reason, ''), r.created_at
+		from requests r left join credential_requests cr on cr.id = r.record_id
+		left join enrollments e on e.id = r.enrollment_id where r.id=$1`
 
 // mainWithholdReadQuery is withhold's read on main.
 const mainWithholdReadQuery = `select

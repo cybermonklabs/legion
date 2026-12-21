@@ -1,4 +1,4 @@
-// Package wake is the broker's one best-effort side channel: a POST to Envoy's
+// Package wake is the broker's best-effort side channel to Envoy. Notify is a POST to Envoy's
 // notifications.agent.<sessionID> subject via /v1/messages/send so a session already watching
 // for wake events knows a secret decision landed. /v1/messages/publish rejects any
 // notifications.agent.* topic outright (cmd/listener/api.go's publishHandler:
@@ -9,7 +9,8 @@
 // is a backend service speaking on the platform's behalf here, not an agent session, so "agent"
 // would misrepresent it. Notify never reports failure to its caller and never blocks the
 // decision it announces on Envoy being reachable — the client's own status poll is always the
-// authority, this is only a nudge to check sooner.
+// authority, this is only a nudge to check sooner. Title is a GET of one session's registry entry,
+// whose title a refusal that names the session repeats; it too answers nothing on a failure.
 package wake
 
 import (
@@ -17,13 +18,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// maxSessionEntryBytes bounds the registry entry Title reads: an entry holds a session's title,
+// its roles and topics, far below this.
+const maxSessionEntryBytes = 1 << 20
 
 // Envoy sends a "secret request <state>" notification directly to the target session, presenting
 // the broker's own platform identity (Account, read afresh for each notice) as its bearer: the
@@ -89,4 +96,43 @@ func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		slog.Warn("wake envoy: send", "session", sessionID, "request", requestID, "status", resp.StatusCode, "error", fmt.Sprintf("unexpected status %d", resp.StatusCode))
 	}
+}
+
+// Title answers the title the listener's registry holds for sessionID (GET
+// /v1/registry/<sessionID>, listenerwire.SessionInfo's title), presenting the broker's own
+// platform identity as Notify does. Any failure — building the request, reading the account token,
+// reaching Envoy, ctx ending, a non-200 answer (a 404 for a session Envoy does not hold among
+// them) or a body it cannot read — answers "", and every failure but the 404 is logged with
+// slog.Warn: the title only names the session beside its id, which the caller names either way.
+func (e Envoy) Title(ctx context.Context, sessionID string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.URL+"/v1/registry/"+url.PathEscape(sessionID), nil)
+	if err != nil {
+		slog.Warn("wake envoy: build title request", "session", sessionID, "error", redact.Error(err, e.URL))
+		return ""
+	}
+	bearer, err := e.Account.Read()
+	if err != nil {
+		slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "error", err)
+		return ""
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := e.HTTP.Do(req)
+	if err != nil {
+		slog.Warn("wake envoy: read session title", "session", sessionID, "error", redact.Error(err, e.URL))
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ""
+	}
+	if resp.StatusCode != http.StatusOK {
+		slog.Warn("wake envoy: read session title", "session", sessionID, "status", resp.StatusCode, "error", fmt.Sprintf("unexpected status %d", resp.StatusCode))
+		return ""
+	}
+	var entry listenerwire.SessionInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSessionEntryBytes)).Decode(&entry); err != nil {
+		slog.Warn("wake envoy: read session title", "session", sessionID, "error", err)
+		return ""
+	}
+	return entry.Title
 }

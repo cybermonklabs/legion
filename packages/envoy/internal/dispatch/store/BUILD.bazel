@@ -178,6 +178,7 @@ go_test(
         "meaning_vectors_bulk_delete_test.go",
         "meaning_vectors_fill_lock_test.go",
         "meaning_vectors_fill_phase_test.go",
+        "meaning_vectors_fill_progress_test.go",
         "meaning_vectors_fill_race_test.go",
         "meaning_vectors_first_embedding_race_test.go",
         "meaning_vectors_freshness_test.go",
