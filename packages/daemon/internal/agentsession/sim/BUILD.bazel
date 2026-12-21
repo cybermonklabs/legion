@@ -24,6 +24,7 @@ go_test(
     ],
     data = [
         "//tests/models:agentsession/agentsession.qnt",  # keep
+        "//tests/models:agentsession/protocol.qnt",  # keep
     ],
     deadline = 900,  # keep
     embed = [":sim"],

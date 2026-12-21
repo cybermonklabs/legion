@@ -4,13 +4,22 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
+	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// The model is tests/models/agentsession/agentsession.qnt (Task A1); its README says what each of
-// its parts stands for in the harness.
-const modelMain = "tests/models/agentsession/agentsession.qnt"
+// The model is module agentsession of tests/models/agentsession/agentsession.qnt, which imports
+// protocol.qnt as P and keeps the session's log beside it; its README says what each of its parts
+// stands for in the harness.
+const (
+	modelMain   = "tests/models/agentsession/agentsession.qnt"
+	modelModule = "agentsession"
+)
+
+// protocolVar prefixes the variables of protocol.qnt in a trace of modelModule.
+const protocolVar = modelModule + "::P::"
 
 // modelCalls are the model's CALLS, in CALL_ORDER.
 var modelCalls = []string{"c1", "c2"}
@@ -67,38 +76,79 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 			err = fmt.Errorf("read the model's state: %v", r)
 		}
 	}()
-	for _, v := range list(vars["log"]) {
+	for _, v := range list(need(vars, "log")) {
 		r := record(v)
 		s.Log = append(s.Log, entry{
 			Kind: str(r["kind"]), Author: str(r["author"]), Delivery: str(r["delivery"]), Turn: num(r["turn"]),
 			Call: str(r["call"]), Status: str(r["status"]), Epoch: num(r["epoch"]), Covers: num(r["covers"]),
 		})
 	}
-	lease := record(vars["lease"])
-	s.LeaseEpoch, s.LeaseLive = num(lease["epoch"]), boolean(lease["live"])
+	s.LeaseEpoch, s.LeaseLive = num(need(vars, protocolVar+"leaseEpoch")), boolean(need(vars, protocolVar+"leaseLive"))
 	s.Drivers = map[string]modelDriver{}
-	for k, v := range strMap(vars["drivers"]) {
-		r := record(v)
-		s.Drivers[k] = modelDriver{Epoch: num(r["epoch"])}
+	for k, v := range strMap(need(vars, protocolVar+"drvEpoch")) {
+		s.Drivers[k] = modelDriver{Epoch: num(v)}
 	}
-	ex := record(vars["ex"])
-	for _, v := range set(ex["inbox"]) {
+	for _, v := range set(need(vars, protocolVar+"inbox")) {
 		s.Inbox = append(s.Inbox, readCommand(v))
 	}
 	sortCommands(s.Inbox)
-	s.BusyCall, s.Newest = str(ex["busyCall"]), num(ex["newest"])
+	s.BusyCall, s.Newest = str(need(vars, protocolVar+"busyCall")), num(need(vars, protocolVar+"newest"))
 	s.Records = map[string]string{}
-	for k, v := range strMap(ex["records"]) {
+	for k, v := range strMap(need(vars, protocolVar+"records")) {
 		s.Records[k] = str(v)
 	}
-	gw := record(vars["gw"])
-	s.Pending, s.Acked = strSet(gw["pending"]), strSet(gw["acked"])
-	ghost := record(vars["ghost"])
-	for _, v := range list(ghost["starts"]) {
+	s.Pending, s.Acked = strSet(need(vars, protocolVar+"pending")), strSet(need(vars, protocolVar+"acked"))
+	for _, v := range list(need(vars, "startList")) {
 		r := record(v)
 		s.Starts = append(s.Starts, start{Call: str(r["call"]), Epoch: num(r["epoch"])})
 	}
 	return s, nil
+}
+
+// need is the state's variable name; readModel turns its panic for a missing one into an error.
+func need(vars modelreplay.Record, name string) modelreplay.Value {
+	v, ok := vars[name]
+	if !ok {
+		panic(fmt.Sprintf("the state has no variable %s", name))
+	}
+	return v
+}
+
+// TestReadModelNamesMissingVariable: a state that lacks a variable the replay reads is an error that
+// names it, and a state with each of them reads.
+func TestReadModelNamesMissingVariable(t *testing.T) {
+	zero := big.NewInt(0)
+	full := func() modelreplay.Record {
+		return modelreplay.Record{
+			"log":                      modelreplay.List{},
+			"startList":                modelreplay.List{},
+			protocolVar + "leaseEpoch": zero,
+			protocolVar + "leaseLive":  false,
+			protocolVar + "drvEpoch":   modelreplay.Map{{Key: "d1", Value: zero}, {Key: "d2", Value: zero}},
+			protocolVar + "inbox":      modelreplay.Set{},
+			protocolVar + "busyCall":   "",
+			protocolVar + "newest":     zero,
+			protocolVar + "records":    modelreplay.Map{{Key: "c1", Value: "none"}, {Key: "c2", Value: "none"}},
+			protocolVar + "pending":    modelreplay.Set{},
+			protocolVar + "acked":      modelreplay.Set{},
+		}
+	}
+	names := []string{protocolVar + "leaseEpoch"}
+	for name := range full() {
+		if name != names[0] {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		vars := full()
+		delete(vars, name)
+		if _, err := readModel(vars); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("a state without %s: got error %v, want one that names it", name, err)
+		}
+	}
+	if _, err := readModel(full()); err != nil {
+		t.Errorf("a state with every variable: %v", err)
+	}
 }
 
 func readCommand(v modelreplay.Value) command {
