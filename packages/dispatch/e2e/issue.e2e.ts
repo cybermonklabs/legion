@@ -24,6 +24,7 @@ import {
   issueDetailsRow,
   issueReferencedBy,
   issueSidebar,
+  issueSidebarFold,
   openAgentsFollowing,
   openIssueDetails,
 } from "./issue-details";
@@ -984,6 +985,7 @@ test("issue header keeps the title at least half the card beside busy State and 
     await openAgentsFollowing(page, 1);
     await page.keyboard.press("Escape");
     await page.setViewportSize({ height: 800, width: 1024 });
+    await expect(issueSidebarFold(page)).toBeVisible();
     await openIssueDetails(page);
     await titleHoldsHalf("with busy groups, the sidebar open");
   } finally {
