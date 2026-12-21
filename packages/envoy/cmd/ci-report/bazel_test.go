@@ -603,6 +603,26 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 				}
 			})
 		}
+		for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout} {
+			t.Run(fmt.Sprintf("%s/no-replay-%d", row.route, status), func(t *testing.T) {
+				stub := newDispatchStub(t, func(w http.ResponseWriter, r *http.Request, index int) {
+					if index == 0 {
+						// Dispatch might already have committed the report before the proxy answered.
+						http.Error(w, "gateway error", status)
+						return
+					}
+					storedAnswer(w, r, index)
+				})
+				report := row.report
+				report.commit, report.project = commit, "ACME"
+				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", "true")
+				got := runBazel(t, report)
+				requests := stub.requests()
+				if got.code != 1 || len(requests) != 1 || requests[0].path != "/api/v2/projects/ACME/"+row.route {
+					t.Fatalf("after gateway status %d, exit %d and requests %+v; want failure after one request", status, got.code, requests)
+				}
+			})
+		}
 	}
 	for _, tc := range []struct{ name, trailers, message string }{
 		{"malformed", "Merge-bot-member: 30 " + want[0].Head, "invalid Merge-bot-member line"},

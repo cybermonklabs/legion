@@ -192,7 +192,9 @@ It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
-A pull request or an opted-in staging push that selected a test also writes `selection-snapshot.json`, which the `selection-report` job sends to Dispatch ([the selection report](../actions/dispatch-results/README.md#the-selection-report)).
+A pull request that selected a test also writes `selection-snapshot.json`.
+An opted-in staging push writes it even when the selector reached no tests.
+The `selection-report` job sends the snapshot to Dispatch ([the selection report](../actions/dispatch-results/README.md#the-selection-report)).
 The manifest records the run, attempt, head, route, the test jobs the route starts (`started`), completeness and each leg's exact labels. Every test job keeps a partition entry, an empty leg where the route selected none of its tests, so `started` is what says which legs run and owe their evidence: a named dispatch starts the job it names, the release route `test-x86_64` alone, every other route all three.
 The browser file records each selected browser target's lane and shard or project identity.
 Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and the daily set, the labels not tagged `external` and not withheld, with the withheld ones and why ([The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)); the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).

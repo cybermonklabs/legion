@@ -74,7 +74,7 @@ It writes nothing, and succeeds, in these cases:
 
 - **The selection job wrote no snapshot.**
   A run other than a pull request or an opted-in staging push writes no selection.
-  A run that selected nothing writes no selection either.
+  A pull request whose selector reached no tests writes no selection.
   In either case, `selection-report` stops with a notice.
 
 A snapshot that is missing because its download failed is not such a case.
@@ -143,6 +143,7 @@ The snapshot holds the test targets and their tags.
 The snapshot names the commit the run tested, its base, the configuration, and the check run of the `targets` job that wrote it.
 The `selection-report` job downloads the file in the same run and attempt.
 On a merge bot staging push, the repository variable `DISPATCH_STAGING_MEMBERS` must be `true` for `targets` to write the snapshot and for `selection-report` to relay it.
+An opted-in staging push reports a completed selection even if it reached no tests.
 When the variable is `true`, `ci-report` reads the `Merge-bot-member` lines of the tested commit and adds the pull request numbers and heads to both kinds of report.
 When the variable is unset or not `true`, staging target reports keep their ordinary shape.
 Enable the variable only after the stage witnesses are recorded and every serving Dispatch can store the members.

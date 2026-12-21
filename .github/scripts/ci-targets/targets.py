@@ -151,8 +151,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   most one for each package; each package's labels go to one leg, where their dependencies
   overlap, the packages dealt largest first onto the leg with the fewest labels (the lower on a
   tie). An empty change, and every other route, gives the one empty build-parts/1.txt.
-  On a pull request or an opted-in merge bot staging push that selected a test, it writes
-  selection-snapshot.json for ci.yaml's selection-report job: the graph's tests, which it ran
+  On a pull request that selected a test, or on an opted-in merge bot staging push that ran
+  selection, it writes selection-snapshot.json for ci.yaml's selection-report job: the tests it ran
   and the rest (write_selection_snapshot). It appends
   to $GITHUB_OUTPUT the five outputs ci.yaml reads: `legs=<JSON>`, each test job's leg numbers,
   from which the job builds its matrix; `timeouts=<JSON>`, each leg's time limit by
@@ -1281,8 +1281,8 @@ def select(args):
 
 
 def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
-    """selection-snapshot.json: on a pull request or an opted-in staging push that selected a
-    test, the selection that ci.yaml's selection-report job sends Dispatch (POST
+    """selection-snapshot.json: the selection that ci.yaml's selection-report job sends Dispatch
+    on a pull request with selected tests or an opted-in staging push that ran selection (POST
     /api/v2/projects/{key}/ci-selections, through .github/actions/dispatch-results'
     bazel-selection), so a check that names a test target this run did not run reads that target's
     result at the run's base, and never stands at no result for it (INFRA-8642 R1, R3).
@@ -1299,8 +1299,8 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
     left empty: ci-report sets it to the check run's head.
 
-    Other runs and runs that selected nothing write no snapshot. A run that cannot name its own
-    check run writes none and warns: a missing selection is not proof that a target passed."""
+    An opted-in staging push reports a completed selection even when it reached no tests.
+    A run that cannot name its own check run writes no snapshot and warns."""
     staging = (args.route == "group" and os.environ.get("GITHUB_EVENT_NAME") == "push"
                and os.environ.get("DISPATCH_STAGING_MEMBERS") == "true"
                and os.environ.get("GITHUB_REF", "").startswith("refs/heads/automation/merge-bot/"))
@@ -1308,7 +1308,7 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
         return
     reached = sorted({label for labels in chosen.values() for label in labels}
                      | {label for labels in stepped.values() for label in labels})
-    if not reached:
+    if not reached and not staging:
         return
     producer = {"job": os.environ.get("GITHUB_JOB", "")}
     for key, name in (("check_run_id", "CHECK_RUN_ID"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT")):
