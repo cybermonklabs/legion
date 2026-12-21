@@ -73,15 +73,19 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 				}
 				earlier = journalRow(t, r, 1)
 			}
+			// Every step runs before the checks, so a tree that stores the refusal otherwise takes
+			// the same steps, and the tree comparison compares what each tree's steps wrote.
 			r.step(t)
-			var a mergebot.MergeAction
+			a := journalRow(t, r, 1)
+			r.step(t)
+			later := journalRow(t, r, 1)
 			if merge.seeded && merge.kind == "" {
-				if a = journalRow(t, r, 1); a.RefusedKind != mergebot.RefusedMergedOutside || !a.RefusedAt.IsZero() || a.Action != mergebot.MergeFailurePosted {
+				if a.RefusedKind != mergebot.RefusedMergedOutside || !a.RefusedAt.IsZero() || a.Action != mergebot.MergeFailurePosted {
 					t.Fatalf("the row of #1 records the refusal %q of kind %q at %s and is %s; want kind %s, no time and failure_posted; logs=%s",
 						a.Refused, a.RefusedKind, a.RefusedAt, a.Action, mergebot.RefusedMergedOutside, r.logs.String())
 				}
 			} else {
-				a = refusedRow(t, r, 1, mergebot.RefusedMergedOutside)
+				requireRefusal(t, r, 1, mergebot.RefusedMergedOutside, a)
 			}
 			if want := fmt.Sprintf(reason, merge.stored, a.Main); a.Refused != want {
 				t.Fatalf("the refused row's reason is %q, want %q, naming the merge that is not the bot's", a.Refused, want)
@@ -89,20 +93,27 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 			if merge.seeded && !a.RefusedAt.Equal(earlier.RefusedAt) {
 				t.Fatalf("the row of #1 records its refusal at %s, want %s, as the earlier release recorded it", a.RefusedAt, earlier.RefusedAt)
 			}
-			r.step(t)
-			if later := journalRow(t, r, 1); later.Refused != a.Refused || later.RefusedKind != a.RefusedKind || !later.RefusedAt.Equal(a.RefusedAt) {
+			if later.Refused != a.Refused || later.RefusedKind != a.RefusedKind || !later.RefusedAt.Equal(a.RefusedAt) {
 				t.Fatalf("a later step wrote the refusal %q of kind %q at %s over %q of kind %q at %s", later.Refused, later.RefusedKind, later.RefusedAt, a.Refused, a.RefusedKind, a.RefusedAt)
 			}
 		})
 	}
 }
 
-// refusedRow is the journal row of r's staging whose bottom layer is number. It must record a
-// refusal of kind, when the bot refused it, at or after the row's write, and its failure posted at
-// or after the refusal: each refusal the bot records comes before the failure it posts for it.
+// refusedRow is the journal row of r's staging whose bottom layer is number, which must record a
+// refusal of kind (requireRefusal).
 func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.MergeAction {
 	t.Helper()
 	a := journalRow(t, r, number)
+	requireRefusal(t, r, number, kind, a)
+	return a
+}
+
+// requireRefusal holds a, the journal row of r's staging whose bottom layer is number, to a refusal
+// of kind, when the bot refused it, at or after the row's write, and its failure posted at or after
+// the refusal: each refusal the bot records comes before the failure it posts for it.
+func requireRefusal(t *testing.T, r *stagingRig, number int, kind string, a mergebot.MergeAction) {
+	t.Helper()
 	switch {
 	case a.RefusedKind != kind || a.Refused == "":
 		t.Fatalf("the row of #%d records the refusal %q of kind %q, want kind %q; journal=\n%s", number, a.Refused, a.RefusedKind, kind, strings.Join(journal(t, r), "\n"))
@@ -111,7 +122,6 @@ func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.M
 	case a.Action != mergebot.MergeFailurePosted || a.FailurePostedAt.IsZero() || a.FailurePostedAt.Before(a.RefusedAt):
 		t.Fatalf("the row of #%d is %s with its failure posted at %s, refused at %s; want failure_posted at or after the refusal", number, a.Action, a.FailurePostedAt, a.RefusedAt)
 	}
-	return a
 }
 
 // journalRow is the journal row of r's staging whose bottom layer is number.
