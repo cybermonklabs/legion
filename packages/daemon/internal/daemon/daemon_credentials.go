@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,8 +38,8 @@ type credentials struct {
 // every call to the Envoy listener presents (listenerCredentialOf). envoyToken is the bearer
 // envoy_token_file names, "" where the configuration names none (readBoot); release is the build
 // the daemon runs, which its Dispatch client names (dispatchCredential); declareEvery is how often
-// the daemon declares its contract to Dispatch again after the boot's whoami (declareContract),
-// zero for contractDeclarationEvery.
+// the daemon declares its contract to Dispatch again after the boot's whoami (declareContract):
+// run passes contractDeclarationEvery, and only a test passes another period.
 //
 // Where either presents the daemon's own broker token — under dispatch_token_broker, or under
 // runtime: kubernetes with no envoy_token_file (config.Config.ListenerPresentsBrokerToken) — the
@@ -54,7 +53,7 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 	if err != nil {
 		return credentials{}, err
 	}
-	dispatchTransport, err := dispatchCredential(ctx, cfg, release, brokerClient, log)
+	dispatchTransport, dispatchClient, err := dispatchCredential(ctx, cfg, release, brokerClient, log)
 	if err != nil {
 		return credentials{}, err
 	}
@@ -66,16 +65,17 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 	if brokerClient != nil {
 		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log)
 	}
-	if dispatchTransport != nil {
-		go declareContract(ctx, daemonDispatchClient(cfg, dispatchTransport, release, log), cmp.Or(declareEvery, contractDeclarationEvery), log)
+	if dispatchClient != nil {
+		go declareContract(ctx, dispatchClient, declareEvery, log)
 	}
 	return settled, nil
 }
 
 // contractDeclarationEvery is how often the daemon declares its contract to Dispatch again after
-// the boot's whoami (declareContract). It is fixed in the build, and only a test's overrides
-// replace it: Dispatch holds each daemon's record as a lease that ends after two of these periods
-// with no renewal, so a longer period would let the record of a running daemon lapse.
+// the boot's whoami (declareContract). It is fixed in the build, and only a test replaces it,
+// through settleCredentials' declareEvery: Dispatch holds each daemon's record as a lease that ends
+// after two of these periods with no renewal, so a longer period would let the record of a running
+// daemon lapse.
 const contractDeclarationEvery = 5 * time.Minute
 
 // declareContract repeats the boot's GET /api/v1/whoami through client, the daemon's own client of
@@ -154,7 +154,9 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 const dispatchCredentialLine = "legion daemon's Dispatch credential"
 
 // dispatchCredential is the transport every Dispatch call of the daemon's goes through, as
-// openWorkflow's client sends: without dispatch_url there is none, and it logs nothing.
+// openWorkflow's client sends, and the daemon's own client of it that made the boot's whoami, which
+// the repeated declaration reuses (declareContract): without dispatch_url there are none, and it
+// logs nothing.
 //
 // With dispatch_url the daemon is on dispatch_token_broker (readBoot refuses it otherwise), and the
 // transport presents brokerClient's token, the daemon's own machine identity traded at the secrets
@@ -171,9 +173,9 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // Neither dispatch_token_file, the panes' bearer under tmux, nor the transition token
 // dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition) is ever this
 // credential.
-func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, *dispatch.HTTPClient, error) {
 	if cfg.DispatchURL == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
 	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
@@ -184,17 +186,17 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		return err
 	}, programbound.Of(&bootTimeout), dispatch.Unreachable))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	attrs := []any{"credential", "broker", "session", dispatch.DaemonSession(cfg.Project)}
 	if cfg.DispatchTokenTransitionFile != "" {
 		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
 	}
 	log.Info(dispatchCredentialLine, attrs...)
-	return transport, nil
+	return transport, daemonDispatch, nil
 }
 
 // daemonDispatchClient is the daemon's Dispatch client of cfg, whose every request goes through

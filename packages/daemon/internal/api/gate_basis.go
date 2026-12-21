@@ -32,13 +32,9 @@ import (
 // approval the step opened on (R2).
 const reasonRunes = 1000
 
-// checkBlock is the typed block a view's checks are, as Dispatch's block schema names it
-// (pmdoc/schema/blocks.json, beside dispatch.RequirementBlockType), and servesAttribute the
-// check's attribute that names the requirement blocks it proves.
-const (
-	checkBlock      = "check"
-	servesAttribute = "serves"
-)
+// servesAttribute is the check's attribute that names the requirement blocks it proves, as
+// Dispatch's block schema names it (pmdoc/schema/blocks.json).
+const servesAttribute = "serves"
 
 // basisNamed says whether the call names a basis by any of its three fields.
 func (req GateRegisterRequest) basisNamed() bool {
@@ -102,8 +98,10 @@ func (f *readFailure) Unwrap() error { return f.err }
 
 // refuseFailedRead answers a failed Dispatch read as register_gate answers every one, nothing
 // recorded. A version Dispatch serves as a stored file's bytes (dispatch.ErrStoredFile) is 409
-// VERSION_STORED_FILE, naming the version: a read of it again answers the same bytes, so the
-// refusal asks for a version written as Markdown, as register_plan's PLAN_VERSION_STORED_FILE does.
+// VERSION_STORED_FILE, naming the version: a read of it again answers the same bytes, and the read
+// can be of a document other than the one the call registers (the basis, the ancestor's primary
+// or another document of the root), so the refusal says that the document it names needs a version
+// written as Markdown before the gate can be registered.
 // A version Dispatch gives without its blocks (dispatch.WithoutBlocks) is 502 BLOCKS_UNREADABLE,
 // naming the version and Dispatch's answer: while a release of Dispatch rolls out, the build that
 // answered can be the older one, so a retry can pass once the roll ends; otherwise Dispatch needs an
@@ -117,7 +115,7 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 	}
 	if errors.Is(cause, dispatch.ErrStoredFile) {
 		s.writeFailure(w, r, http.StatusConflict, "VERSION_STORED_FILE", fmt.Sprintf(
-			"Dispatch serves %s as a stored file's bytes, not as Markdown, so Legion cannot read the requirements and checks it holds. Nothing was recorded; register the gate on a version written as Markdown",
+			"Dispatch serves %s as a stored file's bytes, not as Markdown, so Legion cannot read the requirements and checks it holds. Nothing was recorded. No retry passes: that document needs a version written as Markdown, and the gate can be registered once it has one",
 			what))
 		return
 	}
@@ -417,7 +415,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		}
 		version = latest.LatestVersion
 	}
-	requirements, err := s.requirementsOf(ctx, primary, version)
+	requirements, err := s.requirementsOf(ctx, ancestor.Key, primary, version)
 	if err != nil {
 		return failed(err)
 	}
@@ -452,7 +450,7 @@ func makerNamed(by dispatch.Actor, kind *string) string {
 // the spec step records with no basis (R4): the nearest ancestor on the root's child_of chain whose
 // primary document has a review or an open approval request, where that document marks
 // requirement blocks at its latest version and viewOf reads the root as a view on them; "" for none.
-// A failed read refuses the registration with DISPATCH_FAILED and records nothing, so no
+// A failed read refuses the registration as refuseFailedRead answers it and records nothing, so no
 // registration records a view fact it could not read.
 func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.Issue) (string, bool) {
 	ctx := r.Context()
@@ -478,7 +476,7 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 	if nearest.Key == "" {
 		return "", true
 	}
-	requirements, err := s.requirementsOf(ctx, nearest.PrimaryArtifactID, shown.LatestVersion)
+	requirements, err := s.requirementsOf(ctx, nearest.Key, nearest.PrimaryArtifactID, shown.LatestVersion)
 	if err != nil {
 		s.refuseFailedRead(w, r, err)
 		return "", false
@@ -497,14 +495,20 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 	return nearest.Key, true
 }
 
-// requirementsOf is the ids of the requirement blocks one version of a document marks, in document
-// order, each as Dispatch's block read names it (dispatch.Client.VersionBlocks).
-func (s *server) requirementsOf(ctx context.Context, document string, version int) ([]string, error) {
+// requirementsOf is the ids of the requirement blocks one version of a document of issue marks, in
+// document order, each as Dispatch's block read names it (dispatch.Client.VersionBlocks).
+func (s *server) requirementsOf(ctx context.Context, issue, document string, version int) ([]string, error) {
 	blocks, err := s.dispatch.VersionBlocks(ctx, document, version)
 	if err != nil {
-		return nil, &readFailure{what: fmt.Sprintf("version %d of %s", version, document), err: err}
+		return nil, &readFailure{what: versionNamed(issue, document, version), err: err}
 	}
 	return dispatch.RequirementIDs(blocks), nil
+}
+
+// versionNamed is a version of a document of issue as a refusal names it, so the architect can find
+// the document a refusal of its read is about without a lookup.
+func versionNamed(issue, document string, version int) string {
+	return fmt.Sprintf("version %d of %s's document %s", version, issue, document)
 }
 
 // viewBasis is the ancestor's primary document a view is read against: its issue, the version read
@@ -553,7 +557,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		}
 		blocks, err := s.dispatch.VersionBlocks(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
-			return nil, nil, &readFailure{what: fmt.Sprintf("version %d of %s", artifact.LatestVersion, artifact.ID), err: err}
+			return nil, nil, &readFailure{what: versionNamed(root, artifact.ID, artifact.LatestVersion), err: err}
 		}
 		documents = append(documents, viewDocument{artifact: artifact, blocks: blocks})
 	}
@@ -583,7 +587,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 	}
 	var checks []dispatch.DocumentBlock
 	for _, block := range documents[verification].blocks {
-		if block.Type == checkBlock {
+		if block.Type == record.CheckBlockType {
 			checks = append(checks, block)
 		}
 	}
@@ -596,7 +600,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 			continue
 		}
 		for _, block := range document.blocks {
-			if block.Type == checkBlock {
+			if block.Type == record.CheckBlockType {
 				return refuse("VIEW_CHECK_OUTSIDE_VERIFICATION", "%s holds check block %s; a result is recorded only against a check of the Verification document, so a view keeps every check there",
 					documentNamed(root, document.artifact), block.ID)
 			}

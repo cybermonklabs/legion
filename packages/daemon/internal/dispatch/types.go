@@ -946,7 +946,8 @@ type Artifact struct {
 }
 
 // Document says whether the artifact is a markdown document (Dispatch's kind `doc`), the one kind
-// whose version Client.DocumentVersion reads: a version of an image or a file is its bytes.
+// whose version has typed blocks to read (Client.VersionBlocks): a version of an image or a file is
+// its bytes.
 func (a Artifact) Document() bool { return a.Kind == "doc" }
 
 // DocumentVersion is one version of a document as the daemon reads a plan from it (PlanDocument on

@@ -42,7 +42,7 @@ import (
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
-//     PlanDocument), so the close can tell a check removed or reworded since the approval;
+//     VersionBlocks), so the close can tell a check removed or reworded since the approval;
 //   - GitHub's directed comparison of each check's recorded repository merge with its selected
 //     different after_merge basis, binding positive ancestry to this read.
 //

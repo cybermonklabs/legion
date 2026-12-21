@@ -16,11 +16,12 @@ package api
 // records nothing and answers `502 BLOCKS_UNREADABLE`, naming the version and Dispatch's answer,
 // where Dispatch gives a version without its blocks: an answer with no blocks key, or a build's
 // `409 DOC_SCHEMA` or `409 DOC_NEWER_CONTENT`; and `409 VERSION_STORED_FILE`, naming the version
-// and asking for one written as Markdown, where Dispatch serves the version as a stored file's
-// bytes. A failed request stays `502 DISPATCH_FAILED`. Each refusal's shape is the one every
-// refusal has, so a caller below this entry is answered the code as any other refusal code, which
-// no plugin enumerates. No request or answer shape of the daemon's API changes, and no value table
-// widens.
+// and its document's issue and saying that document needs a version written as Markdown, where
+// Dispatch serves the version as a stored file's bytes. A failed request stays
+// `502 DISPATCH_FAILED`. Each refusal names the version it read with its document's issue. Each
+// refusal's shape is the one every refusal has, so a caller below this entry is answered the code
+// as any other refusal code, which no plugin enumerates. No request or answer shape of the daemon's
+// API changes, and no value table widens.
 const gateBlocksFromDispatchContract = 20261221072851
 
 func init() {

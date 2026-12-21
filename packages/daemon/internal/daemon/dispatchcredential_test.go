@@ -148,7 +148,7 @@ func brokerConfig(url string) config.Config {
 // settledDispatch is the Dispatch transport boot settles for cfg (settleCredentials), with no Envoy
 // bearer and no release: what openWorkflow's client sends through.
 func settledDispatch(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
-	settled, err := settleCredentials(ctx, cfg, "", "", 0, getenv, log)
+	settled, err := settleCredentials(ctx, cfg, "", "", contractDeclarationEvery, getenv, log)
 	return settled.dispatch, err
 }
 
@@ -177,7 +177,7 @@ func TestTheBrokerSettingRefusesABootWithoutThePodIdentity(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			env := podIdentity(t, broker.url)
 			delete(env, missing)
-			transport, err := settledDispatch(context.Background(), brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
+			transport, err := settledDispatch(t.Context(), brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
 			if err == nil || !strings.Contains(err.Error(), want) || transport != nil {
 				t.Fatalf("dispatchCredential without %s = %v, %v; want the boot refused naming it (%q)", missing, transport, err, want)
 			}
@@ -271,7 +271,7 @@ func TestTheBootRefusesAnEntryDispatchWouldRefuse(t *testing.T) {
 			whoami := daemonWhoami("EXAMPLE")
 			tc.change(whoami)
 			dispatchServer := newCredentialDispatch(t, whoami)
-			transport, err := settledDispatch(context.Background(), brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), quietLogger())
+			transport, err := settledDispatch(t.Context(), brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if tc.want == "" {
 				if err != nil || transport == nil {
 					t.Fatalf("dispatchCredential for the daemon's own whoami = %v, %v; want the boot on", transport, err)
@@ -306,7 +306,7 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 			cfg := brokerConfig(dispatchServer.URL)
-			transport, err := settledDispatch(context.Background(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
+			transport, err := settledDispatch(t.Context(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
@@ -349,7 +349,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 	broker := newCredentialBroker(t, mintsTheDaemonsToken)
 	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 	cfg := brokerConfig(dispatchServer.URL)
-	transport, err := settledDispatch(context.Background(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
+	transport, err := settledDispatch(t.Context(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	if _, err := prepare(cfg, quietLogger(), overrides{environ: tmuxBootEnviron(cfg.StateDir, environ...)}); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	transport, err := settledDispatch(context.Background(), cfg, getenvOf(env), quietLogger())
+	transport, err := settledDispatch(t.Context(), cfg, getenvOf(env), quietLogger())
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
@@ -511,7 +511,7 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logged testlog.Buffer
-			if _, err := settledDispatch(context.Background(), tc.cfg, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
+			if _, err := settledDispatch(t.Context(), tc.cfg, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
 			var lines []map[string]any

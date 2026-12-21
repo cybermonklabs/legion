@@ -55,7 +55,7 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 			got, got == daemonBrokerToken)
 	}
 
-	transport, err := settledDispatch(context.Background(), cfg, getenvOf(identity), quietLogger())
+	transport, err := settledDispatch(t.Context(), cfg, getenvOf(identity), quietLogger())
 	if err != nil {
 		t.Fatalf("settle the daemon's Dispatch credential: %v", err)
 	}

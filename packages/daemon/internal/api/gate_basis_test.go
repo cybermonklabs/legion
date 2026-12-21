@@ -77,7 +77,7 @@ func checkBlockOf(id string, serves ...string) dispatch.DocumentBlock {
 	if len(serves) > 0 {
 		attributes["serves"] = strings.Join(serves, " ")
 	}
-	return dispatch.DocumentBlock{ID: id, Type: checkBlock, Attributes: attributes, Text: "A check."}
+	return dispatch.DocumentBlock{ID: id, Type: record.CheckBlockType, Attributes: attributes, Text: "A check."}
 }
 
 // p2 is the reference R's one check serves in the world every case starts from.
@@ -404,10 +404,10 @@ func TestBasisGateRefusals(t *testing.T) {
 		// A read Dispatch fails.
 		{name: "a failed read of P's approved version", change: func(world *statusRecorder, _ map[string]any) {
 			delete(world.plans, planVersion(pSpec, 3))
-		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"version 3 of " + pSpec, "retry register_gate"}},
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"version 3 of " + basisP + "'s document " + pSpec, "retry register_gate"}},
 		{name: "P's approved version that Dispatch gives without its blocks", change: func(world *statusRecorder, _ map[string]any) {
 			world.planErr = dispatch.ErrNoBlocks
-		}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: []string{"Dispatch gave version 3 of " + pSpec + " without its blocks", "Nothing was recorded"}},
+		}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: []string{"Dispatch gave version 3 of " + basisP + "'s document " + pSpec + " without its blocks", "Nothing was recorded"}},
 		{name: "a failed read of R's documents", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifactFails = map[string]error{basisR: errors.New("connection reset")}
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"the documents of LEGION-208"}},
@@ -762,7 +762,7 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 		statuses.planErr = dispatch.ErrNoBlocks
 		before := len(facts.recorded())
 		refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", noBasis(), nil), http.StatusBadGateway, "BLOCKS_UNREADABLE")
-		if !strings.Contains(refusal, "version 3 of "+pSpec) {
+		if !strings.Contains(refusal, "version 3 of "+basisP+"'s document "+pSpec) {
 			t.Fatalf("refusal = %q, want it naming the version Dispatch gave without its blocks", refusal)
 		}
 		if got := facts.recorded(); len(got) != before {
@@ -967,8 +967,9 @@ func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version
 //     409 DOC_NEWER_CONTENT: 502 BLOCKS_UNREADABLE naming the version and Dispatch's answer, and
 //     saying that a retry can pass once a roll of Dispatch ends and that otherwise Dispatch needs an
 //     upgrade or the version a fix. P's version served as a stored file's bytes: 409
-//     VERSION_STORED_FILE naming the version. A failed request, a 503, is 502 DISPATCH_FAILED. None
-//     records anything.
+//     VERSION_STORED_FILE naming the version and P, and saying that no retry passes and that the
+//     document needs a version written as Markdown. A failed request, a 503, is 502
+//     DISPATCH_FAILED. Each refusal names P's document by its issue. None records anything.
 //
 // The fault is a reader of the version's Markdown with a block reader older than the Dispatch that
 // wrote it: it drops p2, p:4, k1 and k2, so the first registration is refused
@@ -1078,9 +1079,10 @@ func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 		says   []string
 	}{
 		{name: "a version Dispatch gives with no blocks key", answer: versionAnswer{status: http.StatusOK, body: dispatchtest.WithoutBlocks(t, requirements)},
-			status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: passes("Dispatch gave version 2 of " + pSpec + " without its blocks (Dispatch answered the document version without its blocks")},
+			status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: passes("Dispatch gave version 2 of " + acme + "'s document " + pSpec + " without its blocks (Dispatch answered the document version without its blocks")},
 		{name: "a version Dispatch serves as a stored file's bytes", answer: versionAnswer{status: http.StatusOK, body: requirements, attachment: true},
-			status: http.StatusConflict, code: "VERSION_STORED_FILE", says: []string{"Dispatch serves version 2 of " + pSpec + " as a stored file's bytes", "register the gate on a version written as Markdown"}},
+			status: http.StatusConflict, code: "VERSION_STORED_FILE", says: []string{"Dispatch serves version 2 of " + acme + "'s document " + pSpec + " as a stored file's bytes",
+				"No retry passes: that document needs a version written as Markdown, and the gate can be registered once it has one"}},
 		{name: "a version a build that reads no list in a requirement refuses", answer: versionAnswer{status: http.StatusConflict,
 			body: dispatchtest.VersionBlocksFixture(t, "older-build-list-refusal.json")}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE",
 			says: passes("(409 DOC_SCHEMA: document is outside the Proof schema: ")},
@@ -1088,7 +1090,7 @@ func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 			body: dispatchtest.VersionBlocksFixture(t, "older-build-newer-content.json")}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE",
 			says: passes("(409 DOC_NEWER_CONTENT: ")},
 		{name: "a failed request", answer: versionAnswer{status: http.StatusServiceUnavailable,
-			body: []byte(`{"code":"FILE_STORE_UNAVAILABLE","error":"the file store did not answer"}`)}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"Dispatch read of version 2 of " + pSpec + " failed"}},
+			body: []byte(`{"code":"FILE_STORE_UNAVAILABLE","error":"the file store did not answer"}`)}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"Dispatch read of version 2 of " + acme + "'s document " + pSpec + " failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listWorld(int64(604+index), tc.answer)
