@@ -364,7 +364,11 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		b = append(b, tail...)
 		return append(b, 0, 0) // rewindWriting, empty reappending
 	}
-	checkpoint(withQueueCount(append(bytes.Repeat([]byte{0x80}, 9), 0)), sparse)
+	tenByteZero := withQueueCount(append(bytes.Repeat([]byte{0x80}, 9), 0))
+	if got, err := agentsession.Init(tenByteZero); err != nil || !reflect.DeepEqual(got, sparse) {
+		t.Fatalf("Go Init of ten-byte zero = %+v, %v; want %+v", got, err, sparse)
+	}
+	checkpoint(tenByteZero, sparse)
 	s.OneTurn = true
 	s.Rewinds = []agentsession.RewindReq{{Seq: 3, To: 1}}
 	s.RewindWriting = true
