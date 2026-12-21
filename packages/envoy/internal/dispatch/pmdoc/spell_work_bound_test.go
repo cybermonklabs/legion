@@ -37,7 +37,8 @@ func workBoundSlack(firstChoice int) uint64 {
 // (WorkBound), it stopped at the first check that found its work past the bound, by no more than
 // the step that crossed it (workBoundSlack), each node that stands lossy in a block that is the
 // stop's (blockSpeller.stoppedShort) is named with CauseWorkBound, or with CauseBound where the
-// room's fit took it, and no other loss is named.
+// room's fit took it, and no other loss is named. A node the stop names holds its nearest
+// spelling: it stands at its removal only where its removal is its nearest lossy rung.
 func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelling, s *documentSpeller, first int) {
 	t.Helper()
 	if !spelling.Stopped || spelling.Bound != WorkBound(first) || s.budget.under > spelling.Bound || spelling.Work <= spelling.Bound ||
@@ -56,6 +57,9 @@ func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelli
 			want[loss]++
 		}
 		for _, n := range b.nodes {
+			if b.stoppedShort() && !n.bound && !n.faithful() && n.at == n.removal() && n.removal() != n.nearestLossy() {
+				t.Fatalf("%s: a %s node the stop names stands at its removal, rung %d, where its nearest lossy rung is %d", name, n.kind.writer(), n.at, n.nearestLossy())
+			}
 			cause := CauseNearestSpelling
 			switch {
 			case n.bound:
