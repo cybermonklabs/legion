@@ -498,7 +498,7 @@ Build provenance for the archives a mise pin installs, which the "legion: Create
 exactly, so a downloaded asset is checked against a run of this workflow on main rather than
 against SHA256SUMS, which sits in the same mutable release. `--repo` alone accepts an
 archive any workflow of this repository attested, so the check pins the signer as
-docs/kubernetes/pin-by-digest-never-by-tag.md ("Pin by digest, never by tag") does:
+docs/kubernetes.md ("Pin by digest, never by tag") does:
   gh attestation verify `legion-<os>-<arch>.tar.gz` --repo cybermonklabs/legion \
     --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release.yaml@refs/heads/main \
     --source-ref refs/heads/main --deny-self-hosted-runners
@@ -543,7 +543,7 @@ It needs packages: write for the legion version tag on ghcr.io.
 The worker image's GitHub attestation: a second call of worker-image.yaml, whose attest job
 attests the digest worker_image gave (`attest_digest`; its build job then skips). It stays in
 worker-image.yaml, whose file the consumers' `gh attestation verify --cert-identity` names
-(docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag"), and it holds id-token and attestations:
+(docs/kubernetes.md, "Pin by digest, never by tag"), and it holds id-token and attestations:
 write, so it cannot run in the job that ran the Dockerfile. It waits on publish so an image
 worker_image built is attested on main only once both plugins it links are on npm: on main it
 attests only when publish's pair_ok says so of the pair legion_build decided, which that image
@@ -582,7 +582,7 @@ An admitted call is no proof that an attestation exists: a `skipped` call admitt
 ran no attest job, since `skip_attest` skipped it.
 The job's "Verify the image's attestation" step refuses a digest without a passing attestation, whether the call attested nothing because it kept the image or because its plugin pair did not publish.
 After the registry login and before the steps that tag and name the image, it runs the consumers' `gh attestation verify`
-(docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag") over the digest worker_image gave: the
+(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image gave: the
 attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
 its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest
 with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
