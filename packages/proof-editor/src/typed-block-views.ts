@@ -142,11 +142,17 @@ interface AnchoredBlockTarget {
 }
 
 /** Keeps the portal's element and key while only the old and new block's wrappers are redrawn.
- * Plain blocks without a slot must keep their schema's DOM, including list and table children. */
+ * Plain blocks without a slot must keep their schema's DOM, including list and table children.
+ * `wrap` gives the same slot to a block of a type a plugin of the editor draws (the code block,
+ * which the Mermaid view draws), around the plugin's own view. */
 export function createAnchoredBlockViews(
   view: EditorView,
   anchoredBlock: AnchoredBlock
-): { nodeView: NodeViewConstructor; plugin: Plugin } {
+): {
+  nodeView: NodeViewConstructor;
+  plugin: Plugin;
+  wrap: (inner: NodeViewConstructor) => NodeViewConstructor;
+} {
   const key = nextHostKey++;
   const slot = portalSlot(view.dom.ownerDocument, "dispatchThreadSlot", "");
   let host: AnchoredBlockHost | undefined;
@@ -213,6 +219,10 @@ export function createAnchoredBlockViews(
   return {
     nodeView: (node) => new AnchoredBlockView(node, view.dom.ownerDocument, target),
     plugin,
+    wrap:
+      (inner) =>
+      (node, ...rest) =>
+        new FramedPluginView(inner(node, ...rest), node, view.dom.ownerDocument, target),
   };
 }
 
@@ -264,6 +274,91 @@ class AnchoredBlockView extends SlottedBlockView {
 
   destroy(): void {
     if (this.slots.length === 0) {
+      return;
+    }
+    this.target.registry.delete(this.key);
+    this.target.publish();
+  }
+}
+
+/**
+ * A plugin's node view of a block, kept as it is: its drawing, content hole and every call
+ * ProseMirror makes of it. Only the block a thread is anchored to is framed with the slot beside
+ * the plugin's drawing, as `AnchoredBlockView` frames a spec's, so a code block keeps its Mermaid
+ * drawing under a thread. A block that gains or loses the slot is drawn again (`update`).
+ */
+class FramedPluginView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | null | undefined;
+  readonly selectNode?: () => void;
+  readonly deselectNode?: () => void;
+  readonly setSelection?: NodeView["setSelection"];
+  private readonly frame: HTMLElement | undefined;
+  private readonly key = nextHostKey++;
+
+  constructor(
+    private readonly inner: NodeView,
+    node: ProseMirrorNode,
+    document: Document,
+    private readonly target: AnchoredBlockTarget
+  ) {
+    this.contentDOM = inner.contentDOM;
+    // Only the calls the plugin's view answers, so ProseMirror's own default runs for the others.
+    if (inner.selectNode) this.selectNode = () => inner.selectNode?.();
+    if (inner.deselectNode) this.deselectNode = () => inner.deselectNode?.();
+    if (inner.setSelection) {
+      this.setSelection = (anchor, head, root) => inner.setSelection?.(anchor, head, root);
+    }
+    const blockId = node.attrs[BLOCK_ID_ATTR];
+    if (blockId !== target.blockId || typeof blockId !== "string") {
+      this.dom = inner.dom as HTMLElement;
+      return;
+    }
+    const frame = document.createElement("div");
+    frame.dataset.dispatchThreadAnchor = blockId;
+    frame.append(inner.dom);
+    this.frame = frame;
+    this.dom = frame;
+    target.registry.set(this.key, { blockId, frame });
+    target.publish();
+  }
+
+  update(
+    node: ProseMirrorNode,
+    decorations: readonly Decoration[],
+    innerDecorations: Parameters<NonNullable<NodeView["update"]>>[2]
+  ): boolean {
+    if ((this.frame !== undefined) !== (node.attrs[BLOCK_ID_ATTR] === this.target.blockId)) {
+      return false;
+    }
+    return this.inner.update?.(node, decorations, innerDecorations) ?? false;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    if (this.frame !== undefined && mutation.type !== "selection") {
+      // The frame's children are the plugin's drawing and the slot, which the slot's moves change.
+      if (mutation.target === this.frame || this.target.slot.contains(mutation.target)) {
+        return true;
+      }
+    }
+    return (
+      this.inner.ignoreMutation?.(mutation) ??
+      // ProseMirror's own rule for a view that has none (`ViewDesc.ignoreMutation`).
+      (!this.contentDOM && mutation.type !== "selection")
+    );
+  }
+
+  stopEvent(event: Event): boolean {
+    const { target } = event;
+    if (this.frame !== undefined && target instanceof Node && this.target.slot.contains(target)) {
+      return true;
+    }
+    return this.inner.stopEvent?.(event) ?? false;
+  }
+
+  destroy(): void {
+    this.inner.destroy?.();
+    if (this.frame === undefined) {
       return;
     }
     this.target.registry.delete(this.key);

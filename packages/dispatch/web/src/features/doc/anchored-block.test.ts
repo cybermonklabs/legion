@@ -363,3 +363,92 @@ test("a decision's pane with no anchored thread draws its Mermaid block's diagra
     globalThis.Worker = pageWorker;
   }
 });
+
+// The editor's code blocks are drawn by a plugin's view, the Mermaid one, so the block a thread
+// is anchored to keeps that view inside the frame that holds the thread's slot.
+for (const language of ["", "mermaid"] as const) {
+  test(`a pane's thread anchored to a ${language === "" ? "plain" : "Mermaid"} code block stands under its block, drawn by the editor's code-block view`, async () => {
+    answerRequests(...documentSurfaceHandlers());
+    const source = language === "" ? "const attempts = 3;" : "sequenceDiagram\n  Alice->>Bob: Hi";
+    const readText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: `\`\`\`${language}\n${source}\n\`\`\`\n`,
+      token: "sha256:code",
+      unsettled: true,
+      version: null,
+    });
+    const pageWorker = globalThis.Worker;
+    globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+    resetMermaidDiagrams();
+    const fake = fakeDocumentRuntime();
+    const client = createQueryClient();
+    const page = render(
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            DocumentRuntime.Provider,
+            { value: { ...fake.runtime, createEditor } },
+            createElement(
+              MarginProvider,
+              null,
+              createElement(ProofDocument, {
+                anchoredThread: {
+                  blockId: "code",
+                  children: createElement("textarea", { "aria-label": "Reply" }),
+                  markId: null,
+                },
+                artifact,
+                highlight: undefined,
+                isClosed: false,
+                onVersionChange: () => {},
+                owner: { key: "CORE-1", kind: "issue" },
+                showDiff: false,
+                surface: "pane",
+                user: { event_head: "0", kind: "user", login: "alice" },
+              } satisfies ProofDocumentProps)
+            )
+          )
+        )
+      )
+    );
+    try {
+      await waitFor(() => expect(fake.connections).toHaveLength(1));
+      await act(async () => {
+        const fragment = fake.connections[0]?.doc.getXmlFragment("prosemirror");
+        if (fragment === undefined) throw new Error("no document connection");
+        const block = new Y.XmlElement("code_block");
+        block.setAttribute("blockId", "code");
+        if (language !== "") block.setAttribute("language", language);
+        block.insert(0, [new Y.XmlText(source)]);
+        fragment.insert(0, [block]);
+        fake.sync();
+      });
+      const reply = await within(page.container).findByRole("textbox", { name: "Reply" });
+      const frame = reply.closest('[data-dispatch-thread-anchor="code"]');
+      expect(frame).not.toBeNull();
+      expect(
+        reply.parentElement?.previousElementSibling?.classList.contains("proof-code-block")
+      ).toBe(true);
+      if (language === "mermaid") {
+        await waitFor(() =>
+          expect(
+            frame
+              ?.querySelector(".proof-mermaid-preview")
+              ?.shadowRoot?.querySelector(
+                'svg[role="img"][aria-label="Rendered Mermaid diagram"]'
+              ) ?? null
+          ).not.toBeNull()
+        );
+      }
+    } finally {
+      await act(async () => page.unmount());
+      client.clear();
+      readText.mockRestore();
+      resetMermaidDiagrams();
+      globalThis.Worker = pageWorker;
+    }
+  });
+}
