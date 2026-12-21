@@ -5,6 +5,10 @@ body: |-
   reads every comment or message of its issue or document. A row that names a reply opens that
   reply and the replies under it. The thread draws before its issue read answers. A reply sent
   from the Inbox, and another person's edit, delete or reply, refresh the open thread.
+  A refresh a live event asks of a read is settled only by an answer from a fetch that began
+  after the event and has landed, whoever started it; a fetch still out settles nothing until it
+  answers. Where the refresh's own fetch fails, the read is fetched once more if it still owes
+  one, rather than its debt being dropped at the fetch's start.
   A thread anchored in a document, and a decision block's question, draw in the pane at once and
   move under their block once the document is placed, keeping the draft, focus, caret, folds and
   reading position. An anchored comment thread read oldest first opens at its first unread reply
