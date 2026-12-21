@@ -1274,10 +1274,81 @@ func wtobV3TestWB36(t *testing.T) {
 	}
 	wtobFxExpect(t, "the recorded jobs not-found reason a window wrote", true, wtobFxEffects(compareWToB, jobsWindow(jobsW, jobsB), wtobWB36Answer))
 	wtobFxExpect(t, "the jobs not-found reason a window wrote, of another run", false, wtobFxEffects(compareWToB, jobsWindow(jobsW, jobsOther), wtobWB36Answer))
+	t.Run("pull-request-gone", wtobV3TestWB36PullRequests)
 
 	for _, stream := range []string{"repair-shrinks|error-log", "pass-log", "backfill-log|backfill/runs/deploy"} {
 		t.Run(stream, func(t *testing.T) { wtobV3TestWB36Lines(t, stream, w, b, head) })
 	}
+}
+
+// wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the
+// text B writes from the answer its own GitHub stand-in recorded, at each place the case reads it:
+// the R4 observation's db_reason, the timeline read's prs and the unfetchable_reason the pass
+// window wrote. Every side records the same answers, as the stand-in's handler is the case's.
+func wtobV3TestWB36PullRequests(t *testing.T) {
+	const (
+		target = "/repos/acme/r4prunfetch/pulls/9042"
+		gone   = `{"message":"PR gone"}`
+		textW  = "fetch acme/r4prunfetch PR #9042: pull request not found or gone (status 404)"
+		headB  = "fetch acme/r4prunfetch PR #9042: pull request not found or gone: status 404: "
+	)
+	recorded := func(target, body string) []r4TableRow {
+		return []r4TableRow{{Key: "GET " + target, Columns: map[string]any{"method": http.MethodGet, "target": target, "status": float64(http.StatusNotFound), "answer": body}}}
+	}
+	observed := func(mode identifierComparisonMode, wText, bText string, answers []r4TableRow) identifierWToBObservationCase {
+		side := func(text string, win identifierTimeWindow) r4Observation {
+			timeline, err := json.Marshal(map[string]any{"prs": []any{map[string]any{"repo": "acme/r4prunfetch", "number": 9042, "unfetchable_reason": text}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := wtobFxRow("repo=acme/r4prunfetch,number=9042", "changed", map[string]any{"unfetchable_reason": nil}, map[string]any{"unfetchable_reason": text})
+			return r4Observation{
+				Tables: map[string][]r4TableRow{"delivery_pull_requests": {{Key: "pr=404", Columns: map[string]any{"db_reason": text}}}, "github_answers": answers},
+				Answers: map[string]identifierObservedAnswer{
+					"timeline":    wtobFxAnswer(http.MethodGet, http.StatusOK, string(timeline), http.Header{"Content-Type": {"application/json"}}, nil, nil),
+					"window:pass": wtobFxNeutral(wtobFxDelta(win, map[string][]r4TableRow{"delivery_pull_requests": {row}}, nil, nil), nil),
+				},
+			}
+		}
+		return identifierWToBObservationCase{Mode: mode, CaseID: "r4/github/pr-unfetchable-unchanged", W: side(wText, wtobFxLWin), B: side(bText, wtobFxRWin)}
+	}
+	// expect compares c at each place, each answer as a case of its own, as the registry runs it
+	// (identifierWToBObservationAnswer), and where named is not "" requires each difference to name
+	// it.
+	expect := func(name string, pass bool, named string, c identifierWToBObservationCase) {
+		t.Helper()
+		results := map[string]identifierComparisonResult{"db_reason": wtobFxR4(c.Mode, c, wtobWB36Observation)}
+		for _, answer := range []string{"timeline", "window:pass"} {
+			ac, ok := identifierWToBObservationAnswer(c, answer)
+			if !ok {
+				t.Fatalf("%s: the observation lacks answer %s", name, answer)
+			}
+			if answer == "timeline" {
+				results[answer] = wtobFxAnswers(c.Mode, ac, wtobWB36Answer)
+			} else {
+				results[answer] = wtobFxEffects(c.Mode, ac, wtobWB36Answer)
+			}
+		}
+		for _, place := range slices.Sorted(maps.Keys(results)) {
+			wtobFxExpect(t, name+" at "+place, pass, results[place])
+			if named != "" {
+				wtobV3ExpectNamed(t, name+" at "+place, named, results[place])
+			}
+		}
+	}
+	long := `{"message":"` + strings.Repeat("a", 600) + `"}`
+	expect("the recorded pull request not-found reason", true, "", observed(compareWToB, textW, headB+gone, recorded(target, gone)))
+	expect("a recorded answer longer than the cut, with B's text cut as B cuts it", true, "",
+		observed(compareWToB, textW, headB+long[:512]+"… (614 bytes)", recorded(target, long)))
+	expect("a B text whose body differs from the recorded answer", false, "compat rule WB-36",
+		observed(compareWToB, textW, headB+`{"message":"PR moved"}`, recorded(target, gone)))
+	expect("a recorded answer longer than the cut with B's text uncut", false, "compat rule WB-36",
+		observed(compareWToB, textW, headB+long, recorded(target, long)))
+	expect("an answer recorded for another pull request alone", false, "compat rule WB-36",
+		observed(compareWToB, textW, headB+gone, recorded("/repos/acme/r4prunfetch/pulls/9043", gone)))
+	expect("the B form on W", false, "", observed(compareWToB, headB+`{"message":"Not Found"}`, headB+gone, recorded(target, gone)))
+	expect("the W form on B", false, "", observed(compareWToB, textW, "fetch acme/r4prunfetch PR #9042: pull request not found or gone (status 410)", recorded(target, gone)))
+	expect("the rule reached in B-to-H", false, "", observed(compareBToH, textW, headB+gone, recorded(target, gone)))
 }
 
 // wtobV3TestWB36Lines holds WB-36 to the error attribute of stream's lines, which the case judges

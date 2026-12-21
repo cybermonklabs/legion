@@ -221,7 +221,9 @@ var identifierWToBAfterTables = []string{
 // runs. LeftAfter and RightAfter are each side's rows after the request, by table, of each table
 // of identifierWToBAfterTables that side's after snapshot read, unchanged rows included
 // (identifierWToBAfterRows), so a builder can bind a member to a row the write read but did not
-// change; nil where the side has no snapshot.
+// change; nil where the side has no snapshot. WTables and BTables are the own tables of the R4
+// observation that holds the answer, each side's, so a builder can bind a member to what that
+// side's own observation recorded beside the answer; nil outside an R4 observation.
 type identifierWToBCase struct {
 	Mode                  identifierComparisonMode
 	CaseID                string
@@ -233,6 +235,7 @@ type identifierWToBCase struct {
 	Origin                identifierWToBReplay
 	Preference            bool
 	LeftAfter, RightAfter map[string]identifierSnapshotTable
+	WTables, BTables      map[string][]r4TableRow
 }
 
 // identifierWToBRequest is the request of a case. Prefer is the exact
@@ -430,7 +433,7 @@ func identifierWToBObservationAnswer(c identifierWToBObservationCase, name strin
 	request.LoneCRValues = slices.Concat(c.LoneCRValues, request.LoneCRValues)
 	return identifierWToBCase{
 		Mode: c.Mode, CaseID: c.CaseID, Answer: name, W: w, B: b, Request: request, Fixture: c.Fixture,
-		LeftAfter: identifierWToBAfterRows(w), RightAfter: identifierWToBAfterRows(b),
+		LeftAfter: identifierWToBAfterRows(w), RightAfter: identifierWToBAfterRows(b), WTables: c.W.Tables, BTables: c.B.Tables,
 	}, true
 }
 
