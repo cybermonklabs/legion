@@ -207,3 +207,67 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
 	}
 }
+
+// A persistent write failure must not hold a shared intake slot forever.
+func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		alter table merge_window_base_force_pushes add check (base_ref <> 'blocked');
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'blocked', 'before', '{}', clock_timestamp())`); err != nil {
+		t.Fatal(err)
+	}
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	capHeadWriteDeliveriesAt(t, 2)
+	natsClient := intakeTestClient(t)
+	pushes := &recordingPushes{}
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.pushes = pushes
+	intake.windowRepos = []string{"acme/widgets"}
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	forced := pushEnvelope(t, "acme", "widgets", "refs/heads/blocked")
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(forced.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["forced"] = "true"
+	payload["before"], payload["after"] = "before", "after"
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forced.Payload = string(raw)
+	if err := natsClient.Publish(forced); err != nil {
+		t.Fatal(err)
+	}
+	if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(pushes.recorded()) >= 3 }, func() string {
+		return fmt.Sprintf("pushes = %+v; want one retry and the ordinary push", pushes.recorded())
+	})
+	awaitAcknowledged(t, natsClient)
+	counts := map[string]int{}
+	for _, p := range pushes.recorded() {
+		counts[p.branch]++
+	}
+	if counts["blocked"] != 2 || counts["ordinary"] != 1 {
+		t.Fatalf("push handoffs = %v; want two refused force pushes and one ordinary push", counts)
+	}
+	var sha string
+	var journalled int
+	if err := pool.QueryRow(ctx, `
+		select base_sha, (select count(*) from merge_window_events
+			where repo = 'acme/widgets' and kind = 'main_push' and head = 'after')
+		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &journalled); err != nil {
+		t.Fatal(err)
+	}
+	if sha != "after" || journalled != 1 {
+		t.Fatalf("after exhausting the invalidation retry: default base = %q, push journal entries = %d; want 'after' and one", sha, journalled)
+	}
+}
