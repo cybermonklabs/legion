@@ -33,6 +33,7 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 
 | Driver | Controls | Tests |
 | --- | --- | --- |
+| [`backlog-freeze-kind.sh`](backlog-freeze-kind.md#the-runs) | `no-freeze` | `//packages/daemon/internal/daemon:control_backlog_freeze_kind_no_freeze` |
 | [`issue-create-clients.sh`](issue-create-clients.md#controls) | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_clients_*` |
 | | `old-constraint` | `//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint` |
 | | `settings-drops`, `signin-scopes` | `//scripts:control_issue_create_clients_*` |

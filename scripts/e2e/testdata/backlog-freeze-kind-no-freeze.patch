@@ -1,0 +1,42 @@
+diff --git a/packages/daemon/internal/daemon/backlog.go b/packages/daemon/internal/daemon/backlog.go
+index 4662fd0..222cdf1 100644
+--- a/packages/daemon/internal/daemon/backlog.go
++++ b/packages/daemon/internal/daemon/backlog.go
+@@ -51,30 +51,25 @@ func (r *outbox) stopForBacklog(ctx context.Context, row record.OutboxRow, effec
+ 	answers := make([]error, len(machines))
+ 	for i, machine := range machines {
+ 		ends.Go(func() {
++			// Control of scripts/e2e/backlog-freeze-kind.sh: the freeze is taken out. The end
++			// cuts no turn, so only each session's own end stops its writers.
+ 			answers[i] = machine.Handle(pg.Worker(ctx, pg.ClassOutbox), supervise.RequestEnd{
+-				Claim: machine.Published().Token, Reason: "the issue or an ancestor is in Dispatch backlog", CutsTurn: true,
++				Claim: machine.Published().Token, Reason: "the issue or an ancestor is in Dispatch backlog",
+ 			})
+ 		})
+ 	}
+-	suspender, suspends := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
+-	var suspendErr error
+-	if suspends {
+-		suspendErr = suspender.SuspendIssue(ctx, row.Issue, effect.Tree, pending)
+-	}
+ 	ends.Wait()
+ 	endErr := errors.Join(answers...)
+-	if suspendErr != nil {
+-		return errors.Join(suspendErr, endErr)
++	if running := r.claimsOfIssueWhere(row.Issue, func(c supervise.Claim) bool { return !c.RunsNothing() }); len(running) > 0 {
++		return errors.Join(wait.Errorf("the backlog stop of %s waits for %d of its claims that still run once asked to end", row.Issue, len(running)), endErr)
+ 	}
+-	if suspends {
++	// Control: the pod is suspended only once no session of the issue runs.
++	if suspender, suspends := r.supervisor.deps.Runtime.(runtime.IssueSuspender); suspends {
+ 		if err := suspender.SuspendIssue(ctx, row.Issue, effect.Tree, pending); err != nil {
+ 			return errors.Join(err, endErr)
+ 		}
+ 		r.endPods(ctx, row.Issue)
+ 	}
+-	if running := r.claimsOfIssueWhere(row.Issue, func(c supervise.Claim) bool { return !c.RunsNothing() }); len(running) > 0 {
+-		return errors.Join(wait.Errorf("the backlog stop of %s waits for %d of its claims that still run once asked to end", row.Issue, len(running)), endErr)
+-	}
+ 	if endErr != nil {
+ 		r.log.Warn("backlog stop: an end answered an error, and no claim of the issue runs", "issue", row.Issue, "error", endErr)
+ 	}

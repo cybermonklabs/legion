@@ -801,6 +801,16 @@ go_srcs(
     ],
 )
 
+# Job test-arm64: the control patch of backlog-freeze-kind.sh, which takes the backlog freeze out
+# of this package, applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_backlog_freeze_kind_no_freeze",
+    driver = "//scripts:e2e/backlog-freeze-kind.sh",
+    library = ":daemon",
+    patch = "//scripts:e2e/testdata/backlog-freeze-kind-no-freeze.patch",
+)
+
 # Job test-arm64: the control patch of controller-exchange.sh that mutates this package, applied to
 # a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
