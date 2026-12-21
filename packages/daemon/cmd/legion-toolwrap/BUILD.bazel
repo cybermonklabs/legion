@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap",
     visibility = ["//visibility:private"],
-    deps = ["//packages/daemon/internal/agentsession/toolwrap"],
+    deps = [
+        "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/toolwrap",
+    ],
 )
 
 go_binary(

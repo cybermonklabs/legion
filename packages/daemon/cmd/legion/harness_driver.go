@@ -166,10 +166,6 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 	if err != nil {
 		return nil, err
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
 	// The executor runs only the built-in workspace tools: a compiled-in tool is driver-placed.
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -178,7 +174,7 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 	return executor.New(executor.Config{
 		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Workdir: f.workdir, Toolwrap: f.toolwrap,
 		User:    identity,
-		Resolve: registry.Resolver(self), Log: log, Start: procgroup.NoReaper,
+		Resolve: registry.Resolver(), Log: log, Start: procgroup.NoReaper,
 		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 	})
 }

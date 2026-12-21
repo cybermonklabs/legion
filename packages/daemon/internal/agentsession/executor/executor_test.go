@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -194,7 +195,7 @@ func TestADroppedStartingRecordDoesNotLoseTheExecutor(t *testing.T) {
 	r := newRig(t)
 	_ = r.e.Close()
 	r.e = r.openWith(r.dir, 2*time.Second)
-	_, rec := r.held("held")
+	_, rec := r.held("held", heldTouch, "", nil)
 	t.Cleanup(func() { _ = syscall.Kill(-rec.PGID, syscall.SIGKILL) })
 	if err := os.WriteFile(rec.Output, make([]byte, ChunkSize), 0o600); err != nil {
 		t.Fatal(err)
@@ -321,6 +322,9 @@ type shellArgs struct {
 }
 
 func shell(name string, args json.RawMessage) (Program, error) {
+	if name == "read" || name == "write" {
+		return Program{File: name, Stdin: args}, nil
+	}
 	if name != "sh" {
 		return Program{}, fmt.Errorf("no tool %q", name)
 	}
@@ -833,7 +837,7 @@ func TestReconcileFromRecords(t *testing.T) {
 	t.Run("a starting record whose toolwrap lives is live, and its result says the tool did not run", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		stdin, rec := r.held("held")
+		stdin, rec := r.held("held", heldTouch, "", nil)
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}})
 		if err != nil || len(got.Live) != 1 || got.Live[0] != "held" {
 			t.Fatalf("Reconcile answered %+v, %v; want held live while its toolwrap lives", got, err)
@@ -848,7 +852,7 @@ func TestReconcileFromRecords(t *testing.T) {
 	t.Run("a live starting call that is killed ends as not started", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		r.held("cancelled")
+		r.held("cancelled", heldTouch, "", nil)
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"cancelled"}})
 		if err != nil || len(got.Live) != 1 {
 			t.Fatalf("Reconcile answered %+v, %v; want cancelled live", got, err)
@@ -861,7 +865,7 @@ func TestReconcileFromRecords(t *testing.T) {
 	t.Run("a live starting call whose toolwrap is killed ends as not started", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		_, rec := r.held("killed")
+		_, rec := r.held("killed", heldTouch, "", nil)
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"killed"}})
 		if err != nil || len(got.Live) != 1 {
 			t.Fatalf("Reconcile answered %+v, %v; want killed live", got, err)
@@ -896,18 +900,130 @@ func TestReconcileFromRecords(t *testing.T) {
 	})
 }
 
-// held starts a toolwrap for call by hand, as an executor would, and holds it at the gate: its
-// standard input stays open, with no go line, until the test closes it. It answers that input and
-// the starting record toolwrap wrote.
-func (r *rig) held(call string) (io.WriteCloser, *toolwrap.Record) {
+var heldTouch = []string{"sh", "-c", "touch ran"}
+
+func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		argv []string
+		file string
+		args string
+		code int
+	}{
+		{name: "bash", argv: []string{"bash", "-c", "echo $$; echo $0; nosuchcmd\n(\n"}, code: 2},
+		{name: "read", file: "read", args: `{"path":"a.txt"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			if tc.file != "" {
+				if err := os.WriteFile(r.file("a.txt"), []byte("x\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stdin, rec := r.held(tc.name, tc.argv, tc.file, []byte(tc.args))
+			proc := fmt.Sprintf("/proc/%d", rec.PID)
+			want, err := filepath.EvalSymlinks(toolwrapBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.Readlink(proc + "/exe"); got != want || err != nil {
+				t.Fatalf("held executable = %q, %v; want %q", got, err, want)
+			}
+			status, err := os.ReadFile(proc + "/status")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, mask, ok := strings.Cut(string(status), "\nSigIgn:")
+			mask, _, _ = strings.Cut(mask, "\n")
+			ignored, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
+			const unwanted = 1<<(syscall.SIGPIPE-1) | 1<<(syscall.SIGHUP-1) | 1<<(syscall.SIGINT-1)
+			if !ok || err != nil || ignored&unwanted != 0 {
+				t.Fatalf("held child SigIgn = %q; want SIGPIPE, SIGHUP and SIGINT not ignored", mask)
+			}
+			if _, err := io.WriteString(stdin, toolwrap.GoLine); err != nil {
+				t.Fatal(err)
+			}
+			exited := testwait.Until(t, "the tool to exit", func() (*toolwrap.Record, bool) {
+				rec := r.record(tc.name)
+				return rec, rec != nil && rec.State == toolwrap.StateExited
+			})
+			if exited.ExitCode == nil || *exited.ExitCode != tc.code {
+				t.Fatalf("exit record %+v; want exit code %d", exited, tc.code)
+			}
+			data, err := os.ReadFile(rec.Output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			if tc.file != "" {
+				if got != "     1\tx\n" {
+					t.Fatalf("read output = %q", got)
+				}
+			} else if !strings.HasPrefix(got, fmt.Sprintf("%d\nbash\n", rec.PID)) ||
+				!strings.Contains(got, "line 1: nosuchcmd: command not found") || !strings.Contains(got, "line 3: syntax error") {
+				t.Fatalf("bash output = %q; want original pid, $0 and line numbers", got)
+			}
+		})
+	}
+}
+
+func TestTheToolRunsOnlyAfterTheGoLine(t *testing.T) {
+	// Reap the child this test orphans even when PID 1 does not reap. This test is not parallel.
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		argv []string
+		file string
+		args string
+	}{
+		{name: "bash", argv: []string{"bash", "-c", "touch ran"}},
+		{name: "write", file: "write", args: `{"path":"ran","content":"x"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			_, rec := r.held(tc.name, tc.argv, tc.file, []byte(tc.args))
+			if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the tool's group to go", func() bool {
+				_, err := syscall.Wait4(rec.PID, nil, syscall.WNOHANG, nil)
+				if err != nil && !errors.Is(err, syscall.ECHILD) {
+					t.Fatal(err)
+				}
+				return toolwrap.GroupGone(rec.PGID)
+			})
+			if _, err := os.Stat(r.file("ran")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the tool left ran without a go line: stat: %v", err)
+			}
+		})
+	}
+}
+
+// held starts toolwrap by hand so the test controls when it gets the go line.
+func (r *rig) held(call string, argv []string, file string, input []byte) (io.WriteCloser, *toolwrap.Record) {
 	r.t.Helper()
 	if err := os.MkdirAll(sessionDir(r.dir, r.sid), 0o700); err != nil {
 		r.t.Fatal(err)
 	}
 	r.log.plan(r.t, r.sid, call)
+	var inputPath string
+	if len(input) > 0 {
+		inputPath = stdinPath(r.dir, r.sid, call)
+		if err := os.WriteFile(inputPath, input, 0o600); err != nil {
+			r.t.Fatal(err)
+		}
+	}
 	spec, err := json.Marshal(toolwrap.Spec{
 		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.e.cfg.OutputDir, r.sid, call),
-		Argv: []string{"sh", "-c", "touch ran"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: r.work, Grace: 500,
+		Argv: argv, File: file, Stdin: inputPath, Env: []string{"LC_ALL=C"}, Dir: r.work, Grace: 500,
 	})
 	if err != nil {
 		r.t.Fatal(err)

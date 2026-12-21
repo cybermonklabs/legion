@@ -61,10 +61,11 @@ type Log interface {
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 }
 
-// Program is the process that runs a call: its argv, whose first word is looked up on the
-// session's PATH, and what it reads on standard input (nil for none).
+// Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
+// (a built-in file tool) is set. Stdin supplies its input.
 type Program struct {
 	Argv  []string
+	File  string
 	Stdin []byte
 }
 
@@ -448,12 +449,12 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if err != nil {
 		return fmt.Errorf("executor: tool %s: %w", r.Name, err)
 	}
-	if len(prog.Argv) == 0 {
-		return fmt.Errorf("executor: tool %s resolves to no argv", r.Name)
+	if (len(prog.Argv) == 0) == (prog.File == "") {
+		return fmt.Errorf("executor: tool %s must resolve to exactly one of argv or a file tool", r.Name)
 	}
 	spec := toolwrap.Spec{
 		Session: r.Session, Call: r.Call, Epoch: r.Epoch, Record: path,
-		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, Env: environ(r.Env),
+		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, File: prog.File, Env: environ(r.Env),
 		Dir: e.cfg.Workdir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
 	}
 	if err := os.MkdirAll(sessionDir(e.cfg.Dir, r.Session), 0o700); err != nil {
@@ -794,7 +795,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 }
 
 // dropStarting removes a starting record no toolwrap of which is left, as Reconcile and New do:
-// the held shell, if it is still there, is killed, and the record and files go.
+// the held process, if it is still there, is killed, and the record and files go.
 func (e *Executor) dropStarting(rec *toolwrap.Record) {
 	if toolwrap.Alive(rec.PID, rec.Start) {
 		_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)

@@ -2,10 +2,14 @@ package executor
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -83,7 +87,7 @@ func TestToolIdentityHelper(t *testing.T) {
 		readable  bool
 	}{
 		{"the tool user", "65534", &toolwrap.Identity{UID: toolUID, GID: toolGID}, false},
-		{"control: the executor's own user", "0", &toolwrap.Identity{UID: 0, GID: 0}, true},
+		{"control: the executor's own user", "0", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRigIn(t, open, tc.user)
@@ -103,4 +107,83 @@ func TestToolIdentityHelper(t *testing.T) {
 			}
 		})
 	}
+	t.Run("file tools use the tool identity", func(t *testing.T) {
+		workspace := filepath.Join(open, "workspace")
+		if err := os.Mkdir(workspace, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(workspace, toolUID, toolGID); err != nil {
+			t.Fatal(err)
+		}
+		r := newRigIn(t, workspace, &toolwrap.Identity{UID: toolUID, GID: toolGID})
+		run := func(name, call string, args map[string]string) {
+			t.Helper()
+			raw, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.log.plan(t, r.sid, call)
+			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Args: raw}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run("read", "read-credential", map[string]string{"path": credential})
+		res := r.result("read-credential")
+		if res.ExitCode == nil || *res.ExitCode != 1 || !strings.Contains(text(res), "permission denied") {
+			t.Errorf("credential read = %+v, text %q; want a permission refusal at exit 1", res, text(res))
+		}
+		run("write", "write-owned-file", map[string]string{"path": "owned", "content": "x"})
+		res = r.result("write-owned-file")
+		if res.ExitCode == nil || *res.ExitCode != 0 {
+			t.Fatalf("write = %+v, text %q; want exit 0", res, text(res))
+		}
+		info, err := os.Stat(r.file("owned"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != toolUID {
+			t.Fatalf("file owner = %d; want %d", uid, toolUID)
+		}
+	})
+	t.Run("a held child refuses capabilities", func(t *testing.T) {
+		for _, tc := range []struct {
+			mode string
+			args []string
+			json string
+		}{
+			{toolwrap.ModeExec, []string{"sh", "-c", "touch ran"}, ""},
+			{toolwrap.ModeFile, []string{"write"}, `{"path":"ran","content":"x"}`},
+		} {
+			t.Run(tc.mode, func(t *testing.T) {
+				gate, goLine, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gate.Close()
+				defer goLine.Close()
+				cmd := exec.CommandContext(testwait.Context(t), toolwrapBin, append([]string{tc.mode, toolwrap.FlagUnprivileged}, tc.args...)...)
+				cmd.Dir = t.TempDir()
+				cmd.ExtraFiles = []*os.File{gate}
+				cmd.Stdin = strings.NewReader(tc.json)
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(goLine, "\n"); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					t.Fatal(err)
+				}
+				_ = goLine.Close()
+				if err := cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 126 ||
+					!strings.Contains(stderr.String(), "CapEff") || !strings.Contains(stderr.String(), "CapPrm") {
+					t.Errorf("held child: %v, stderr %q; want exit 126 naming both capability sets", err, &stderr)
+				}
+				if _, err := os.Stat(filepath.Join(cmd.Dir, "ran")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("tool ran with capabilities: stat: %v", err)
+				}
+			})
+		}
+	})
 }

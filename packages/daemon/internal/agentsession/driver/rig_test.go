@@ -38,12 +38,7 @@ const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
 // toolwrapBin is the legion-toolwrap binary every executor of these tests starts its tools under.
 var toolwrapBin string
 
-// The same test binary run as `<binary> harness tool <name>` runs a file tool's call, as the
-// legion binary does under the tool registry's resolver.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 4 && os.Args[1] == "harness" && os.Args[2] == "tool" {
-		os.Exit(tools.Main(context.Background(), os.Args[3], os.Stdin, os.Stdout))
-	}
 	path, cleanup, err := resolveToolwrap()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -110,10 +105,6 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	if _, err := l.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if opts.poll == 0 {
 		opts.poll = 20 * time.Millisecond
 	}
@@ -125,7 +116,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	}
 	r.execCfg = executor.Config{
 		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(), Toolwrap: toolwrapBin,
-		Resolve: registry.Resolver(self), Log: l, Start: procgroup.NoReaper,
+		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
 	r.openExecutor()
