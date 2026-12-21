@@ -1085,7 +1085,7 @@ sh_binary(
             name = "dispatch_%s_release_source" % build,
             commit = PINS[pin],
             floor = PINS["FLOOR_COMMIT"],
-            remote = "https://github.com/cybermonklabs/legion.git",
+            remote = "https://github.com/cybermonklabs/legion",  # PLANTED CONTROL (INFRA-7859 tester): an attribute change the comparison must see
             tags = ["manual"],
         ),
         dispatch_release_build(
