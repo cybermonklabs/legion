@@ -181,9 +181,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, have, repairDepth); err != nil {
 				return err
 			}
-			if have == "" {
-				repairDepth = min(repairDepth*2, reviewLimits.readObjects)
-			}
+			repairDepth = min(repairDepth*2, reviewLimits.readObjects)
 		} else if err := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
 			return err
 		}
@@ -268,11 +266,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 }
 
 func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, depth int) error {
-	fetch := reviewFetch{ids: ids, have: have}
-	if have == "" {
-		fetch.depth = depth
-	}
-	err := store.fetchCommits(ctx, origin, fetch)
+	err := store.fetchCommits(ctx, origin, reviewFetch{ids: ids, have: have, depth: depth})
 	var rejected *reviewNegotiatedFetchError
 	if !errors.As(err, &rejected) || ctx.Err() != nil {
 		return err
@@ -323,8 +317,8 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	defer func() { _ = cred.remove() }()
 
 	if fetch.have != "" {
-		// Git's connectivity check stops at private refs. A shallow have would hide
-		// shared ancestors from upload-pack when the requested commit is on another branch.
+		// An offered tip keeps its parents for negotiation. Depth limits the wanted
+		// history separately, so even a backdated want has a bounded connectivity check.
 		if _, err := store.gitOK(ctx, store.objects, "", "update-ref", "refs/legion/fetch/have", fetch.have); err != nil {
 			return err
 		}
@@ -339,9 +333,7 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if fetch.refetch {
 		args = append(args, "--refetch")
 	}
-	if fetch.depth != 0 {
-		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
-	}
+	args = append(args, "--depth="+strconv.Itoa(fetch.depth))
 	if fetch.have != "" {
 		args = append(args, "--negotiation-tip="+fetch.have)
 	}

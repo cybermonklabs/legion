@@ -227,6 +227,72 @@ func TestReviewMergeBaseKeepsGitsChoiceBetweenVerifiedBases(t *testing.T) {
 	}
 }
 
+func reviewFixtureCommitTree(f *reviewFixture, tree, message string, parents ...string) string {
+	f.t.Helper()
+	args := []string{f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit-tree", tree, "-m", message}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	return f.fixture.Run(f.ws.Clone, args...)
+}
+
+func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	old := f.commit("old", map[string]string{"notes.txt": "old\n"})
+	fork := f.commit("fork", map[string]string{"notes.txt": "fork\n"})
+	head := f.commit("head", map[string]string{"notes.txt": "head\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", fork+"^{tree}")
+	base := reviewFixtureCommitTree(f, tree, "base", fork, old)
+	f.checkout(head)
+	if got := f.fixture.Run(f.ws.Clone, f.git, "merge-base", base, head); got != fork {
+		t.Fatalf("control: merge base = %s, want %s", got, fork)
+	}
+	if err := os.Remove(f.loose(old)); err != nil {
+		t.Fatal(err)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatalf("prepare with only the older ancestor %s absent: %v", old, err)
+	}
+	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
+		t.Fatalf("review diff = %+v, %v; want the verified base %s", diff, err, fork)
+	}
+}
+
+func TestReviewMergeBaseTieCannotSelectAnOlderAncestorOnABypass(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	old := f.at(5000).commit("old", map[string]string{"notes.txt": "old\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", old+"^{tree}")
+	x := reviewFixtureCommitTree(f.at(3000), tree, "x", old)
+	y := reviewFixtureCommitTree(f.at(4000), tree, "y", old)
+	base := reviewFixtureCommitTree(f.at(6000), tree, "base", x, y, old)
+	head := reviewFixtureCommitTree(f.at(7000), tree, "head", y, x, old)
+	f.checkout(head)
+
+	want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", base, head)
+	boundary := filepath.Join(t.TempDir(), "shallow")
+	if err := os.WriteFile(boundary, []byte(x+"\n"+y+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cut := f.fixture.Run(f.ws.Clone, f.git, "--shallow-file", boundary, "-c", "core.commitGraph=false", "merge-base", base, head)
+	if cut != old || (want != x && want != y) {
+		t.Fatalf("control: Git chose %s with ancestry and %s with cut bases, want %s or %s, then %s", want, cut, x, y, old)
+	}
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	if got, err := store.mergeBase(t.Context(), base, head); err != nil || got != want {
+		t.Fatalf("verified merge base = %s, %v; want Git's choice among the best bases %s", got, err, want)
+	}
+}
+
 // Git reads a commit's parents from the "parent" lines directly after its tree alone, and hashes a
 // commit that holds another "parent" header after its committer as any other. Such a commit, as
 // the head, has the one parent Git reads: a commit it names there is no ancestor of it, and the

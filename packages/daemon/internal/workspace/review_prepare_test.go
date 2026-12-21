@@ -1,0 +1,260 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// reviewStoredObjectCount counts copies, so a redundant pack cannot look like no transfer.
+func reviewStoredObjectCount(t *testing.T, h reviewHistoryFixture) int {
+	t.Helper()
+	total := 0
+	for _, line := range strings.Split(h.fixture.Out(h.ws.Clone, h.git, "count-objects", "-v"), "\n") {
+		key, value, ok := strings.Cut(line, ": ")
+		if !ok || (key != "count" && key != "in-pack") {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			t.Fatalf("count-objects line %q: %v", line, err)
+		}
+		total += n
+	}
+	return total
+}
+
+func addReviewOriginCommit(t *testing.T, h reviewHistoryFixture, ref, parent, name string, when int) string {
+	t.Helper()
+	var stream strings.Builder
+	reviewImportCommit(&stream, ref, 0, parent, when, name, "probe/"+name+".txt", name+"\n")
+	h.importStream(t, stream.String())
+	return h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", ref)
+}
+
+func TestReviewFetchDoesNotResendSharedHistoryForDivergentTips(t *testing.T) {
+	t.Parallel()
+	const commits, dirs = 400, 4
+	for _, tc := range []struct {
+		name string
+		pick func(t *testing.T, h reviewHistoryFixture) (base, head string)
+	}{
+		{"control_missing_head_child_of_held_base", func(t *testing.T, h reviewHistoryFixture) (string, string) {
+			return h.base, h.head
+		}},
+		{"missing_base_held_head_on_clone_tip", func(t *testing.T, h reviewHistoryFixture) (string, string) {
+			next := addReviewOriginCommit(t, h, "refs/heads/next", h.tip, "next", commits+5)
+			return next, h.base
+		}},
+		{"missing_head_forked_from_older_main", func(t *testing.T, h reviewHistoryFixture) (string, string) {
+			fork := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", h.tip+"~50")
+			head := addReviewOriginCommit(t, h, "refs/heads/older-fork", fork, "older", commits+6)
+			return h.base, head
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newReviewHistoryFixture(t, commits, dirs)
+			base, head := tc.pick(t, h)
+			before := reviewStoredObjectCount(t, h)
+			run := &reviewCommandLog{Runner: h.run}
+			err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, base, head, h.originRead())
+			received := reviewStoredObjectCount(t, h) - before
+			var fetches [][]string
+			for _, argv := range run.argv {
+				if slices.Contains(argv, "fetch") {
+					fetches = append(fetches, argv[len(argv)-4:])
+				}
+			}
+			history := commits * (dirs + 2)
+			t.Logf("%s: received %d objects; fetches: %q", tc.name, received, fetches)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if received <= 0 || received >= history/4 {
+				t.Errorf("preparation received %d objects, want some and fewer than a quarter of the %d in history", received, history)
+			}
+		})
+	}
+}
+
+// After the held endpoint's check times out, the missing base is fetched at depth one. Its
+// parents the clone lacks must not cost a fetch each.
+func TestReviewPreparationRepairsMissingAncestryInABatchAfterTipTimeout(t *testing.T) {
+	t.Parallel()
+	const commits, dirs = 400, 4
+	for _, generations := range []int{1, 12} {
+		t.Run(fmt.Sprint("generations_", generations), func(t *testing.T) {
+			t.Parallel()
+			h := newReviewHistoryFixture(t, commits, dirs)
+			parent := h.tip
+			for i := range generations {
+				parent = addReviewOriginCommit(t, h, "refs/heads/next", parent, fmt.Sprintf("next%d", i), commits+5+i)
+			}
+			base, head := parent, h.base
+			run := &reviewSlowTip{Runner: h.run, tip: head}
+			err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, base, head, h.originRead())
+			fetches := len(run.fetches)
+			t.Logf("%d missing generations: %d fetches, %d timed-out negotiation checks", generations, fetches, run.hits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.hits != 1 || fetches == 0 || fetches > 2 {
+				t.Errorf("preparation ran %d fetches for a base %d commits past the clone, want one timed-out probe and no more than two fetches", fetches, generations)
+			}
+		})
+	}
+}
+
+func TestReviewPreparationIgnoresCommitDateWhenFindingAnAdjacentBase(t *testing.T) {
+	t.Parallel()
+	const commits = 400
+	h := newReviewHistoryFixture(t, commits, 1)
+	head := addReviewOriginCommit(t, h, "refs/heads/old-date", h.base, "old-date", -1)
+	h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", head)
+
+	gitDir := filepath.Join(h.ws.Clone, ".git")
+	pack := filepath.Join(gitDir, "objects", "pack")
+	control := filepath.Join(t.TempDir(), "date-order")
+	ids := h.fixture.With("GIT_TRACE_PACK_ACCESS="+control).Run(h.ws.Clone, h.git, "--git-dir="+gitDir,
+		"-c", "core.commitGraph=false", "rev-list", "--max-count=16", h.base, head, "--")
+	if slices.Contains(strings.Fields(ids), head) || packReads(t, control, pack) == 0 {
+		t.Fatalf("control did not omit the older-dated head on a packed history: %q", ids)
+	}
+
+	run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, head, ReviewOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for i := range run.argv {
+		reads += packReads(t, run.trace(i), pack)
+	}
+	if reads >= commits/4 {
+		t.Errorf("prepare read %d packed objects for adjacent commits, want fewer than %d", reads, commits/4)
+	}
+}
+
+func TestReviewFetchDoesNotReadOldHistoryForABackdatedMissingBase(t *testing.T) {
+	t.Parallel()
+	const commits = 400
+	for _, tc := range []struct {
+		name string
+		date int
+	}{
+		{"ordinary_date", commits + 2},
+		{"backdated", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newReviewHistoryFixture(t, commits, 1)
+			missing := addReviewOriginCommit(t, h, "refs/heads/divergent-base", h.tip, "divergent-base", tc.date)
+			gitDir := filepath.Join(h.ws.Clone, ".git")
+			pack := filepath.Join(gitDir, "objects", "pack")
+			control := filepath.Join(t.TempDir(), "whole-history")
+			h.fixture.With("GIT_TRACE_PACK_ACCESS="+control).Run(h.ws.Clone, h.git, "--git-dir="+gitDir,
+				"-c", "core.commitGraph=false", "rev-list", "--objects", "--quiet", h.tip, "--")
+			if reads := packReads(t, control, pack); reads < commits {
+				t.Fatalf("full-history control read %d pack entries, want at least %d", reads, commits)
+			}
+			run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+			if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, missing, h.base, h.originRead()); err != nil {
+				t.Fatal(err)
+			}
+			reads, fetches := 0, 0
+			for i, argv := range run.argv {
+				if slices.Contains(argv, "fetch") {
+					reads += packReads(t, run.trace(i), pack)
+					fetches++
+				}
+			}
+			t.Logf("%d fetches read %d old pack entries", fetches, reads)
+			if fetches != 1 || reads >= commits/4 {
+				t.Errorf("want one fetch reading fewer than %d old pack entries", commits/4)
+			}
+		})
+	}
+}
+
+func TestReviewPreparationStopsAtAnAsymmetricMergeBase(t *testing.T) {
+	t.Parallel()
+	const commits = 400
+	for _, tc := range []struct {
+		name  string
+		fork  bool
+		depth int
+	}{
+		{"adjacent", false, 1},
+		{"two_commits_past_base", false, 2},
+		{"older_fork", true, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newReviewHistoryFixture(t, commits, 1)
+			from := h.base
+			if tc.fork {
+				from = h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", h.tip+"~20")
+			}
+			head := from
+			for i := range tc.depth {
+				head = addReviewOriginCommit(t, h, "refs/heads/asymmetric", head, fmt.Sprintf("change%d", i), commits+10+i)
+			}
+			h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", head)
+			gitDir := filepath.Join(h.ws.Clone, ".git")
+			pack := filepath.Join(gitDir, "objects", "pack")
+			control := filepath.Join(t.TempDir(), "full-history")
+			h.fixture.With("GIT_TRACE_PACK_ACCESS="+control).Run(h.ws.Clone, h.git, "--git-dir="+gitDir,
+				"-c", "core.commitGraph=false", "rev-list", "--topo-order", "--max-count=2", h.base, head, "--")
+			if reads := packReads(t, control, pack); reads < commits {
+				t.Fatalf("full-history control read %d pack entries, want at least %d", reads, commits)
+			}
+			run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+			if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, head, ReviewOrigin{}); err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			for i := range run.argv {
+				reads += packReads(t, run.trace(i), pack)
+			}
+			t.Logf("%s: preparation read %d old pack entries", tc.name, reads)
+			if reads >= commits/2 {
+				t.Errorf("read %d old pack entries, want fewer than %d", reads, commits/2)
+			}
+		})
+	}
+}
+
+type reviewSlowSnapshot struct {
+	Runner
+	tip     string
+	short   int
+	budgets []time.Duration
+}
+
+func (r *reviewSlowSnapshot) Run(ctx context.Context, command Command) (Result, error) {
+	if slices.Contains(command.Argv, "--no-walk") && slices.Contains(command.Argv, r.tip) {
+		r.budgets = append(r.budgets, command.Timeout)
+		if command.Timeout <= r.Runner.Timeout() {
+			r.short++
+			return Result{TimedOut: true, ExitCode: -1}, nil
+		}
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+func TestReviewPreparationAllowsALargerBudgetForFinalSnapshotVerification(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 5, 1)
+	run := &reviewSlowSnapshot{Runner: h.run, tip: h.base}
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.head, h.base, h.originRead()); err != nil {
+		t.Fatalf("prepare with a consistently slow snapshot = %v (verification budgets %v)", err, run.budgets)
+	}
+	if run.short != 1 || len(run.budgets) < 2 {
+		t.Fatalf("snapshot check budgets = %v (%d timed out), want a timed-out negotiation check and successful verification", run.budgets, run.short)
+	}
+}

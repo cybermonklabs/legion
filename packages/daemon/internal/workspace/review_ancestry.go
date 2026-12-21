@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -23,10 +21,8 @@ const (
 
 var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
 
-// mergeBase is the verified merge base of left and right: their one best common ancestor, or, of
-// several, the one Git chooses. Git's choice is taken only where it is one of the verified best
-// bases, and Git makes it with no commit-graph (reviewGit), from the commit objects themselves; any
-// of those bases is one the verified headers give.
+// mergeBase returns a verified best common ancestor. When there are several, prefer the
+// newest committer date, as Git does, without walking outside the verified set to sort it.
 func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right string) (string, error) {
 	best, err := store.bestCommonAncestors(ctx, left, right)
 	if err != nil {
@@ -38,13 +34,8 @@ func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right strin
 	case 1:
 		return best[0], nil
 	}
-	// None of the verified best bases can reach another. Cut the tie-break walk at
-	// those bases so Git does not need their older ancestors to choose among them.
-	boundary := filepath.Join(store.metadata, "review-bases")
-	if err := os.WriteFile(boundary, []byte(strings.Join(best, "\n")+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("stage verified review merge bases: %w", err)
-	}
-	result, err := store.gitOK(ctx, store.objects, "", "--shallow-file", boundary, "merge-base", left, right)
+	args := slices.Concat([]string{"rev-list", "--no-walk=sorted", "--max-count=1"}, best, []string{"--"})
+	result, err := store.gitOK(ctx, store.objects, "", args...)
 	chosen := strings.TrimSpace(result.Stdout)
 	if err != nil || !slices.Contains(best, chosen) {
 		return "", fmt.Errorf("cannot select a verified merge base of %s and %s", left, right)
@@ -120,20 +111,40 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	}
 
 	marks := make(map[string]uint8)
-	var common, pending, visit []string
+	var common, pending, visit, dominated []string
 	mark := func(id string, ancestry uint8) {
 		prior := marks[id]
 		if prior&reviewDominated != 0 || prior&ancestry == ancestry {
 			return
 		}
-		if ancestry == reviewDominated && prior == 0 {
-			marks[id] = ancestry
+		if ancestry == reviewDominated {
+			marks[id] = prior | reviewDominated
+			dominated = append(dominated, id)
 			return
 		}
 		if prior&reviewQueued == 0 {
 			pending = append(pending, id)
 		}
 		marks[id] = prior | ancestry | reviewQueued
+	}
+	prune := func() {
+		for len(dominated) != 0 {
+			id := dominated[len(dominated)-1]
+			dominated = dominated[:len(dominated)-1]
+			for _, parent := range store.commits[id] {
+				mark(parent, reviewDominated)
+			}
+		}
+	}
+	meet := func(ids []string) {
+		for _, id := range ids {
+			if marks[id]&^reviewQueued != reviewLeft|reviewRight {
+				continue
+			}
+			common = append(common, id)
+			mark(id, reviewDominated)
+			prune()
+		}
 	}
 	mark(left, reviewLeft)
 	mark(right, reviewRight)
@@ -142,6 +153,18 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			return nil, err
 		}
 		visit, pending = pending, visit[:0]
+		// Read common commits first. Their parents are older than a common ancestor,
+		// so missing objects below that boundary cannot prevent this review.
+		unread = unread[:0]
+		for _, id := range visit {
+			if _, verified := store.commits[id]; !verified && marks[id]&^reviewQueued == reviewLeft|reviewRight {
+				unread = append(unread, id)
+			}
+		}
+		if err := store.readReviewParents(ctx, unread); err != nil {
+			return nil, err
+		}
+		meet(visit)
 		unread = unread[:0]
 		for _, id := range visit {
 			if _, verified := store.commits[id]; !verified && marks[id]&reviewDominated == 0 {
@@ -156,10 +179,12 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			marks[id] = ancestry
 			switch {
 			case ancestry&reviewDominated != 0:
-				ancestry = reviewDominated
+				continue
 			case ancestry == reviewLeft|reviewRight:
 				common = append(common, id)
-				ancestry = reviewDominated
+				mark(id, reviewDominated)
+				prune()
+				continue
 			}
 			for _, parent := range store.commits[id] {
 				mark(parent, ancestry)
