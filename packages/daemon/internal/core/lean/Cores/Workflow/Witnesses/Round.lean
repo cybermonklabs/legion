@@ -374,6 +374,17 @@ theorem tell_merger_can_queue_review :
       ((tellMerger st 0).s.tasks.getD 0 default).reruns = [2] := by
   decide +kernel
 
+/-- The loader rejects this state: a task with a merge step cannot be stored as passed.
+`TestTheLoaderRefusesAStateThatBreaksTheMergeContract/a_task_that_merges_stored_passed`
+checks both loading and event application. Without the loader premise, checking approval can queue an
+unfinishable rerun on this raw model input. -/
+theorem passed_merge_outside_loader_contract :
+    let s := atMerge { yes := true, head := "h2" }
+    let t := { s.tasks.getD 0 default with state := TaskPassed }
+    let st := stepping { s with tasks := [t] }
+    merges t = true ∧ t.state = TaskPassed ∧ ((tellMerger st 0).s.tasks.getD 0 default).reruns = [2] := by
+  decide +kernel
+
 theorem unbacked_approval_cleared : UnbackedApprovalCleared discardUnbackedApproval := by
   unfold UnbackedApprovalCleared
   decide +kernel

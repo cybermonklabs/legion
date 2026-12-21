@@ -580,10 +580,9 @@ def ResetOwesRerun (reset : Stepping → Nat → String → List Int64 → Bool 
       (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) ∧ f.owe.task = t.id ∧ f.owe.place = p
 
 theorem tellMerger_grows (st : Stepping) (ti : Nat) : ∃ l, (tellMerger st ti).effects = st.effects ++ l := by
-  unfold tellMerger
-  simp only [Id.run]
-  repeat' split
-  all_goals first | exact ⟨[], (List.append_nil _).symm⟩ | exact ⟨_, rfl⟩
+  have prefix := ext_tellMerger st ti (List.prefix_refl _)
+  obtain ⟨l, h⟩ := prefix
+  exact ⟨l, by first | exact h | exact h.symm⟩
 
 theorem exists_tellMerger {P : Effect → Prop} (st : Stepping) (ti : Nat) (h : ∃ f ∈ st.effects, P f) :
     ∃ f ∈ (tellMerger st ti).effects, P f := by
@@ -649,7 +648,6 @@ theorem resetApproval_owes_rerun : ResetOwesRerun resetApproval := by
   simp only [hyes, hstand, Bool.not_true, Bool.false_eq_true, beq_self_eq_true, ↓reduceIte]
   unfold rerunAgain
   simp only [hp, hre, List.contains_nil, Bool.false_and, Bool.not_false, Bool.or_true, ↓reduceIte]
-  apply exists_tellMerger
   obtain ⟨f, hf, hk, htask, hplace⟩ := oweRerun_put
     (supersedeReruns { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why }
       (st.s.tasks.getD ti default)) ti why
@@ -1415,7 +1413,7 @@ theorem rerunPassed_pass (st : Stepping) (ti : Nat) (place : Int64) (w : StepRec
     ((rerunPassed st ti place w).s.tasks.getD ti default).pass = (st.s.tasks.getD ti default).pass := by
   have hP : (putTask st.s.tasks ti (Rows.passedRerun st ti)).getD ti default = Rows.passedRerun st ti := by
     simp [putTask, List.getD_eq_getElem?_getD, hti]
-  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, -, e⟩
+  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, -, e⟩ | ⟨-, e⟩
   · rw [e]
   · rw [e, hP]; rfl
   · rw [e]
@@ -1426,6 +1424,8 @@ theorem rerunPassed_pass (st : Stepping) (ti : Nat) (place : Int64) (w : StepRec
     · simp only [putTask] at hP ⊢
       rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hk, ← List.getD_eq_getElem?_getD, hP]
       rfl
+  · rw [e]
+    simp [putTask, List.getD_eq_getElem?_getD, hti, Rows.passedRerun]
 
 /-! ### `Keys`: the functions of the merge's gate and of the reviewer's tell -/
 

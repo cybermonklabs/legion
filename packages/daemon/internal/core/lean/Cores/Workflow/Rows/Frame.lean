@@ -427,6 +427,12 @@ theorem tellMerger_tasks (st : Stepping) (ti : Nat) :
   rw [tellMergerApproval_tasks]
   exact checkMergerApproval_tasks st ti
 
+/-- The notification cannot queue a review for a task that is not at its merge. -/
+theorem tellMerger_tasks_off_merge (st : Stepping) (ti : Nat)
+    (h : standing (st.s.tasks.getD ti default) ≠ Merging) : (tellMerger st ti).s.tasks = st.s.tasks := by
+  rw [tellMerger, tellMergerApproval_tasks]
+  simp only [checkMergerApproval, beq_eq_false_iff_ne.mpr h, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
 theorem discardUnbackedApproval_tasks (st : Stepping) (task : Task) :
     (discardUnbackedApproval st task).2.s.tasks = st.s.tasks := by
   unfold discardUnbackedApproval
@@ -578,25 +584,35 @@ theorem rerunPassed_lt {st : Stepping} {ti : Nat} {place : Int64}
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   rfl
 
-/-- What a stale step's pass writes of the tasks: nothing, its task's reruns, or, where it takes the merge already made
-(`rerunTakes`), its task's reruns and then that task, verifying, at its id's index. -/
+/-- A stale step's pass may also discover that the merger still needs a completion-backed review. -/
 theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
     (rerunPassed st ti place w).s.tasks = st.s.tasks ∨
       (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) ∨
       (rerunTakes st ti w = true ∧ ti < st.s.tasks.length ∧
         (rerunPassed st ti place w).s.tasks = putTask (putTask st.s.tasks ti (passedRerun st ti))
           (taskIndex (putTask st.s.tasks ti (passedRerun st ti)) (passedRerun st ti).id).1
-          { passedRerun st ti with state := TaskVerifying }) := by
+          { passedRerun st ti with state := TaskVerifying }) ∨
+      ((st.s.tasks.getD ti default).reruns.head? = some place ∧
+        (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti
+          { passedRerun st ti with reruns := joinReruns (passedRerun st ti) [rolePlace (passedRerun st ti) Reviewer] }) := by
   rw [rerunPassed_eq]
   split
   · exact Or.inl rfl
   · rename_i hh
     split
     · rename_i ht
-      refine Or.inr (Or.inr ⟨ht, rerunPassed_lt hh, ?_⟩)
+      refine Or.inr (Or.inr (Or.inl ⟨ht, rerunPassed_lt hh, ?_⟩))
       rw [takeMerge_tasks, rerunEnded_tasks]
-    · refine Or.inr (Or.inl ?_)
-      rw [tellMerger_tasks, oweRerun_tasks, rerunEnded_tasks]
+    · have hti := rerunPassed_lt hh
+      have hget : (putTask st.s.tasks ti (passedRerun st ti)).getD ti default = passedRerun st ti := by
+        simp [putTask, List.getD_eq_getElem?_getD, hti]
+      rcases tellMerger_tasks (oweRerun (rerunEnded st ti w) ti (rerunEnded st ti w).s.pullRequest.resetWhy) ti with h | h
+      · rw [oweRerun_tasks, rerunEnded_tasks] at h
+        exact Or.inr (Or.inl h)
+      · rw [oweRerun_tasks, rerunEnded_tasks, hget] at h
+        refine Or.inr (Or.inr (Or.inr ⟨?_, ?_⟩))
+        · exact bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hh)
+        · simpa only [putTask, List.set_set] using h
 
 /-- Where the pass takes the merge, the task at `ti` afterwards owes no rerun, whichever index the take wrote. -/
 theorem reruns_take {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true)

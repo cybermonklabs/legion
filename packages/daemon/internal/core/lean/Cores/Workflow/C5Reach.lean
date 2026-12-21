@@ -919,10 +919,11 @@ theorem waits_rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRe
     Waits s r (rerunPassed st ti place w).s.tasks := by
   have hp : Waits s r (putTask st.s.tasks ti (Rows.passedRerun st ti)) :=
     h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
-  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, -, e⟩ <;> rw [e]
+  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, -, e⟩ | ⟨-, e⟩ <;> rw [e]
   · exact h
   · exact hp
   · exact hp.set' (fun _ hs _ => absurd (show TaskVerifying = TaskRunning from hs) (by decide))
+  · exact h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
 
 set_option backward.split false in
 theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
@@ -1105,7 +1106,7 @@ theorem ids_clearRound (st : Stepping) (ti : Nat) : ids (clearRound st ti).s.tas
 
 theorem ids_rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
     ids (rerunPassed st ti place w).s.tasks = ids st.s.tasks := by
-  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, hlt, e⟩ <;> rw [e]
+  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, hlt, e⟩ | ⟨-, e⟩ <;> rw [e]
   · exact ids_put rfl rfl
   · have hp : ids (putTask st.s.tasks ti (Rows.passedRerun st ti)) = ids st.s.tasks := ids_put rfl rfl
     have hl' : ti < (putTask st.s.tasks ti (Rows.passedRerun st ti)).length := by
@@ -1116,6 +1117,7 @@ theorem ids_rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (w : StepReco
     obtain ⟨-, hid⟩ := Rows.taskIndex_found_id hl'
     rw [hg] at hid
     exact ids_put hid.symm hp
+  · exact ids_put rfl rfl
 
 set_option backward.split false in
 theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff)

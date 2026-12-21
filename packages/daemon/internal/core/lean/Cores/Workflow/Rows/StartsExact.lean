@@ -764,9 +764,9 @@ theorem ext_mootOwed {pre : List Effect} (st : Stepping) (m : Owed → Bool) (by
         · exact hq
         · exact ext_emit _ _ hq)
 
-theorem ext_mootAgentTask {pre : List Effect} (st : Stepping) (task : String) (by_ : Core.Withdrawal)
-    (h : Ext pre st.effects) : Ext pre (mootAgentTask st task by_).effects := by
-  unfold mootAgentTask withdrawAgentWaits
+theorem ext_withdrawAgentWaits {pre : List Effect} (st : Stepping) (which : AgentWaiter → Bool)
+    (by_ : Core.Withdrawal) (h : Ext pre st.effects) : Ext pre (withdrawAgentWaits st which by_).effects := by
+  unfold withdrawAgentWaits
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => Ext pre q.1.effects) h ?_
   intro _ q hq
@@ -776,6 +776,10 @@ theorem ext_mootAgentTask {pre : List Effect} (st : Stepping) (task : String) (b
     · exact hq
     · show Ext pre (removeAgentWait (emit q.1 _).2 q.2).effects
       exact ext_emit _ _ hq
+
+theorem ext_mootAgentTask {pre : List Effect} (st : Stepping) (task : String) (by_ : Core.Withdrawal)
+    (h : Ext pre st.effects) : Ext pre (mootAgentTask st task by_).effects :=
+  ext_withdrawAgentWaits st _ by_ h
 
 theorem ext_waitAgent {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
     (since : Core.Time) (h : Ext pre st.effects) : Ext pre (waitAgent st t step start since).effects := by
@@ -827,9 +831,9 @@ theorem ext_enterReady {pre : List Effect} (st : Stepping) (t : Task) (step : Li
     refine ext_takeMerge _ _ _ _ _ ?_
     exts
 
-theorem ext_tellMerger {pre : List Effect} (st : Stepping) (ti : Nat) (h : Ext pre st.effects) :
-    Ext pre (tellMerger st ti).effects := by
-  unfold tellMerger
+theorem ext_tellMergerApproval {pre : List Effect} (st : Stepping) (ti : Nat) (h : Ext pre st.effects) :
+    Ext pre (tellMergerApproval st ti).effects := by
+  unfold tellMergerApproval
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
   all_goals first
@@ -860,13 +864,54 @@ theorem ext_oweRerun {pre : List Effect} (st : Stepping) (ti : Nat) (why : Strin
     · exact ext_rerunStart _ _ _ _ _ (by rw [forgetRunningAgent_effects]; exact h)
     · exact h
 
+theorem ext_supersedeReruns {pre : List Effect} (st : Stepping) (t : Task) (h : Ext pre st.effects) :
+    Ext pre (supersedeReruns st t).effects := by
+  unfold supersedeReruns
+  dsimp only [Id.run, pure, bind]
+  apply ext_withdrawAgentWaits
+  refine forIn_inv (β := Stepping) _ _ _ (fun x => Ext pre x.effects) h ?_
+  intro _ x hx
+  split
+  · exact ext_mootOwed _ _ _ hx
+  · exact hx
+
+theorem ext_rerunAgain {pre : List Effect} (st : Stepping) (ti : Nat) (why : String) (stale : List Int64)
+    (newCommit : Bool) (h : Ext pre st.effects) : Ext pre (rerunAgain st ti why stale newCommit).effects := by
+  unfold rerunAgain
+  dsimp only
+  split
+  · exact ext_oweRerun _ _ _ (ext_supersedeReruns _ _ h)
+  · exact ext_supersedeReruns _ _ h
+
+theorem ext_carryLegacyApproval {pre : List Effect} (st : Stepping) (ti : Nat) (head : String) (discarded : Bool)
+    (h : Ext pre st.effects) : Ext pre (carryLegacyApproval st ti head discarded).effects := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact h | exact ext_rerunAgain _ _ _ _ _ h
+
+theorem ext_checkMergerApproval {pre : List Effect} (st : Stepping) (ti : Nat) (h : Ext pre st.effects) :
+    Ext pre (checkMergerApproval st ti).2.effects := by
+  unfold checkMergerApproval discardUnbackedApproval
+  dsimp only
+  repeat' split
+  all_goals first | exact h | exact ext_carryLegacyApproval _ _ _ _ h
+
+theorem ext_tellMerger {pre : List Effect} (st : Stepping) (ti : Nat) (h : Ext pre st.effects) :
+    Ext pre (tellMerger st ti).effects :=
+  ext_tellMergerApproval _ _ (ext_checkMergerApproval _ _ h)
+
 /-- S3: what follows an entry only appends effects. -/
 theorem ext_afterEntry {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (h : Ext pre st.effects) :
     Ext pre (afterEntry st t step).effects := by
   unfold afterEntry
   split
-  · exact ext_tellMerger _ _ (ext_oweRerun _ _ _ h)
   · exact h
+  · split
+    · exact ext_tellMerger _ _ (ext_oweRerun _ _ _ h)
+    · split
+      · exact ext_tellMergerApproval _ _ (ext_checkMergerApproval _ _ h)
+      · exact h
 
 /-- S3: what follows an entry keeps every effect counted. -/
 theorem count_afterEntry_ge (p : Effect → Bool) (st : Stepping) (t : Task) (step : LineStep) :

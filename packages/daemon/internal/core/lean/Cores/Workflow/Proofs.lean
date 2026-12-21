@@ -10384,7 +10384,7 @@ theorem rerunPassed_round {B : Stepping} {i : Nat} {p : Int64} {w : StepRecord} 
     ((rerunPassed B i p w).s.tasks.getD i default).round = (B.s.tasks.getD i default).round := by
   have hP : (putTask B.s.tasks i (Rows.passedRerun B i)).getD i default = Rows.passedRerun B i :=
     getD_putTask_self hi
-  rcases Rows.rerunPassed_tasks B i p w with e | e | ⟨-, -, e⟩
+  rcases Rows.rerunPassed_tasks B i p w with e | e | ⟨-, -, e⟩ | ⟨-, e⟩
   · rw [e]
   · rw [e, hP]; rfl
   · rw [e]
@@ -10397,6 +10397,7 @@ theorem rerunPassed_round {B : Stepping} {i : Nat} {p : Int64} {w : StepRecord} 
     · simp only [putTask]
       rw [getD_set_ne_proof (fun h => hk h.symm), getD_set_self_proof hi]
       rfl
+  · rw [e, getD_putTask_self hi]; rfl
 
 theorem roundSet_roundOpens {a : List Task} {X : Stepping} {ti : Nat} (h : X.s.tasks = a) (by_ : String)
     (w : StepRecord) : RoundSet a (roundOpens X ti by_ w).s.tasks ti := by

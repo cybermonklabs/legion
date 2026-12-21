@@ -314,13 +314,16 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   have keepP : ∀ (X : Stepping) (place : Int64), X.s.tasks = st.s.tasks →
       KeepsMerge ((rerunPassed X ti place w).s.tasks.getD ti default) := by
     intro X place hX
-    rcases Rows.rerunPassed_tasks X ti place w with e | e | ⟨ht, hlt, e⟩
+    rcases Rows.rerunPassed_tasks X ti place w with e | e | ⟨ht, hlt, e⟩ | ⟨-, e⟩
     · rw [e, hX]; exact Or.inl hstand
     · have hti' : ti < X.s.tasks.length := by rw [hX]; exact hti
       rw [e, putTask, SettleFrame.getD_set_self hti']
       exact Or.inl ((standing_reruns _ _).trans (by rw [hX]; exact hstand))
     · rw [e]
       exact Or.inr (Rows.reruns_take ht hlt _)
+    · have hti' : ti < X.s.tasks.length := by rw [hX]; exact hti
+      rw [e, putTask, SettleFrame.getD_set_self hti']
+      exact Or.inl ((standing_reruns _ _).trans ((standing_reruns _ _).trans (by rw [hX]; exact hstand)))
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
