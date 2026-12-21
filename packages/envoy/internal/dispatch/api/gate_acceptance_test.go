@@ -222,6 +222,50 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	}
 }
 
+func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		legion bool
+	}{{"Legion", true}, {"off Legion", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newAcceptanceGateRig(t, false)
+			head := h.Origin.SHA("p11")
+			if row.legion {
+				r.head(t, 70, "legion/"+r.issue, head, nil)
+			}
+			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+				t.Fatal(err)
+			}
+			writePerson := func(name string) int {
+				id := workflowstore.AcceptanceStepID(r.issue, r.repo, 70, head)
+				return dispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
+					"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
+					"result": "passed", "ended_at": at(20), "repo": r.repo, "pull_request": 70, "end_commit": head,
+				}, name).Code
+			}
+			requireAcceptanceReadiness(t, r, head, false)
+			if row.legion {
+				if code := writePerson("alice"); code != http.StatusOK {
+					t.Fatalf("record the assignee's acceptance: HTTP %d", code)
+				}
+				requireAcceptanceReadiness(t, r, head, false)
+				recordProvenGateDaemonRun(t, r, 2, workflowstore.RoleAcceptance, head, h.Clock.Now())
+			} else {
+				if code := writePerson("bob"); code != http.StatusForbidden {
+					t.Fatalf("write an acceptance as a person who is not the assignee: HTTP %d, want 403", code)
+				}
+				requireAcceptanceReadiness(t, r, head, false)
+				if code := writePerson("alice"); code != http.StatusOK {
+					t.Fatalf("record the assignee's acceptance: HTTP %d", code)
+				}
+			}
+			requireAcceptanceReadiness(t, r, head, true)
+		})
+	}
+}
+
 func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
