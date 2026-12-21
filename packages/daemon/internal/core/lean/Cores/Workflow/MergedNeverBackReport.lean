@@ -437,13 +437,15 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
       KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
     exact mout_keepsR hr hk
 
-/-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the owner's sign-offs move
+/-- A `Settle`, from a state whose tasks meet the rows' contract: the held verifying waits are given back where nothing
+verifies, the attestations settle, the owner's sign-offs move
 their tasks on (INFRA-6532 S4), the runs over end, each retro held for children is released or held again, the
 carried joins are asked, and the last pass returns. -/
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
   unfold settle
   obtain ⟨r, hr, hk, hwj, -, -⟩ :=
-    KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
+    KeepsMerged.settleAttestations
+    (KeepsMerged.releaseVerifying (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1)) hc.2.2
   obtain ⟨r2, hr2, hk2⟩ := KeepsMerged.settleSignOffsToRest hr hk hwj hc.2.2
   exact mout_keepsR hr2 (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns hk2))))

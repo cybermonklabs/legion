@@ -933,6 +933,67 @@ theorem returnInputs_keeps (st : Stepping) (ids : List String) (base : FailedInp
     · simp only [hc, Bool.false_eq_true, ↓reduceIte] at hqid ⊢
       exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq hq0 hqid
 
+namespace StartAgentMove
+
+/-! ## Changes that start nothing -/
+
+/-- A live start stays live where its task keeps its state, its wait, its id, its place and its line, the
+owed starts only shrink, and each held start of its earlier self stays held. -/
+theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
+    (hw : u.wait = u0.wait) (hi : u.id = u0.id)
+    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
+    (hW : WaitsAt X u0 → WaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
+  obtain ⟨h1, h3⟩ := h
+  have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
+  refine ⟨hs ▸ h1, ?_⟩
+  rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
+  · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
+  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
+
+/-- A change that puts one task at index `i`, keeping its id, adds no occupant, owes nothing new and keeps the agent
+queue and the generation, is calm where the task it puts is a live start only as the task it replaces was, read from
+the same line, place and owner's retro. -/
+theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
+    (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
+    (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hq : Y.agentWaiters = X.agentWaiters) (hg : Y.generation = X.generation)
+    (hd : (X.tasks.map (·.id)).Nodup)
+    (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
+      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
+  refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
+  intro u hu hl hres
+  by_cases hi : i < X.tasks.length
+  · rw [ht] at hu
+    rcases set_cases hd hi hu with rfl | ⟨hx, hne⟩
+    · exact hT hi hl hres
+    · have hv : SameValidBut X Y T.id := SameValidBut.set hg ha ht hid
+      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+      rintro ⟨w, hwm, h1, h2, h3⟩
+      exact ⟨w, by rw [hq]; exact hwm, h1, h2,
+        by rw [hv w fun e => hne ((h1.symm.trans e).trans hid.symm)]; exact h3⟩
+  · have hY : Y.tasks = X.tasks := by rw [ht, List.set_eq_of_length_le (by omega)]
+    rw [hY] at hu
+    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    rintro ⟨w, hwm, h1, h2, h3⟩
+    exact ⟨w, by rw [hq]; exact hwm, h1, h2, by rw [invalidAgentWait_congr hg hY ha]; exact h3⟩
+
+/-- A task held for a verifying starts nothing: it keeps its state, its hold and every start owed to it, and a held
+task that is a live start was one before the hold, since the verifying wait is no empty wait. -/
+theorem waitVerifying_calm (x : Stepping) (ti : Nat) : Calm x.s (waitVerifying x ti).s := by
+  rcases waitVerifying_cases x ti with e | ⟨-, e⟩
+  · rw [e]
+    exact Calm.refl _
+  · rw [e]
+    refine calm_set rfl rfl rfl rfl rfl (fun o h => h)
+      (fun hi hl _ => ⟨x.s.tasks.getD ti default,
+        (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]; exact List.getElem_mem hi),
+        rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩)
+    rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+    · exact absurd hw (by show WaitVerifying ≠ ""; decide)
+    · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
+end StartAgentMove
+
 /-- A return of the failed inputs keeps the invariant: the task waits for its attestation, the inputs are told, and
 each failed input that is revocable returns. -/
 theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti : ti < st.s.tasks.length)
@@ -946,7 +1007,7 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   obtain ⟨ha, himp, hin⟩ := hg
   by_cases hf : failedFor st ti = []
   · rw [hA.2.2 ha himp hin hf]; exact h
-  rw [returnAttested_input_trace st ti carried ha himp hin hf, returnInputTrace_loop] at hids ⊢
+ at hids ⊢
   have hWg : ProgressEntry.Grows st
       (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)) := by
     unfold failedTells
@@ -957,6 +1018,12 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
     refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
     intro _ _ q hq
     exact (fixed_tellInputHead _ _ _ _ _).keeps hq
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold starting nothing
+  · rw [returnAttested_held_trace st ti carried ha himp hin hf hv]
+    exact holdInputs_inv (fun q : Stepping => AgentInv q.s)
+      (fun x ti' hx => calm_keeps (StartAgentMove.waitVerifying_calm x ti') hx) _ _ hW
+  rw [returnAttested_input_trace st ti carried ha himp hin hf hv, returnInputTrace_loop]
   have hfg := fun (id : String) (q : Stepping) =>
     grows_returnInputStep q (st.s.tasks.getD ti default) (rowAt st.s.rows (st.s.tasks.getD ti default).id
       (st.s.tasks.getD ti default).«at» (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role)

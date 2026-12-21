@@ -24,7 +24,7 @@ effects (`grows_*`), so the ids the settle mints above 0 keep the counter at or 
 
 namespace Workflow
 
-open AwaitAgentRepeat StartAgent StartAgentStep
+open AwaitAgentRepeat StartAgent StartAgentStep StartAgentMove
 
 set_option linter.unusedSimpArgs false
 
@@ -32,45 +32,6 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its wait, its id, its place and its line, the
-owed starts only shrink, and each held start of its earlier self stays held. -/
-theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
-    (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
-    (hW : WaitsAt X u0 → WaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
-  obtain ⟨h1, h3⟩ := h
-  have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, ?_⟩
-  rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
-
-/-- A change that puts one task at index `i`, keeping its id, adds no occupant, owes nothing new and keeps the agent
-queue and the generation, is calm where the task it puts is a live start only as the task it replaces was, read from
-the same line, place and owner's retro. -/
-theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
-    (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
-    (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hq : Y.agentWaiters = X.agentWaiters) (hg : Y.generation = X.generation)
-    (hd : (X.tasks.map (·.id)).Nodup)
-    (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
-      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
-  refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
-  intro u hu hl hres
-  by_cases hi : i < X.tasks.length
-  · rw [ht] at hu
-    rcases set_cases hd hi hu with rfl | ⟨hx, hne⟩
-    · exact hT hi hl hres
-    · have hv : SameValidBut X Y T.id := SameValidBut.set hg ha ht hid
-      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
-      rintro ⟨w, hwm, h1, h2, h3⟩
-      exact ⟨w, by rw [hq]; exact hwm, h1, h2,
-        by rw [hv w fun e => hne ((h1.symm.trans e).trans hid.symm)]; exact h3⟩
-  · have hY : Y.tasks = X.tasks := by rw [ht, List.set_eq_of_length_le (by omega)]
-    rw [hY] at hu
-    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
-    rintro ⟨w, hwm, h1, h2, h3⟩
-    exact ⟨w, by rw [hq]; exact hwm, h1, h2, by rw [invalidAgentWait_congr hg hY ha]; exact h3⟩
 
 theorem getD_mem {l : List Task} {i : Nat} (hi : i < l.length) : l.getD i default ∈ l := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
@@ -92,7 +53,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   have hjX : j < X.tasks.length := hd.1 ▸ hj
   have hg : Y.tasks.getD j default = Y.tasks[j] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-  rcases hd.2.2 j with h | h
+  rcases hd.2.2 j with h | ⟨-, h⟩
   · have hYj : Y.tasks.getD j default = X.tasks.getD j default := hg.trans (by rw [hg] at h; exact h)
     rw [hg] at h
     rw [h] at hl ⊢
@@ -354,6 +315,41 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
   · rw [hq']
   · rw [hq']
 
+
+/-- The end of the waits for a verifying starts nothing: each task keeps its state, its hold and every start owed to
+it, and a released task that is a live start runs, so it waits for its attestation again, which is no empty wait. -/
+theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s := by
+  rw [releaseVerifying_eq]
+  split
+  · exact Calm.refl _
+  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+  · show ((x.s.tasks.map releasedTask).map (·.id)) = x.s.tasks.map (·.id)
+    rw [List.map_map]
+    congr 1
+    funext t
+    obtain ⟨w, hw⟩ := releasedTask_eq t
+    show (releasedTask t).id = t.id
+    rw [hw]
+  · intro u hu hl _
+    obtain ⟨u0, hu0, rfl⟩ := List.mem_map.mp hu
+    by_cases hv : (u0.wait != WaitVerifying) = true
+    · have he : releasedTask u0 = u0 := by unfold releasedTask; rw [if_pos hv]
+      rw [he] at hl ⊢
+      exact ⟨u0, hu0, rfl, rfl, rfl, rfl, hl⟩
+    · have he : releasedTask u0 =
+          { u0 with wait := if (u0.state == TaskPassed) = true then "" else WaitAttestation } := by
+        unfold releasedTask
+        rw [if_neg hv]
+      rw [he] at hl ⊢
+      have hwa : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+        rw [if_neg (by rw [(hl.1 : u0.state = TaskRunning)]; decide)]
+      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
+      rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+      · have hw' : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = "" := hw
+        rw [hwa] at hw'
+        exact absurd hw' (by show WaitAttestation ≠ ""; decide)
+      · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
 /-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodup) :
     Calm x.s (rejoinAttester x ti).s := by
@@ -361,6 +357,8 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodu
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
+  split
+  · exact waitVerifying_calm x ti
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
     rintro - ⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
@@ -522,8 +520,11 @@ theorem grows_returnLacking (st : Stepping) : ProgressEntry.Grows st (returnLack
     show ProgressEntry.Grows st (lackingStep st.s t q)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact hq.trans (ProgressEntry.grows_returnInput _ _ _ _ _)
+    · rename_i hc
+      split
+      · exact calm_keeps (waitVerifying_calm q _) hq
+      · rw [← returnInput_moved]
+        exact hq.trans (ProgressEntry.grows_returnInput _ _ _ _ _)
     · split
       · exact hq.trans (ProgressEntry.grows_rejoinAttester _ _)
       · exact hq
@@ -577,7 +578,7 @@ theorem settle_keeps_of
         AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt) (hids : IdsPositive (settle s at_).2) :
     AgentInv (settle s at_).1 := by
-  let A0 : Stepping := { s, effects := [], «at» := at_ }
+  let A0 : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
   let A1 := settleAttestations A0
   let A2 := endOverRuns A1 none
   let A3 := releaseHeldRetro A2
@@ -591,7 +592,7 @@ theorem settle_keeps_of
   have c2 : 0 ≤ A2.s.lastEffect.toInt := StartAgentMove.counter (grows_endOverRuns A1 none) c1 h2
   have c3 : 0 ≤ A3.s.lastEffect.toInt := StartAgentMove.counter (grows_releaseHeldRetro A2) c2 h3
   have c4 : 0 ≤ A4.s.lastEffect.toInt := StartAgentMove.counter (grows_joinCarried A3) c3 h4
-  have k1 : AgentInv A1.s := settleAttestations_keeps_of hmove A0 h h0 h1
+  have k1 : AgentInv A1.s := settleAttestations_keeps_of hmove A0 (calm_keeps (releaseVerifying_calm _) h) h0 h1
   have k2 : AgentInv A2.s := endOverRuns_keeps A1 none k1
   have k3 : AgentInv A3.s := releaseHeldRetro_keeps A2 k2 c2 h3
   have k4 : AgentInv A4.s := joinCarried_keeps A3 k3

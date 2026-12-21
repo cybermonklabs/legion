@@ -38,7 +38,7 @@ def waitsPass (st : Stepping) : Stepping := st
 /-- `settle` (`Step.lean:1693-1696`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest (settleAttestations st)) none)))
+  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1780-1795`) over `settlePass pass`. -/

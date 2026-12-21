@@ -39,6 +39,55 @@ theorem grows_acceptedMove (p : Phase) (t : Task) (n : Nat) (x : Stepping) :
 theorem acceptedMove_keeps {P : List (String × Int64)} {x : Stepping} (h : ProgressEntry.Keeps P x) (p : Phase)
     (t : Task) (n : Nat) : ProgressEntry.Keeps P (acceptedMove p t n x) :=
   h.frame (by rw [acceptedMove_s]; exact ProgressEntry.Same.refl _) (grows_acceptedMove p t n x)
+/-- One pass of the settle (`settlePass`) keeps every property of a stepping that its moves keep. -/
+theorem pass_keeps_of (K : Stepping → Prop)
+    (hFin : ∀ st, K st → K (finishAttested st))
+    (hRej : ∀ st ti, K st → ti < st.s.tasks.length → K (rejoinAttester st ti))
+    (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
+      (st.s.tasks.getD ti default).state = TaskRunning →
+      (st.s.tasks.getD ti default).wait = WaitAttestation →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      K (moveOn st ti c n w))
+    (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settlePass st) := by
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · have hW := whole_finishAttested st
+    have h0 : Inv st (finishAttested st).s.tasks 0 (finishAttested st) ∧ K (finishAttested st) := by
+      obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
+      refine ⟨⟨⟨ha, hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩, hFin st h⟩
+      rcases hd j with h | ⟨hp, h⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl ⟨hp, h⟩)
+    refine (forIn_pos (P := fun n x => Inv st (finishAttested st).s.tasks n x ∧ K x) _ _ _ h0 ?_).2
+    intro n hn x ⟨hx, hK⟩
+    have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
+    have hxl : n < x.s.tasks.length := by
+      rw [length_of_ids hx.1.2.2.1, ← length_of_ids hids]; exact hn
+    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hx.1.2.2.1]; exact hN
+    have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
+      rw [← getD_id (hx.1.2.2.1.trans hids.symm) n]
+      exact taskIndex_nodup hxN hxl
+    have hS := hW.2
+    try dsimp only
+    rw [hti]
+    try dsimp only
+    split
+    · exact ⟨_, rfl, rejoin_step hx (fun _ _ _ _ => hS n), hRej x n hK hxl⟩
+    split
+    · exact ⟨_, rfl, hx.skip, hK⟩
+    rename_i hB
+    obtain ⟨hr, hw, hok⟩ := move_guard hB
+    have hT : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default :=
+      (hx.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
+    repeat' split
+    all_goals refine ⟨_, rfl, ?_⟩
+    all_goals first
+      | with_reducible exact ⟨hx.skip, hK⟩
+      | with_reducible exact ⟨rejoin_step hx (fun _ _ _ _ => hS n), hRej x n hK hxl⟩
+      | exact ⟨move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+          hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)⟩
 
 /-- One pass of the settle (`settlePass`) keeps every property of a stepping that `finishAttested`, `rejoinAttester`,
 `moveOn` and `acceptedMove` keep at any index: the grown effects, or a wrapped counter (`ProgressEntry.Bad`). -/

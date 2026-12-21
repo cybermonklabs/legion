@@ -65,7 +65,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -125,11 +125,12 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
+	machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)

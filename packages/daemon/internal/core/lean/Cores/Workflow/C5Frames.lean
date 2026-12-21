@@ -186,10 +186,12 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
     (place = source.«at» + 1 ∨
       (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
+/-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
+(`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
-      target.wait = WaitAttestation ∧ place = target.«at» + 1
+      (target.wait = WaitAttestation ∨ target.wait = WaitVerifying) ∧ place = target.«at» + 1
 
 /-- The checks of rule 1 and of the report's generation (rules 3 and 4), which `lateMember` reads as `reportOn` does:
 the copy's `lateMember`, `Step.lean:1522`; its Go twin, `packages/daemon/internal/core/workflow/step.go:113`
