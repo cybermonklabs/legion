@@ -45,6 +45,15 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+
+Set `BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a separate `host:port` to expose GitHub quota
+gauges from replies the airlock proxy already receives from the GitHub API. The listener serves
+only `GET /metrics` and `HEAD /metrics`, not the broker's general metrics, health checks, or API. Leave the
+setting empty to disable it. The broker does not start if the configured address cannot be bound.
+Rate-limit refusals are recorded without an installation label when the credential's installation
+is unknown. A GraphQL rate-limit error carried only in an HTTP `200` response body is not observed;
+the proxy streams that body without reading it ahead.
+
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
 This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.

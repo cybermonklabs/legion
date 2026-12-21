@@ -1,0 +1,228 @@
+package proxy
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestGitHubQuotaObservesUpstreamRefusalsOnly(t *testing.T) {
+	log := newLogCapture()
+	quota := githubrate.NewQuotaObserver(slog.New(log), nil)
+	r := newGitHubConditionalRig(t, Options{GitHubAPIHost: boundHost, GitHubQuota: quota})
+	client := r.client(workerPlaceholder)
+
+	for _, row := range []struct {
+		name, host string
+		status     int
+		remaining  string
+		class, id  string
+	}{
+		{"primary", boundHost, http.StatusForbidden, "0", "primary", "1234:ABCD:123:ABC"},
+		{"secondary", boundHost, http.StatusTooManyRequests, "18", "secondary", "not-a-request-id"},
+		{"permission", boundHost, http.StatusForbidden, "18", "", ""},
+		{"other host", conditionalHost, http.StatusTooManyRequests, "18", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const body = `{"message":"Resource not accessible by integration"}`
+			r.answerWith(conditionalAnswer(row.status, http.Header{
+				"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {row.remaining},
+				"X-Github-Request-Id": {row.id},
+			}, body))
+			before := len(log.lines(githubrate.QuotaRefusalMsg))
+			got, carried := conditionalRead(t, r, client, http.MethodGet, "https://"+row.host+"/repos/acme/example", nil)
+			if got.StatusCode != row.status || carried != body {
+				t.Fatalf("carried response = %d %q, want %d %q", got.StatusCode, carried, row.status, body)
+			}
+			lines := log.lines(githubrate.QuotaRefusalMsg)[before:]
+			if row.class == "" {
+				if len(lines) != 0 {
+					t.Fatalf("got %d quota events, want none", len(lines))
+				}
+				return
+			}
+			if len(lines) != 1 {
+				t.Fatalf("got %d quota events, want one %s refusal", len(lines), row.class)
+			}
+			fields := lines[0].fields
+			for key, want := range map[string]string{"class": row.class, "resource": "core"} {
+				if fields[key] != want {
+					t.Errorf("%s = %v, want %q", key, fields[key], want)
+				}
+			}
+			if at, ok := fields["observed_timestamp_seconds"].(int64); !ok || at <= 0 {
+				t.Errorf("refusal observation time = %v, want a Unix timestamp", fields["observed_timestamp_seconds"])
+			}
+			wantFields := 3
+			if row.class == "primary" {
+				wantFields++
+			}
+			if len(fields) != wantFields {
+				t.Errorf("refusal recorded %d fields, want only the typed fields (%d)", len(fields), wantFields)
+			}
+			if _, ok := fields["installation"]; ok {
+				t.Error("a refusal with no selected installation metadata was attributed")
+			}
+			if row.class == "primary" && fields["request_id"] != row.id {
+				t.Error("the primary refusal lost the upstream request ID")
+			}
+			if _, ok := fields["request_id"]; row.class == "secondary" && ok {
+				t.Error("the refusal recorded a non-GitHub request ID")
+			}
+		})
+	}
+	if got := len(r.requests()); got != 4 {
+		t.Errorf("upstream received %d requests, want exactly the four callers made", got)
+	}
+	if got := quota.Snapshot(); len(got.Refusals) != 2 || len(got.Windows) != 0 {
+		t.Errorf("unattributed calls yielded %d refusals and %d budget windows, want 2 and 0", len(got.Refusals), len(got.Windows))
+	}
+}
+
+func TestGitHubQuotaTransportObservesBeforeConditionalReplay(t *testing.T) {
+	clock := fakeClock()
+	start := clock.Now()
+	quota := githubrate.NewQuotaObserver(nil, clock.Now)
+	proxy := &Server{clock: clock}
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("If-None-Match") == `"original"`:
+			setQuotaFixtureHeaders(w.Header(), start.Add(15*time.Minute), 99)
+			w.WriteHeader(http.StatusNotModified)
+		case r.URL.Path == "/second":
+			setQuotaFixtureHeaders(w.Header(), start.Add(9*time.Minute), 40)
+			fmt.Fprint(w, "second window")
+		case r.URL.Path == "/lower":
+			setQuotaFixtureHeaders(w.Header(), start.Add(5*time.Minute), 20)
+			fmt.Fprint(w, "below peak")
+		case r.URL.Path == "/secondary":
+			w.Header().Set("X-RateLimit-Resource", "core")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, "too many requests")
+		default:
+			setQuotaFixtureHeaders(w.Header(), start.Add(5*time.Minute), 82)
+			w.Header().Set("ETag", `"original"`)
+			fmt.Fprint(w, "original body")
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	read := func(path, wantBody string, installation int64, wantStatus int) boundResult {
+		t.Helper()
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, upstream.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := boundResult{}
+		transport := proxy.boundResponseTransport(upstream.Client().Transport, &result, githubQuotaReply{observer: quota, installation: installation}, true, "")
+		got, err := transport.RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDownstream := wantStatus
+		if wantStatus == http.StatusNotModified {
+			wantDownstream = http.StatusOK
+		}
+		if body := bodyOf(t, got); got.StatusCode != wantDownstream || body != wantBody {
+			t.Fatalf("%s: downstream=%d %q; want %d %q", path, got.StatusCode, body, wantDownstream, wantBody)
+		}
+		return result
+	}
+	read("/first", "original body", 101, http.StatusOK)
+	// A second reset within five minutes must not replace the earlier peak.
+	read("/second", "second window", 101, http.StatusOK)
+	read("/second", "second window", 202, http.StatusOK)
+	clock.Advance(time.Minute)
+	read("/lower", "below peak", 101, http.StatusOK)
+	clock.Advance(time.Minute)
+	replay := read("/first", "original body", 101, http.StatusNotModified)
+	if replay.cache != "revalidated" {
+		t.Fatalf("cache result = %q, want a real 304 translated into a cached 200", replay.cache)
+	}
+
+	want := map[string]githubrate.QuotaWindow{
+		"101/0": {Used: 82, Remaining: 18, Limit: 100, Reset: start.Add(5 * time.Minute), ObservedAt: start, LatestAt: start.Add(time.Minute)},
+		"101/1": {Used: 40, Remaining: 60, Limit: 100, Reset: start.Add(9 * time.Minute), ObservedAt: start, LatestAt: start},
+		"202/0": {Used: 40, Remaining: 60, Limit: 100, Reset: start.Add(9 * time.Minute), ObservedAt: start, LatestAt: start},
+	}
+	got := quota.Snapshot()
+	if len(got.Windows) != len(want) || len(got.Refusals) != 0 {
+		t.Fatalf("quota after upstream positives and cache replay: %+v; want 3 windows and no refusal", got)
+	}
+	for _, window := range got.Windows {
+		key := window.Installation + "/" + strconv.Itoa(window.Slot)
+		if window.Resource != "core" {
+			t.Errorf("%s resource = %q, want core", key, window.Resource)
+		}
+		window.QuotaSource, window.Slot = githubrate.QuotaSource{}, 0
+		if window != want[key] {
+			t.Errorf("%s window = %+v; want %+v", key, window, want[key])
+		}
+		delete(want, key)
+	}
+	if replay.upstreamStatus != http.StatusNotModified {
+		t.Errorf("recorded upstream status = %d, want 304", replay.upstreamStatus)
+	}
+
+	read("/secondary", "too many requests", 202, http.StatusTooManyRequests)
+	refusals := quota.Snapshot().Refusals
+	if len(refusals) != 1 || refusals[0] != (githubrate.QuotaRefusal{
+		QuotaSource: githubrate.QuotaSource{Installation: "202", Resource: "core"},
+		Class:       "secondary", At: start.Add(2 * time.Minute),
+	}) {
+		t.Errorf("refusals = %+v, want only installation 202's actual secondary refusal", refusals)
+	}
+}
+
+func TestGitHubQuotaIgnoresLocalHoldAndTLSFailure(t *testing.T) {
+	t.Run("local hold", func(t *testing.T) {
+		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldPerson: projectaccess.MemberFull})
+		dispatch.SetHeld(heldPerson, true)
+		access := projectaccess.New(dispatch.URL, &standInAccount{bearer: dispatch.Token}, nil)
+		quota := githubrate.NewQuotaObserver(nil, nil)
+		r := newGitHubConditionalRig(t, Options{Hold: hold.New(hold.Config{Access: access}), GitHubQuota: quota})
+		client := r.client(workerPlaceholder)
+		conditionalGet(t, r, client, "/fixture", nil)
+		connection := testConnection()
+		connection.Operator = heldPerson
+		r.grants.setConnection(workerPlaceholder, connection)
+		answer, _ := r.get(client, "https://"+conditionalHost+"/fixture", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusForbidden || answer.Header.Get(codeHeader) != "MEMBERSHIP_HELD" {
+			t.Fatalf("local hold = %d / %q, want membership hold", answer.StatusCode, answer.Header.Get(codeHeader))
+		}
+		if len(r.requests()) != 1 || len(quota.Snapshot().Refusals) != 0 {
+			t.Fatal("the held request reached the upstream or became a GitHub refusal")
+		}
+	})
+	t.Run("TLS failure", func(t *testing.T) {
+		quota := githubrate.NewQuotaObserver(nil, nil)
+		r := newGitHubConditionalRig(t, Options{GitHubQuota: quota})
+		// A real TLS peer, but its certificate is not a certificate for the API.
+		r.dialTo[conditionalHost+":443"] = r.dialTo[tunnelHost+":443"]
+		answer, _ := r.get(r.client(workerPlaceholder), "https://"+conditionalHost+"/fixture", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusBadGateway {
+			t.Fatalf("TLS failure = %d, want 502", answer.StatusCode)
+		}
+		if len(r.requests()) != 0 || len(quota.Snapshot().Refusals) != 0 {
+			t.Fatal("a failed TLS handshake became an upstream reply")
+		}
+	})
+}
+
+func setQuotaFixtureHeaders(h http.Header, reset time.Time, used int) {
+	h.Set("X-RateLimit-Resource", "core")
+	h.Set("X-RateLimit-Limit", "100")
+	h.Set("X-RateLimit-Used", strconv.Itoa(used))
+	h.Set("X-RateLimit-Remaining", strconv.Itoa(100-used))
+	h.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+}

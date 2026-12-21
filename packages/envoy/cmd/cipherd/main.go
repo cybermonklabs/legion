@@ -39,6 +39,8 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrate/quotametrics"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -404,11 +406,8 @@ func main() {
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
-	// The one registry every metric this process serves is built on, and the one the metrics
-	// port serves (BROKER_METRICS_LISTEN_ADDR). The policy's store-read counter is built on it
-	// here, before the loader that counts through it takes the first load, so the boot's own
-	// reads are counted with every read after them; broker_unservable_secrets, which reads the
-	// live policy, is registered on it once that first load has answered (LoadPolicy).
+	// Register policy reads before the first load so the general metrics port counts boot
+	// reads too. The live-policy gauge is registered after the load returns (LoadPolicy).
 	registry := metrics.New()
 	// The broker's client of the Dispatch at BROKER_PROJECT_ACCESS_URL, nil when it is unset.
 	// Project access is read by the token exchange, every enrollment and secret request, an
@@ -529,10 +528,11 @@ func main() {
 		// (BROKER_EDGE_LISTEN_ADDR): with none, the broker binds nothing for it.
 		ListenEdge: edgeListen(cfg),
 		// The metrics port, bound by the same boot after the others, on every deployment.
-		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
-		ListenWait:    rereadListenWait,
-		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:           slog.Default(),
+		ListenMetrics:            listenTCP(cfg.MetricsListenAddr),
+		ListenGitHubQuotaMetrics: githubQuotaMetricsListen(cfg.GitHubQuotaListenAddr),
+		ListenWait:               rereadListenWait,
+		Catchup:                  func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:                      slog.Default(),
 	})
 	fatal(err)
 	// A boot signalled before it had bound anything answers no serving context, having logged the
@@ -850,6 +850,10 @@ func main() {
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       2 * time.Minute,
 	}
+	var githubQuota *githubrate.QuotaObserver
+	if started.GitHubQuotaMetricsListener != nil {
+		githubQuota = githubrate.NewQuotaObserver(slog.Default(), nil)
+	}
 	// The airlock's proxy port, for a deployment that has one: the same proxy rules every
 	// release reads, the same request machine the API decides with - the proxy's two reads are
 	// its AirlockConnection and AirlockValues - and the authority built at the top of main.
@@ -904,6 +908,7 @@ func main() {
 			NoKind:         cfg.AirlockTestNoKind,
 			AzureAuthority: cfg.AirlockTestAzureAuthority,
 			GitHubAPIHost:  cfg.AirlockTestGitHubAPIHost,
+			GitHubQuota:    githubQuota,
 		})
 		airlockProxy.Store(proxyServer)
 	}
@@ -920,9 +925,8 @@ func main() {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
-	// The metrics port's own server, on the socket the boot bound: the scrape of the registry
-	// every metric above is built on, and the NATS auth service's liveness (metricsHandler). Its
-	// timeouts are the API's, since a scraper is a caller like any other to the server.
+	// The general metrics port serves the broker's registry and the NATS auth service's liveness.
+	// Scrape servers use the API's timeouts.
 	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
 		Handler:           metricsHandler(registry, &callout),
@@ -930,6 +934,16 @@ func main() {
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,
 		IdleTimeout:       srv.IdleTimeout,
+	}
+	var quotaMetricsServer *http.Server
+	if githubQuota != nil {
+		quotaMetricsServer = &http.Server{
+			Handler:           quotametrics.Handler(githubQuota),
+			ReadHeaderTimeout: srv.ReadHeaderTimeout,
+			ReadTimeout:       srv.ReadTimeout,
+			WriteTimeout:      srv.WriteTimeout,
+			IdleTimeout:       srv.IdleTimeout,
+		}
 	}
 	// From here a second signal belongs to the drain below rather than to the watchdog's exit:
 	// the socket is bound and srv.Serve is about to take it, so there are requests to finish and
@@ -973,6 +987,15 @@ func main() {
 			stopNotify()
 		}
 	}()
+	if quotaMetricsServer != nil {
+		slog.Info("broker GitHub quota metrics listening", "addr", started.GitHubQuotaMetricsListener.Addr().String())
+		go func() {
+			if err := quotaMetricsServer.Serve(started.GitHubQuotaMetricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: GitHub quota metrics serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
 	// The NATS auth service starts once the broker serves, so a connection it admits can trade
 	// and introspect against a broker that answers; it answers in the replicas' queue group until
 	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
@@ -1022,17 +1045,21 @@ func main() {
 	}
 	// nil when this deployment has no airlock, which is what brokerStop reads as "there is no
 	// proxy port to drain", and the same for the edge.
-	var airlockShutdown, edgeShutdown func(ctx context.Context) error
+	var airlockShutdown, edgeShutdown, quotaMetricsShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
 	}
 	if edgeServer != nil {
 		edgeShutdown = edgeServer.Shutdown
 	}
+	if quotaMetricsServer != nil {
+		quotaMetricsShutdown = quotaMetricsServer.Shutdown
+	}
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		ShutdownGitHubQuotaMetrics: quotaMetricsShutdown,
+		EndServing:                 started.EndServing, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }
@@ -1611,6 +1638,13 @@ func edgeListen(cfg config.Config) func() (net.Listener, error) {
 		return nil
 	}
 	return listenTCP(cfg.EdgeListenAddr)
+}
+
+func githubQuotaMetricsListen(addr string) func() (net.Listener, error) {
+	if addr == "" {
+		return nil
+	}
+	return listenTCP(addr)
 }
 
 // peerReread is the reread listener's Refresh (reread.Listener): the reread of name another pod

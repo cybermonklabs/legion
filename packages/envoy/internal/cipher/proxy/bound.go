@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -306,9 +307,15 @@ func (rate githubRate) fields() []any {
 	return fields
 }
 
+type githubQuotaReply struct {
+	observer     *githubrate.QuotaObserver
+	installation int64 // The selected credential's installation, or zero when unknown.
+}
+
 type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
+	quota  githubQuotaReply
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -316,8 +323,24 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
 		t.result.rate = githubRateOf(answer.Header)
+		if err == nil && t.quota.observer != nil {
+			var installation string
+			if t.quota.installation > 0 {
+				installation = strconv.FormatInt(t.quota.installation, 10)
+			}
+			t.quota.observer.ObserveResponse(installation, r.URL.Path, answer)
+		}
 	}
 	return answer, err
+}
+
+func (s *Server) boundResponseTransport(base http.RoundTripper, result *boundResult, quota githubQuotaReply, conditionalGET bool, credential string) http.RoundTripper {
+	upstream := &boundStatusTransport{base: base, result: result, quota: quota}
+	if !conditionalGET {
+		return upstream
+	}
+	result.cache = "none"
+	return &githubConditionalTransport{base: upstream, cache: &s.githubCache, clock: s.clock, result: result, credential: credential}
 }
 
 // connectionHeaders belong to one connection, not to the forwarded representation.
@@ -859,8 +882,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// transport, so each destination takes the requests of its one host and no other.
 	var transport http.RoundTripper = s.upstream
 	scheme, upstreamHost := "https", info.target
-	if d := s.destinationOf(info.host); d != nil {
-		transport, scheme, upstreamHost = d.transport, d.upstream.URL.Scheme, d.upstream.URL.Host
+	destination := s.destinationOf(info.host)
+	if destination != nil {
+		transport, scheme, upstreamHost = destination.transport, destination.upstream.URL.Scheme, destination.upstream.URL.Host
 		// A call the destination did not answer is answered without the transport's error,
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
@@ -872,11 +896,20 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
 	result := &boundResult{account: account}
-	transport = &boundStatusTransport{base: transport, result: result}
-	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
-		result.cache = "none"
-		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
+	githubAPI := info.host == s.gitHubAPIHost
+	var quota githubQuotaReply
+	if githubAPI && info.port == 443 && destination == nil {
+		quota.observer = s.gitHubQuota
+		if holdsPlaceholder && value != "" {
+			if auth := header.Values("Authorization"); len(auth) == 1 {
+				scheme, carried, ok := strings.Cut(auth[0], " ")
+				if ok && carried == value && (strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token")) {
+					quota.installation = secret.GitHubScopes[chosen.slot].InstallationID
+				}
+			}
+		}
 	}
+	transport = s.boundResponseTransport(transport, result, quota, githubAPI && r.Method == http.MethodGet, value)
 	// An Event Streams create the chooser placed is recorded with the secret, slot and installation
 	// it went out under, so a later call by the subscription's id goes there on any pod.
 	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Secret != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
