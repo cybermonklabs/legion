@@ -218,7 +218,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
 def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
+  let (holds, st) := holdsStart st t movedBack carried reason ended
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
@@ -286,9 +286,9 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
     st := { st with s.tasks := putTask st.s.tasks ii input }
     let owed := st.effects.length
     st := enterMovedBack st input true carried "" default
-    st := { st with effects := oweFailedFrom st.effects owed id why }
+    st := { st with effects := oweFailedFrom st.effects owed id place why }
     for e in st.effects.drop owed do
-      if e.kind == EffectAwaitAgent && e.owe.task == id then
+      if e.kind == EffectAwaitAgent && e.owe.task == id && e.owe.place == place then
         st := setAgentWaitFailure st e.id why
   return (true, st)
 
@@ -595,7 +595,7 @@ def agentAvailableMovedBack (s : State) (at_ : Core.Time) (generation : Int64)
     st := removeAgentWait st i
     let t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default
+    let (holds, st') := holdsStart st t w.start.movedBack w.start.report w.start.reason default
     st := st'
     if holds then
       st := rememberHeldRetroAgent st t.id

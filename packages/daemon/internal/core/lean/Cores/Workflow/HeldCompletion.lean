@@ -1,5 +1,7 @@
+import Cores.Workflow.Fact
 import Cores.Workflow.Proofs
 import Cores.Workflow.PullRequestRules
+import Cores.Workflow.SettleAttest
 
 /-!
 # A completion is held only while its pull request can still change
@@ -44,8 +46,10 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   at another head; `PullRequestRules.refused`) and moves on otherwise (`PullRequestRules.moved`). `hold_ends_rule`
   proves it of the copy. `refused_entry` states that refusal whole as an entry of the task's place (`Entry`, from
   `Proofs.lean`), and `refused_next_move`, through `enter_nextMove`, that the task then has a next move there
-  (`HasNextMove`: its start owed, or held for its agent) with the refusal's words as that start's reason.
-  `NextMoveAfterEnd` states that over a step function, and `ended_hold_next_move` proves it of the copy.
+  (`HasNextMove`: its start owed, or held for its agent) with the refusal's words as that start's reason; where the
+  task's place is a step of a group of joined steps, that holds where the refusal mints ids above 0 (CHECK 2026-12-21
+  03:16Z, the episode wrap: `SettleAttest.enterGroup_head`). `NextMoveAfterEnd` states that over a step function, and
+  `ended_hold_next_move` proves it of the copy.
 - `Cases`: the table cases, kernel-checked on the copy's `step`.
 
 `Faults/NoPullRefused.lean` plants the refusal of a completion with no pull request known yet,
@@ -329,13 +333,15 @@ theorem rememberRunningAgent_effects (q : Stepping) (t : Task) (step : LineStep)
   rw [h]
 
 /-- An entry of `T'` at its place, where `T'` stands at index `i` and no hold applies (its step neither a retro's nor a
-merge's, and no children's hold from a notice of no phase), at a step that neither accepts nor merges, leaves `T'` a
-next move there and emits the owed or held start of it there with the entry's reason (`enter_eq`, `holdsStart_none`,
-`enterRest_ready` with `enterReady_owe`, `enterRest_busy` with `waitAgent_agentWaiters`, `Proofs.lean`). -/
+merge's, and no children's hold from a notice of no phase), at a step that neither accepts nor merges, every effect it
+appends with an id above 0, leaves `T'` a next move there and emits the owed or held start of it there with the
+entry's reason (`enter_eq`, `holdsStart_none`, `enterRest_ready` with `enterReady_owe`, `enterRest_busy` with
+`waitAgent_agentWaiters`, `Proofs.lean`; a group's entry, `enterRest_group` with `SettleAttest.enterGroup_head`). -/
 theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (reason : String)
     (hti : (taskIndex X.s.tasks T'.id).1 = i) (hget : X.s.tasks.getD i default = T')
     (hhb : (heldBefore T').2 = false) (hacc : (stepAt T' T'.«at»).1.phase ≠ Accepting)
-    (hmerge : (stepAt T' T'.«at»).1.phase ≠ Merging) :
+    (hmerge : (stepAt T' T'.«at»).1.phase ≠ Merging)
+    (hp : ∀ e ∈ (enter X T' mb c reason default).effects.drop X.effects.length, 0 < e.id) :
     HasNextMove (enter X T' mb c reason default).s T'.id T'.«at» ∧
       ∃ g ∈ (enter X T' mb c reason default).effects, StartOf T'.id T'.«at» reason g := by
   have hF : (forgetRunningAgent X T'.id).s.tasks = X.s.tasks := by rw [forgetRunningAgent_spec]
@@ -352,40 +358,45 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
     unfold childrenHold openChildHolds
     simp [hdp, Planning, Implementing, Testing, Reviewing, StepPhase, Accepting]
   have hti' : (taskIndex (forgetRunningAgent X T'.id).s.tasks T'.id).1 = i := by rw [hF]; exact hti
-  rw [enter_eq]
-  dsimp only
-  rw [holdsStart_none hti' hr hc]
-  simp only [hhb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hti', hF, hget]
+  rw [enter_eq] at hp ⊢
+  dsimp only at hp ⊢
+  rw [holdsStart_none hti' hr hc] at hp ⊢
+  simp only [hhb, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hp ⊢
+  rw [hti', hF, hget] at hp ⊢
   have ha : ((stepAt T' T'.«at»).1.phase == Accepting) = false := by simpa using hacc
-  unfold HasNextMove StartOf
-  cases hb : agentBusy (forgetRunningAgent X T'.id).s T' (stepAt T' T'.«at»).1
-      (claimOf (forgetRunningAgent X T'.id).s T' T'.«at»)
-  · rw [enterRest_ready _ _ _ _ _ _ ha hb]
-    have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeAtMove (forgetRunningAgent X T'.id).s T') = false := by
-      simp [hmerge]
-    have hmb : ((stepAt T' T'.«at»).1.phase == Merging && T'.pullState == PullRequestMerged &&
-        T'.pullMergedIntoIssueBase) = false := by
-      simp [hmerge]
-    rw [enterReady_owe _ _ _ _ _ _ _ _ ht hmb]
-    have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging && onMainByOwnPullRequest T') = true) := by
-      simp [hmerge]
-    dsimp only
-    rw [if_neg hcm, tellEnded_spec]
-    dsimp only
-    rw [rememberRunningAgent_owed, rememberRunningAgent_effects]
-    refine ⟨Or.inl ?_, ?_⟩
-    · simp
-    · simp [owedEffects, or_and_right, exists_or]
-  · rw [enterRest_busy _ _ _ _ _ _ ha hb]
-    dsimp only
-    rw [tellEnded_spec]
-    dsimp only
-    refine ⟨Or.inr ?_, ?_⟩
-    · rw [waitAgent_agentWaiters]
-      exact ⟨_, mem_put_self _ _ _, rfl, rfl⟩
-    · rw [waitAgent_eq]
-      simp [or_and_right, exists_or]
+  cases hg : (grouped T' && isStepPlace T' T'.«at»)
+  · unfold HasNextMove StartOf
+    cases hb : agentBusy (forgetRunningAgent X T'.id).s T' (stepAt T' T'.«at»).1
+        (claimOf (forgetRunningAgent X T'.id).s T' T'.«at»)
+    · rw [enterRest_ready _ _ _ _ _ _ ha hb hg]
+      have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeAtMove (forgetRunningAgent X T'.id).s T') =
+          false := by
+        simp [hmerge]
+      have hmb : ((stepAt T' T'.«at»).1.phase == Merging && T'.pullState == PullRequestMerged &&
+          T'.pullMergedIntoIssueBase) = false := by
+        simp [hmerge]
+      rw [enterReady_owe _ _ _ _ _ _ _ _ ht hmb]
+      have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging && onMainByOwnPullRequest T') = true) := by
+        simp [hmerge]
+      dsimp only
+      rw [if_neg hcm, tellEnded_spec]
+      dsimp only
+      rw [rememberRunningAgent_owed, rememberRunningAgent_effects]
+      refine ⟨Or.inl ?_, ?_⟩
+      · simp
+      · simp [owedEffects, or_and_right, exists_or]
+    · rw [enterRest_busy _ _ _ _ _ _ ha hb hg]
+      dsimp only
+      rw [tellEnded_spec]
+      dsimp only
+      refine ⟨Or.inr ?_, ?_⟩
+      · rw [waitAgent_agentWaiters]
+        exact ⟨_, mem_put_self _ _ _, rfl, rfl⟩
+      · rw [waitAgent_eq]
+        simp [or_and_right, exists_or]
+  · -- The group's entry: its first member's start, at the task's place, owed or held (`enterGroup_head`).
+    rw [enterRest_group _ _ _ _ _ _ hg] at hp ⊢
+    exact SettleAttest.enterGroup_head X _ T' mb c reason default (Rows.EnterExact.mints_forget X T'.id) hg hacc hp
 
 /-- A next move and a start's effect are kept by an `emit` after them. -/
 theorem nextMove_emit {E : Stepping} {f : Effect} {id : String} {place : Int64} {P : Effect → Prop}
@@ -455,10 +466,12 @@ theorem refused_entry (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : N
 
 /-- A task the merge's refusal enters has a next move in implementing: its start at its place, whose step is of the
 implementing phase, is owed or held for its agent, and the refusal's words, naming the merged head, are that start's
-reason. -/
+reason, where every effect the refusal emits has an id above 0. -/
 theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hn : PullRequestRules.namedTask s p = some ti)
-    (hI : standing (s.tasks.getD ti default) = Implementing) :
+    (hI : standing (s.tasks.getD ti default) = Implementing)
+    (hids : Progress.IdsPositive (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
+      (PullRequestRules.implementerRow s (s.tasks.getD ti default))).2) :
     (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing ∧
       HasNextMove (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
         (PullRequestRules.implementerRow s (s.tasks.getD ti default))).1
@@ -500,6 +513,11 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
       effects := [], «at» := t } ti (reentered (s.tasks.getD ti default)) true default
     (settledPullRequestWords (s.tasks.getD ti default).id
       (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) hti hget hhb hacc hmerge
+    (fun e he => hids e (by
+      unfold PullRequestRules.refused endHold
+      dsimp only [Id.run, pure, bind]
+      rw [emit_eq]
+      exact List.mem_append_left _ he))
   refine ⟨hp, ?_⟩
   unfold PullRequestRules.refused endHold
   dsimp only [Id.run, pure, bind]
@@ -510,7 +528,8 @@ as a refusal has a next move. Where an own pull request event names `T`, which d
 the tree not lingering, `T`'s steps not passed (a passed task holds no completion, so no hold of it ends:
 `HoldEndsRule`, G1On10082's witness of 2026-12-19), the pull request settled against the held completion's commit
 (closed without merging, or merged, into any branch, at another head), and `T`'s work not on main (LEGION 20:12Z: a
-task whose work is on main moves on instead), `T`'s start at its place is owed after the event, or held for its
+task whose work is on main moves on instead), and where the step's effects have ids above 0 from a last id at or above 0
+(CHECK 2026-12-21 03:16Z, the episode wrap), `T`'s start at its place is owed after the event, or held for its
 agent. -/
 def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), p.own = true →
@@ -520,20 +539,22 @@ def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop 
     s.lingers = false → stepsPassed (s.tasks.getD ti default) = false →
     PullRequestRules.SettledAt p.pullRequest (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit →
     ¬ PullRequestRules.WorkOnMain (s.tasks.getD ti default) p →
+    Progress.IdsPositive (stepFn s (NewPullRequest t p)).2 → 0 ≤ s.lastEffect.toInt →
     HasNextMove (stepFn s (NewPullRequest t p)).1 (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
 
 /-- The copy leaves such a task a next move (`hold_ends_rule`, `refused_next_move`). -/
 theorem ended_hold_next_move : NextMoveAfterEnd step := by
-  intro s t p ti ho hn hM hJ hl hp hS hW
+  intro s t p ti ho hn hM hJ hl hp hS hW hids _
   have hm : p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed := by
     rcases hS with h | ⟨h, -⟩
     · exact Or.inr h
     · exact Or.inl h
   have hnp : ¬ (stepsPassed (s.tasks.getD ti default) = true) := by rw [hp]; decide
-  rw [hold_ends_rule s t p ti ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_f hW]
+  rw [hold_ends_rule s t p ti ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
+    RoundRules.ite_f hW] at hids ⊢
   have hI : standing (s.tasks.getD ti default) = Implementing := by
     rw [CaseRules.standing_rule]; exact hJ.1
-  exact (refused_next_move s t p ti hn hI).2.1
+  exact (refused_next_move s t p ti hn hI hids).2.1
 
 /-- LEGION's ruling of 2026-12-18 20:12Z: where the hold of a task whose work is on main ends as work on main, the
 task's passed head is the head on main (`mainHead`: the merged head where its own pull request merged to main). -/

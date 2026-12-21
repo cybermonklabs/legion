@@ -26,6 +26,9 @@ def noStepOfPlanWords (role issue : String) : String :=
 def passedWords (task issue : String) : String :=
   s!"Task {task} of {issue} passed its own steps and waits for attestation. This completion changed nothing."
 
+def lateMemberRefusedWords (issue task role : String) : String :=
+  s!"the {role}'s report on task {task} of {issue} serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded, and the group's decision stands. End this turn; the daemon sends your next task when there is one"
+
 def notTheStepsWorkerWords (claim role issue worker : String) : String :=
   s!"{claim} is a claim of the {role} of {issue}, and {worker} works its step: only that claim's completion reports the step; this completion changed nothing"
 
@@ -87,7 +90,7 @@ def returnNotBeforeWords (n : Int64) (role task issue sent : String) : String :=
 def failedTasksUnexpectedWords : String := "this completion attests no current inputs; nothing was recorded"
 
 def reportRequiredWords (role : String) (reported : Phase) (issue word : String) : String :=
-  s!"the {role}'s completion of phase {reported} of {issue} carries no report, and the completion of that phase carries its {word} handoff report as one JSON object in report; nothing was recorded"
+  s!"the {role}'s completion of phase {reported} of {issue} carries no report: phase {reported} of {issue} ends with its {word} handoff, so the completion carries its {word} handoff report as one JSON object in report; nothing was recorded"
 
 def reportUnexpectedWords (role : String) (reported : Phase) (issue : String) : String :=
   s!"the {role}'s completion of phase {reported} of {issue} carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"

@@ -51,28 +51,31 @@ theorem copy_returns :
 theorem endOnly_refused : ¬ ReturnRule endOnly := by
   intro h
   have := (h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.2.1
+    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide)) rfl
+    (by decide +kernel)).2.2.1
   exact absurd this (by decide)
 
 /-- `noOp` does not raise the pass of a failed fix. -/
 theorem noOp_refused : ¬ ReturnRule noOp := by
   intro h
   have := (h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.1
+    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide)) rfl
+    (by decide +kernel)).2.1
   exact absurd this (by decide)
 
 /-- `ignoreNonFix` does not return a failed tester. -/
 theorem ignoreNonFix_refused : ¬ ReturnRule ignoreNonFix := by
   intro h
   have := (h testerFailing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.1
+    (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide)) rfl
+    (by decide +kernel)).2.1
   exact absurd this (by decide)
 
 /-- info: 'Workflow.Faults.ReviewModelSol.copy_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_returns
 /-- info: 'Workflow.Faults.ReviewModelSol.endOnly_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endOnly_refused
-/-- info: 'Workflow.Faults.ReviewModelSol.noOp_refused' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.ReviewModelSol.noOp_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms noOp_refused
 /--
 info: 'Workflow.Faults.ReviewModelSol.ignoreNonFix_refused' depends on axioms: [propext, Classical.choice, Quot.sound]

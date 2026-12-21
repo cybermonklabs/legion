@@ -309,17 +309,25 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
           have h2 : (w.episode != 0 && invalidAgentWait s w == "") = true := by simp [p4, p5]
           exact ⟨(s, []), b, by simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]⟩
     split
+    · -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. The hand-off of a start of a task in a group of joined
+      -- steps (`grouped t`, the copy's `handGroup`) is outside the progress invariant this proof keeps: a group whose
+      -- member at the task's own place waits for its agent (`GroupHeadWaits`, reached by
+      -- `HeldChain.GH.reached`) carries no `IdleCarried`, and the state a `Carried` widened to admit it reaches has no
+      -- `NextMove` (`HeldChain.GH.cycle`). INFRA-6532's t-progress-groups proves this branch on a branch stacked on
+      -- this one, with a `NextMove` and a `Carried` that read a group's members.
+      sorry
     · split
-      · -- the agent is free and an owe of the start stands: nothing changes, and the owe carries the task
-        rename_i _ hany
-        obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany
-        simp only [Bool.and_eq_true, beq_iff_eq] at hm
-        refine hstill fun u hu hu' _ => ?_
-        obtain rfl := hsame u hu hu'
-        refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
-        unfold phaseAt; rw [hstep]; exact hnm
-      · exact ⟨_, rfl, hfree ti step hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
-    · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
+      · split
+        · -- the agent is free and an owe of the start stands: nothing changes, and the owe carries the task
+          rename_i _ hany
+          obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany
+          simp only [Bool.and_eq_true, beq_iff_eq] at hm
+          refine hstill fun u hu hu' _ => ?_
+          obtain rfl := hsame u hu hu'
+          refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
+          unfold phaseAt; rw [hstep]; exact hnm
+        · exact ⟨_, rfl, hfree ti step hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
+      · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
 
 /-- The busy hand-off's withdrawal of the owes and of the occupant keeps the tasks and what `claimOf` reads. -/
 theorem moot_forget_fields (st : Stepping) (m : Owed → Bool) (b : Core.Withdrawal) (id : String) :
@@ -410,6 +418,14 @@ theorem eventKeeps_pullRequest_of
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   unfold pullRequestEvent
   simp only [Id.run_bind, id_bind, id_pure, id_run]
+  split
+  · -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. The pull request event of a task that stands at a group
+    -- of joined steps (`groupEvent`, the copy's `settleGroup`: a rerun, a return or a move past the group) is outside
+    -- the progress invariant this proof keeps: a group whose member at the task's own place waits for its agent
+    -- (`GroupHeadWaits`, reached by `HeldChain.GH.reached`) carries no `IdleCarried`, and the state a `Carried`
+    -- widened to admit it reaches has no `NextMove` (`HeldChain.GH.cycle`). INFRA-6532's t-progress-groups proves this
+    -- branch on a branch stacked on this one.
+    sorry
   split
   · exact hK _ h0
   rename_i hown

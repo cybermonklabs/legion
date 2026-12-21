@@ -225,12 +225,18 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hE' := hE hnot
   unfold Entry at hE'
   dsimp only at hE'
-  obtain ⟨-, -, -, -, h5, -, -⟩ := hE'
+  obtain ⟨-, -, -, -, h5, -, -, -⟩ := hE'
   have hph : (stepAt { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)).1.phase = Merging := hmerge
+  have hgs : (grouped { { T with wait := "" } with «at» := T.«at» + 1 } &&
+      isStepPlace { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)) = false := by
+    cases hs : isStepPlace { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)
+    · simp
+    · exact absurd hph (isStepPlace_eq_true hs).2.2
   have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
       simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
+    hgs
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by

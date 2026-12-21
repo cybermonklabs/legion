@@ -330,7 +330,7 @@ theorem report_mfinishes {s : State} {t : Core.Time} {r : Report} (h : Taken s r
 theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
     (h : C5Reach.Pre s t r st) : KeepsMerged { s, effects := [], «at» := t } st := by
   induction h with
-  | base row h =>
+  | base row g h =>
     subst h
     unfold takenWith
     rw [closeOwed_eq]

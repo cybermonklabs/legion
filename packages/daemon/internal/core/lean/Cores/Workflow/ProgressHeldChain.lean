@@ -13,9 +13,10 @@ start, holds the agent; Go's `agentWaitReady` is false, `Step.lean:160-175`), an
   at a step or for its join (`Occupants`), so it holds no held start of a task that waits for its agent
   (`occupant_not_held`), and no chain runs through a running step back to a held start. `NextMove` is inductive, so the
   move M2 reads of each blocker's task is a smaller derivation.
-- **Every chain ends in a running step.** Where every held start is blocked (`HeldBlocked`, which the close's last
-  `AgentAvailable` leaves), each held start of a waiting task has a held start at or below it that a running step
-  blocks (`chain_ends`).
+- **Every chain ends in a running step or a joined step's own wait.** Where every held start is blocked
+  (`HeldBlocked`, which the close's last `AgentAvailable` leaves), each held start of a waiting task has a held start at
+  or below it that a running step blocks, or that is a standing member's wait (`MemberWait`), whose task runs, waits
+  for nothing at a step and moves itself (`chain_ends`, `memberWait_moves`).
 - **The occupant-only form is false** (`EH`, the route G1On10082 took to Main on 2026-12-19): in a state `Inv` admits,
   `t` waits for agent `{x, ct}` on held start 1, `u` for `{x, cu}` on held start 0, and `w` runs, waiting for its join,
   as `{z, cu}`. `agentsMatch` is not transitive: `w`'s step holds `u`'s agent (claim `cu`) and `u`'s held start holds
@@ -62,31 +63,136 @@ theorem occupant_not_held {s : State} (hO : Occupants s) (hN : (s.tasks.map (·.
   · rw [hi.2]; decide
   · rw [hw]; decide
 
-/-! ## Every chain ends in a running step -/
+/-! ## Every chain ends in a running step or a member's wait -/
 
-/-- **Every chain of blockers ends in a running step**: where every held start is blocked and every held start is the
-core's own (episode ≠ 0, `Contract`), each held start of a task that waits for its agent has a held start at or below
-it that a running step blocks. -/
+/-- The held start at index `k` is a standing member's own wait: the wait Go's `waitMember` opens
+(`core/workflow/group.go:228-243`) and `invalidAgentWait` keeps (`core/workflow/agent_wait.go:174`), of a running task
+found in the state. Its task waits for nothing at the step its group stands at. -/
+def MemberWait (s : State) (k : Nat) : Prop :=
+  (taskIndex s.tasks (s.agentWaiters.getD k default).task).2 = true ∧
+    (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD k default).task).1 default).state = TaskRunning ∧
+    memberStanding (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD k default).task).1 default)
+      (s.agentWaiters.getD k default).place = true
+
+instance (s : State) (k : Nat) : Decidable (MemberWait s k) := by unfold MemberWait; infer_instance
+
+/-- A held start of a task in no group is no member's wait: `chain_ends` reads its old conclusion there. -/
+theorem not_memberWait_of_not_grouped {s : State} {k : Nat}
+    (h : grouped (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD k default).task).1 default) = false) :
+    ¬ MemberWait s k := by
+  rintro ⟨-, -, hm⟩
+  obtain ⟨-, -, hg, -⟩ := memberStanding_parts hm
+  rw [h] at hg
+  exact absurd hg (by decide)
+
+/-- **A member's wait at the chain's end moves**, in every state `MemberWait` allows: its task runs (`MemberWait`) and
+waits for nothing (`memberStanding` reads `t.wait == ""`, as Go's `memberStanding` does,
+`core/workflow/group.go:92-94`), so it is `Idle` whatever else holds, and it stands at a step, so it has started.
+`idle_direct` gives its move in each case: its start owed (M1), its own step's run open with the report owed (M3), its
+acceptance owed, or its merge (M7, M8). That is the route an occupant's task takes, with no premise but the close's. -/
+theorem memberWait_moves {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) {k : Nat} (h : MemberWait s k) :
+    ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD k default).task → NextMove reaches s u := by
+  intro u hu hid
+  obtain ⟨hf, hrun, hmem⟩ := h
+  obtain ⟨-, hm, hidm⟩ := C5Frames.taskIndex_found hf
+  have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD k default).task).1 default :=
+    C5Frames.eq_of_ids_nodup (nodup_of_inv hI) hu hm (hid.trans hidm.symm)
+  subst this
+  obtain ⟨-, hw0, hgr, -⟩ := memberStanding_parts hmem
+  exact idle_direct hI hC hR hm ⟨hrun, hw0⟩
+    (not_unstarted_of_step (isStepPlace_eq_true (isStepPlace_of_grouped hgr)).1)
+
+/-- **Every chain of blockers ends in a running step or a member's wait**: where every held start is blocked and
+every held start is the core's own (episode ≠ 0, `Contract`), each held start of a task that waits for its agent has a
+held start at or below it that a running step blocks, or that is a standing member's wait (`MemberWait`), whose task
+moves itself (`memberWait_moves`). For a state in no group the second end never occurs
+(`not_memberWait_of_not_grouped`). -/
 theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
     (hB : HeldBlocked s) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
-      ∃ k ≤ i, ∃ a, OccupantHolds s k a := by
+      ∃ k ≤ i, (∃ a, OccupantHolds s k a) ∨ MemberWait s k := by
   intro i
   induction i using Nat.strongRecOn with
   | _ i ih =>
     intro t ht hs hw hh
     rcases hB t ht hs hw i hh with ⟨a, ha⟩ | ⟨j, hj⟩
-    · exact ⟨i, Nat.le_refl i, a, ha⟩
+    · exact ⟨i, Nat.le_refl i, Or.inl ⟨a, ha⟩⟩
     · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
-      obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨-, hm, hid⟩ := C5Frames.taskIndex_found hf
-      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
-      have hepj : (s.agentWaiters.getD j default).episode ≠ 0 := by
-        refine hep _ ?_
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
-        exact List.getElem_mem hjl
-      obtain ⟨k, hk, a, ha⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
-      exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), a, ha⟩
+      rcases (invalidAgentWait_keeps hinv).2.2 with ⟨hwait, hat⟩ | hmem
+      · have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
+        have hepj : (s.agentWaiters.getD j default).episode ≠ 0 := by
+          refine hep _ ?_
+          simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
+          exact List.getElem_mem hjl
+        obtain ⟨k, hk, hend⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
+        exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), hend⟩
+      · exact ⟨j, Nat.le_of_lt hji, Or.inr ⟨hf, hrun, hmem⟩⟩
+
+/-! ## The old conclusion is false for joined steps -/
+
+namespace MW
+
+def stepP : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+def stepT : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "k" }
+/-- The checker at place 3, joined to the tester (`together`), of agent `k`. -/
+def stepC (together : Bool) : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent := "k", together }
+def stepX : LineStep := { (default : LineStep) with phase := Implementing, role := Implementer, claim := "x", agent := "k" }
+
+/-- Task `a` stands at its group's first member (the tester), waiting for nothing; the checker is joined when
+`together`. -/
+def a (together : Bool) : Task :=
+  { (default : Task) with id := "a", line := [stepP, stepT, stepC together], «at» := 2, state := TaskRunning }
+/-- Task `b` waits for its agent `k` at its one step. -/
+def b : Task := { (default : Task) with id := "b", line := [stepX], «at» := 1, state := TaskRunning, wait := WaitAgent }
+
+/-- The held start of `task` at `place` on `step`, episode `ep`, recording the step's agents. -/
+def waitOf (task : String) (place : Int64) (step : LineStep) (ep : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task, place, role := step.role, claim := step.claim, agent := step.agent,
+    claimAgent := step.claim, episode := ep, childrenHeld := false,
+    start := { (default : Owe) with task, place, role := step.role, claim := step.claim, phase := step.phase } }
+
+/-- `a`'s checker waits for `k` first (index 0), `b` behind it (index 1); no step runs under `k`. -/
+def st (together : Bool) : State :=
+  { (default : State) with
+    issue := "LEG-1", generation := 3, tasks := [a together, b], runningAgentsKnown := true,
+    agentWaiters := [waitOf "a" 3 (stepC together) 1, waitOf "b" 1 stepX 2] }
+
+theorem heldStart_lt {s : State} {t : Task} {i : Nat} (h : HeldStart s t i) : i < s.agentWaiters.length := h.1
+
+/-- CHECK's counterexample to the old `chain_ends`: every held start is blocked (`b`'s by `a`'s member wait, earlier
+in the queue) and every held start is the core's own, yet no running step holds `k`, so the old conclusion fails; the
+chain ends at `a`'s member wait. -/
+theorem witness :
+    HeldBlocked (st true) ∧ (∀ w ∈ (st true).agentWaiters, w.episode ≠ 0) ∧ HeldStart (st true) b 1 ∧
+      ¬ (∃ k ≤ 1, ∃ o, OccupantHolds (st true) k o) ∧ MemberWait (st true) 0 := by
+  refine ⟨?_, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
+  · intro t ht _ hw i hh
+    have hl : (st true).agentWaiters.length = 2 := rfl
+    have hi := heldStart_lt hh
+    have ht' : t = a true ∨ t = b := by simpa [st] using ht
+    rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl
+    · rcases ht' with rfl | rfl
+      · exact absurd hw (by decide +kernel)
+      · exact absurd hh.2.1 (by decide +kernel)
+    · exact Or.inr ⟨0, by decide +kernel⟩
+  · rintro ⟨k, -, o, ho⟩
+    have h1 : o ∈ (st true).runningAgents := ho.1
+    have hnil : (st true).runningAgents = [] := rfl
+    rw [hnil] at h1
+    simp at h1
+
+/-- The control: with `a` in no group, its checker's wait is not kept (`EntrySuperseded`) and is no member's wait, so
+the chain never ends there and the old conclusion is all `chain_ends` can give. -/
+theorem control :
+    invalidAgentWait (st false) ((st false).agentWaiters.getD 0 default) = Core.EntrySuperseded ∧
+      ¬ MemberWait (st false) 0 := by
+  decide +kernel
+
+end MW
 
 /-! ## The occupant-only form is false: an earlier held start blocks with no running step -/
 
@@ -208,6 +314,139 @@ theorem blocker_moves (reaches : Notice → Prop) : Progressing reaches s := by
 
 end EH
 
+/-! ## A group whose first member waits for its agent: the named exception (`GroupHeadWaits`)
+
+The one named proof exception of guarantee 1 (INFRA-3570 joins; CHECK 2026-12-21 04:30Z and 04:58Z): the progress
+invariant's keep proofs do not yet cover a group's entry, hand-off or settle, and those branches are `sorry`s under
+`PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups`. `reached` shows one core event takes a state that meets `Inv`
+to `GroupHeadWaits`, where `IdleCarried` fails; `control` is the same entry with the tester's agent free, whose task
+has its move. `cycle` records why widening `Carried` to admit `GroupHeadWaits` is not enough: two groups whose first
+members each wait for an agent the other group's second member runs on, where neither task has a `NextMove`, and the
+only blockers of each held start are the other task's occupant, so a held move read at a group's first member would
+need each task's move to build the other's. -/
+
+namespace GH
+
+def planS : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+/-- The tester under the planned agent `agent`. -/
+def testS (agent : String) : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent }
+
+/-- The checker, joined to the tester before it, under the planned agent `k`. -/
+def checkS : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent := "k", together := true }
+
+/-- Task `b`'s implementer under the planned agent `x`. -/
+def otherS : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "j", implements := true, agent := "x" }
+
+/-- Task `a` at its planner, its tester under `agent` and its checker joined after it; task `b` runs its implementer
+under `x`, which the record lists as running. -/
+def before (agent : String) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", runningAgentsKnown := true,
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" },
+    tasks := [{ (default : Task) with id := "a", line := [planS, testS agent, checkS], «at» := 1, state := TaskRunning },
+              { (default : Task) with id := "b", line := [otherS], «at» := 1, state := TaskRunning }],
+    runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true },
+             { (default : Run) with task := "b", place := 1, role := Implementer, claim := "j", entry := 1,
+               given := true }],
+    openRuns := [{ generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
+                   retroOpen := false },
+                 { generation := 3, task := "b", place := 1, role := Implementer, claim := "j", entry := 1,
+                   retroOpen := false }],
+    runningAgents := [{ task := "b", place := 1, agent := "x", claimAgent := "j", childrenHeld := false }] }
+
+/-- The planner's pass of entry 1 at the pull request's head. -/
+def plannerPass : Report :=
+  { (default : Report) with
+    key := "p-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1,
+    commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
+
+/-- The state the planner's pass leaves: `a` enters its group at the tester. -/
+def entered (agent : String) : State := (step (before agent) (NewReport 200 plannerPass)).1
+
+/-- **Reached**: from a state that meets `Inv`, the planner's pass enters `a`'s group; the tester's agent `x` is
+busy (`b` runs on it), so the group's first member waits for it in the agent queue and the checker starts: `a` is in
+`GroupHeadWaits` and carries no `IdleCarried`. -/
+theorem reached :
+    Inv (before "x") ∧ GroupHeadWaits (entered "x") ((entered "x").tasks.getD 0 default) ∧
+      ¬ IdleCarried (entered "x") ((entered "x").tasks.getD 0 default) := by
+  refine ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel⟩
+
+/-- **The control**: the same entry with the tester under a free agent `y`: the first member's start is owed, so `a`
+is outside `GroupHeadWaits` and has its move (M1). -/
+theorem control (reaches : Notice → Prop) :
+    ¬ GroupHeadWaits (entered "y") ((entered "y").tasks.getD 0 default) ∧
+      NextMove reaches (entered "y") ((entered "y").tasks.getD 0 default) :=
+  ⟨by decide +kernel, NextMove.owed (by decide +kernel) (by decide +kernel)⟩
+
+/-- Task `id` at its tester (place 1) under the planned agent `head` (claim `ch`), its checker joined at place 2
+under `member` (claim `cm`). -/
+def pair (id head ch member cm : String) : Task :=
+  { (default : Task) with
+    id, «at» := 1, state := TaskRunning,
+    line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := ch, agent := head },
+             { (default : LineStep) with
+               phase := StepPhase, role := "checker", claim := cm, agent := member, together := true }] }
+
+def tT : Task := pair "t" "A" "ct1" "B" "ct2"
+def tU : Task := pair "u" "B" "cu1" "A" "cu2"
+
+/-- The first member's held start of `x`, under `agent` and `claim`, episode `ep`. -/
+def headWait (x : Task) (agent claim : String) (ep : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := x.id, place := 1, role := Tester, claim, agent, claimAgent := claim, episode := ep,
+    childrenHeld := false,
+    start := { (default : Owe) with task := x.id, place := 1, role := Tester, claim, phase := Testing } }
+
+def occT : AgentOccupant := { task := "t", place := 2, agent := "B", claimAgent := "ct2", childrenHeld := false }
+def occU : AgentOccupant := { task := "u", place := 2, agent := "A", claimAgent := "cu2", childrenHeld := false }
+
+/-- `t`'s first member waits for `A`, which `u`'s checker runs on; `u`'s first member waits for `B`, which `t`'s
+checker runs on. -/
+def cyc : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, tasks := [tT, tU],
+    agentWaiters := [headWait tT "A" "ct1" 1, headWait tU "B" "cu1" 2],
+    runningAgents := [occT, occU],
+    openRuns := [{ generation := 3, task := "t", place := 2, role := "checker", claim := "ct2", entry := 1,
+                   retroOpen := false },
+                 { generation := 3, task := "u", place := 2, role := "checker", claim := "cu2", entry := 1,
+                   retroOpen := false }] }
+
+/-- **The cycle**: both tasks are in `GroupHeadWaits` and carry no `IdleCarried`, so only a `Carried` widened to admit
+`GroupHeadWaits` holds there; each first member's held start is blocked only by the other task's occupant, no earlier
+held start blocks either; and neither task has a `NextMove`. -/
+theorem cycle (reaches : Notice → Prop) :
+    GroupHeadWaits cyc tT ∧ GroupHeadWaits cyc tU ∧ ¬ IdleCarried cyc tT ∧ ¬ IdleCarried cyc tU ∧
+      HeldStart cyc tT 0 ∧ HeldStart cyc tU 1 ∧ OccupantHolds cyc 0 occU ∧ OccupantHolds cyc 1 occT ∧
+      (∀ a, OccupantHolds cyc 0 a → a = occU) ∧ (∀ a, OccupantHolds cyc 1 a → a = occT) ∧
+      (∀ j, ¬ EarlierHolds cyc 0 j) ∧ (∀ j, ¬ EarlierHolds cyc 1 j) ∧
+      ¬ NextMove reaches cyc tT ∧ ¬ NextMove reaches cyc tU := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, fun a ha => ?_, fun a ha => ?_, fun j hj => ?_,
+    fun j hj => ?_, ?_, ?_⟩
+  · have hm : a = occT ∨ a = occU := by simpa [cyc] using ha.1
+    rcases hm with rfl | rfl
+    · exact absurd ha (by decide +kernel)
+    · rfl
+  · have hm : a = occT ∨ a = occU := by simpa [cyc] using ha.1
+    rcases hm with rfl | rfl
+    · rfl
+    · exact absurd ha (by decide +kernel)
+  · exact Nat.not_lt_zero j hj.1
+  · have hj0 : j = 0 := by have := hj.1; omega
+    subst hj0
+    exact absurd hj (by decide +kernel)
+  · exact idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  · exact idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+end GH
+
 /-- info: 'Workflow.Progress.HeldChain.earlier_wf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms earlier_wf
 /-- info: 'Workflow.Progress.HeldChain.no_self_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -216,12 +455,26 @@ end EH
 #guard_msgs in #print axioms occupant_not_held
 /-- info: 'Workflow.Progress.HeldChain.chain_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms chain_ends
+/-- info: 'Workflow.Progress.HeldChain.memberWait_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms memberWait_moves
+/-- info: 'Workflow.Progress.HeldChain.not_memberWait_of_not_grouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms not_memberWait_of_not_grouped
+/-- info: 'Workflow.Progress.HeldChain.MW.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MW.witness
+/-- info: 'Workflow.Progress.HeldChain.MW.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MW.control
 /-- info: 'Workflow.Progress.HeldChain.EH.route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms EH.route
 /-- info: 'Workflow.Progress.HeldChain.EH.t_moves_only_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms EH.t_moves_only_held
 /-- info: 'Workflow.Progress.HeldChain.EH.blocker_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms EH.blocker_moves
+/-- info: 'Workflow.Progress.HeldChain.GH.reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GH.reached
+/-- info: 'Workflow.Progress.HeldChain.GH.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GH.control
+/-- info: 'Workflow.Progress.HeldChain.GH.cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GH.cycle
 
 end HeldChain
 end Progress

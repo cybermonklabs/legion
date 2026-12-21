@@ -166,7 +166,7 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:761`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    (heldW st i).start.reason default
 
 /-- The release where a hold holds the start (`Step.lean:763-765`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
@@ -239,7 +239,7 @@ theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h 
   have hget : (released st i).s.tasks.getD (heldIdx st i) default = releasedT st i := by
     rw [released_tasks]; exact getD_putTask_self hlt _
   obtain ⟨h1, hF⟩ := fr_holdsStart (released st i) (releasedT st i) (heldW st i).start.movedBack
-    (heldW st i).start.report default h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
+    (heldW st i).start.report (heldW st i).start.reason default h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
     (by rw [released_index h hlt, hget])
   refine ⟨h1, hF, ?_, ?_⟩
   · rw [view_getD hF.1.tasks, hget]
@@ -252,7 +252,7 @@ theorem releaseHeld_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (hh : (heldHold st i).1 = true) : ProgressEntry.Keeps P (releaseHeld st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (grows_holdsStart _ _ _ _ _)).trans (grows_rememberHeldRetroAgent _ _)
+    exact ((grows_released st i).trans (grows_holdsStart _ _ _ _ _ _)).trans (grows_rememberHeldRetroAgent _ _)
   · rw [(heldHold_task hi (releaseFacts hi hval hready).lt).1] at hh
     exact absurd hh (by decide)
 
