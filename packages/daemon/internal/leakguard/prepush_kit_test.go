@@ -80,12 +80,8 @@ const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n"
 // prepushZero is the object id git writes for a ref that is not there.
 var prepushZero = strings.Repeat("0", 40)
 
-// prepushKit is a legion built from the head for the harness, and the files its link names and the
-// pushes run: the trusted list it reads (prepushRepositoriesFile), the hooks directory whose
-// prepush-check it runs (prepushCheckPath), with prepush-work beside it, beside a copy of the
-// pod's pre-push hook pointed at that legion, and copies of the pod's git and jj wrappers in bin,
-// pointed at that legion, that hooks directory and the real git and jj. bound is the bound its
-// copy of prepush-check holds.
+// prepushKit is a fixture executable with its own trusted list, hooks, and copies of the pod's
+// Git and Jujutsu wrappers. bound is the bound the kit's copy of prepush-check enforces.
 type prepushKit struct {
 	dir, legion, hooks, list, bin, git, jj string
 	bound                                  prepushBound
@@ -132,10 +128,7 @@ func (b prepushBound) deadline() int {
 	return b.bound - b.kill - 1
 }
 
-// kitOnce is a kit the whole test binary shares, built once, by the first test that asks for it,
-// in a directory of the one TestMain makes and removes (leakguard.PrepushHarnessDir). Its legion
-// takes its bounds from the test binary's deadline (programbound's linkedDeadline), as
-// cmd/legion's builds do, where the binary has one.
+// kitOnce shares a kit across tests. Its fixture uses the outer test binary's deadline if set.
 type kitOnce struct {
 	once sync.Once
 	kit  *prepushKit
@@ -190,12 +183,8 @@ func boundKit(t *testing.T) *prepushKit {
 // with no file, which trusts no repository.
 const prepushNoList = "/nonexistent/legion-prepush-harness-no-list"
 
-// steplessKit is the kit of the hook with the step taken out: its legion is the head's, built with
-// a trusted list that names no file (prepushNoList), which the decision reads as a list that
-// trusts no repository before it reads or starts anything more (prepushStepOf), so the hook runs
-// the leak check alone and nothing of the step's runs for any push. It is what a push to a
-// destination off the list is compared with (TestPushStepTrustsNoUnlistedDestination): such a
-// destination still reaches the step's decision, so taking it off the list takes nothing out.
+// steplessKit gives the fixture a nonexistent trusted list, so it runs the leak check but no
+// push step. The unlisted-destination tests compare a normal kit with this one.
 func steplessKit(t *testing.T) *prepushKit {
 	t.Helper()
 	return sharedKits.stepless.get(t, "stepless", func(*testing.T, string) kitBuild {

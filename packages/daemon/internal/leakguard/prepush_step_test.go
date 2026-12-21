@@ -25,8 +25,8 @@ import (
 // stopped:
 // real `git push` and `jj git push` pushes through copies of a pod's git and jj wrappers
 // (packages/daemon/docker/git and docker/jj) and of its pre-push hook (docker/githooks/pre-push),
-// pointed at a legion built from the head, whose push step is the head's own scripts
-// (docker/githooks/prepush-check and the prepush-work it runs), copied byte for byte, which run
+// pointed at a shared test executable running the real Legion entrypoint and the head's own
+// scripts (docker/githooks/prepush-check and the prepush-work it runs), copied byte for byte, which run
 // each pushed commit's own bazel/prepush.sh. The wrappers run the real git and jj
 // (fixturegit.CompiledGit and CompiledJJ). It is in package leakguard_test rather than beside
 // wrappers_test.go's helpers, because internal/runtime/sandbox imports this package and the
