@@ -72,7 +72,8 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 // retrying one repeats nothing.
 func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
 	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
-		return client.GraphQL(asked, token, query, variables)
+		body, status, header, _, err := client.GraphQLTimed(asked, token, query, variables, githubapp.GraphQLBulk)
+		return body, status, header, err
 	})
 }
 
