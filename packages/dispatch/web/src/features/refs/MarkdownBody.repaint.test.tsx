@@ -850,7 +850,9 @@ test("a reselection's swap of an ordered list of more than a batch's nodes, inte
     // A newer selection undoes the swap, which gives the list back whole, and swaps again.
     view.rerender(draw("4", true));
     check();
-    expect([...body.querySelectorAll("li")].filter((item) => !before.has(item))).toEqual([]);
+    expect(
+      [...body.querySelectorAll("li")].filter((item) => !before.has(item)).map(described)
+    ).toEqual([]);
     tasks.until(() => !body.hasAttribute("data-markdown-pending"));
     tasks.restore();
     tasks = undefined;
@@ -863,6 +865,66 @@ test("a reselection's swap of an ordered list of more than a batch's nodes, inte
         .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
         .map(described)
     ).toEqual([]);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+  }
+});
+
+test("a reselection's swap of a list item holding a nested list of more than a batch's nodes puts it in as a new shell over several tasks, tagged from the first", async () => {
+  const markdown = `- Parent item\n${"  - x\n".repeat(300)}`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const parent = body.querySelector("li") as HTMLElement;
+    expect(parent.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", "thread-1"));
+    view.rerender(draw("2", false));
+    const prefix = inboxOpenPrefix("3", "thread-1");
+    const added = recordMutations(body, { childList: true, subtree: true });
+    const watch = watchPaint(body);
+    /** How many nodes each task of the swap put on the page. */
+    const batches: number[] = [];
+    /** Each task end at which the new item stood without the new paint's tag. */
+    const untagged: string[] = [];
+    let ended = 0;
+    const check = (): void => {
+      ended += 1;
+      watch.taskEnded();
+      const nodes = added
+        .take()
+        .flatMap((record) => [...record.addedNodes])
+        .filter((node) => body.contains(node));
+      // A shell put in and filled in the same task counts once, with what it holds.
+      const total = nodes
+        .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
+        .reduce((sum, node) => sum + size(node), 0);
+      if (total > 0) batches.push(total);
+      const item = [...body.querySelectorAll(":scope > ul > li")].find((found) => found !== parent);
+      if (item !== undefined && !item.getAttribute("elementtiming")?.startsWith(prefix)) {
+        untagged.push(`task ${ended}: ${described(item)}`);
+      }
+    };
+    tasks = pageTasks(check);
+    view.rerender(draw("3", true));
+    check();
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    added.stop();
+    watch.stop();
+    expect(batches.filter((count) => count > ATTACH_BATCH)).toEqual([]);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(untagged).toEqual([]);
+    expect(watch.retagged()).toEqual([]);
+    expect([parent.isConnected, body.querySelectorAll("li").length]).toEqual([false, 301]);
   } finally {
     tasks?.restore();
     view.unmount();
