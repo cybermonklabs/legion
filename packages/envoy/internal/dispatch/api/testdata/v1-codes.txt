@@ -285,6 +285,7 @@ ACTIONS_TOKEN_AUDIENCE 401 # INFRA-6586, a CI job's own GitHub Actions token wri
 ACTIONS_TOKEN_EXPIRED 401 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 ACTIONS_TOKEN_INVALID 401 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
+ANSWERS_CURSOR_STALE 409 # INFRA-3663, a session reads what changed in its answers since a cursor, and a cursor the log no longer holds is read whole again
 ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 ANSWER_NOT_FOUND 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request

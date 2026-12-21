@@ -49,6 +49,7 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first provision: %v", err)
 	}
+	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, first.Clone, "jj", "log", "-r", first.Bookmark, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "--color=never"))
 	if err := Remove(context.Background(), run, first, nil); err != nil {
 		t.Fatalf("remove: %v", err)
