@@ -228,8 +228,9 @@ def putAttestation (evidence : List Attestation) (a : Attestation) : List Attest
 
 /-- Go's `markReturned`: the evidence of `input` by `attester` at `place` keeps the receipt of the return it made
 (`returnedFor`, the key of its own entry and join attempt), leaving every other field of it as it stands. -/
-def markReturned (evidence : List Attestation) (_input _attester : String) (_place : Int64) : List Attestation :=
-  evidence
+def markReturned (evidence : List Attestation) (input attester : String) (place : Int64) : List Attestation :=
+  let (a, ok) := evidenceOf evidence input attester place
+  if ok then putAttestation evidence { a with returnedFor := some (receiptKey a.entry a.attempt true) } else evidence
 
 def putTold (told : List Told) (m : Told) : List Told :=
   put told m fun x y => (compare x.kind y.kind).then (compare x.key y.key)
