@@ -605,8 +605,9 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 	}
 }
 
-// A merge retained in an upgraded issue's snapshot can still drive its checks when its merged
-// row exists. A next change whose clear removed that row must not check the snapshot's merge.
+// An earlier merge can drive verification or a person's close if both the retained
+// snapshot and the merged row still name it. The timestamp alone cannot disprove
+// that evidence, and the snapshot alone cannot replace a row the next change cleared.
 func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"

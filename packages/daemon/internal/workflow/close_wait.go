@@ -1684,16 +1684,11 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-// personClosedPast is a person's done on issue, which waits in verifying or whose next change is
-// open (D16, door 6): the close stands, as a person's close does. person is the done's person
-// (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
-// move (sessionStatusWrite). Its message names what the close waited for, since a closed issue
-// still takes a message and Dispatch refuses close-wait.md's next version. The stored wait says
-// that the issue closed, and each open reason of a next change that the done ends is marked closed
-// by the person (record.Store.CloseDefectsByPerson). A request of a person ends only on that
-// person's own done: the person its row names, or any person where it names none (D17). Any other
-// done leaves it open, and the message names each request it left open and the act that ends it
-// (requestLeftOpen). The done ends that change, so the record names no change open
+// personClosedPast records why the issue was waiting when it closed. Dispatch accepts
+// a message on a closed issue but not a new version of close-wait.md. A person's request
+// ends only on their own done, or any person's done if the request names nobody. A
+// session write carries no person. The message names any requests left open and the
+// act that ends them (requestLeftOpen). The done ends that change, so the record names no change open
 // (Issue.NextChange) and a later request on the closed issue starts the next one, which
 // StartNextChange's guard refuses while a change stands open, carrying each request left open
 // (requestedChangeReasons). The leave that follows writes the issue as this leaves it. An open
@@ -1742,8 +1737,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 // done once a park moved it, the done that ends a request waiting for its merge read
 // (closedHistoryMove keeps a person's request first), a done on a child a door kept a request on
 // at done with the status todo (KeepRequest), and a done on an issue the record holds closed while
-// Dispatch showed another status, which dispatchIssue's status fence lets through to the one path
-// of a done, after sessionStatusWrite. It ends each open reason the done may end by the one rule
+// Dispatch showed another status. It ends each open reason the done may end by the one rule
 // personClosedPast follows (record.Store.CloseDefectsByPerson): a request of a person ends only on
 // that person's own done, or any person's where its door named none. person is the done's person
 // (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
@@ -1795,33 +1789,11 @@ func requestLeftOpen(request record.Defect) string {
 		request.ID, request.Person, request.Issue)
 }
 
-// mergedThisGeneration says whether the work of issue's current generation merged, so it closes by
-// the checks of its goal or by a person. It reads the generation, not the merge snapshot alone: an
-// issue run again keeps the snapshot of an earlier generation's merge (Issue.Merge), which no clear
-// touches, and its own work has not merged. The current generation's work merged where the issue
-// waits in verifying, where a next change of it runs (record.OnNextChange), or where its own pull
-// request row merged in its run: each clear of a generation deletes every row that is not open
-// (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. No fact records a merge that GitHub's own time places
-// before the run, neither the read of a link (earlierRunCause,
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
-// delivers late (earlierRunChange), and a change of no known time counts in the run; the issue's
-// own merge that GitHub made while its run had no start is recorded, and the start its first phase,
-// or its retro step where the record holds no row of the run, writes is one at which that merge
-// counts (runStart). The row's merge counts by the rule of the issue's own merge at a leave
-// (madeInRun, own): where GitHub made it in the second of the run's start or later (changedInRun;
-// record.RunRetro, a carried start included), where no merged_at is known, or whenever it did in
-// a run the record holds no start of (dispatch://INFRA-5910 D6). Where it does not, the row counts
-// where the leave would take it: the merged row the issue's snapshot names, while the record holds
-// it (heldSnapshotMerge, the one rule of the leave and of this door; decision
-// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which a merged row a release
-// before this one wrote reaches where its known merged_at is before the run's start; main's rule
-// decides there (D10), so an architect's done on such a child is set back as on main. A row whose
-// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
-// (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
-// (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
-// CloseRootRefusal both call).
+// mergedThisGeneration is the close_root guard against closing work whose checks still
+// decide it. A merge snapshot alone is not evidence: it survives a generation change,
+// but that change removes the old merged pull request rows. A merge into another issue's
+// branch is not this issue's merge. If a merge predates the current run, it counts only
+// when the recorded merged row matches the snapshot that a leave would use.
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
@@ -1848,8 +1820,10 @@ func stoppedChildMergeCandidate(issue record.Issue) bool {
 	return !claim.IsTreeRoot(issue.Key, issue.Tree) && record.HeldFor(issue, record.HoldTaskStopped)
 }
 
-// A stopped child can verify its own merge without resuming work or inventing results for
-// another task. This takes the same path as a merge received during the merging phase.
+// A stopped child can verify a merge that belongs to its current work. A merge the
+// change follows cannot finish that change, and another task without a settled result
+// must keep the child held. Use the merging step's scope so the normal merge path
+// closes the step and starts verification without resuming the stopped worker.
 func (e *Engine) stoppedChildMergeScope(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (TaskScope, bool, error) {
 	if !stoppedChildMergeCandidate(s.issue) || !s.walk.Merges || !record.IssueMerged(pr) ||
 		(record.OnNextChange(s.issue) && e.followedMerge(s.issue, pr)) {

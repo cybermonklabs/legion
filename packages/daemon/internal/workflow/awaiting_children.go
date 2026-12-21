@@ -551,6 +551,8 @@ func openChildNames(open []record.OpenChild) string {
 // where the pull request has not merged (Walk.childrenReturn of hold.Start: the first step after
 // the implementer's, record.ReturnStep), each with the role of its step. It carries the summary and
 // the verdict the phase-finished notice it replaces carried, and the phase the parent left.
+// Do not suggest moving a child just to bypass the wait: the new parent could
+// then be held by that open child.
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, returns childrenReturn) record.Notice {
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
@@ -1201,9 +1203,10 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 // (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each acts on a phase or on the task standing
 // in one, and the parent stands in none, so none writes anything. The reason names the open
 // children as the daemon reads them now, the start the parent holds and where the return takes it
-// on w, the walk of its run, which the caller has read (goesBack). Only the architect gets child
-// instructions. A parent whose last open child has gone since the last admission pass is told that the
-// next pass brings it back.
+// on w, the walk of its run, which the caller has read (goesBack). A worker's backward
+// move can be refused before the role check, so its refusal directs it to the
+// architect rather than telling it to change child status. If the last child closed
+// since the preceding admission pass, the next pass brings the parent back.
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {

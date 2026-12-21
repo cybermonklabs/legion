@@ -617,8 +617,8 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
-// Hold one gate registration after its Dispatch reads so the test can change Dispatch
-// before the daemon applies the registration.
+// Hold the next gate registration for the armed issue after it reads Dispatch. An edit
+// can then land before the daemon applies the registration without stopping other issues' calls.
 type callHold struct {
 	mu      sync.Mutex
 	key     string

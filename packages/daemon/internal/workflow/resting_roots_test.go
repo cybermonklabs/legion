@@ -22,7 +22,7 @@ import (
 // (gatedRoot), a root whose spec step rests on P's approval, S a root of its own that is a
 // Dispatch child of P and opened its step on a person's approval of its own document, C a child a
 // linger handed over from R's tree with R's step carried, M a member of P's own tree, U a Dispatch
-// child of P filed and never released, and T the root of a tree P is a member of.
+// child of P without a Legion record, and T the root of a tree P is a member of.
 const (
 	restingOwnChild    = "LEGION-301"
 	restingCarried     = "LEGION-302"
@@ -278,7 +278,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	t.Run("close_root waits for a resting root and for a child never released", func(t *testing.T) {
+	t.Run("close_root waits for a resting root and for an unrecorded child", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

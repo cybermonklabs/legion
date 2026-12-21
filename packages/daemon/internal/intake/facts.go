@@ -169,9 +169,10 @@ type DispatchIssue struct {
 	// the record its correction writes nothing and asks a follow of the issue instead
 	// (ApplyRepositoryChange says why).
 	PreparedAgainst string
-	// A queued root can wait under an unrecorded parent, so its preparation reads the Dispatch
-	// ancestors outside the fact lock rather than relying on which members Legion records.
-	// The read ends at the first repeated key.
+	// Ancestry starts at the Dispatch parent and stops at the issue itself or the first
+	// repeated key. For a labelled todo not yet recorded or a recorded root under a
+	// parent, preparation reads it outside the fact lock: a live ancestor can hold a
+	// queued root even if Legion has no record of the intervening parent.
 	Ancestry []string
 	// Reread is the Ancestry read again, when an event of an issue the workflow does not record, or
 	// a fresh event of a recorded issue whose Dispatch parent differs from its record's, is
@@ -202,10 +203,12 @@ type DispatchIssue struct {
 	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
 	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
 	// issue fact of the issue has applied (the copy's applied sequence,
-	// record.Store.DispatchIssueApplied). If another delivery records the issue first, ApplyFact
-	// applies Delivered instead so the change is judged with its actor.
+	// record.Store.DispatchIssueApplied). If another delivery records the issue first,
+	// ApplyFact uses Delivered under the fact lock, or applies nothing if there was
+	// no event. A view cannot supply the actor of a change on an existing record.
 	Observed bool
-	// Delivered is the event an observation was prepared against, if there was one.
+	// Delivered keeps the original status event's sequence and actor when preparation
+	// has read a newer view of the issue.
 	Delivered *DispatchIssue
 	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
 	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
@@ -317,10 +320,8 @@ func (i DispatchIssue) AdmissionBound() bool {
 	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
 }
 
-// QueuesUnderParent says whether the fact's issue, recorded as recorded (nil when the workflow does
-// not record it), is a root the waiting line may hold under an unreleased child of an ancestor's
-// tree (the ancestry hold): a labelled todo under a Dispatch parent, unrecorded or recorded as a
-// root. Its preparation reads its Dispatch parent chain (Ancestry) for such a fact alone.
+// QueuesUnderParent identifies a labelled todo, unrecorded or recorded as a root,
+// whose Dispatch ancestry can hold it under a live tree even through an unrecorded parent.
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
 	return i.Status == "todo" && i.HandedOver && i.Parent != "" &&
 		(recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree))
@@ -2509,9 +2510,9 @@ type EnteredRequest interface {
 	StaleEntry(now record.StepEntry) *Refusal
 }
 
-// Request is one architect's request on one issue as its route read it: Issue the issue the
-// request names, By the claim of the architect that made it, and Generation the issue's
-// generation the route read. Only register_plan takes 0: that plan waits for the issue's first step.
+// Request carries the owner rule and generation the route read so the workflow can
+// check both under the fact lock. Only register_plan accepts generation zero, which
+// lets the plan wait for a first step rather than attach to earlier work.
 type Request struct {
 	Issue      string
 	By         claim.Token
@@ -4331,14 +4332,11 @@ func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
 // it takes nothing and leaves every row to the event of its write: that is read from arrived
 // (takingEvent), since settling drops a view's Observed.
 //
-// Dispatch's fence makes a write's events the first after its reading, and its status event the
-// first issue event among them, while every reading the daemon writes at is a sequence Dispatch
-// showed (set_status reads Dispatch before it records its row), which never falls inside one
-// write's events. So where the event is the daemon's own write, the newest row below it is that
-// write's own row, which the write recorded before it went and nothing took since: any row above
-// it would be at a reading inside the write's events. The event takes that row's asker as the
-// route's own fact names it — Requester, PersonActor where the row names a person, and
-// StatusMoveSeq at its own sequence, since it is the explicit move that route wrote — only where
+// Dispatch's fence makes a write's events the first after its reading, and its status event
+// the first issue event among them. A reading comes from a Dispatch issue row and cannot fall
+// inside one write's events. The newest asker row below the daemon's status event is therefore
+// its own. The event takes that row's requester and person where known, and uses its own
+// sequence as StatusMoveSeq, only where
 // all of these hold: the row names a caller who asked, the event carries no Requester of its own,
 // it is the daemon's own event
 // (DaemonActor) that no person (PersonActor) and no session (ActorSession) wrote, it shows the

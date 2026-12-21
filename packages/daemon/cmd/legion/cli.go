@@ -181,8 +181,7 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 	return 1
 }
 
-// movedForm recognizes the original spellings of the config commands so callers get the new
-// names even when they passed -check-config with the single dash the old parser accepted.
+// Match a single dash too so callers of -check-config get the same replacement command.
 func movedForm(args []string) (string, bool) {
 	if len(args) == 0 {
 		return "", false

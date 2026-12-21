@@ -102,7 +102,7 @@ func TestAP0RootStartsAtAFullCapAndNoRootBelowP0Does(t *testing.T) {
 	}
 }
 
-// Under a running tree's root of each priority, a released child of each priority waits for its
+// Under a running tree's root of each priority, a todo child of each priority waits for its
 // first phase at a cap two holders below P0 fill. Only the children whose own priority is P0 take a
 // slot: a P0 root makes none of its children P0 (Issue.StartsNow reads the child's own priority,
 // never its tree root's), and no child carries the legion label, which a child needs none of.
@@ -233,7 +233,7 @@ func TestAnIssueRaisedToP0WhileItWaitsStartsAtTheNextPass(t *testing.T) {
 // A P0 issue that comes back and needs its slot again takes it at a full cap, whatever the kind of
 // its place in the line: its work came back holding no row (returning), its wait on another issue
 // ended (waiting_on_issue), and a root a person set back to todo after it finished (queued_root).
-// A released child's first phase (first_phase) is TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority's.
+// A todo child's first phase (first_phase) is covered by TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority.
 // An answered root (answered) keeps its row through its wait and takes none.
 func TestAP0IssueThatComesBackTakesItsSlotAtAFullCap(t *testing.T) {
 	t.Parallel()

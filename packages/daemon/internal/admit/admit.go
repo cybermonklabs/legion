@@ -1908,7 +1908,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// a root of its own that the line then adopts (adoptQueuedRoots). A child the workflow does
 		// not record here — its tree is not live, or its parent has no record — is left to the root
 		// path below, as an orphan handed to Legion is: one whose Dispatch chain reaches a live root
-		// waits in the line held under that tree's unreleased child (its Ancestry).
+		// waits in the line under that tree's unstarted child (its Ancestry).
 		if summary.Parent != "" {
 			if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 				return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
@@ -1971,25 +1971,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		moves = decides
 	}
 	if moves && stored.Behind(summary.Seq) {
-		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
-		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
-		// so it runs through the engine's own transition table first — leave/beginLinger out of
-		// the workflow, or ReenterChild for a live tree's child moved back to todo — exactly as
-		// that event would. Engine.dispatchIssue already makes this same newer-or-not decision on
-		// its own sequence fence (record.Issue.Outdates, as of an event); pre-filtering by status
-		// here to OutOfWorkflow alone left the re-entry of a child out of the workflow unreached, stranding it
-		// recorded todo at phase done under a live tree. Left to recordObservation alone, the
-		// record would move to the snapshot's status with no suspend and no linger, and the
-		// record's LastDispatchSeq would reach the snapshot's own sequence, so the real event, once
-		// it finally arrives, would be dropped by that same sequence fence — nothing would ever run
-		// the transition this snapshot stands in for. A snapshot no newer than the record — a
-		// session's own status write the daemon already recorded through sessionStatusWrite,
-		// echoed back by a boot listing taken before the daemon's own reassert landed — is level,
-		// not a change to apply: status stays what recordObservation below already knows, an
-		// admitted root's or a live tree's own state, not the record it briefly showed on
-		// Dispatch. Re-read afterward: the engine's own write (phase, hold, linger) must not be
-		// clobbered by recordObservation writing back the stale copy this call fetched before the
-		// engine ran.
+		// Apply the transition before recording the snapshot. Recording its sequence
+		// first would fence out the live event and lose its effects, such as suspending
+		// a parked issue or re-entering a child moved back to todo. A boot listing at a
+		// sequence already applied cannot undo a status the workflow kept. Re-read the
+		// issue afterward so observation does not overwrite the transition's own writes.
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
 		}
@@ -2909,7 +2895,7 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 //   - a parent that waits (record.Issue.WaitsOnChildren), whether it stands in awaiting_children
 //     or another task's work puts it where that work runs, and that an open child still holds,
 //     keeps each child it finds open under it on the wait's children
-//     (workflow.Engine.KeepWaitChildren), so a child filed or released during the wait is one the
+//     (workflow.Engine.KeepWaitChildren), so a child added during the wait is one the
 //     return names if it merged; its other tasks' work is stopped for nothing;
 //   - a parent that waits and that no open child holds any longer sends the wait's owner its start
 //     (workflow.Engine.ReturnFromChildren), on this pass and with nobody acting;
@@ -2917,7 +2903,7 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 //     workflow, no root that rests on its approval in the workflow, no open Dispatch child — has
 //     its retro started (workflow.Engine.StartHeldRetro), on this pass and with nobody acting.
 //     The close of an open Dispatch child, or its move to icebox or out from under the parent,
-//     changes the daemon's mirror of Dispatch alone, a child never released among them, so no
+//     changes the daemon's mirror of Dispatch alone, an unrecorded child among them, so no
 //     settle of the engine reads it and this pass is what releases the parent. A Dispatch child
 //     filed under it, or a root registered on its approval, is a hold no settle reads either, and
 //     this pass tells it; a parent whose facts show what the last pass that read it found is not
@@ -4146,8 +4132,8 @@ func (a *Admission) catchingUpFor(key string) bool {
 //
 // The run is the tree's (the root's record.Issue.TreeRun), not the waiting issue's own:
 // re-admission raises it and leaves every member's generation where it stands (workflow's
-// linger), so a sub-parent that waited for its unreleased children before the park would be
-// marked told for ever and the new run's architect would never hear of that wait. A root's next
+// linger), so a sub-parent that was waiting for children before the park would stay
+// marked as told and the new run's architect would never hear of that wait. A root's next
 // change raises the root's own generation and not the tree's run, so it ends no run of the tree's
 // architect and tells it nothing again. The mark is keyed on the tree as well, because a
 // generation names a run only within one tree: a sub-parent handed over as a root of its own
@@ -4228,12 +4214,10 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 // from the mirror rows this pass happened to read for other issues, so whether the safety net
 // spared a root turned on whether something else had named it.
 //
-// What is left is a root whose tree nothing will ever open again, recorded at a running status.
-// The workflow takes a root out on a status out of the workflow (its leave) but does nothing on a
-// running tree's status where no tree runs, so only such a move made while the root waited leaves
-// one here: a person's, or an outside session's, which is a person's where no tree runs
-// (workflow's sessionStatusWrite). A root in todo without the label is not one: taking the label
-// off is a pause the label ends.
+// What is left is a root at a running status even though no tree runs it. A status
+// written while the root waited can leave it here: the workflow protects a running
+// tree from a foreign session, not a root that has yet to start. An unlabelled todo
+// is instead a pause that ends if a person restores the label.
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
 		return false

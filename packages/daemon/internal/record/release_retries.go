@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
-// daemon yet. A changed Dispatch sequence begins a fresh bounded attempt.
+// ReleaseRetry bounds how long a Dispatch Todo child waits for its parent event to arrive.
+// A new Dispatch sequence starts a new bound so an exhausted wait cannot mask a later change.
 type ReleaseRetry struct {
 	Issue     string
 	Sequence  int64

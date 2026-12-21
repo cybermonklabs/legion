@@ -35,19 +35,15 @@ func statusWritesOf(t *testing.T, pool *pgxpool.Pool, key string) []record.Statu
 	return writes
 }
 
-// A child released into a live tree whose design gate is open takes a slot in the same pass and
-// starts planning, and Dispatch is told so: the issue a person watches shows in_progress from the
-// moment Legion works it, which is the whole of R2 (dispatch://INFRA-714/spec, dispatch://INFRA-326).
-// The release itself writes todo, because the child enters the waiting line, so without the write
-// this start queues the board would read todo for as long as the child runs.
-func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
+// Without a phase status write, Dispatch would keep showing todo while the first worker runs.
+func TestAChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	openGate(t, pool, admission, "gate-approved")
 
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
-	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
+	applyArchitectTodo(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
 
 	child := issue(t, pool, cfFirst)
 	if child.Phase != phase.Planning {
@@ -62,14 +58,8 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	}
 }
 
-// The same child, released while the cap is full: it waits at admitted and is promoted by a later
-// pass, which is the shape most children of a busy deployment take. The promotion writes the
-// status of the phase it starts, so the board never reads todo for work Legion has begun.
-//
-// The cap's one slot is another tree's. The root reaches planning when its gate opens, and the
-// release of its child moves it to awaiting_children, which keeps no slot (dispatch://INFRA-3320
-// R9, R11), so the root's own slot would go to the child; the cap is full only while another
-// issue holds it.
+// Another tree must fill the cap for the control: when the parent starts waiting on its child,
+// it returns its own slot, which would otherwise be available to the child in the same pass.
 func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -77,7 +67,7 @@ func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	openGate(t, pool, admission, "gate-approved")
 	seedStarted(t, pool, "LEGION-90", phase.Implementing, nil)
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
-	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
+	applyArchitectTodo(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
 
 	if waiting := issue(t, pool, cfFirst); waiting.Phase != phase.Admitted || len(statusWritesOf(t, pool, cfFirst)) != 0 {
 		t.Fatalf("the released child at a full cap = %#v with %#v queued, want it admitted with no status write: it waits in the line",

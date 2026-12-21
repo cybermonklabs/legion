@@ -249,10 +249,8 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	}
 }
 
-// release_children reads a child from the project's listing when Dispatch's detail read of it
-// fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
-// takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
-// with every other field the listing carries.
+// A summary can be used as an issue reading; dropping its labels would discard Dispatch's
+// evidence of whether the issue was handed to Legion.
 func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
 	parent := "LEGION-1"
 	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},

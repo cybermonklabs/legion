@@ -376,39 +376,11 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 	})
 }
 
-// A person's request ends with no pull request only on that person's word: the owner's withdrawal
-// of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
-// the issue, ends the change, so the record names no change open, and marks the request
-// closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
-// no pull request: the issue stands in verifying again. So does the request of the controller's
-// set_status or of an architect's rerun_child whose write's echo, the daemon's own event naming no
-// asker, applies before the route's own fact: the route recorded who asked before its write, and
-// the echo takes that asker, whether the change starts at once or the request waits for its merge
-// read.
-//
-// The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
-// it. Another person's done, and a session's done the daemon takes as a person's move, close the
-// issue and end the change but leave the request open, and the close's message names it and the
-// act that ends it. That session's done is the controller's on a next-change root that waits for
-// its slot, where no tree runs (sessionStatusWrite). A request whose door named nobody ends on any
-// person's own done, never on a session's. A request of the controller or of an architect ends on
-// any done that closes the issue, as before.
-//
-// The rule holds wherever the request stands. A person's request that waits for its merge read
-// outlives a move that ends the read: it is kept as its row, and only its asker's own done ends
-// it, in the same transaction where that done is the move. A request of the controller ends with
-// its read. A request a door kept on a stranded child at done ends on its asker's own done. Once
-// another person's done closed the issue, or a move of the controller left the record holding it
-// closed, the asker sets it to icebox, then to done, which ends the request, confirms nothing of
-// its merge and starts no change. The icebox keeps the closed child's running production check:
-// its checking role is not suspended and its pod stays, as at the close.
-//
-// A person's request its asker's backlog kept, with that person's confirmation that the work never
-// merged, rides the rerun the asker's todo then takes as today (ReenterChild): the rerun carries it
-// at its own generation, so the rerun's merge ends it and the judge of the close starts no change
-// for it. A done of an agent of the running tree on a closed child the record holds closed, while
-// Dispatch shows the controller's backlog, is set back as any such session's done
-// (sessionStatusWrite): it ends nothing and posts no message of a close.
+// An architect cannot withdraw a person's request. The person's done closes it; another
+// actor can close the issue while leaving the request open, even when it still waits for a
+// merge read. A person's request can also survive a park and follow the next run until that
+// run merges. A controller or architect request can be withdrawn with evidence, including
+// when a daemon-authored echo supplied the recorded requester.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -461,22 +433,18 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 	})
 
-	// The route records who asked before its Dispatch write (record.Store.RecordOwnWriteAsker), at
-	// the reading the write is fenced on, the child's sequence 1. Dispatch's echo of the write, the
-	// daemon's own event naming no asker, applies first, at the write's sequence 2, and takes the
-	// row (intake's ApplyFact); the route's own fact then comes at that same sequence and changes
-	// nothing. The request keeps its asker, the controller's set_status or an architect's
-	// rerun_child, whether the change starts at once or the request waits for its merge read, and
-	// the owner's withdrawal with evidence ends it.
+	// A persisted requester must survive either delivery order: the daemon's echo
+	// arrives without the requester, and the explicit fact at the same sequence
+	// cannot change the request once the echo applies.
 	for _, tc := range []struct {
 		name, asker string
 		role        claim.Role
 		merged      bool
 	}{
 		{name: "the controller's request whose echo applies first starts the change", asker: "controller", role: claim.RoleController, merged: true},
-		{name: "an architect's rerun_child whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
+		{name: "an architect's recorded todo whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
 		{name: "the controller's request whose echo applies first waits for its merge read", asker: "controller", role: claim.RoleController},
-		{name: "an architect's rerun_child whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
+		{name: "an architect's recorded todo whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1033,8 +1001,8 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 	return found[0]
 }
 
-// A request through the operator's grant (`legion issue status`) names no person: a person's own
-// done ends it with no pull request, and a session's done does not.
+// A recorded operator request names no individual. A person's own done can end it
+// without a pull request; a session's done cannot.
 func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -1395,10 +1395,9 @@ func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
 	return got
 }
 
-// sessionStatus is c's session writing status on issue in Dispatch with the agent bearer, as a
-// role's `dispatch` call writes it, and answers the sequence of that write on the issue. It first
-// waits for Dispatch to name c's session in its role (awaitHolds), since Dispatch judges an
-// architect's status write on a Legion issue below its own by the holders the daemon published.
+// sessionStatus uses the actor that Dispatch sees for an agent's status request. It waits
+// for the published holder before sending the request, so missing role publication cannot
+// stand in for a status authorization decision.
 func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status string) int64 {
 	t := r.t
 	t.Helper()
@@ -1418,14 +1417,10 @@ func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status st
 }
 
 // awaitHolds waits for Dispatch to name c's session as the holder of c's role on c's issue (GET
-// /api/v1/issues/{key}/role-holders) and logs how long that took. Dispatch judges a write a session
-// makes in its role, such as an architect's create of a child or its status write on one, by the
-// holders the daemon publishes (record.RoleHoldersPublish), and that publication can land long
-// after the claim's ready. The daemon's boot queues a publication of each issue with a recent
-// claim. When its run is in flight as the claim readies, the ready rotates the row's lease token
-// (store.EnqueueRoleHolders): the run's finish then deletes nothing, and the row, which now names
-// the session, runs only once that lease lapses, outboxLease after the run took it, at the next
-// wake or sweep of the issue's board lane. A write made in that window is refused.
+// /api/v1/issues/{key}/role-holders). Dispatch uses the published holder when it authorizes
+// an architect to file a child or request its first start. Claim readiness alone does not
+// prove publication: if an outbox write was in flight at ready, its old lease cannot retire
+// the updated row, and the row carrying the session can wait until that lease expires.
 func (r *doneByChecksRig) awaitHolds(c *stepClaimant) {
 	t := r.t
 	t.Helper()

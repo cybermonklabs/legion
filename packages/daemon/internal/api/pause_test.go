@@ -48,8 +48,6 @@ func (c *pauseClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// pauseHarness is the harness with the real pause service (internal/pause) over its own database,
-// with a clock of its own, the service's JSON log, and the Dispatch the status route writes to.
 type pauseHarness struct {
 	*harness
 	svc   *pause.Service

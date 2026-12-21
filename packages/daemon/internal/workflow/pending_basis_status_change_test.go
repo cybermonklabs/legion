@@ -19,8 +19,7 @@ import (
 const retroAct = "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."
 
 // Who makes an event of LEGION-100's issue in these tests (ancestorEvent): a person, a session that
-// holds no claim in LEGION-100's tree, which runs, so the daemon sets its status back
-// (sessionStatusWrite), or the daemon.
+// has no Dispatch status authority on the running root, or the daemon.
 const (
 	byPerson  = "alice"
 	bySession = "session-outside"
@@ -88,7 +87,7 @@ func stillWaits(t *testing.T, pool *pgxpool.Pool, what string) {
 }
 
 // sessionRetroSetBack applies a session's retro of LEGION-100 at seq 12, with its changed list, over
-// the record's in_progress at seq 11: the daemon sets it back (sessionStatusWrite), queuing a
+// the record's in_progress at seq 11: this foreign root write queues a
 // set-back over retro observed at seq 12, and the step's wait stands.
 func sessionRetroSetBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
@@ -141,7 +140,7 @@ func TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent
 // set back in turn: after one session's retro at seq 12, set back over retro, a second session,
 // which also holds no claim in LEGION-100's tree, writes needs_review at seq 13. The event retires
 // the set-back observed at seq 12 in its own transaction (retireSupersededSetBacks), and the
-// daemon sets the second session's write back (sessionStatusWrite), so the outbox holds one
+// daemon sets the second session's root write back too, so the outbox holds one
 // set-back, over needs_review and observed at seq 13. The wait stands.
 func TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn(t *testing.T) {
 	t.Parallel()

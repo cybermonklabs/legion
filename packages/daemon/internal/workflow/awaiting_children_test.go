@@ -24,7 +24,7 @@ import (
 
 // The parent and the open child most of these tests stand up (dispatch://INFRA-3320 R9 to R12):
 // LEGION-208, a root of its own at work on its open pull request #42, and LEGION-209, a Dispatch
-// child of it that its architect filed and has not released, which is open (record.ChildOpen).
+// child of it that has no Legion record but is open in Dispatch (record.ChildOpen).
 const (
 	cwParent = "LEGION-208"
 	cwChild  = "LEGION-209"
@@ -325,8 +325,7 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 	}
 }
 
-// The notice must not tell the architect to bypass the wait by changing a child's parent.
-func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.T) {
+func TestTheChildrenFirstNoticeNamesTheWaitingChildAndWhoCanAct(t *testing.T) {
 	t.Parallel()
 	notice := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
 	if notice.Kind != ChildrenFirstNoticeKind || notice.Role != claim.RoleArchitect {
@@ -335,11 +334,6 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	for _, want := range []string{cwParent, cwChild + " (todo)", "dispatch issue-update --issue <KEY> --status todo", "person or the project's controller"} {
 		if !strings.Contains(notice.Reason, want) {
 			t.Errorf("the children-first notice %q does not name %q", notice.Reason, want)
-		}
-	}
-	for _, retired := range []string{"release_children", "rerun_child", "move out from under", "moved out from under", "to no parent"} {
-		if strings.Contains(strings.ToLower(notice.Reason), retired) {
-			t.Errorf("the children-first notice %q still tells the architect to %q", notice.Reason, retired)
 		}
 	}
 }

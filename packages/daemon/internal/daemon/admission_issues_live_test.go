@@ -62,15 +62,11 @@ const (
 	admissionIssuesHead = "head-accepting"
 )
 
-// admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
-// drives, the architect session that requests their start, and
-// the stand-ins the steps read the daemon's own writes back from.
 type admissionIssuesLive struct {
 	liveProof
 	rt    *fake.Runtime
 	built *built
-	// root is the parent whose phases wait for its children; childOne and childTwo are the two
-	// children Dispatch shows beneath it, filed and not yet released.
+	// The initial triage children hold the parent before either child receives its Todo.
 	root, childOne, childTwo string
 	// accepting is the second tree's root, in accepting on an open pull request: an issue in the
 	// workflow that holds no slot, and the one the red head returns to implementing.
@@ -89,13 +85,9 @@ type admissionIssuesArchitect struct {
 	secret  string
 }
 
-// TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive drives the four steps of the proof
-// against one booted daemon, in the order each step's state follows from the last: two live trees
-// holding no admission row at all, the two released children holding both rows of a cap that
-// counts issues while their parent waits, a red head that returns the second tree's root to
-// implementing and leaves its start waiting for a row the full cap has none of, and a person's
-// backlog of the two children, which frees the rows that return and that parent's
-// first phase then take.
+// Two Todo children can fill an issue cap while their parent holds no slot. A ready
+// return must wait while the cap is full. Parking both children lets that return take
+// a slot and lets the parent start, without treating the parked work as completed.
 func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	t.Parallel()
 	r := newAdmissionIssuesLive(t)
@@ -487,7 +479,7 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 
-// Backlog frees both slots without making the children finish their work.
+// Use a person's Dispatch backlog to free slots without completing either child.
 func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {

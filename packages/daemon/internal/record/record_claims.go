@@ -333,24 +333,15 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 	return root != nil && root.Lingers(), err
 }
 
-// ArchitectOfTree says whether architect is an architect of issue's tree now: the architect of the
-// tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is
-// the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
-// recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
-// tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
-// (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
-// architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
-// longer, whatever tree its claim was registered in. A claim that ends in no architect role is
-// none; a member whose key yields no claim token holds no claim, so it matches nothing. The tree
-// root's architect, the owner of most issues, is answered from issue alone; only another
-// architect costs the read of the tree.
+// ArchitectOfTree checks the current tree for plan ownership and architect requests on a
+// recorded issue. A claim's registration in a former tree is no evidence of current membership.
+// The tree root's claim needs no extra read. Dispatch, not this membership check, authorizes
+// a child's lifecycle status changes.
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
 }
 
-// ArchitectOfTreeIn is ArchitectOfTree over members, the records of issue's tree that the caller
-// read already (Store.TreeIssues), so a request that judges more of the tree than its owner reads
-// the tree once (api's childOfTree).
+// ArchitectOfTreeIn uses the caller's tree snapshot to check membership without fetching it again.
 func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
 }

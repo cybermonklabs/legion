@@ -1,58 +1,18 @@
 //go:build e2e
 
-// The live proof's driver of the owning architect's done on a merged child held with its task
-// stopped. A child held from admitted for its stopped task (holdReason task-stopped), whose own pull
-// request merged in its current generation, stands in verifying at that merge in the move its
-// owning architect's done makes, and its checks then close it or keep it waiting; nothing else
-// changes. scripts/e2e/held-merge-close.sh builds this driver with `-tags e2e` and owns the
-// nats-server it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof. The PostgreSQL is the one LEGION_TEST_PG_DSN names, and the script
-// starts none.
+// The fixture injects Done events with the root architect's session directly into the
+// daemon's input stream. It does not pass these requests through Dispatch authorization.
+// The scenarios exercise whether verification, including the case with a missing check
+// result, keeps its state across status echoes and a refused outbox write. The control
+// that sends no Done event distinguishes the effect of the merge from the injected event.
 //
-// One booted daemon runs one tree: a root implementing in its slot, whose architect's relaunched
-// claim registers over the daemon's own routes as the session that writes each done, and seven
-// children under it, one for each scenario. Each scenario is a subtest of its own, in the order
-// below, on its own child; it prints `== <subtest>`, what it drove and read back, and `ok
-// <subtest>`, or `FAIL <subtest> at <assertion>` at the first of its named assertions that does
-// not hold. Every wait in a subtest is bounded (heldMergeCloseWait) and fails that subtest alone,
-// so a scenario that fails leaves the others running: the negative controls read which subtests
-// failed, and at which assertion.
+// The Dispatch stand-in does not echo writes. The driver relays each write it took in
+// issue sequence order so an echo cannot hide a transition or a lost retry. Scenario g
+// also requires the stand-in to refuse the first status write; without that refusal
+// it would exercise no retry.
 //
-//   - a: the held child's pull request merges, and the root's architect writes done on it: in the
-//     move the done makes GET /legion/v1/state shows it in verifying at status testing and
-//     generation 1, with its stored wait (`closeWait`) waiting since the merge.
-//   - b: the same, on a child whose one check has a pass at its merge: its checks close it, and it
-//     reaches done with the status done, which the daemon writes; after Dispatch's echoes it is
-//     still done at generation 1.
-//   - c: the same, on a child whose one check has no result: it stays in verifying with no done
-//     written, and the close-wait.md the daemon uploads names that check.
-//   - e: the same, on a child whose one check has no result, read after Dispatch's echo of each
-//     status write the daemon posted for it: it still stands in verifying at status testing and
-//     generation 1, Dispatch shows testing, and so it stays over liveSettle.
-//   - g: the same, on a child whose one check has no result and whose first status write after
-//     its architect's done Dispatch refuses once, 409 ISSUE_CHANGED, as Dispatch does where an event
-//     that changes no status, the close-wait.md upload the move queues or a comment, lands between
-//     the outbox's read of the issue and its write: after the daemon's retry and Dispatch's echo of
-//     each status write the board took, Dispatch shows the child at testing, not done, and it
-//     stands in verifying at generation 1; the board must have made the refusal.
-//   - d: the held child's pull request merges and nobody writes done: over liveSettle it stays held
-//     from admitted for its stopped task, at the status todo and generation 1, and the daemon posts
-//     no status for it.
-//   - f: a child implementing, its task running at step 1 and holding a slot, whose own pull request
-//     opens and merges before it reached merging, and on which the root's architect writes done:
-//     the daemon writes the child's earlier status, in_progress, back over the done, and the child
-//     stays implementing at generation 1, never in verifying, after Dispatch's echoes too.
-//
-// Dispatch is the board the package's whole-daemon proofs share (liveDispatch), which echoes none
-// of the daemon's writes. So once the daemon's status writes of a child have run after its
-// architect's done, the driver feeds Dispatch's echo of each one the board took, in the order the
-// board took them, under the daemon's own session, each the next event of the child's own
-// sequence, as production's Dispatch would publish them (echo); a write an echo makes is echoed in
-// turn. The board answers the results read of a, b, c, e and g with their one check, an
-// after_merge check of the child's Verification document compared with the base branch at the
-// child's merge commit, which has a pass for b and no result for the others (verify), keeps the
-// close-wait.md the daemon uploads, and refuses g's first status write after its architect's done
-// (refuseNextStatusWrite).
+// The configured check has a result only in scenario b, so the other scenarios cannot
+// close on that check. The stand-in also records close-wait document uploads.
 //
 // The proof's own setting is the project's production_check, off: a merged child's close then waits
 // for the checks of its Verification document alone, as the workflow's own tests of these
@@ -394,11 +354,8 @@ func (r *heldMergeCloseLive) fails(assertion, format string, args ...any) {
 
 // ---- the scenarios -------------------------------------------------------------------------------
 
-// Scenario a. The held child's own pull request opens and merges, which moves it nowhere, and the
-// root's architect writes done on it. In the move that done makes the child stands in verifying at
-// its merge, at status testing and generation 1, with its stored wait, waiting since the merge, as
-// GET /legion/v1/state shows it once the daemon applied the done. Dispatch's echoes of the daemon's
-// status writes then follow, as production's Dispatch publishes them.
+// Read the wait before echoing status writes to distinguish the original transition
+// from a transition that happened only on its own echo.
 func (r *heldMergeCloseLive) doneStandsItInVerifying() {
 	c := r.entry
 	r.opensAndMerges(c)
@@ -417,11 +374,8 @@ func (r *heldMergeCloseLive) doneStandsItInVerifying() {
 	r.echo(c)
 }
 
-// Scenario b. The held child's one check has a pass at its merge. Once the root's architect writes
-// done on it, it stands in verifying, its checks close it, and it reaches done with the status done:
-// the board's last status write of it is the daemon's done, and no person writes one. After
-// Dispatch's echo of each status write the daemon posted for it, it is still done at generation 1,
-// and so it stays over liveSettle.
+// The check has a pass at the child's merge. Use the last write and its echo to distinguish
+// closure by checks from the synthetic Done event alone.
 func (r *heldMergeCloseLive) passingCheckClosesIt() {
 	c := r.closes
 	r.opensAndMerges(c)
@@ -450,10 +404,8 @@ func (r *heldMergeCloseLive) passingCheckClosesIt() {
 	r.note("read back over %s after the echoes: %s", liveSettle, describeChild(c, r.issue(c.key)))
 }
 
-// Scenario c. The held child's one check has no result at its merge. Once the root's architect
-// writes done on it, it stands in verifying; the read of its checks finds that check without a pass,
-// and the close-wait.md the daemon uploads names it. The child stays in verifying at status testing
-// and generation 1, with no done written, over liveSettle. Dispatch's echoes then follow.
+// A missing result belongs in the close-wait document; the board status alone cannot
+// show which check still holds the close.
 func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	c := r.waits
 	r.opensAndMerges(c)
@@ -489,11 +441,8 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	r.echo(c)
 }
 
-// Scenario e. The held child's one check has no result at its merge, and the root's architect writes
-// done on it, which stands it in verifying. Dispatch then echoes each status write the daemon posted
-// for it, in order, under the daemon's own session. After the echoes it still stands in verifying at
-// status testing and generation 1, with no re-entry and no new generation, and Dispatch shows
-// testing, the move's status; so it stays over liveSettle.
+// Feed back every daemon write so the test can catch a re-entry on its own echo,
+// even if the board's final status looks correct.
 func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	c := r.echoes
 	r.opensAndMerges(c)
@@ -521,15 +470,8 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	r.note("read back over %s after the echoes: %s, Dispatch shows %s", liveSettle, describeChild(c, r.issue(c.key)), r.board.statusOf(c.key))
 }
 
-// Scenario g. The held child's one check has no result at its merge, and Dispatch refuses the first
-// status write the daemon posts for it after its architect's done once, 409 ISSUE_CHANGED, as
-// Dispatch does where an event that changes no status lands between the outbox's read of the issue
-// and its write: the close-wait.md upload the move queues, or a comment. The board is armed before
-// the done (refuseNextStatusWrite), and it moves and records nothing of the write it refuses. After
-// the daemon's retry and Dispatch's echo of each status write the board took for the child, in
-// order, Dispatch shows it at testing, the status of its move into verifying, and not at the done,
-// and GET /legion/v1/state holds it in verifying at generation 1. A run in which the board never
-// made the refusal proves nothing of it, and fails.
+// Require the stand-in to observe the fence refusal; a final status of testing
+// alone does not prove the retry ran.
 func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	c := r.refused
 	r.opensAndMerges(c)
@@ -577,11 +519,8 @@ func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
 	r.note("read back over %s after its merge: %s, and the board took no status write of it", liveSettle, describeChild(c, r.issue(c.key)))
 }
 
-// Scenario f. The running child's own pull request opens and merges while it implements, so before
-// it reached merging, and it stays implementing; then the root's architect writes done on it. The
-// daemon sets the done back: the first status write the board takes of it after the done is its
-// earlier status, in_progress, and it stays implementing at generation 1, never in verifying. After
-// Dispatch's echoes the same holds, over liveSettle.
+// Use a child with work in progress to distinguish it from the other fixtures'
+// stopped tasks. The injected Done goes through the same test seam in both cases.
 func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 	c := r.running
 	implementing := func(got api.Issue) string {
@@ -667,9 +606,8 @@ func (r *heldMergeCloseLive) stillHeld(assertion string, c *heldMergeChild) {
 	r.note("read back: its merge moved %s nowhere: %s", c.key, describeChild(c, r.issue(c.key)))
 }
 
-// architectsDone is the root's architect writing done on c: the board shows c at done, and
-// Dispatch's event of that move, whose actor is the architect's registered session, the session of
-// the claim that owns c, is the next event of c's sequence (publishIssue).
+// architectsDone injects a session event directly; the in-memory board has no
+// Dispatch status authorization.
 func (r *heldMergeCloseLive) architectsDone(c *heldMergeChild) {
 	r.t.Helper()
 	r.board.place(c.key, record.DoneStatus, r.key, true)

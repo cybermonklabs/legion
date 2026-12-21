@@ -734,15 +734,10 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
-// The daemon's re-assert of its own status over one a session wrote is the other row queued at a
-// status the issue is not meant to be at (workflow's sessionStatusWrite): the session set the
-// issue done, backlog or icebox, the record kept the daemon's status, and this row sets Dispatch
-// back. One interleaved change — the agent's next comment is enough — refuses its first write, and
-// the retry must write again. Before, it asked the ordinary rule, whose record.OutOfWorkflow is
-// true for exactly those three statuses, so the re-assert was dropped and the session's own close
-// stood; and the retry applied its read, which carries no actor, so the engine took the session's
-// close for a person's, lingered the tree and freed its slot. Neither happens now: the read
-// decides whether to write and nothing else.
+// An unrelated Dispatch edit can fence the first set-back without changing the status
+// that needs to be restored. The re-read is only evidence for retrying the write. Applying
+// its actorless status as a fact could mistake a session's move for a person's and close
+// or park the running root.
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1039,9 +1034,8 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
 		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow, wanted: true,
 			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
-		// A write of done observed at done matches the re-assert arm and the close arm alike. The
-		// re-assert arm is first and wins, which is right for the row main queued in that shape:
-		// its sessionStatusWrite re-asserting the daemon's own done over a session's.
+		// The ambiguous legacy shape must stay a re-assert: the row restores committed done
+		// over another done write, rather than closing the issue again.
 		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
 			want: record.ReassertStatusRow, wanted: true,
 			payload: `{"status":"done","observedStatus":"done"}`},

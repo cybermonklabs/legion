@@ -5317,7 +5317,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start that finds an architect running is a return of its issue while its session
 		// lived on: a tree's re-admission for a root's architect; for a child's own, the tree's
 		// re-admission while the child stands past admitted (admit's startMidPhaseMembers) or the
-		// child's next first phase start (a rerun, or a person's move back to todo). The linger
+		// child's next first phase start after a person or controller sets it to Todo in Dispatch. The linger
 		// suspends every claim of the tree, and a child's leave suspends or closes the child's
 		// architect. After either, this happens only when the claim was mid-launch when the
 		// suspend ran (the machine ignores a suspend while launching), or the start ran before

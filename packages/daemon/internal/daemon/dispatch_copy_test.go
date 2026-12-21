@@ -92,23 +92,10 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 }
 
-// Every kind of reading of Dispatch writes the blockers it carries at its own sequence, before the
-// decisions that read them, so admission starts no issue an unfinished blocker holds. In each case
-// W waits on B and B is unfinished: an issue event of W names B, while the copy shows B in
-// progress; the first boot's listing, which refills the project's rows of the copy, lists W
-// waiting on B and B in progress; the periodic turn re-reads B; and the release's read of W, as it
-// adopts W into a live tree, shows W waiting on B. In the first three W is a labelled todo root on
-// the waiting line with a slot free for it; in the fourth the tree's root waits on W, its open
-// child, in awaiting_children and holds no slot (dispatch://INFRA-3320 R11), so both slots stand
-// free. In each W takes a slot only if the pass of the same fact reads a copy in which W waits on
-// nothing.
-//
-// The turn re-reads a blocker only while the copy shows it unfinished
-// (TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn), so its case holds B todo in the copy,
-// where W already waits on it, and makes B a labelled todo root on the waiting line too, behind W:
-// the turn reads B in progress and waiting on another issue, and B, which the copy showed waiting
-// on nothing, takes no slot, which is the tick's admission pass reading B's row as that reading
-// wrote it.
+// A blocker reading must reach the mirror before admission judges the same fact. Each case
+// has room to start work, so an unfinished blocker is what keeps it from taking a slot.
+// The periodic turn repairs the blocker's row; the committed parent change carries the
+// moved child's blocker so the move cannot start it on an older mirror entry.
 func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	t.Parallel()
 	const waiter, blocker, other = "CAPTURE-3", "CAPTURE-7", "CAPTURE-8"

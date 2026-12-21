@@ -25,6 +25,8 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
+// A child in another project can hold this parent open, but this tree's own
+// architect cannot act on that child.
 const childrenLeave = otherProjectChild + " " + record.EndChildRule
 
 const otherProjectChild = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
@@ -176,9 +178,11 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 	return acceptanceHold{code: signOffChildOpen, names: openChildNames(children)}, nil
 }
 
-// Use admission's same open-child decision here: an accepted ancestor must not wait for a
-// child that its own accepted state prevents from starting. A child with no daemon record
-// can still hold acceptance because Dispatch records the parent link.
+// Use admission's open-child decision so an accepted ancestor does not wait for
+// a child that its own accepted state prevents from starting. The Dispatch mirror
+// also includes unrecorded children and children that run as independent trees.
+// Read the tree's records only after finding a child, since this is also on the
+// path of every phase start.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {

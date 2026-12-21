@@ -1,20 +1,14 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k14 (R9 to R12): a parent starts no
-// phase while a Dispatch child of it is open. A root implementing in its slot, whose architect
-// releases a child under it, stands in awaiting_children at the next admission pass, holding no
-// slot; its implementer, in the middle of the phase, is told on its own role topic that the phase
-// ended and why, and its architect gets one awaiting-children notice; a completion of the ended
-// phase is refused HANDOFF_NOT_CURRENT_PHASE while the root waits; and once the child's pull
-// request has merged and the child is done, the root goes back to the start it held,
-// implementing, and its implementer is started with a task that names the child that merged and
-// asks for no merge of the default branch.
+// A Todo from the architect in Dispatch can make an implementing parent yield its slot.
+// The worker's in-flight completion must not advance the ended phase. The parent can
+// return to implementing once the child is done, with the child's merge named in its task.
 //
 // A second run, in parent_waits_close_live_test.go, closes the merged child through the daemon's
 // checks while its mirror still shows testing. Real admission passes and durable outbox history
 // must leave the running parent's slot, entry and confirmed task intact before and after the
 // close echo. A newer mirror reopen must hold it before and after that event reaches the record;
-// a filed child that was never released must still hold it too.
+// a filed child can hold it even before the child is Todo in Dispatch.
 // scripts/e2e/parent-waits.sh builds one driver binary with `-tags e2e` and gives each test a
 // fresh nats-server through lib/live-daemon-proof.sh. PostgreSQL is LEGION_TEST_PG_DSN's server.
 //
@@ -44,10 +38,9 @@
 // package's fake runtime, which provisions each workspace in the claim's own pod, and each role
 // the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root, its
 // pull request, its slot, its approved design gate and its implementer's and architect's claims
-// are seeded through the store, as every daemon test seeds its fixture. In the released-child
-// case, the daemon records the child from its release and envelope. The second run seeds the
-// child at merging, then drives GitHub's merge through the daemon to verifying and its real
-// checks close.
+// are seeded through the store. In the Todo case the child first reaches intake in the
+// architect's Dispatch event. The close case seeds the child at merging, then exercises
+// the real merge and check handling.
 package daemon
 
 import (
@@ -81,10 +74,6 @@ const (
 	parentWaitsChildMerge = "pw-child-merge"
 )
 
-// parentWaitsLive is one run of the proof: the booted daemon, the root it drives and the child
-// released under it with the number of the child's pull request, the root's implementer and
-// architect as their agents reach the daemon, and the Dispatch sequence the next envelope the
-// driver publishes carries.
 type parentWaitsLive struct {
 	liveIssueProof
 	child   string
@@ -94,7 +83,6 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-// TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -220,9 +208,8 @@ func (r *parentWaitsLive) implementerTopic() string {
 	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
 }
 
-// Step 1. The root is implementing and holds a slot of the cap; its implementer's relaunched
-// claim is registered and ready, and works a turn of its own, the phase under way; its architect's
-// is registered and ready too, which is the session that releases the child in step 2.
+// Keep the root's worker turn connected while its architect sets the child to Todo.
+// That lets the test exercise completion of a phase the daemon has ended.
 func (r *parentWaitsLive) rootHoldsASlot() {
 	t := r.t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")

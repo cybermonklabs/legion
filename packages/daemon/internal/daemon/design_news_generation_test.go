@@ -266,8 +266,10 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
 }
 
-// A confirmed delivery of the former tree's spec must not count as receipt of the new tree's
-// spec. Placement preserves the issue generation, so the credit fence must distinguish trees.
+// The old and new trees can have the same run number and approve different versions.
+// Old credit at version 7 must not make the new tree's version 4 count as already read,
+// either while the old delivery is confirmed or after its result folds. The sibling
+// that did not move must still keep its credit from that same delivery.
 func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member, sibling = "LEGION-900", "LEGION-901", "LEGION-902"

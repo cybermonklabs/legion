@@ -1038,8 +1038,9 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 	}
 }
 
-// A plan for an unrecorded child waits at generation zero if the child's Dispatch parent
-// chain reaches the architect's tree and its work has not begun.
+// The root's plan goes to its recorded generation. A plan for an unrecorded child
+// reaches generation zero only if it is still eligible to start and the Dispatch
+// parent chain reaches the architect's tree.
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

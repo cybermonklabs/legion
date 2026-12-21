@@ -178,8 +178,10 @@ const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
 // claim caller's staleness from this one place. A claim grant it takes notes its claim as the
 // request's requester (noteRequester), whose stream apply waits for.
 //
-// A controller grant is checked against the session contract at mint. Rotating registration
-// revokes older grants; an operator-bearer grant belongs to no controller session.
+// Session controller grants check the contract at mint. They live only in this daemon,
+// and a replacement controller generation revokes older grants. Redeem must not check
+// the controller record again: an operator-bearer grant uses the same Controller flag
+// but does not belong to the registered session.
 func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, err := s.grants.Redeem(id)
 	if errors.Is(err, credential.ErrExpired) {

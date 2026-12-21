@@ -326,10 +326,8 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
 }
 
-// mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"
-// is a Dispatch user's event, "operator" the operator's legion issue status (a route's own write
-// through its grant), "controller" and "architect" a route's own write, "unknown" an event that
-// names no actor, and "session" an event a session wrote. The move carries the label.
+// The labelled fixture covers a person's Dispatch write, a session write, and old
+// daemon-authored events that carried an operator, controller or architect requester.
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: "B",
 		HandedOver: true, ResolvedRepo: "acme/widgets"}
@@ -608,23 +606,11 @@ func mnwPlacements() []mnwPlacement {
 	}
 }
 
-// Each placement of D17's table, with and without other member work, under each earlier production
-// check: the request raises the issue's own generation once, starts one next change carrying one
-// request, and keeps the placement, the gate's identity, the approved version, the branch and its
-// origin. Other members' work and the tree's run stand as they stood, and the owning architect is
-// told (next-change). The earlier open check closes not_run, and a closed one stands as it closed.
-// Twelve more rows: a root and a child in verifying of a live tree take one change each in place,
-// and a labelled child in verifying of a tree that is not live takes its change as a root of its
-// own. An architect's release_children of a merged child parked in backlog starts the child's
-// change in place, carrying the architect's request, and a person's approval of the spec of a merged
-// root parked in backlog queues the person's handover, whose echo starts the root's change carrying
-// a person's request that names no person. A request read twice starts one change, and so does an
-// architect's rerun_child with its echo. The boot listing that reads a closed root's todo first
-// starts its change through the listing's own door. A person moves a never-merged root and a
-// never-merged child through backlog, then todo, and each runs as today. A lingering root's
-// hand-over of its member at done, by the hand-over's event alone or by its consumption alone,
-// starts the member's change as a root of its own, with the old root's gate carried and the old
-// tree's run as it stood.
+// A request for new work on a merged issue starts one next change without moving the tree
+// or losing the approval, branch or other members' work. An open production check of the
+// earlier run closes as not_run; a settled one stays settled. A repeated Dispatch todo
+// cannot open another change. If the earlier work never merged, the issue instead runs
+// again without opening a next change.
 func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	t.Parallel()
 	for _, place := range mnwPlacements() {
@@ -695,12 +681,9 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	})
 
-	// release_children's door on a merged child that was parked: a park leaves a merged child of a
-	// live tree at done with its merge (workflow's leave), and release_children releases a backlog
-	// child (api's releasableChild). The fact the route applies for its own todo write (api's
-	// recordOwnStatusWrite) reaches the engine's door, which starts the child's change in place with
-	// the architect as who asked.
-	t.Run("release_children on a parked merged child", func(t *testing.T) {
+	// Parking does not discard the child's merge. The todo can therefore start new
+	// work in place rather than rerun unmerged work.
+	t.Run("a Dispatch todo for a parked merged child", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
@@ -838,7 +821,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 	})
 
-	t.Run("an architect's rerun_child with its echo starts one change", func(t *testing.T) {
+	t.Run("an architect's recorded todo and its echo start one change", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })

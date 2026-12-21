@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A child of the architect's own tree can take a plan before a person's separate todo starts
-// its first step. A merged child's next change cannot take a plan for its earlier work.
+// For a parked child that runs again at a first step, write the plan to generation
+// zero so the separate Dispatch todo can take it before that step starts. The merged
+// child is the control: a next change does not take a plan from the earlier work.
 func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T) {
 	const key = "LEGION-802"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"

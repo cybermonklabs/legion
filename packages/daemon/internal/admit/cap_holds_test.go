@@ -129,13 +129,9 @@ func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-200"})
 }
 
-// A child the architect released holds no row, so it takes one when the daemon starts it and
-// waits in the line while the project is at its cap. The pass that finds a row free starts it.
-//
-// The cap is one row and the second tree holds it: the root above the child stands in
-// accepting, where an issue holds none (record.KeepsSlot), so the row that frees is that
-// second tree's and no other.
-func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
+// The second tree holds the only slot. The child's parent is accepting, which costs
+// no slot, so the child cannot start until the second tree frees its own.
+func TestATodoChildWaitsForAFreeSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)

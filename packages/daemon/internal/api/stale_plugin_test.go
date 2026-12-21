@@ -511,7 +511,8 @@ func TestOperatorControllersStaleGrantIsRefused(t *testing.T) {
 	refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StaleControllerContract(stale, DaemonAPIVersion()).Message)
 }
 
-// An operator-bearer grant does not depend on the registered controller's plugin contract.
+// NO_POD shows the operator-bearer grant passed redemption. The stale contract
+// still prevents the registered controller session from minting its own grant.
 func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *testing.T) {
 	h := newControllerHarness(t, false)
 	capability := h.mintedSecret()

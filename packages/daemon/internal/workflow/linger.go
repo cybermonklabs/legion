@@ -1124,7 +1124,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
 // such an ancestor that left the workflow during the linger, the children-first wait of a parent
 // whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
+// leaves a todo child standing at admitted for a slot. The last two are ordinary rather than
 // rare under that cap, which is why the state and not the hold is read. Nothing would start such
 // a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
 // tree, and a status it already carries moves nobody, so a member left todo at admitted in a
@@ -1134,7 +1134,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of
-// the workflow is left with the tree (record.OutOfWorkflow), an unreleased child among them,
+// the workflow is left with the tree (record.OutOfWorkflow),
 // while a member whose phase is done that a person set back to todo during the linger is handed
 // over, and is admitted fresh because its phase carries no run.
 //

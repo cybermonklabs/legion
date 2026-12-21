@@ -200,16 +200,9 @@ func startedTask(t *testing.T, h *harness, issue string, role claim.Role) string
 	return task
 }
 
-// A claim the daemon holds a cause for says why beside the sentence it already kept, on every
-// surface an agent reads, and a held issue says which phase its hold took it out of
-// (dispatch://INFRA-3083). This is the one test of that record over the routes: the rows below
-// read `GET /legion/v1/state`, the operator's claim list, the architect's retry, which carries
-// why the release was made, and the status route, whose todo on a held root releases it with a
-// reason of the daemon's own, so a build that serves the record on one surface and not another
-// fails here rather than passing on the surface its author happened to read.
-//
-// The record is driven through the supervision's own terminal path rather than written by hand:
-// a view built from a claim no failure wrote would pass whatever the daemon records.
+// Drive the record through supervision's terminal path, not a hand-written fixture.
+// The state and claim-list reads must expose the cause that supervision wrote, and
+// the architect's retry must use the hold's recorded phase and reason.
 func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	h := newHarness(t)
 	limits := h.supervisor.deps.Limits

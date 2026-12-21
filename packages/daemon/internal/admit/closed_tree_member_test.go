@@ -152,7 +152,9 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 	return member
 }
 
-// A link takes only the eligible member from a completed tree, not all of its old tree.
+// A closed tree past its linger can give up its eligible member, not the whole
+// tree. The committed link must bring the member into a live tree without losing
+// the blocker the mirror read with that link or clearing the member's generation.
 func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("committed links take eligible members", func(t *testing.T) {
@@ -359,7 +361,8 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	})
 }
 
-// The move transfers the subtree without re-admitting any record paused by the old root.
+// A parked tree's pause must follow the entire transferred subtree. Siblings
+// stay held under the old root, and only the subtree's top member changes parent.
 func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 	t.Parallel()
 	const parkedTree, member, child, grandchild, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-703", "LEGION-704"

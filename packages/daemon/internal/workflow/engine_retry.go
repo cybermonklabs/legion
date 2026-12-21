@@ -176,9 +176,8 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
 }
 
-// releaseReason is the daemon's own reason for that release, which the restarted role's task and
-// the log line of the release both carry: it names the status write that made it, since no caller
-// of the status route names a reason of its own (R7).
+// A Dispatch todo carries no retry explanation, so the resumed role gets the
+// daemon's reason rather than a reason supplied by the architect's retry.
 const releaseReason = "the issue was set to todo while its phase was held"
 
 // operatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the

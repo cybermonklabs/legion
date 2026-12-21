@@ -268,16 +268,13 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-// rerunChild is rerun_child on pathsChild (ownTodoOnChild).
-func rerunChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+func architectTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	ownTodoOnChild(t, pool, admission, "rerun")
+	applyChildTodoView(t, pool, admission, "rerun")
 }
 
-// ownTodoOnChild is the daemon's own todo on pathsChild, which rerun_child and release_children
-// make: the route writes todo on the child in Dispatch and applies the event its own write makes
-// in the request (api's recordOwnStatusWrite).
-func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
+// The same Dispatch todo can reach intake as a view with the original event attached.
+func applyChildTodoView(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
 	t.Helper()
 	parent := pathsRoot
 	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
@@ -411,27 +408,16 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 	return carried
 }
 
-// Each path that opens a generation of an issue says what happens to its plan, and each
-// subtest asserts the first step that starts. A rerun of a child (rerun_child), a person's move
-// of a done child to todo and the re-admission of a root that carries no run open a run whose
-// first step takes the newest plan its owner gave, of any generation, from its start: generation
-// 2 starts at implementing, the first step of `implementer reviewer`, with every count 0, and no
-// planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each one's
-// control is the same path for an issue whose last run took the default steps, because its owner
-// gave no plan: generation 2 starts planning on the default steps. A carried orphan, handed over
-// with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
-// at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
-// that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step. The twin: an issue that ran before the release holds no
-// plan its owner gave, and each path goes on as today on the default steps: a new run starts
-// planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
+// A fresh run takes the newest plan the owner gave, not the old run's position and counts.
+// Without a plan it starts on the deployment's default steps. A handed-over run instead
+// keeps its place and counts, including a stopped task that cannot start a step.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
 	childPaths := []struct {
 		name string
 		open func(*testing.T, *pgxpool.Pool, *Admission)
 	}{
-		{"a rerun of a child", rerunChild},
+		{"an architect's Dispatch todo", architectTodo},
 		{"a person's move of a done child to todo", personsTodo},
 	}
 	for _, path := range childPaths {
@@ -684,8 +670,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
 			}
 
-			// The architect's release_children writes todo on the issue (api's enterTodoChild).
-			ownTodoOnChild(t, pool, admission, "release")
+			applyChildTodoView(t, pool, admission, "release")
 
 			if !tc.given {
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)

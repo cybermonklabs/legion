@@ -15,7 +15,7 @@ import (
 // candidates in it compete for the same slot and the line's order alone decides which gets it:
 //
 //   - LEGION-9, a root that never ran, ranked at the front of the board;
-//   - LEGION-2, a released child of the running tree slotTree seeds, whose own first phase can
+//   - LEGION-2, a todo child of the running tree slotTree seeds, whose own first phase can
 //     start and whose own place on the board is behind LEGION-9.
 //
 // The two belong to different trees on purpose: the pass breaks at a held candidate for every

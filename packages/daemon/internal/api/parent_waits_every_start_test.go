@@ -74,8 +74,7 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
 	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
 
-	// A child is released under the parent: the admission pass stops the tester in the middle of
-	// testing and the parent waits, holding testing.
+	// Install the hold that admission would enter on seeing the open Dispatch child.
 	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(ctx, tx, parent)
 		if err != nil {

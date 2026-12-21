@@ -148,8 +148,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	// An operator's re-admission resets each claim's launch failures once. A replay of an
-	// architect's request recorded by an older daemon did not authorize that reset.
+	// Re-admission by a person or the controller gives each claim one fresh launch-failure
+	// window. The first-phase starts carry that reset; a recorded architect request does not.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -164,15 +164,14 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // repository at names, at its default branch and with GitHub's spelling of it. A re-entered child
 // keeps the repository it was first recorded with, but not the mark of a run it had before
 // (record.Issue.TakenBack): the run this opens is a new one, which has stood in no phase yet, and
-// a blocker it now waits on holds it like any other child's. readmitted says the run is a person's
-// re-admission of the child (ReenterChild), which the record keeps as the generation it opened and
-// the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
-// entered for the first time or adopted is none.
+// a blocker it now waits on holds it like any other child's. The re-admission mark names
+// both the generation and the Dispatch move so a retry of the same fact cannot reset
+// a claim's launch-failure window again. A first entry or an adoption is not a re-admission.
 //
-// A child takes a slot and starts its first step only in the admission pass. That pass reads the
-// tree's approval and the blockers together so a Todo event alone cannot bypass either wait.
-//
-// A child of an accepted ancestor is recorded before the admission pass reports its hold.
+// Admission reads the dependency mirror and the tree's approval once per project pass,
+// not once per todo event. The child waits in admitted until those conditions and the
+// waiting line give it a slot. An accepted ancestor holds it during retro or merging;
+// the child-status notice explains the hold without undoing the Dispatch todo.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once

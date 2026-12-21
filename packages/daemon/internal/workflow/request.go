@@ -18,11 +18,12 @@ import (
 // issue's tree (record.ArchitectOfTree, ISSUE_OUTSIDE_TREE otherwise), and for OwnerAbove the
 // issue's own architect or one above it (record.ArchitectAbove, ISSUE_NOT_OWNED otherwise) — while
 // the issue is on the generation its route read (the request's StaleGeneration otherwise; a
-// generation of 0 is a plan given for an issue the route read unrecorded, which planGiven judges),
+// generation of 0 is a plan waiting for a first step, which planGiven judges),
 // and, for a request about the run of accepting (intake.EnteredRequest), while that run stands
 // among the runs of its task at that generation (its StaleEntry otherwise): a run another task
 // started since the route's read refuses nothing. Apply leaves refusals unspent, so the request
-// made again is judged on the record as it then stands.
+// made again is judged on the record as it then stands. An unrecorded issue, or a
+// fact that is not an architect request, stays for the fact's handler to judge.
 func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
 	request, ok := fact.(intake.ArchitectRequest)
 	if !ok {

@@ -241,7 +241,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// talking to itself is no movement of the issue. The two paths that bring one back come round
 	// in this one shape — the status repair, which queues the status of the phase the issue
 	// already stands in (workflow's statusRepairTick), and the re-assertion the daemon queues when
-	// somebody else wrote a status (workflow's sessionStatusWrite) — because each enqueues a
+	// a foreign session writes a running root's status — because each enqueues a
 	// status write, the outbox writes it to Dispatch, and the consumer decodes the event that
 	// write makes with intake.DispatchIssue.DaemonActor set, by the actor being the issue's own
 	// daemon session (intake's decodeDispatchEvent; a route's own write carries the same flag,

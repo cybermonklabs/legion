@@ -312,8 +312,6 @@ func (r *retroRig) person(t *testing.T, key, status string) {
 	}
 }
 
-// ownerSession is the session of the root's architect, which holds its claim in the tree, so its
-// status write on a child is the owning architect's (owningArchitectsMove).
 const ownerSession = "ses-root-architect"
 
 // owner is the root architect's move of key to status, from its session (ownerSession, which
@@ -841,8 +839,7 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 // suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
 // icebox or triage and then closed gets its retro at the close, never at the park. A retro running
 // at the close keeps its turn and its step row; one whose start is queued and not delivered goes
-// out with no phase on the same step row. The owning architect's done on a child whose work merged
-// is set back, since its checks decide its close (D16), so a person closes such a child here.
+// out with no phase on the same step row. The merged-child case supplies a person's Dispatch close.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
 	parks := []string{"backlog", "icebox", "triage"}
@@ -851,7 +848,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		run  func(t *testing.T)
 	}
 	rows := []row{
-		{"c1 a child in implementing, its owning architect's done", func(t *testing.T) {
+		{"c1 a child in implementing, Dispatch done from a session", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)

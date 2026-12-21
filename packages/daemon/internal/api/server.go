@@ -259,7 +259,9 @@ type Options struct {
 	// outbox and fact handling.
 	Pool     *store.Pool
 	Handlers []intake.Handler
-	// PrepareRepository prepares an acceptance's write back like a Dispatch issue observation.
+	// PrepareRepository prepares the issue view returned by Dispatch when an acceptance
+	// writes back a status. It supplies the repository and other reads the workflow needs
+	// before applying the view under the fact lock. Nil skips preparation.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
@@ -497,7 +499,9 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead and signOffWritten are test seams for the corresponding reads and writes.
+	// gateRead pauses registration after its Dispatch reads; signOffWritten pauses
+	// sign-off after the Dispatch write while the issue lock still stands. Both let a
+	// test act before the fact applies, without a race against the route goroutine.
 	gateRead       func(ctx context.Context, issue string)
 	signOffWritten func(ctx context.Context, issue string)
 	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.

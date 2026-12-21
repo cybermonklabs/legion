@@ -190,9 +190,9 @@ func (w heldParentWait) reason() string {
 // readmit), and the promotion or the reopen of a root, which makes a tree that ran nothing run
 // again. A root that rests on the parent's approval stops resting on it when it leaves the workflow
 // or when its step's wait on the parent's approval request ends, each of which names the parent
-// (restEnded). The end of a hold over a Dispatch child, a child never released among them, changes
-// the daemon's mirror of Dispatch alone, which the admission pass reads for every held parent of
-// its project (admit's childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing
+// (restEnded). Closing an unrecorded Dispatch child can update only the mirror.
+// The admission pass reads it for every held parent in its project (admit.childrenWaits,
+// StartHeldRetro). So nothing leaves a parent held with nothing
 // holding it in a tree that runs past the next settle or pass: such a parent stands in a tree that
 // runs nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names
 // that wait (planHoldRefusal) where it names no issue that holds it.
@@ -207,10 +207,9 @@ func (w heldParentWait) reason() string {
 // and that settle starts the retro. The settle reads each held parent of each tree the fact wrote
 // that the workflow core does not settle (settleBeside). The admission pass reads, with nobody
 // acting, a held parent of its project whose holds its own facts show changed or gone (admit's
-// childrenWaits), because the end of a hold over a Dispatch child, a child closed, moved to icebox
-// or moved out from under the parent, never released or not, and the start of one, change the
-// daemon's mirror of Dispatch alone, which no settle of the engine reads. The release itself is
-// releaseHeld.
+// childrenWaits). An open child can lose its hold through a close, icebox or a parent
+// link change without applying any workflow transition. The admission pass sees the
+// mirror change and calls releaseHeld.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil

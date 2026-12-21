@@ -55,8 +55,9 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 	}
 }
 
-// The census ensures that a new fact has an explicit case. Facts that carry no Dispatch
-// observation must not advance its copy.
+// The fact kinds come from intake's source so a new kind cannot escape the census. A document
+// or parent read used to prepare a fact is not by itself a sequence-stamped issue observation.
+// Each case rolls back so a write by one fact cannot hide a missing write by another.
 func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	kinds := factKinds(t)
 	pool := migratedPool(t)
@@ -152,10 +153,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	}
 }
 
-// A reading of Dispatch writes the values it carries and leaves every other value as the copy
-// holds it, at the sequence of the reading that wrote it. Each row first takes one reading at 10
-// of all five values (a), then one reading of its kind at 20 (b), and reads each value back with
-// Both issue facts raise the applied sequence; a turn's re-read and a listing do not.
+// Applied sequence is distinct from the sequence of the values copied. An event and an
+// Observed fact count as applied; a turn's re-read and a listing repair the copy without
+// advancing that fence.
 func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -242,6 +242,8 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	}
 }
 
+// Children-first reads the parent link from this copy. When Dispatch commits a move, the
+// old parent must not remain responsible for a child whose new link has already arrived.
 func TestMirrorWritesTheParentAndBlockersOfACommittedMove(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()

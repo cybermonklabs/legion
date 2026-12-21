@@ -36,16 +36,9 @@ func (s *toldMarks) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventI
 	return s.Store.MarkProcessed(ctx, tx, source, eventID)
 }
 
-// A parent whose plan has no acceptance step stands held before its retro while a Dispatch child of
-// it is open (record.HoldForChildren, dispatch://INFRA-3320 R8): here a child its architect filed
-// and never released, which the daemon keeps no record of. Its close in Dispatch changes the
-// daemon's mirror alone and writes no issue of the parent's tree, so no settle of the engine reads
-// it: the admission pass reads the facts of every held parent (childrenWaits, workflow's
-// StartHeldRetro), and the pass after the close starts the retro, with nobody acting. While the
-// child is open each pass leaves the parent held, and its architect is told once which child holds
-// it, however many passes run. The hold itself, which the reviewer's pass enters, is workflow's
-// TestAChildNeverReleasedHoldsAParentBeforeItsRetro.
-func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *testing.T) {
+// Closing a child that has no Legion record updates only the Dispatch mirror. The
+// next admission pass, not a transition on the child, must release the parent's held retro.
+func TestAParentStartsItsRetroWhenDispatchClosesItsUnrecordedChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
@@ -83,7 +76,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 
 // The admission pass reads the release of a parent held before its retro only where its facts
 // show nothing holding it or show a hold other than the one the last pass that read it found
-// (readsHeldRetro): the parent here is held for a Dispatch child its architect never released. The
+// (readsHeldRetro): this parent is held for an unrecorded Dispatch child. The
 // first pass reads it and tells its architect the hold; a second pass over the same facts reads
 // nothing of it, so the engine takes no mark of a notice. A second child filed under it changes
 // the facts, and the pass after it reads the parent again, tells nothing new, since the same hold

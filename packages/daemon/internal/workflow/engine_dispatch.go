@@ -137,27 +137,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// moment a person labelled it, and the next pass would read a tree the daemon opened a
 	// second ago as a tree that had stopped (admit's tellStalledTrees).
 	//
-	// Here the mark goes past the sequence fence above and before the status fence below, because
-	// a movement is every Dispatch event of the issue that is new to the record, and not only one
-	// that moves its status (dispatch://INFRA-2560, R3: a Dispatch event of the issue). An event
-	// the record has already applied stopped at that sequence fence and moves nothing; every event
-	// past it changes the record, whatever this handler then does with it. Where its status is new
-	// to the record the handler's own write is that change: an observation kept over the daemon's
-	// own status (keepStatus), a status the daemon sets back after a session wrote it
-	// (sessionStatusWrite), a leave, a child's re-entry. Where it is not — the steady state of a
-	// running issue, the record and the event carrying one status between them — the change is the
-	// observation admission writes below this handler (admit's recordObservation, or a
-	// re-admission): a rename, a re-rank, a re-parent or a label change, each of them news of the
-	// issue, and the event's own sequence with it. Marking below the status fence instead would
-	// leave every edit of a running issue unmarked, which is the whole steady state of a tree at
-	// work, and the tree would read as quieter than it is.
-	//
-	// What it leaves out, by fact.DaemonActor, is the daemon talking to itself: the status the
-	// daemon writes to Dispatch comes back as an event its own session authored
-	// (intake.OwnStatusWrite, and the decode's daemonActor), both for the write a route makes and
-	// for the re-assertion sessionStatusWrite queues when somebody else wrote a status. Counting
-	// those would make a stopped tree move for ever: nothing outside the daemon happened, and the
-	// daemon's own re-assertion would keep refreshing the mark of an issue nobody is working.
+	// Mark movement after the sequence fence, but before the status fence: a fresh
+	// title, rank, parent or label edit is news even when the status stays put.
+	// Do not count the daemon's own echoes, including a set-back on a running
+	// root. Otherwise the daemon could keep a quiet tree looking active by itself.
 	//
 	// Four other paths are deliberately left unmarked. The boot's read of the Dispatch listing
 	// records an observation of its own (admit.Admission.Reconcile and applySummary), which is
@@ -222,9 +205,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
 	// One such event is still a move: a done in Dispatch, not the daemon's own write, on an issue at
 	// done that the record holds closed while Dispatch showed another status, as closedHistoryMove
-	// keeps a closed issue over a move that confirms nothing. That done goes on below, on the one
-	// path every done takes: a session's write the workflow does not act on is set back
-	// (sessionStatusWrite), and any other done ends what a done may end (doneOnClosed).
+	// keeps a closed issue over a move that confirms nothing. That done still goes
+	// through the root's status guard and the closed-issue handling.
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
@@ -344,8 +326,8 @@ func runsNextChange(issue record.Issue) bool {
 // keepNextChange takes a todo on a child whose next change runs in its live tree (runsNextChange,
 // ReenterChild): the change keeps its generation, its markers, its tasks, its gates and the
 // requests it carries. The observation is kept with the change's status (keepStatus), which stops
-// admission at its sequence fence, and the daemon writes that status back over the todo
-// (record.ReassertStatusWrite), as it sets back a session's status (sessionStatusWrite).
+// admission at its sequence fence, and the daemon writes that status back so the
+// current change is not replaced by a new run.
 func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	e.logOnCommit(ctx, "workflow: a todo on a child whose next change runs keeps that change; the daemon re-asserts its status", "issue", issue.Key,
 		"generation", issue.Generation, "phase", issue.Phase, "status", issue.Status, "sequence", fact.Seq)
@@ -365,8 +347,8 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 // does later. A row the outbox has leased already finishes without writing on its own read of the
 // same events, and a row it has not leased reads its lease and finds it gone. An edit, the daemon's
 // own write, an event at the set-back's own sequence and a set-back with no sequence retire
-// nothing. A session's later status retires the set-back of its earlier one, and the set-back of
-// its own that this event queues (sessionStatusWrite) observes this event's sequence, so it stays.
+// nothing. A newer change can retire an earlier set-back, but a set-back queued
+// for that change observes its own sequence and stays.
 func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
 	if !fact.StatusChanged || fact.DaemonActor {
 		return nil
@@ -383,8 +365,15 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// A session outside Dispatch's status authority cannot move a root that already runs.
-// Managed child writes have no set-back here: Dispatch owns their authorization.
+// foreignRootStatusWrite protects a running root, including one waiting for a person
+// outside its linger, from a session with no status authority. A lifecycle, not a slot,
+// determines whether the tree runs: every member can be waiting without the tree ending.
+// TreeLive also counts roots still waiting for their first slot; those have no running
+// tree to protect. Dispatch authorizes managed child writes and the controller's own writes.
+// A session that holds a claim in the tree is one of the tree's own agents: a phase ends only by
+// its completion and a tree only by the architect's sign-off, so its write is set back with no
+// notice. Any other session has no part in the tree it would end or park, so the tree's
+// architect is told who wrote what.
 func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.ActorSession == "" || fact.StatusRights || fact.Requester == claim.RoleController || fact.Parent != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
@@ -393,11 +382,20 @@ func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil || (!running && !(issue.AwaitingPerson() && !issue.Lingers())) {
 		return false, err
 	}
+	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
+	if err != nil {
+		return false, err
+	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
+	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status on a running root; the daemon re-asserts its own", "issue", issue.Key,
+		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
+	}
+	if agent {
+		return true, nil
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})

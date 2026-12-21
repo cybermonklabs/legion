@@ -665,8 +665,9 @@ func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, i
 // issueReader reads one issue for a request, answering its own failures.
 type issueReader func(w http.ResponseWriter, r *http.Request, key string) (dispatch.Issue, bool)
 
-// cachedIssueReader reads each issue once per request and falls back to one project listing
-// when a detail read fails without establishing that the issue does not exist.
+// A failed detail read does not prove absence: the project listing may still have
+// the parent links and status needed to authorize a plan. Cache one listing per
+// request so an unavailable detail endpoint does not trigger a listing per ancestor.
 func (s *server) cachedIssueReader(operation string) issueReader {
 	seen := map[string]dispatch.Issue{}
 	var listed map[string]dispatch.IssueSummary

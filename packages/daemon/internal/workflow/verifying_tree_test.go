@@ -136,9 +136,8 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	})
 }
 
-// A child the architect filed in Dispatch and never released, standing in backlog with no record
-// of its own, holds its root's close: the read answers it under the issue, and the children-first
-// rule reads it as open. Its move to icebox frees the close at the next read.
+// A backlog child can hold the close without a Legion record because the checks
+// read the open Dispatch children. Moving that child to icebox clears the wait.
 func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

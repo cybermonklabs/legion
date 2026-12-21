@@ -36,14 +36,8 @@ func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	return indexes
 }
 
-// SessionClaimsTree is read for each status change a session writes on a recorded issue
-// (sessionStatusWrite) and on the ask events of a recorded root (the ask mirror's
-// dispatchAskOpened, closer and replyToAsk), all under the one fact lock. Its statement finds the
-// claims recording one session by the index on md5(claims.session) (claims_session), and the tree
-// among them: over a claims table of 10,000 rows, 100 trees of 100 claims each, each plan form of
-// the statement the method sends, with the arguments it sends (pgplan), reads that index and scans
-// no table whole. Without an index on the session the plan read the claims of the tree, or the
-// whole table, which one deployment's daemon made 27,862 times in fifteen minutes at 6.4 ms each.
+// The ask mirror checks current session authority under the fact lock. This test uses many
+// trees to catch a plan that scans a whole table instead of narrowing the read by session.
 func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

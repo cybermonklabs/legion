@@ -77,19 +77,14 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.PostgresDSN = blockersDatabase(t)
-	// The cap counts the issues the daemon has started, not the trees (dispatch://INFRA-980), and
-	// this run puts ten issues of one project through the workflow, a tree's children among them.
-	// It is set above every count this run reaches so that no step here is ever the cap's doing:
-	// the slot the blocked root of step 1 does not take stands free because its link holds it,
-	// and the child of step 4 starts at its release because it reaches the front of a line
-	// nothing is waiting in. Each step that needs a free slot says so against the cap itself.
+	// Keep free capacity throughout so the assertions distinguish a blocker from a full cap.
+	// The cap counts both roots and children.
 	cfg.AdmissionCap = 16
 	// The controller tick admits a root whose blocker is done whatever the event did, so it must
 	// not be what step 6 sees: an hour before the runtime's first tick (o.controllerFirstWake,
 	// below) and an hour between ticks mean this run applies no tick at all.
 	cfg.ControllerWakeInterval = time.Hour
-	// Gating no step, the architect's own registration opens its tree, which is what makes
-	// starting a released child possible at all.
+	// Gate registration alone opens the tree in this fixture; no document approval holds a Todo child.
 	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {

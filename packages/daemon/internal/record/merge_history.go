@@ -181,8 +181,10 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 	return !ClosedHistory(issue, pending), nil
 }
 
-// ReentersAtFirstStep identifies work a later todo will start at a new generation, so a plan for
-// that step waits at generation zero rather than replacing the parked generation's plan.
+// ReentersAtFirstStep distinguishes a parked child whose next Todo will start again at
+// a first step from a child that continues a merged change. A plan for the first step waits
+// at generation zero, so the new run can take the owner's newest plan without replacing the
+// parked generation's plan. Roots are re-admitted separately.
 func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
 	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
 		return false, nil

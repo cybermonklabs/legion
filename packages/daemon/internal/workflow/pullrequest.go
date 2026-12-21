@@ -1712,6 +1712,9 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
 // it stands.
+// A task held from merging still awaits its merge. A stopped child can also take
+// its own merge if its other tasks no longer hold it. Both cases take the same
+// merging step so the resulting rows do not depend on which hold was in force.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	if !s.awaitsMerge() {
 		stopped, ready, err := e.stoppedChildMergeScope(ctx, tx, s, pr)
@@ -1729,7 +1732,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
 // will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
-	// The move to verification clears only the hold on the task whose pull request merged.
+	// Clear the merge task's hold, including an unknown origin, so verification
+	// or done does not inherit a pause from the work that just merged.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err

@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// No separate repository event is delivered. The child's Dispatch todo must carry
+// the new resolution in time for the next run to start on the right repository.
 func TestRepositoryCorrectionFollowsTheChildsDispatchTodo(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")

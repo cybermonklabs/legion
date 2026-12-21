@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A route's own status write says who asked for it (Requester), and the person who asked through
-// the operator's grant (PersonActor), on the event OwnStatusWrite makes. Both reach the handlers
-// when the fact api's recordOwnStatusWrite builds applies to a recorded issue, where the event the
-// view was prepared in place of is what applies.
+// An observed issue has no actor of its own. When it carries a recorded status event
+// instead, the handlers must see the event's requester and person.
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -39,9 +37,9 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 		requester claim.Role
 		person    string
 	}{
-		{"the controller's set_status", claim.RoleController, ""},
-		{"an architect's rerun_child", claim.RoleArchitect, ""},
-		{"the operator's legion issue status", record.RequesterPerson, "operator"},
+		{"the controller's todo", claim.RoleController, ""},
+		{"an architect's todo", claim.RoleArchitect, ""},
+		{"a recorded operator todo", record.RequesterPerson, "operator"},
 	} {
 		written := dispatch.Issue{Key: "ACME-1", Title: "ACME-1", Status: "todo", Rank: "A", HandedOver: true, LastSeq: int64(2 + i), ResolvedRepo: "acme/widgets"}
 		event := OwnStatusWrite(written, tc.requester, tc.person)

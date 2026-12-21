@@ -123,8 +123,8 @@ func (r *ownerStepsRig) startsImplementing(steps, text string) string {
 }
 
 // Issue A runs its owner's task a, `implementer reviewer`, with the text "Text one", and its
-// implementer takes its start. In the middle of that phase the architect releases a Dispatch child
-// filed under A, and the admission pass moves A to awaiting_children holding implementing, on the
+// implementer takes its start. During that phase a person sets a Dispatch child under A to
+// Todo, and the admission pass moves A to awaiting_children holding implementing, on the
 // task its implementer was given. During the wait the owner gives version 2, whose one change is
 // the text "Text two", and the child's pull request opens and merges and a person sets the child
 // done. A goes back to implementing, and the implementer's delivered start ends with "Text two" in
@@ -191,7 +191,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 
 // Issues A and B each run their owner's task a and hold a slot in implementing, A's with the text
 // "Text one", and the daemon boots again with admission_cap 1, which takes neither slot back. A
-// Dispatch child released under A stops A's implementer into awaiting_children, which frees A's
+// Dispatch child set to Todo under A stops A's implementer into awaiting_children, which frees A's
 // slot, and a person sets the child done with no pull request. A goes back to implementing, and the
 // start of its implementer, composed with "Text one", waits in the admission line, since B holds
 // the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
@@ -271,7 +271,7 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 // acceptingWaitsAfterItsMerge walks the walk's issue A, a root whose owner's task a runs
 // `implementer acceptance:owner` with the text one, to awaiting_children holding accepting after
 // its own pull request merged: its implementer completes, A enters accepting, and its owner, A's
-// architect, is told the step once, with one; a Dispatch child released under A moves A to
+// architect, is told the step once, with one; a person's Dispatch Todo on a child of A moves A to
 // awaiting_children holding accepting, on the task of the acceptance; A's own pull request merges
 // and is recorded merged; and the owner gives version 2, whose one change is the text two. It
 // answers the plan's artifact and the child's key.

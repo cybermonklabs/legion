@@ -33,8 +33,8 @@ import (
 // it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
 // dispatch://INFRA-3320 R8), while a root whose step rests on the root's approval is still in the
 // workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the root is open
-// (SIGNOFF_CHILD_OPEN). A child filed and never released is open, so a root at admitted with only
-// such children closes once each of them is closed or in icebox, which the refusal says. The
+// (SIGNOFF_CHILD_OPEN). An unrecorded Dispatch child can still hold the root.
+// A root held by such children closes once each is closed or in icebox. The
 // judgement is CloseRootRefusal's, which the route asks first in a read-only transaction of its
 // own, before it writes done in Dispatch.
 //

@@ -742,12 +742,11 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // because the start is written by the promotion that grants the slot (the LineFirstPhase arm
 // of the pass, which calls Engine.StartFirstPhase). So nothing of that second issue is in
 // record.LineFacts.Owed, and a rule that reads the cap's hold from the owed row alone finds it
-// held by nothing and tells its tree. That second shape is the commonest one a tree waiting
-// for the cap takes — a root at admitted waiting for its children with one released child in
-// the line — and eight trees of the INFRA deployment stood in it at 2026-11-11T16:36Z.
+// held by nothing and tells its tree. A root waiting for its todo child to start
+// can have exactly that shape.
 //
 // The test of that fourth wait is the need and not the mechanism, which is why two more trees
-// stand here that no row of the line names: a root waiting on a person with one released child
+// stand here that no row of the line names: a root waiting on a person with one todo child
 // at admitted under it, and a tree whose design gate has closed again over a member at
 // admitted. The daemon keeps each of those members out of the waiting line itself — it starts
 // nothing of a tree whose root waits on a person, and nothing under a closed design gate — so
@@ -830,9 +829,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		idle(blockedRoot, blockedRoot)
 
-		// 3. A root whose own first phase has not started while a Dispatch child of it is open: the
-		// children-first rule holds it until that child is released and leaves the workflow. Its
-		// design gate stands open, which is where that wait begins.
+		// An open child holds the root even though its design gate is open.
 		const childrenFirst, openChild = "LEGION-520", "LEGION-521"
 		seedQuietRoot(t, pool, childrenFirst, "C", phase.Admitted)
 		approved := 1
@@ -861,7 +858,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		// 5. A child waiting in the line for the first slot of its first phase, under a root that
 		// waits for it: the other shape of the fourth wait, and the one no owed start row names.
-		// The root's design gate stands open, which is what puts its released child in the line.
+		// The root's open gate lets its todo child wait in the admission line.
 		const firstSlotRoot, firstSlot = "LEGION-760", "LEGION-761"
 		seedQuietRoot(t, pool, firstSlotRoot, "L", phase.Admitted)
 		firstSlotApproved := 1
@@ -938,7 +935,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedMirror(t, pool, mixedBlocker, "in_progress")
 		idle(mixedBlocked, mixedBlocked)
 
-		// 13. A root waiting on a person with one released child of its own standing at admitted.
+		// 13. A root waiting on a person with one todo child at admitted.
 		// The daemon starts nothing of a tree whose root waits, so it keeps that child out of the
 		// waiting line itself: the child needs a slot, holds none, and the slot it waits for comes
 		// with its root's answer. Its tree's design gate stands open, so the root's wait is the
@@ -1623,22 +1620,10 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	return told
 }
 
-// A root whose own first phase waits for an open child (the children-first wait) gave its slot
-// back for that wait, and whether the wait is on work outside its tree depends on the child
-// (lineHolds.waitsOnWorkOutsideItsTree). A child the daemon has released is released work, which
-// nothing of the waiting tree moves: the tree is told to nobody however the line stands. A child
-// the architect filed and never released is work of the tree that its architect can release, so
-// the wait leaves the tree to the stall measure exactly as any other wait of the daemon's does:
-// told once the project's line can no longer move.
-//
-// What fails without the rule: with waitsOnWorkOutsideItsTree true for every
-// record.LineWaitingOnIssue entry whatever its children, the unreleased child's tree is told to
-// nobody and unreleased-child fails; with it false for every children-first wait, released-child
-// fails.
-//
-// Each project is the root alone at admitted under a design gate that has opened, with its
-// architect idle, under a cap of four, measured over three passes past the bound.
-func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
+// The negative control is an unrecorded backlog child: the architect can advance it
+// in Dispatch, so the stopped line must not silence a stall notice. A recorded child
+// blocked by another project is work the waiting architect cannot advance.
+func TestAWaitOnAnUnrecordedChildIsNotAnOutsideWorkWait(t *testing.T) {
 	t.Parallel()
 	const (
 		root  = "LEGION-950"
@@ -1661,9 +1646,7 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 		return pool, admission, records
 	}
 
-	// A child the architect filed and has not released, so the daemon holds no record of it.
-	// Nothing else of the project can move, and the tree is told on every pass.
-	t.Run("unreleased-child", func(t *testing.T) {
+	t.Run("unrecorded backlog child", func(t *testing.T) {
 		pool, admission, _ := project(t)
 		seedMirrorChild(t, pool, child, "backlog", root)
 		for pass, roots := range waitPasses(t, pool, admission, []string{root}, root) {
@@ -1674,10 +1657,7 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 		}
 	})
 
-	// The released child: recorded in the tree, in implementing, and itself waiting on an issue
-	// of another project, so it gave its own slot back. Nothing of the project can move, and
-	// neither wait is the tree's own work: the tree is told to nobody.
-	t.Run("released-child", func(t *testing.T) {
+	t.Run("recorded child blocked by another project", func(t *testing.T) {
 		pool, admission, records := project(t)
 		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
 		takeSlot(t, pool, child)
@@ -1693,11 +1673,10 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 	})
 }
 
-// A child of another project is never released by this daemon, since it runs as the top of a tree
-// of its own in its own project, so no act of the waiting tree moves it: a parent whose every open
-// child is of another project or released waits on work outside its tree, in awaiting_children and
-// in a children-first wait alike (lineHolds.waitsOnWorkOutsideItsTree), and is no stall. An open
-// child of the parent's own project that nobody released is still the tree's own work, beside a
+// The waiting tree cannot start a child in another project. A wait on only such
+// children or children already in the workflow is not a stall, either before the
+// parent's first phase or in awaiting_children (lineHolds.waitsOnWorkOutsideItsTree). An open
+// child of the parent's own project with no Legion record is still the tree's own work, beside a
 // child of another project or alone.
 func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 	t.Parallel()
@@ -1709,8 +1688,8 @@ func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 		open    []record.OpenChild
 		outside bool
 	}{
-		{name: "only an unreleased child of another project", open: []record.OpenChild{other}, outside: true},
-		{name: "an unreleased child of its own project", open: []record.OpenChild{own}},
+		{name: "only an unrecorded child of another project", open: []record.OpenChild{other}, outside: true},
+		{name: "an unrecorded child of its own project", open: []record.OpenChild{own}},
 		{name: "both", open: []record.OpenChild{other, own}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

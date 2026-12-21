@@ -57,18 +57,14 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	}
 }
 
-// The open children of a started parent are judged from the mirror and the daemon's records as
-// the engine judges them (workflow's childrenOpen): a child filed and never released is open, a
-// done one is not, and a child of the parent's own tree that the daemon holds at admitted under an
-// accepted ancestor is left out, since that child starts nothing before the ancestor closes. A
-// started parent with no open child has no entry, and the line's facts carry the judgement
-// (ReadLineFacts) beside a children-first wait that reads none of it.
+// An unrecorded open child holds a started parent. A child held at admitted beneath
+// an accepted ancestor does not: it cannot start before that ancestor closes.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	const (
 		root       = "LEGION-700" // merging: accepted
 		parent     = "LEGION-701" // a member in accepting, its own children open
 		heldChild  = "LEGION-702" // a member at admitted under the accepted root
-		filed      = "LEGION-703" // filed under the parent, never released
+		filed      = "LEGION-703" // filed under the parent, not recorded
 		finished   = "LEGION-704" // done
 		quiet      = "LEGION-710" // a started root whose only child is done
 		quietChild = "LEGION-711"

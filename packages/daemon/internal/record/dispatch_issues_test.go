@@ -120,8 +120,8 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 
 // A value no reading wrote is at sequence 0, and a reading at any sequence fills it, the one
 // sequence a value already holds included; every value a reading did write stays as it wrote it.
-// So the release's read, which carries no labels and no rank, leaves both for a later reading at
-// its own sequence to fill.
+// A partial reading illustrates the distinction: it can leave labels and rank unknown
+// without discarding what is known at that same sequence.
 func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()

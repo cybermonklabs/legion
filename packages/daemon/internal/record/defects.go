@@ -35,10 +35,8 @@ const (
 	DefectKindRequest DefectKind = "request"
 )
 
-// RequesterPerson is who asked for a request a person made: a Dispatch user's event, an operator's
-// `legion issue status`, the daemon's todo of a person's approval, and a request that names no
-// actor. A request of the controller names claim.RoleController, and one of an architect
-// claim.RoleArchitect.
+// RequesterPerson covers requests from a Dispatch user, a daemon Todo on a person's behalf,
+// and requests with no attributed actor. A controller or architect request keeps its own role.
 const RequesterPerson claim.Role = "person"
 
 // DefectClosedByPerson is the withdrawal reason of each defect a person's done ended when it
@@ -52,7 +50,7 @@ const DefectClosedByPerson = "closed_by_person"
 // reason, and where the role named one for a reported defect. Result is the id of the deciding
 // result of a check's reason. Person is the person who asked for a request of a person
 // (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose own event asked, and
-// empty where the door named no person, the operator's grant among them, and on every other row.
+// empty when the request identifies no person, and on every other row.
 // CarriedBy is the generation of the change that carries it, 0 for none yet. CarriedTask is the plan
 // task whose return carries it (workflow's carryReturn), "" for every other carry and for none: only
 // a reported defect (DefectKindDefect) a change carries names one. MergedAt is when the carrying

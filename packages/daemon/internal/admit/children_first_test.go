@@ -54,9 +54,7 @@ func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string)
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
 
-// releaseChild applies the todo event the architect's release_children makes for a child of
-// parent, which is how a child enters its tree.
-func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
+func applyArchitectTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key}, admission.engine)
@@ -130,10 +128,8 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// The architect's design-approved turn releases the wave. Each child takes a slot of its own
-	// and starts planning; the root still waits, and is told nothing more.
-	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
-	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
+	applyArchitectTodo(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
+	applyArchitectTodo(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
 	for _, key := range []string{cfFirst, cfSecond} {
 		if got := issue(t, pool, key); got.Phase != phase.Planning || got.Tree != cfRoot {
 			t.Fatalf("%s after its release = %#v, want it planning in %s's tree", key, got, cfRoot)
@@ -158,9 +154,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A5. A parent below the root waits for its own child exactly as the root does: the released
-// child of the root starts, and its own unreleased child holds its first phase while the root's
-// wait on it goes on.
 func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -170,13 +163,12 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	seedMirrorChild(t, pool, grandchild, "backlog", cfFirst)
 
 	openGate(t, pool, admission, "gate-approved")
-	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
+	applyArchitectTodo(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
 	}
-	// The root gave its own row back when its wait on the child began (INFRA-3036), and the
-	// child it released holds none either, its first phase having still to start.
+	// Both issues wait on children, so neither needs a slot.
 	assertSlots(t, pool, nil)
 	told := childrenFirstNotices(t, pool, cfFirst)
 	if len(told) != 1 || !strings.Contains(told[0].Reason, grandchild+" (backlog)") {
@@ -204,7 +196,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 	seedMirrorChild(t, pool, parked, "backlog", cfRoot)
 	// The parked child is a member of the root's tree that already left the workflow: the record
-	// says so, and the identical backlog row of the mirror must not be read as unreleased work.
+	// says so, and the identical Dispatch status must not make it count as an unrecorded child.
 	parent := cfRoot
 	putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: parked, Tree: cfRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1,
@@ -223,7 +215,6 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// Moving the one unreleased child to icebox ends the wait with no release at all.
 	moveChild(t, pool, admission, "icebox-first", cfFirst, cfRoot, "icebox", 6)
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
 		t.Fatalf("the root once its unreleased child went to icebox = %#v, want it planning", got)
@@ -316,11 +307,10 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the next generation's mark was already taken, want each run told on its own")
 	}
 
-	// A sub-parent waits the same way, and the run its mark names is its tree's. The root
-	// releases its first child, which has a child of its own still open.
+	// Both parents share the tree run used to deduplicate the notice.
 	const grandchild = "LEGION-4"
 	seedMirrorChild(t, pool, grandchild, "backlog", cfFirst)
-	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
+	applyArchitectTodo(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 1 {
 		t.Fatalf("the sub-parent's children-first notices = %+v, want exactly one", told)
 	}

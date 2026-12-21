@@ -38,8 +38,10 @@ func childCycleSentences(open []record.OpenChild) string {
 	return sentences.String()
 }
 
-// The notice is sent once per issue and tree run. Filing another child during the same wait
-// does not notify the architect again.
+// ChildrenFirstNotice is sent once per issue and tree run. A new child in the same
+// wait does not repeat it, but re-admission or a handover to a new tree can.
+// The notice does not suggest moving a child to a different parent: that parent's
+// own next phase could then be held by the same child.
 func ChildrenFirstNotice(wait record.ChildWait) record.Notice {
 	reason := fmt.Sprintf("%[1]s starts no phase of its own while Dispatch shows an open child under it: %[2]s. "+
 		"%[1]s starts its own first phase when no child under it is open. %[3]s",

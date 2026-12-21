@@ -129,11 +129,9 @@ func (w statusWalk) moves(t *testing.T) walkMoves {
 	return m
 }
 
-// setBackWorld is the basis seed rig with the root's spec step waiting on the ancestor's request
-// ask-100, which Dispatch shows open, and the walk's session retro of the ancestor set back, as
-// that event's own transaction left it (workflow's sessionStatusWrite): the record and the copy of
-// Dispatch hold the session's retro at its sequence, and the set-back over retro observed there is
-// queued. The outbox logs to logs.
+// setBackWorld puts the unauthorized retro in Dispatch and leaves its set-back in the
+// outbox. This is the interval in which a seed could mistake the visible retro for
+// acceptance and start a run that still waits on ask-100.
 type setBackWorld struct {
 	t     *testing.T
 	rig   *basisSeedRig

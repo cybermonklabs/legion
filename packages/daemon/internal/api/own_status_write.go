@@ -29,8 +29,9 @@ func (e *ownWriteUnsettled) Error() string { return e.err.Error() }
 
 func (e *ownWriteUnsettled) Unwrap() error { return e.err }
 
-// sendOwnWrite keeps the key and the applied sequence of an acceptance's write back.
-// A refusal that proves nothing about the first send must not drop the row.
+// The row keeps the first send's key and the sequence that bounds its events, so
+// the consumer can attribute a write even if its reply was lost. Drop the row only
+// when Dispatch's refusal settles the original send, not a later request using its key.
 func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write record.OwnWriteAsker) (dispatch.Issue, error) {
 	var written dispatch.Issue
 	err := intake.WriteOwnStatus(ctx, s.pool, s.records, intake.OwnWrite{Asker: write, RetakesSameWrite: true, DropFailed: s.ownWriteDropFailed,
@@ -85,8 +86,10 @@ type ownWriteFailure struct {
 	code, message string
 }
 
-// Apply a successful acceptance's write back before its earlier status event can take effect.
-// If recording fails, the write's own event still reaches the normal consumer.
+// An acceptance's write back must reach the record ahead of any earlier status event
+// that would otherwise take effect. Prepare it before the fact lock so an earlier
+// write with a pending asker can be settled first. If this apply fails, Dispatch
+// still delivers the write back to the normal consumer.
 func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issue, requester claim.Role, person string) *ownWriteFailure {
 	if written.LastSeq <= 0 || !s.ownDispatchIssue(written.Key) {
 		return nil
@@ -115,7 +118,8 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 	return nil
 }
 
-// ownDispatchIssue uses the same project boundary as the Dispatch event consumer.
+// Use the consumer's project boundary so a write to another project cannot affect
+// this daemon's record. A test server with no configured project has no such filter.
 func (s *server) ownDispatchIssue(key string) bool {
 	project, _, _ := strings.Cut(key, "-")
 	return s.dispatchProject == "" || project == s.dispatchProject

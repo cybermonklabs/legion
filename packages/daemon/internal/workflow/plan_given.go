@@ -197,6 +197,8 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
+	// A generation-zero plan cannot be attached to work that started while the
+	// route was reading Dispatch. Recheck that it can still wait for a first step.
 	given := givenVersion{issue: issue, recorded: issue != nil && fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
 	if issue != nil && !given.recorded {
 		waits, err := e.waitsAtZero(ctx, tx, *issue)
@@ -290,9 +292,10 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // comparison makes, nil for none. Before the first step that will run the version, a version in
 // force that only earlier owners gave is passed over (passedOver), and the version is judged as the
 // first plan of that step: before the generation's first step, and for every plan waiting at
-// generation 0, whose first step is the next one. A give of the version in force itself is taken
-// (sameVersion), and compares nothing. A later version is compared with the plan in force only
-// where the route read that version before the fact (intake.HeldPlan.Reads).
+// generation 0, whose first step is the next one. The current recorded tree decides
+// whether the givers still own the issue. Taking the version already in force does
+// not require a comparison. A later version is refused if the plan changed after
+// the route read it (intake.HeldPlan.Reads).
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {

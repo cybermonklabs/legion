@@ -368,13 +368,9 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	}
 }
 
-// A root with no answer before this release — the shape of every tree open when an experiment is
-// declared: no assignment row of its own and its tree_lifecycles row already there — is never
-// drawn for. Its lifecycle row exists, so no later open creates one, and the project's modes say
-// nothing about a tree that is already running. It goes on being admitted, it releases a child
-// into its tree, and that child holds no answer either, since a tree's answers are its root's.
-// Nothing here is refused and nothing errors: such a tree simply runs without memory, as it has
-// all along.
+// A newly configured experiment draws only when a lifecycle opens. An already
+// running tree never drew an assignment, so a child that joins it on a Dispatch
+// todo inherits no assignment either.
 func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

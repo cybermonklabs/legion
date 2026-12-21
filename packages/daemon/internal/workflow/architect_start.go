@@ -294,11 +294,9 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // earlier run, falls through to rule 5.
 //
 // A member that runs says the tree ran before only past the root's first generation, and it says
-// so whatever the claim served. A tree's members are started by its own run: a child released
-// under its architect's decomposition, or a child a person set todo, which waits at admitted for
-// its slot and its tree's gate (workflow's enterChild) and runs once admission starts its first
-// phase. A member still running when the root comes back at a later generation therefore ran in
-// an earlier one, and the re-admitted tree's first run starts it again (admit's startMidPhaseMembers).
+// so whatever the claim served. A todo child waits for its tree's gate and a slot before
+// its first phase. A member still running when the root comes back at a later generation
+// therefore ran in an earlier one, and re-admission starts it again (admit's startMidPhaseMembers).
 // That holds where the architect's claim served nothing: an architect that never confirmed its
 // first task, whose tree's children ran all the same. At generation 1 there is no earlier run to
 // carry on from, so a member that runs there leaves the root at rule 5.
@@ -307,15 +305,15 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // next work, and every clause of it holds of the root the shape is written for.
 // Only the fresh tree is told that nothing else starts it and that no message is coming, and only
 // while no member of its tree runs: it holds no gate row, so no person has a step of it to review,
-// and a child released under its closed gate waits for that gate (api's WaveReleaseResponse). A
+// and a todo child under its closed gate waits for that gate. A
 // fresh tree whose member runs is told instead that its own first phase waits for its gate. A
 // carried root is told whether the daemon starts the worker of the phase it stands in
 // (admit's startMidPhaseMembers for the phase that came with it, the transition that moved it for
 // any phase after): it does, except where the phase is the architect's own, no role
 // works it, or its merge has ended it. A root whose gate stands part way hears a person's review
-// of a registered step as a notice. A root whose gate is open has its first phase started by the
-// daemon, and is told to give each open child not released yet its plan and its release rather
-// than wait for that phase. A tree that ran at an earlier generation has its members that stood
+// of a registered step as a notice. A root whose gate is open does not have to wait for
+// its own first phase before its architect can plan for an unstarted child and set it to
+// todo in Dispatch. A tree that ran at an earlier generation has its members that stood
 // mid-phase started again by its re-admission, whose notices reach the architect. The text is for
 // the architect alone, and no reader of a task reads it back: what wrote an entry's task is a fact
 // of the record (record.PhaseRow.EntryAwaiting, which SendArchitectStart reads), and whether a held
@@ -479,15 +477,14 @@ func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 // stands at admitted only while its first phase waits, so the task says what the daemon waits
 // for before it starts that phase: an admission slot, which a root released for the wait holds
 // none of, and the open children under it and the issues it is blocked by, which the waiting line
-// reads (blockers.waitsOf). It then says what the architect does about that wait in this turn:
-// each open child not released yet waits for its plan and its release, which the architect gives
-// (internal/prompts/roles/architect-root.md), so the task tells it not to wait for that phase.
+// reads (blockers.waitsOf). Its architect can plan eligible children's work and set them to
+// todo in Dispatch without waiting for the parent's phase.
 func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
-		"Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, "+
+		"Each open child under it that has not started yet waits for its plan and for your todo in Dispatch, which you give in this turn, "+
 		"as your role says, so do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }

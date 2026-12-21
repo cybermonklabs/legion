@@ -859,6 +859,11 @@ const claimStartObligationVersion = 20261217084906
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
+// designNewsPlacementVersion is the version of 20261221122153_design_news_placement, which adds
+// issues.design_news_placement: record's read of an issue names it, so a fixture below it that
+// reads an issue through record applies it first (applyVersion).
+const designNewsPlacementVersion = 20261221122153
+
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.

@@ -218,7 +218,8 @@ var frozenAnswers = []Answer{
 	// Older than the floor: the handoff completion's answer, which version.go's 19 gave its
 	// `note` and which 46 is the floor for here.
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
-	// The one answer shared by fact routes that return an empty object.
+	// The active registry drops retired routes, not the shared answer still used by
+	// active fact routes. A request to a retired route gets a refusal, not this object.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -238,8 +239,6 @@ var frozenAnswers = []Answer{
 	// (`claim.TurnOutcomeResponse`). The route arrives with the answer, so no contract below 86
 	// records either.
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
-	// Older than the floor: the wave release's answer, which version.go's 38 gave its `started`
-	// and `held` and which 46 is the floor for here.
 	{ID: answerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.

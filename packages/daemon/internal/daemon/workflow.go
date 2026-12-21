@@ -321,9 +321,9 @@ type workflowRuntime struct {
 	// (readAnswered, deferUnreadIssues), under recoveringMu. silenced is, by the same
 	// repository, each issue whose apply said nothing because the repository was unread
 	// (noteUnread), which the repository's recovery takes into its scope whatever the issue
-	// resolves to by then; releaseWaits is, by repository, each child a release_children left
-	// unrecorded on it (awaitRecovery), whose architect the recovery tells of each it did not
-	// record (tellReleaseWaits), and which leave with the repository's own marker where a pass
+	// resolves to by then; releaseWaits tracks Todo children still unrecorded on each unread
+	// repository (awaitRecovery). The recovery tells the architect about children it does not
+	// record (tellReleaseWaits). The waits leave with the repository's unread marker where a pass
 	// stops reading GitHub for it (settleRecovery, tellLetGoWaits); recoveryHeldSince is when a
 	// recovery's listing was first found held with waits to tell (zero for none), so a hold past
 	// the read bounds' holdBound (repositoryReadBounds) tells them, and recoveryBoundChecked
@@ -970,10 +970,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// has not applied that change when the fact applies (workflow's statusMoved). It names
 			// that person too (intake.DispatchIssue.PersonActor), as the change's own event would, so
 			// a request it makes keeps who asked, and a done or a backlog it shows is that person's.
-			// A session's change other than the daemon's own names that session
-			// (intake.DispatchIssue.ActorSession), by the rule the decoder names an event's session by,
-			// so the engine sets its lifecycle status back as it sets back that change's own event
-			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
+			// A child Todo needs its actual status source: the listing cannot show whether it
+			// came from an authorized architect, a person, or the controller. For an unrecorded
+			// child the event history supplies that proof too.
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the caller that reads it again,
 			// the retry after the boot or the issue reconcile; every other failed read fails the

@@ -745,7 +745,7 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 		seed  func(t *testing.T, r *retroRig)
 		close func(t *testing.T, r *retroRig)
 	}{
-		{name: "a child in implementing, its owning architect's done", key: "LEGION-209", run: 3,
+		{name: "a child in implementing, Dispatch done from a session", key: "LEGION-209", run: 3,
 			seed: func(t *testing.T, r *retroRig) {
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
@@ -805,9 +805,9 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 	})
 }
 
-// A parent on `implementer reviewer` passes its review while a Dispatch child of it that its
-// architect never released is open, so it is held for its children: nothing beneath it is in the
-// workflow, so the wait of a merged issue's close (openBeneath) holds nothing. Its pull request then
+// A parent on `implementer reviewer` passes its review while an unrecorded Dispatch
+// child is open. The acceptance wait sees that child even though the close wait over
+// work in the tree (openBeneath) has no record of it. The parent's pull request then
 // merges, and the parent stays held, since a hold for its children awaits no merge (awaitsMerge):
 // held from retro on the line of a run whose row holds retro_beside_merge false, and from merging on
 // the line of the retro beside the merge. Once Dispatch shows the child done, the release of the
@@ -1013,8 +1013,8 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	}
 }
 
-// A parent on `implementer reviewer` passes its review while a Dispatch child that its architect
-// never released is open. It is held for its children, and its pull request #42 then merges.
+// A parent on `implementer reviewer` passes review while an unrecorded Dispatch child
+// holds it. Its pull request #42 then merges.
 // Pull request #43 opens from the same branch and is recorded as another pull request of the task.
 // It replaces no row and holds no close (D1, D4), so the merge of #42 stands on both lines.
 // On the old line, the parent is held from retro. On the beside-merge line, it is held from merging.

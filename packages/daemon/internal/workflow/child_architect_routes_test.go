@@ -82,11 +82,8 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	}
 }
 
-// A child whose repository Legion does not serve (acme/gadgets, whose review App is not installed)
-// is not recorded, and the architect told why is the one that owns its Dispatch parent: the notice
-// is queued on that parent when the record holds it in the tree, so a child released under a child
-// of the root reaches that child's architect while it holds its role, and a child released under
-// the root reaches the root's.
+// A todo child on an unserved repository has no record to route a notice by.
+// The recorded Dispatch parent still identifies the architect who can act.
 func TestAChildNotRecordedIsToldOnItsRecordedParent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

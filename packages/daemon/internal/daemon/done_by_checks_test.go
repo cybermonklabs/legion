@@ -589,14 +589,8 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-// fifthSetBack is the fifth issue, a child a person files under the third once the third waits in
-// verifying, walked from its first phase to its merge, its pull request approved and signed off by
-// the tree's architect. The daemon starts an architect of the child's own, which each notice of
-// the child reaches while it holds its role: the close-waits of the child's entry into verifying
-// among them. Then the tree's architect writes done on the child, while its check after the merge
-// has no pass: Dispatch takes the done of an architect of an issue above the child, the daemon
-// sets it back, and the child stays in verifying with the status testing. The architect that wrote
-// the done, the third's, is told why. It answers the fifth issue's key.
+// This case sends an architect's Done to Dispatch while the child's check is still open.
+// An architect's authority to request a first start does not authorize this close.
 func fifthSetBack(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
@@ -1254,9 +1248,11 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 	return issue.CloseWait.Production
 }
 
-// The recorded production check still names the merge when the snapshot and pull request
-// rows are gone. A controller reopening the issue should start from that evidence, without
-// a candidate read, and only the fresh production assessment can close the next change.
+// A recorded production check can supply merge evidence when the snapshot and pull request
+// rows are missing. The controller's Dispatch Todo must preserve the approved gate, save the
+// known merge without a candidate search and read any missing branch and head before launch.
+// If the owner withdraws the request before any new pull request opens, the old assessment
+// must not close the change: only the fresh production assessment can do that.
 func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
@@ -1509,8 +1505,8 @@ func (r *doneByChecksRig) mergeReads(issue string) int {
 	return count
 }
 
-// Send the reopen to Dispatch so its actual session event, not a daemon-issued write, drives
-// the next change.
+// Use the controller's Dispatch session so the reopened issue has the controller's status
+// event. Read after its explanatory comment because that comment advances the write fence.
 func (r *doneByChecksRig) controllerRequest(issue string) int {
 	t := r.t
 	t.Helper()

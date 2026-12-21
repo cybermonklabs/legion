@@ -131,7 +131,7 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 // owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
 // when the person moves the child from backlog to todo, its first step comes from the plan
 // preserved at generation 0. Without a plan, the same Dispatch move starts planning.
-func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
+func TestAPlanGivenBeforeAChildsTodoWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string

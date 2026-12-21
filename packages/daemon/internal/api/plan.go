@@ -302,8 +302,12 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 	return running, added, err
 }
 
-// Until Legion records a child, its committed Dispatch ancestry identifies the
-// architect who may give it a plan. Once recorded, an unprocessed move grants no ownership.
+// planOwner uses Dispatch ancestry for an unrecorded child in triage, backlog, icebox
+// or todo. Its plan waits at generation zero until its first step, as does the plan of
+// a recorded child whose next todo starts again at a first step.
+// Other recorded issues use their current generation and recorded tree: a link Legion
+// has not applied grants no ownership. These are early reads; the workflow checks the
+// giver and generation again in the fact transaction.
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {

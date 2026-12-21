@@ -399,10 +399,8 @@ func childTodo(seq int64, daemon bool) intake.DispatchIssue {
 	return fact
 }
 
-// routeTodo is the fact a route that writes todo on the child at seq applies in its request, for
-// requester (api's recordOwnStatusWrite): Dispatch's answer to its write, carrying the write's own
-// event (intake.OwnStatusWrite), a status move.
-func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
+// recordedTodo carries the original write's requester and sequence through an issue view.
+func recordedTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 	parent := ncwRoot
 	written := dispatch.Issue{Key: ncwChild, Project: testProject, Title: ncwChild, Status: "todo", Parent: &parent, Rank: "B1", LastSeq: seq,
 		ResolvedRepo: "acme/widgets"}
@@ -487,9 +485,9 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 //     already, so the child keeps that change (keptChange): its generation, its change, its phase,
 //     its status, its hold, its gates and its phase rows, with one write of its status back over
 //     the todo and no re-entry;
-//   - the controller's set_status todo and an architect's rerun_child, each with the route's own
-//     fact before its event and with its event before the route's fact: whichever comes first keeps
-//     the change as the person's todo does, and the other finds its sequence applied;
+//   - recorded todo facts naming the controller or an architect, in both delivery orders
+//     with their echo: whichever comes first keeps the change, and the duplicate finds
+//     its sequence applied;
 //   - the hand-over of the child of a closed tree (record.HandOverStatusWrite), with its fence,
 //     while the change's own todo row has not finished: the child is re-admitted as a root of its
 //     own at generation 3, as on main;
@@ -513,25 +511,25 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 	}{
 		{name: "person-todo", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, kept: true},
-		{name: "set-status fact then event", key: ncwChild, setup: promotedChild,
+		{name: "controller todo fact then echo", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleController))
+				r.apply("api", recordedTodo(4, claim.RoleController))
 				r.apply("dispatch", childTodo(4, true))
 			}, kept: true},
-		{name: "set-status event then fact", key: ncwChild, setup: promotedChild,
+		{name: "controller todo echo then fact", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
 				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleController))
+				r.apply("api", recordedTodo(4, claim.RoleController))
 			}, kept: true},
-		{name: "rerun-child fact then event", key: ncwChild, setup: promotedChild,
+		{name: "architect todo fact then echo", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
+				r.apply("api", recordedTodo(4, claim.RoleArchitect))
 				r.apply("dispatch", childTodo(4, true))
 			}, kept: true},
-		{name: "rerun-child event then fact", key: ncwChild, setup: promotedChild,
+		{name: "architect todo echo then fact", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
 				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
+				r.apply("api", recordedTodo(4, claim.RoleArchitect))
 			}, kept: true},
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()

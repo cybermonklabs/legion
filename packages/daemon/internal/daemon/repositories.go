@@ -1307,20 +1307,16 @@ func (w *workflowRuntime) recoveringReasons() []string {
 // carried it, and a snapshot with no actor applied mid-run could overwrite a session's write. Each
 // issue then ends where its event would have ended had the repository been served: a labelled
 // root admitted or queued, a child of a live tree recorded under it (parents first), and a
-// person's issue left as it is. A listing the consumer may still be behind is held as the boot's
-// is (admission's pending), and released by pollHoldRelease. Then the architects are told, once,
-// of every child a release_children left unrecorded on one of them that is still unrecorded: each
-// child's architect is the one that owns its parent when the record holds that parent in the tree,
-// else the tree's (tellReleaseWaits). While the listing stays held, that telling waits, but for
-// reads().holdBound at most: a hold that outlasts it (the consumer stuck below the stream's last
-// position, an event that fails at every delivery, say) is told the waits still unrecorded then,
-// once, and the full recovery still runs when the hold releases. The clock starts when a run first
-// finds the listing held with waits to tell, and runs on across holds released and made again,
-// so a hold that flaps is told at the bound all the same; it stops when the recovery commits. The
-// repositories are let go once
-// both commit; a failed one stays to recover, tried again on the refresher's backoff. A restart
-// loses the set, and the boot's reconcile is that recovery; what a release left waiting is told to
-// no one then.
+// person's issue left as it is. As at boot, a listing the consumer has not caught up to is held
+// until pollHoldRelease can release it. Recovery reports children whose Todo registered a wait
+// and who still have no record. The notice starts at a parent recorded in the same tree, or at
+// the root otherwise (tellReleaseWaits).
+//
+// Wait for the listing hold up to reads().holdBound, measured from the first hold with waits to
+// tell so repeated holds cannot postpone the notice. At the bound, report the remaining waits
+// once; the full recovery still runs when the hold ends. Recovery and notices both need to
+// commit before the repository is settled. A failure is retried on the refresher's backoff.
+// A restart loses the waits in memory; the boot's reconcile recovers issues but sends no wait notice.
 //
 // Every repository whose reads GitHub has not answered (leaveUnread), or that
 // the boot's listing left unread without reading GitHub (leaveForRecovery), is listed with them,
@@ -1619,12 +1615,9 @@ func (w *workflowRuntime) heldPastBound() bool {
 // its backoff, up to every 10 min, for ever. An issue that comes back to todo on it is prepared
 // afresh and leaves it unread again if GitHub still does not answer.
 //
-// What a release left to that repository's recovery is taken out with its marker, in this one
-// step, and returned for its architects to be told (letGo, tellLetGoWaits): the two belong
-// together, since once the marker is gone no pass lists the repository again, so a wait left
-// behind is one no recovery would ever read and no architect would ever hear of, while its
-// release_children answered that the child was released. A telling that fails puts both back
-// (putBackLetGo), so the next pass finds the repository as this one did.
+// Take each child's wait out with the unread marker. No later pass lists the repository once
+// that marker is gone, so a wait left behind would never reach an architect. A failed notice
+// puts both back (putBackLetGo) so the next pass can try again.
 //
 // Neither is settled while a preparation marked the repository during the pass: its mark is not
 // the one the pass took (marks, unreadMarks). A marker already present is no evidence that nothing
@@ -1665,18 +1658,14 @@ func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[st
 	return answered, told, dropped
 }
 
-// letGo is a repository a pass stopped waiting for GitHub to answer for (settleRecovery), with
-// everything that left the daemon's memory with its marker: the reason it was left unread, and
-// the children a release_children left to its recovery, by key.
+// letGo carries the unread reason and child waits together so a failed notice can put both back.
 type letGo struct {
 	repo   string
 	reason string
 	waits  map[string]releaseWait
 }
 
-// waitingLetGo is each of dropped a release left a child to: the repositories whose letting go
-// an architect is owed a word about. A repository no release waits on is let go whatever the
-// pass found, since there is nobody to tell.
+// Only a dropped repository with child waits owes an architect a notice.
 func waitingLetGo(dropped []letGo) []letGo {
 	var waiting []letGo
 	for _, gone := range dropped {
@@ -1696,11 +1685,8 @@ func letGoNames(dropped []letGo) []string {
 	return names
 }
 
-// putBackLetGo leaves each repository of dropped unread again, with the children a release left
-// to its recovery, when the telling that goes with letting it go did not reach the architects
-// (tellLetGoWaits): the marker and those waits leave together or not at all, so a pass that
-// could not tell them leaves the next one exactly what it found. A marker a preparation wrote
-// since the pass let the repository go is kept as it stands, with the mark it carries.
+// putBackLetGo restores both the unread marker and the child waits when the notices fail.
+// A newer marker and its mark take precedence if a preparation filed one in the meantime.
 func (w *workflowRuntime) putBackLetGo(dropped []letGo) {
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
@@ -1741,8 +1727,8 @@ func (w *workflowRuntime) putBackSilenced(taken map[string]map[string]bool) {
 	}
 }
 
-// releaseWait is a child release_children left unrecorded while a repository was unread
-// (awaitRecovery): the tree it was released in, and its Dispatch parent.
+// releaseWait keeps the Dispatch parent and its tree as they stood when a Todo child was left
+// unrecorded. Recovery needs both to route the notice if the parent later changes trees.
 type releaseWait struct {
 	tree, parent string
 }
@@ -1801,12 +1787,9 @@ func (w *workflowRuntime) leaveUnread(repo ghrepo.Repository, reason string) {
 // marker leaveUnread writes, under the same rules, so it is one kind of unread repository and not
 // a second: the refresher's recovery (recoverRepositories) lists the issues on it and its own
 // preparation reads GitHub, as for a repository whose reads went unanswered, and lets it go only
-// where settleRecovery would let that one go. The issue's apply at the boot says nothing, records
-// nothing and is noted for that recovery (noteUnread). No release wait is held on the repository
-// at the boot, since a restart loses them all, so a recovery that lets it go — its issue having
-// left todo before GitHub answered — tells an architect only of a child released after the boot,
-// and what its notice says is true of that child: no todo issue labelled for Legion or under a
-// parent of its own project names the repository any longer.
+// where settleRecovery would let that one go. The boot does not record the issue, but notes
+// it for recovery (noteUnread). Child waits do not survive a restart, so a recovery notice
+// only reports child waits registered after boot.
 func (w *workflowRuntime) leaveForRecovery(repo ghrepo.Repository) {
 	if _, held := w.markUnread(repo, unreadAtBoot); held {
 		return
@@ -1901,17 +1884,14 @@ func (w *workflowRuntime) unreadReasons() []string {
 	return reasons
 }
 
-// A repository recovery and an incoming child Todo can meet while the GitHub read changes
-// state. Register the child's wait under the same lock that takes the recovery's work.
+// awaitRecovery keeps a Todo child's wait only while no entry can record issues on its
+// repository and a marker says GitHub has not answered. A refusal by GitHub is an answer,
+// not a wait for recovery.
 //
-// Both readings, the entry's and the marker, are made under recoveringMu, the lock a pass takes
-// its set and its waits under (recoverRepositories) and settleRecovery drops the marker under, so
-// the answer and the filing are one step against them. With the reads made outside the lock, a
-// call descheduled between the two read the repository unread, then filed the wait after the pass
-// had taken its set, or after it had committed: no pass held the repository to recover any
-// longer, so the child was told to no architect and recorded by nothing until the next boot.
-// Nesting the repository state's lock (repositories.mu) inside this one is sound: nothing holding
-// the state's lock ever takes recoveringMu, since the state calls out to nothing.
+// Check the entry and marker and file the wait under recoveringMu. Otherwise a pass could
+// take its waits or drop the marker between the check and filing, leaving a wait that no
+// recovery would read. The repository state never calls out under its own lock, so its
+// lock can be taken inside recoveringMu.
 func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
@@ -1932,13 +1912,10 @@ func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
 	return true
 }
 
-// tellReleaseWaits tells the architects of the children of waits the recovery of repos left
-// unrecorded what to release again, each child with whether its parent is recorded now: one
-// child-release-stalled notice for each issue a child's notice is queued on, which is its parent
-// when the record holds that parent in the child's tree, and else the tree root. The owner walk
-// takes a notice on the parent to the architect that owns the parent, which is the architect that
-// releases the parent's children; a parent the record does not hold, or holds in another tree, has
-// no architect of this tree, so the child is the tree's architect's to release.
+// tellReleaseWaits reports the Todo children still unrecorded after repository recovery.
+// A notice on a parent in the child's tree reaches the nearest architect who can act on it.
+// If the parent is missing or records another tree, the child's tree root is the fallback.
+// A parent in another tree is still reported as recorded.
 func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, waits map[string]releaseWait) error {
 	why := fmt.Sprintf("GitHub answered for %s, and the daemon recovered its issues from Dispatch's listing, but these Todo children are still not recorded",
 		strings.Join(repos, ", "))
@@ -1951,27 +1928,10 @@ func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, 
 		})
 }
 
-// tellLetGoWaits tells the architects, in the same notices tellReleaseWaits writes, which children a
-// release_children left to the recovery of the repositories a pass has just let go
-// (settleRecovery), so that no recovery will ever record them. The notice opens with why the
-// repositories were let go, since that is what decides what is true of them: no todo issue
-// labelled for Legion or under a parent of its own project names any of them now, the only issues
-// whose preparation reads GitHub for such a repository. Its notices are written in one transaction.
-//
-// Each child is named with the status listing, Dispatch's own project listing of this pass, gives
-// it, since that status is why nothing records it: a child a person moved out of todo is recorded
-// again only once it is todo again. A child whose parent the workflow does not record is named
-// with that parent instead, as tellReleaseWaits names it: a release_children files a child under
-// its parent's unread repository when the parent is what waits (enterOnUnreadRepository), and the
-// child, todo all along, is recorded only under a recorded parent, so the step is the parent's
-// release first. A child no wait is left for is told nothing, and so is a repository whose waits
-// are empty.
-//
-// It is the pair of tellReleaseWaits and not a second telling of its kind: the two share one
-// body, which decides which children are still unrecorded, reads each one's parent and writes one
-// notice per issue a child's notice is queued on, and differ in the reason's opening and in the line each child is named on
-// alone. The architect hears child-release-stalled either way, so no reader of the notices learns
-// a new kind.
+// tellLetGoWaits reports a wait that no repository recovery will read again. Use the status
+// from this pass's Dispatch listing, rather than the Todo that first registered the wait:
+// the issue may have been parked or removed from the listing while GitHub was unread.
+// A missing parent is named as well, because the child cannot start before its parent is recorded.
 func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, listing []dispatch.IssueSummary) error {
 	var repos []string
 	waits := map[string]releaseWait{}
@@ -2003,23 +1963,14 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 	})
 }
 
-// releaseParentFirst is the step for a child whose parent the workflow does not record, which
-// tellReleaseWaits and tellLetGoWaits both name it with: the daemon records a child only under a
-// recorded parent.
 func releaseParentFirst(child string, wait releaseWait) string {
 	return fmt.Sprintf("its parent %s is not recorded; Legion cannot start %s before its parent is recorded", wait.parent, child)
 }
 
-// tellWaitingArchitects is the body tellReleaseWaits and tellLetGoWaits share: one
-// child-release-stalled notice for each issue a child's notice is queued on, naming every child of
-// waits the workflow still does not record, as why opens the notice and line names each child,
-// with whether the workflow records that child's parent, read here once for both callers.
-// A child's notice is queued on its parent when the record holds that parent in the child's tree,
-// and else on the tree root, so the owner walk takes it to the architect that releases the
-// parent's children, or to the tree's architect where no architect of the tree owns the parent
-// (tellReleaseWaits). A child recorded since is told nothing; its record's own notices carry it. Every notice is written in one transaction, so a
-// failure tells no architect anything and the caller's put-back leaves nothing half told, and
-// nothing is written where every child is recorded.
+// tellWaitingArchitects omits children now recorded, since their own notices carry them.
+// Both recovery outcomes use the same routing so a wait reaches the architect of its
+// recorded parent in the child's tree, or that tree's root otherwise. The notices commit
+// together so the caller can retry a failed write without telling an architect twice.
 func (w *workflowRuntime) tellWaitingArchitects(ctx context.Context, why string, waits map[string]releaseWait,
 	line func(child string, wait releaseWait, parentRecorded bool) string) error {
 	type notice struct{ issue, reason string }
@@ -2109,17 +2060,10 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 	}
 }
 
-// repositoryUnread is whether the daemon is waiting on a read of resolved before it can record an
-// issue on it: release_children's answer for a child whose apply recorded nothing
-// (api.Options.RepositoryUnread), which that route reads as a recovery that is coming.
-//
-// One an entry records issues on is never unread: GitHub answered for both its installations and
-// its name, and an issue on it is recorded from that answer. Any other is unread only while a
-// preparation's reads went unanswered, or the boot's listing left it for the recovery to read,
-// which is the marker leaveUnread and leaveForRecovery write and readAnswered drops, and which the
-// refresher is reading GitHub for. A refused one is not, because nothing is reading GitHub for it
-// and no recovery will record the child. So a child left by a refusal is answered as one the
-// recovery will not record, and its architect is told to act rather than to wait.
+// repositoryUnread distinguishes an unanswered GitHub read from an answered refusal.
+// Recovery retries the former, including reads deferred by the boot listing. A refusal
+// needs a changed repository or installation, not another pass over the same wait.
+// An entry sufficient to record an issue takes precedence over any unread marker.
 func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 	if _, recorded := w.repositories.lookup(resolved); recorded {
 		return false
@@ -2203,9 +2147,8 @@ func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository
 // reaches that call by (updateSubscription). A repository the held set already names (heard)
 // costs one atomic load of the set and a comparison of owner and name, without case, against each
 // repository in it: no lock, no allocation and no call. So the ordinary recording, on a
-// repository another record already named, waits on nothing and asks JetStream nothing; a
-// recording runs on the Dispatch consumer's goroutine or in release_children's handler, so a lock
-// taken first would have intake stand still behind every publication of the set.
+// repository another record already named, waits on nothing and asks JetStream nothing.
+// Taking the lock first would stop the Dispatch consumer behind every subscription publication.
 //
 // Answering from the held set without the lock is sound because that set is what intake was last
 // told and it only grows: every write of it holds heardMu — the boot's (heardAtBoot), the whole
@@ -2663,9 +2606,8 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // not as the event says: a person who withdrew the issue meanwhile is not overruled, and an issue
 // whose repository changed with no event of its own (an ancestor's, or the project's default) is
 // admitted on the one it resolves to now. That view applies only while the issue stays unrecorded
-// (intake.DispatchIssue.Observed): once release_children records it first, the event applies as
-// it was delivered, and once the issue is recorded, a stale event below its sequence is fenced as
-// any is.
+// (intake.DispatchIssue.Observed): if another fact records the issue first, the delivered
+// event applies as delivered and is subject to the record's usual sequence fence.
 //
 // Every labelled todo of an issue unrecorded or recorded as a root, under a Dispatch parent recorded
 // or not, also reads that parent's chain from Dispatch (withAncestry), which keeps the issue out
@@ -2689,18 +2631,15 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 	return w.prepareIssue(ctx, issue, true)
 }
 
-// prepareObserved readies release_children's todo child, already observed as Dispatch's row of
-// the issue shows it now (intake.ObservedIssue), as prepareRepository readies an event's, but
-// reads no other root's chain again: the view is no re-parent.
+// prepareObserved prepares a current Dispatch row without treating it as a reparenting
+// event that would require rereading other queued roots' chains.
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, false)
 }
 
-// prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
-// reading other roots' chains again, only when observe is set: release_children's child is that
-// view already. It first applies, in order, the Dispatch events of an earlier status write a
-// caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
-// them as it did in Dispatch.
+// prepareIssue catches up earlier pending daemon status writes before preparing an issue.
+// Otherwise the fact could pass a write it followed in Dispatch. Only event preparation
+// (observe) needs to refresh an unrecorded issue's row or reread other roots' chains.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
 	var recorded *record.Issue
 	var pending *intake.OwnWritePending
@@ -3517,9 +3456,8 @@ type ancestry map[string]string
 
 // chainOf is the keys of key's Dispatch parent chain, read up walk from parent upward, stopping at
 // a repeated key, back at key, or before the first ancestor of another project than key's; nil
-// when parent is "" or is of another project. It reads no record: it is the chain
-// release_children's own walk reads (api's releasableChild), which ends at the same edge, so an
-// ancestry hold lasts exactly while a live root on it could release the issue into its tree
+// when parent is "" or is of another project. Admission uses Dispatch's chain, not the
+// record's, to keep a queued root from opening a tree while it belongs below a live one
 // (record.Waiting).
 //
 // The chain ends before an ancestor of another project because that ancestor's own project's
@@ -3554,10 +3492,9 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 // prepareUnrecorded readies the event of an issue the workflow does not record, as
 // prepareRepository says. Only an issue admission would record reads anything
 // (intake.DispatchIssue.AdmissionBound):
-// admission records an unrecorded issue only from a todo handed to Legion or released under a
-// parent of its own project (admission's putNewRoot, the engine's recordChild), so a person's own
-// todo issue, whose apply never resolves its repository, reads GitHub for nothing and leaves
-// nothing unread, since nothing would ever recover it.
+// An eligible unrecorded issue is a Todo handed to Legion or a Todo under a parent in
+// this project. Preparing a person's unrelated Todo would leave a repository unread with
+// no issue the recovery could record for it.
 //
 // A repository an entry records issues on (lookup) is read from GitHub no further than its
 // default branch, which defaultBranches.Named reads again once the read Legion holds is older

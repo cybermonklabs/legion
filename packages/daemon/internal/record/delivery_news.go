@@ -16,7 +16,7 @@ import (
 // carries to the version its told row holds now, and renders the text again from the record, so
 // the text sent is always Task, a blank line, then the news as the record stands at that send, and
 // the news the delivery carries is exactly what that text names, each item and opening marked with
-// the run it was rendered in (DeliveryNewsItem.Generation and TreeGeneration). The claim store
+// the issue and tree generations and the placement it was rendered in. The claim store
 // reads it in SQL, by these JSON names, from the copy the prompt a confirmed turn answers carried
 // (supervise.Delivery.Carried, persisted as pending_task_deliveries.carried_news): while the
 // delivery holds that confirmation, the copy is the delivery's credit, which every read of what an
@@ -69,8 +69,10 @@ type DeliveryNewsItem struct {
 	Artifact string      `json:"artifact"`
 	From     *int        `json:"from"`
 	To       int         `json:"to"`
-	// Two trees can have equal run numbers. Placement distinguishes deliveries across a move
-	// that left the issue's generation unchanged.
+	// Credit counts and folds into a told row only while the issue and tree generations and
+	// placement still match (design_news_current). A new issue run or root run owes its own
+	// news. Two trees can have equal generation numbers, so placement also distinguishes a
+	// move that preserves the issue's generation.
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"tree_generation"`
 	Placement      int64  `json:"placement,omitempty"`
@@ -110,13 +112,12 @@ func (i DeliveryNewsItem) Unread() *DesignHistoryUnread {
 
 // DeliveryOpening is one audience of one issue a delivery says the gate's state to: the opening the
 // record of its agent (Agent, as DeliveryNewsItem.Agent names it) owed when the send rendered it,
-// named by the number the record held for it then (Seq, DesignTold.Opening) and the run of its issue
-// then (Generation and TreeGeneration, as an item's), or, where the gate closed again after the
-// delivery took that opening on, that the gate is closed (Closed). The credit of a confirmed
-// delivery that carried it says the opening told only where it said opened, its issue still stands
-// in that run, and the record still holds that number, and so does the fold of that credit once its
-// turn's result says it ran (the claim store's settleDesignNews, through the SQL function
-// design_news_opening_told, in which a missing number matches no row). A close, a reopening and the
+// named by the number the record held for it then (Seq, DesignTold.Opening) and the issue's run
+// and placement, or, where the gate closed again after the delivery took that opening on, that
+// the gate is closed (Closed). A confirmed delivery counts only where it said opened, the run
+// and placement still match, and the record still holds that opening number. The same conditions
+// govern folding the credit after the turn runs (settleDesignNews and design_news_opening_told,
+// where a missing number matches no row). A close, a reopening and the
 // opened role message each give the record its next number (Postgres.SettleOpening, CloseOpenings,
 // through design_news_opening_settled), so no credit of an earlier opening tells a later one, and no
 // give-back owes again an opening that something else has told or ended since. A clear writes the

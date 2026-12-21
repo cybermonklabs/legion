@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -313,29 +312,16 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil
 }
 
-// StartFirstPhase starts the first phase of one issue the waiting line has just given a slot to.
-// For a child it also starts the child's own architect, which owns the child while it holds its
-// role, and tells the architect above the child that it started (ChildStartedNotice). It is the
-// half of the old gate-opening behaviour that needs a slot, and it is deliberately the only half
-// here.
+// StartFirstPhase takes the waiting line's decision, not a Dispatch todo or a gate opening.
+// Starting before there is a slot would put an issue in a worker phase and let it queue
+// by start time instead of its tree root's Dispatch rank. A tree filing more children
+// could then take slots a higher-ranked root is waiting for.
 //
-// It is the one place a child's first phase starts the child's architect (a later phase start
-// starts a failed one again, reviveArchitect). An architect's claim starts with its child's work,
-// not with Todo: the child may still have to wait on approval, dependencies or capacity.
-// The start carries no task: the architect's catch-up at
-// its launch's ready tells it the child and every issue under it (claimReady). Starting a claim
-// that already exists resumes its session, so a child that comes back — a rerun, a person's move
-// back to todo — gets the architect that worked it before (in a new session once supervise's
-// Machine.forgetSession has dropped the old one). A root's architect is admission's, started
-// when its tree was admitted, so a root's first phase starts no architect.
-//
-// It replaces the two doors that used to start a first phase themselves, the gate's opening
-// (advanceAdmittedTree) and a child's release (enterChild), which are gone. Neither could stay:
-// an issue that started at its gate's opening would be in a worker phase with no slot, and would
-// then join the line's first part by the moment its gate opened rather than by its tree root's
-// Dispatch rank, so a tree that keeps filing children would take the slots a higher-ranked root
-// is waiting for. An issue that has not started waits at admitted in the line's second part,
-// which is ordered by that rank, and this is where it starts.
+// The child's architect starts here so Legion does not launch a pod for a child still
+// waiting on approval, dependencies or capacity. The architect gets no task at launch:
+// its ready catch-up covers the child and its descendants. A resumed claim keeps its
+// session unless supervision has forgotten it. A root's architect already starts at
+// admission, independently of its first phase.
 //
 // Choosing the issues — a member of a live tree, standing where enterChild left it
 // (phase.Admitted) with its tree's design gate open and no unfinished Dispatch issue of its own
@@ -366,9 +352,6 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // architect, which the gate's opening queues before the move (gateOpened), stays: that architect
 // owns the stopped child, and its next version of the plan starts the task again.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) && !coreworkflow.ChildFirstStartPending(coreworkflow.Phase(issue.Phase), issue.Status) {
-		return nil
-	}
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
 	}

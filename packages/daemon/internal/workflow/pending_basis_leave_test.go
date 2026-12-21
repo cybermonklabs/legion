@@ -62,7 +62,7 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 
 	// A session's retro, with the copy showing it, ends nothing at once either. The record has taken
 	// the person's undo at seq 11 by then, as the boot's listing records it, so the session's retro
-	// is a status change the daemon sets back (sessionStatusWrite), not an edit of a status the record
+	// is a status change from a foreign root session, not an edit of a status the record
 	// already holds.
 	ancestor = issueRecord(t, pool, basisAncestor)
 	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "in_progress", 11

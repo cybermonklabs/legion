@@ -253,16 +253,10 @@ func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 	}
 }
 
-// A parent whose plan has no acceptance step passes its last step while a Dispatch child of it
-// that its architect filed and never released is open (dispatch://INFRA-3320 R8, record.ChildOpen):
-// the child has no record, so nothing beneath the parent is in the workflow, and only the mirror of
-// Dispatch shows it. A parent is accepted after its children, so the reviewer's pass holds it
-// before its retro, accepted by nothing, its architect told once which child holds it, and a retry
-// is refused naming it. The admission pass that releases it once Dispatch closes the child is
-// admit's TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt. The child is
-// filed after the review began: before it, an open child would have held the start of the review
-// itself (childrenHolding).
-func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
+// Because the plan has no acceptance step, the reviewer's pass must honor the new
+// open child before starting retro. The child is in the Dispatch mirror alone and
+// was filed after review began; otherwise it would have held the start of review.
+func TestAnUnrecordedChildHoldsAParentBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := loggedEngine()

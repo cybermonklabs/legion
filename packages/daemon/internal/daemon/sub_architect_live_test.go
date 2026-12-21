@@ -97,11 +97,9 @@ type subArchitectLive struct {
 	built  *built
 	logged *recordingLog
 	links  *linkedDispatch
-	// tree is the root, T, in planning with its slot and its approved design gate. child is C,
-	// which T's architect releases and whose own architect the later steps play; sibling is S,
-	// released beside it; grandchild is G, which C's architect files and releases; todoChild is D,
-	// which a person sets todo; heldChild is E, which a blocked_by link to blocker, B, holds; B
-	// is an issue outside the tree, which Legion does not work.
+	// The root's architect sets C and S to Todo in Dispatch. C's architect sets G to Todo
+	// so its start notice distinguishes the immediate architect from the root's.
+	// D is started by a person. E waits on B, an issue outside the tree that Legion does not run.
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
 	// root, childArchitect and todoArchitect are the architect sessions of T, C and D.
 	root, childArchitect, todoArchitect *subArchitectSession
@@ -252,7 +250,7 @@ func (r *subArchitectLive) grandchildStep() {
 	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
 }
 
-// The root's separate status protection must survive when child authorization moves to Dispatch.
+// A session's unauthorized backlog on a running root must not change either the root or its children.
 func (r *subArchitectLive) ownershipStep() {
 	sibling, root := r.issue(r.sibling), r.issue(r.tree)
 	writes := len(r.board.writes())

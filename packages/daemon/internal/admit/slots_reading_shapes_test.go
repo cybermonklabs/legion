@@ -23,7 +23,7 @@ import (
 // implementer's claim is idle with no task, its newest turn lasting seven seconds and ending two
 // hours before the tick; ACME-2 and ACME-3, its children in implementing, hold slots and their
 // implementers are in turns since 40 and 25 minutes before; ACME-4, a child of ACME-1 filed in
-// backlog, is open and unreleased. ACME-5, a root in awaiting_person on an ask since six hours
+// backlog, is open with no Legion record. ACME-5, a root in awaiting_person on an ask since six hours
 // before, and ACME-6, a root in awaiting_person on its design gate's version 1 since two hours
 // before, hold slots and have no claim in a turn.
 //

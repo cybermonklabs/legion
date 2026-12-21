@@ -248,7 +248,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		}
 	})
 
-	// A child released and not started yet stands at admitted. The held parent is no accepted
+	// A todo child that has not started stands at admitted. The held parent is no accepted
 	// ancestor of it (record.Accepted), so nothing holds it there and the hold waits for it: read
 	// as accepted, the parent would keep it at admitted until the parent closed, leave it out of the
 	// wait, and start its retro without it.
@@ -321,7 +321,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 // as the pass of its last step would (transition, holdBeforeRetro), and its owner's notice names
 // the move that entered the hold, a move back out of merging, and not a pass of its last step. A
 // later read of the same run words its notice by the same move: the child's leave leaves a Dispatch
-// child it never released holding the parent, and the settle tells that hold as a move back too.
+// child with no Legion record holding the parent, and the settle tells that hold as a move back too.
 func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -142,9 +142,8 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	}
 }
 
-// A session writes an issue's Dispatch status directly
-// (sessionStatusWrite records a session's own status write, LastDispatchSeq included, but never
-// changes issue.Status — the daemon reasserts its own through the outbox instead). A boot listing
+// A foreign session's status on a running root is recorded at its sequence without changing
+// the workflow's status. The outbox reasserts the workflow's status separately. A boot listing
 // taken before that reassert lands still shows the session's own out-of-workflow write, level with
 // what the daemon already recorded (same sequence): not a change to apply, since the daemon's
 // reassert — not the snapshot — is the record's own truth. Before this fix, recordObservation

@@ -600,12 +600,12 @@ type lineHolds struct {
 	lifecycles map[string]treelifecycle.Lifecycle
 	// childWaits is the pass's children-first judgement, by parent key
 	// (record.LineFacts.ChildWaits): the open Dispatch children each parent's own first phase
-	// waits for, each with whether the daemon has released it (record.OpenChild.Released), which
+	// waits for, each with whether the daemon records it in the workflow (record.OpenChild.Released), which
 	// waitsOnWorkOutsideItsTree reads.
 	childWaits map[string]record.ChildWait
 	// startedWaits is the pass's judgement of the started parents' open children, by parent key
 	// (record.LineFacts.StartedParentWaits): for a parent in awaiting_children, the open Dispatch
-	// children it waits on, each with whether the daemon has released it, which
+	// children it waits on, each with whether the daemon records it in the workflow, which
 	// waitsOnWorkOutsideItsTree reads as it reads a children-first wait.
 	startedWaits map[string]record.ChildWait
 	// inWorkflow is the project's issues the workflow still runs, by key (record.InWorkflow): a
@@ -735,13 +735,13 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
 // waits on work outside its own tree: an entry of the waiting line of the kind
 // record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits and WaitingOn,
-// blockers.waitsOf), and each open child of it either released by the daemon
-// (record.OpenChild.Released) or of another project than issue's (claim.KeyOfProject). An entry
+// blockers.waitsOf), and each open child already in the workflow
+// (record.OpenChild.Released) or in another project (claim.KeyOfProject). An entry
 // of that kind whose wait has ended waits for a row like any other entry and is no such issue.
-// Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
-// the wait, though a released child it waits on is a member of the tree, whose own work is its
-// own workers'. A worker's declared wait is such a wait too: it ends by its own time at the
-// latest, or by the news or new work its worker waits for, and no slot of this project moves it.
+// Outside is read from the waiting architect's side: the tree may own a child, but
+// work already in the workflow belongs to the child's workers.
+// A worker's declared wait also ends by its own time or by the news or new work
+// the worker waits for. No slot of this project can end it.
 //
 // It is one of the two waits of the daemon's own that silence a member whether or not the
 // project's line can move (everyIssueWaitsByDesign), beside an issue in verifying
@@ -753,12 +753,9 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 //
 //   - an issue of another project, through a Dispatch blocked-by link or as an open child, which
 //     moves on its own project's slots and workers;
-//   - an issue of this project that a tree of this daemon runs: a child of the waiter's own tree
-//     the daemon has released, which is a member of that tree and is judged by the every-member
-//     rule like any other, or a member of another tree, through a blocked-by link, which is
-//     told on its own tree when that tree has stopped. Either way the notice goes on the tree
-//     that has stopped, and naming the waiter's tree as well would tell the controller of a tree
-//     that waits exactly as it should;
+//   - a recorded child in this tree, or a blocker in another tree of this project. Judge
+//     the work where it runs. Naming the waiting tree as well would tell the controller
+//     of a tree that waits exactly as it should;
 //   - an issue of this project that no tree of this daemon runs, through a blocked-by link,
 //     which is a blocker like one in another project and waits by design for the same reason
 //     (the architect's ruling on cybermonklabs/legion#3715). The controller still sees that
@@ -773,15 +770,10 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // a tree whose own act cannot move it. The hold reaches its architect and the controller through
 // its own held notice, and this measure reads the tree again once the blocker closes.
 //
-// A children-first wait on an open child of the waiter's own project that the daemon has not
-// released — a child the architect filed and left unreleased — is none of these: releasing that
-// child is the tree's own work, which nothing but that architect does. Such a waiter is answered
-// false here and read by waitsByDesign as every other wait of the daemon's is, so a project that
-// fails every term of lineCanMove names its tree. An open child of another project (its key's
-// project not the waiter's, claim.KeyOfProject) is work outside the tree, as a released child is:
-// this daemon never releases it, since it runs as the top of a tree of its own in its own project,
-// once it has the legion label, and only its own architect or a person moves it, so no act of the
-// waiting tree can.
+// A wait on an open child of the same project that Legion has not recorded is different.
+// The architect can advance unstarted, unpaused work by writing todo in Dispatch. Returning
+// false lets the stall check name the tree if its line also cannot move. A child of another
+// project is not this architect's to start; its own project decides what runs it.
 //
 // A parent waiting in awaiting_children on its open children is read as that children-first
 // wait is (dispatch://INFRA-3320 R13): it stands in no line, since the phase keeps no slot, and

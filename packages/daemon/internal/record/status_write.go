@@ -30,16 +30,9 @@ const (
 	// at delivery when the re-read issue no longer carries the label: a person who took it off
 	// withdrew the handover. A HandOverStatusRow, also a todo, is not one.
 	PersonHandoverStatusRow StatusRowKind = "person-handover"
-	// ReassertStatusRow is the daemon setting its own status back over a status that it does not
-	// take (ReassertStatusWrite names the cases): a session's write, which the workflow
-	// keeps out of the record (workflow's sessionStatusWrite), or the daemon's own stale
-	// hand-over todo (rejectStaleHandover). The write it undoes stands in Dispatch, or, for the
-	// set-back an acceptance or a close queues before its request (the API's queueSetBack), may
-	// still land, and the record kept the daemon's status, so this row is queued observing a status
-	// the issue is not meant
-	// to be at, such as done, backlog or icebox, exactly as a person's handover is. Asking the
-	// ordinary rule of it, whether the issue is still in the workflow, would drop the row for
-	// being at the status it exists to undo.
+	// ReassertStatusRow observes a status the daemon intends to undo, including statuses
+	// outside the workflow. The ordinary rule would drop the row for seeing the very
+	// status it exists to undo.
 	ReassertStatusRow StatusRowKind = "reassert"
 	// HandOverStatusRow hands a child of a closed tree to Legion: the write also puts
 	// dispatch.LegionLabel on the issue, in the same Dispatch write, and the runner makes it while
@@ -128,19 +121,11 @@ func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 	return StatusWrite{Kind: PersonHandoverStatusRow, Status: status, ObservedStatus: observed}
 }
 
-// ReassertStatusWrite is the daemon's own status set back over a status that the daemon does not
-// take, which the row observes (ReassertStatusRow), at observedSeq, the Dispatch sequence of the
-// write that put that status on the issue. The workflow queues one in these cases. A session with
-// a claim in the issue's tree writes a status, other than the owning architect's move of a child
-// out of the workflow (workflow's sessionStatusWrite). A session with no claim in the tree writes
-// a status on a root that runs or that waits on a person (sessionStatusWrite too). The daemon's own
-// hand-over todo on a child of a closed tree arrives stale, for example after the root of that tree
-// came back (workflow's rejectStaleHandover). The sign_off and close_root routes queue one before
-// each Dispatch write of their act, observed at the sequence that request is fenced on: the undo
-// of an acceptance or a close the daemon sent and did not record, which the act's fact drops once
-// taken (Store.DropSetBacksOver, DropStatusWrites). For it alone the write may not have landed
-// when the row runs, so the row posts a fence first where Dispatch still stands at that sequence
-// (the outbox's fenceUnlanded).
+// ReassertStatusWrite preserves the recorded state against a Dispatch status it cannot take,
+// for example an unauthorized session write on a running root or a stale daemon handover.
+// A child can also keep its running next change rather than replace it on another Todo.
+// Acceptance and close requests can queue the undo before writing to Dispatch. Those rows
+// may run before the write lands, so the outbox fences the unlanded request at observedSeq.
 func ReassertStatusWrite(status, observed string, observedSeq int64) StatusWrite {
 	return StatusWrite{Kind: ReassertStatusRow, Status: status, ObservedStatus: observed, ObservedSeq: observedSeq}
 }

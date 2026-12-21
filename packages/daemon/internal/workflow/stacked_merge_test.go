@@ -661,7 +661,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	for _, name := range []string{"done_before_base_merge", "later_base_rerun_keeps_the_recorded_check", "done_before_child_merge",
 		"kept_base_merged_too_early", "base_merged_in_the_same_second", "base_merge_with_no_time",
 		"older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before",
-		"rerun_child_closes_its_earlier_check", unnamedCarrierFirst, keptCarrierFirst} {
+		"later_run_closes_its_earlier_check", unnamedCarrierFirst, keptCarrierFirst} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			base := base
@@ -701,7 +701,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				seedPull(middle, middleBranch, base, 44)
 			}
 			var earlier *record.ProductionCheck
-			if name == "rerun_child_closes_its_earlier_check" {
+			if name == "later_run_closes_its_earlier_check" {
 				seedPull(child, "legion/ACME-1", "main", 41)
 				apply("earlier-child-merged", intake.PullRequestMerged{Repo: repo, Number: 41, HeadSHA: "head",
 					MergeSHA: "merge-41", Base: "main", MergedAt: childAt.Add(-time.Minute)})
