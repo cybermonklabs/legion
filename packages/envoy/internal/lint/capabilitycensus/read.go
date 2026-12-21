@@ -935,10 +935,17 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 
 // siteName is fn as a call site of the summary names what it calls (program.CallSite.Name):
 // funcName, but for a function or a concrete method of a package outside the program, which no
-// summary carries the name of, by its package's path.
+// summary carries the name of, by its package's path, and for a method an interface literal
+// declares, which no type names, by its own name alone.
 func (r *reader) siteName(fn *types.Func) string {
 	name := funcName(fn)
-	if recv := fn.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) || r.prog.Package(fn.Pkg().Path()) != nil {
+	if recv := fn.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) {
+		if namedOf(recv.Type()) == nil {
+			return fn.Name()
+		}
+		return name
+	}
+	if r.prog.Package(fn.Pkg().Path()) != nil {
 		return name
 	}
 	return fn.Pkg().Path() + strings.TrimPrefix(name, fn.Pkg().Name())

@@ -114,7 +114,9 @@ const settleRows = "internal/dispatch/api/rows_settle.go"
 // Census.BuiltReads where its text takes a string field every literal sets to a constant and no
 // function stores into, an element of a map whose literal holds only constants and no function
 // writes, or a leaf the entry names while no non-test file calls the function that sets it
-// (rows_built.go; a test file alone calls WithStepRewrite).
+// (rows_built.go; a test file alone calls WithStepRewrite). The call of that leaf, a func value a
+// context's value holds, reports on the judge's walk and on the walk of the writes alike, since
+// no entry makes a call the census cannot follow followable.
 func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	t.Parallel()
 	entry := func(function, form string) ResolutionWrite {
@@ -122,7 +124,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	}
 	resultOnly := maps.Clone(Stops.ResultOnly)
 	resultOnly["api.noteStep io.Writer.Write"] = "a test entry"
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: resultOnly,
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: resultOnly, Mappings: []Mapping{noRowsMapping},
 		ThirdParty: map[string]ThirdPartyRead{
 			"example.com/strategy.New": {Module: "example.com/strategy", Version: "v1.0.0", Reason: "it builds the strategy"},
 			"example.com/strategy.Strategy.Check": {Module: "example.com/strategy", Version: "v1.0.0", Reason: "it records the key in the store it was handed",
@@ -149,6 +151,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"Census.Resolution names its BeginTx 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endJudgedSession",
 			"Census.Resolution names its Commit 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
+		reported("internal/dispatch/api/rows_built.go", 57, checkUnread, "api.readRewritten", "it calls rewrite, a func value the census cannot follow"),
 		reported("internal/dispatch/api/rows_built.go", 57, "writes", "api.readRewritten", "it calls rewrite, a func value that holds no function the census can name"),
 		reported(settleRows, 103, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 108, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),

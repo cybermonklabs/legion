@@ -45,7 +45,10 @@ const (
 // (store.Lookup) among them, and so is pgx.ErrNoRows itself (store.Missing), but where the census
 // table names the function a read's own not-found (store.batchRow.Scan, beneath ReadBatch). A
 // unique violation whose constraint the table does not name, and each entry that names a mapping
-// or a not-found read the census does not read, are reported.
+// or a not-found read the census does not read, are reported. A call of a method an interface
+// literal declares (the writer's Timeout, leasedRow's refuse) is the call the summary keeps at its
+// place, and runs each type of the module that implements the literal: rowLease's refusal is the
+// route's rule.
 func TestAMappingTheCensusCannotReadOrNameIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "mappings"), newAnalyzer(held(t, mapped, "mappings")), linttest.Unmatched, apiTree),
@@ -54,6 +57,7 @@ func TestAMappingTheCensusCannotReadOrNameIsReported(t *testing.T) {
 		reported(mappingsCensus, 77, "mapping", handlerErrorName, "its branch answers 409 PARENT_CONTENDED for an error by a test the census cannot read (err.(interface{Timeout() bool}), an assertion to an interface)"),
 		reported(mappingsCensus, 85, "mapping", handlerErrorName, "its branch answers 409 DOC_SCHEMA for an error by a test the census cannot read (retiredErrors[r.Method], the error api.matches tests with errors.Is)"),
 		reported(mappingsCensus, 89, "mapping", handlerErrorName, "its branch answers 404 TARGET_NOT_FOUND for an error by a test the census cannot read (os.IsNotExist(err), a function outside the module)"),
+		handler(mappingsRows, 102, "POST /api/v2/maps/main", "api.rowLease.refuse", "409 PARENT_CONTENDED"),
 		handler(mappingsRows, 43, "POST /api/v2/maps/main", "api.goneRow", "409 ISSUE_CLOSED"),
 		handler(mappingsRows, 50, "POST /api/v2/maps/main", "api.lockedRow", "409 PRECONDITION_FAILED"),
 		handler(mappingsRows, 57, "POST /api/v2/maps/main", "api.retiredRow", "409 DOCUMENT_RETIRED"),
