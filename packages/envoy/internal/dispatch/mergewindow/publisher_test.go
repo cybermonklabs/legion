@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -564,12 +565,12 @@ func TestThePublisherHoldsAHeadAfterALostFailureCreate(t *testing.T) {
 	post := f.post("failure")
 	f.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
 	f.publish(post)
-	f.Clock.Advance(10 * time.Second)
+	f.Clock.Advance(time.Second)
 	out := f.publish(post)
 	if out.Complete || out.RetryAt.IsZero() || f.GitHub.Attempts() != 1 {
 		t.Fatalf("created a second run while the first create could still land: %+v, writes=%d", out, f.GitHub.Attempts())
 	}
-	f.Clock.Advance(20 * time.Second)
+	f.Clock.Advance(out.RetryAt.Sub(f.Clock.Now()) + time.Second)
 	if out := f.publish(post); !out.Complete || out.Created != 1 || f.GitHub.Attempts() != 2 {
 		t.Fatalf("hold did not end: %+v, writes=%d", out, f.GitHub.Attempts())
 	}
@@ -648,5 +649,65 @@ func TestThePublisherRefusesABatchWithAnUncheckedSuccess(t *testing.T) {
 	if err := f.Store.Pool.QueryRow(t.Context(), `select (select count(*) from check_run_post_attempts),
 		(select count(*) from check_run_verdicts)`).Scan(&attempts, &verdicts); err != nil || attempts != 1 || verdicts != 1 {
 		t.Fatalf("rejected batch changed the journal: attempts=%d verdicts=%d err=%v", attempts, verdicts, err)
+	}
+}
+
+func TestACutOffNamedCreateLeavesItsHold(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	arrived, release, applied := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	f.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{
+		Head: post.Head, Conclusion: post.Conclusion,
+		Before: func() {
+			close(arrived)
+			<-release
+		},
+		After: func() { close(applied) },
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lease, err := f.Store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer lease.Release()
+		_, _ = f.publisher.Publish(ctx, lease, mergewindowtest.Repo, []mergewindow.HeadPost{post})
+	}()
+	wait := func(what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	wait("the create to reach GitHub", arrived)
+	cancel()
+	wait("the cut-off publisher to return", done)
+
+	f.Clock.Advance(time.Second)
+	successor := f
+	successor.publisher = &mergewindow.CheckPublisher{Pool: f.Store.Pool, GitHub: f.publisher.GitHub,
+		CheckName: publisherCheck, Tables: mergewindow.CheckRunTables, Clock: f.Clock}
+	out := successor.publish(post)
+	if out.Created != 0 || out.Complete || out.RetryAt.IsZero() || f.Attempts() != 1 {
+		t.Fatalf("the successor wrote while the cut-off create could still land: %+v, writes=%d", out, f.Attempts())
+	}
+
+	unblock()
+	wait("GitHub to apply the cut-off create", applied)
+	f.Clock.Advance(out.RetryAt.Sub(f.Clock.Now()) + time.Second)
+	out = successor.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Created != 0 || len(writes) != 1 || writes[0].Method != http.MethodPost {
+		t.Fatalf("the successor did not adopt the original run: %+v, writes=%+v", out, writes)
+	}
+	if id, _, _, _, confirmed := f.row(post.Head); !confirmed || id != writes[0].ID {
+		t.Fatalf("journal did not confirm the original run %d: run=%d confirmed=%t", writes[0].ID, id, confirmed)
 	}
 }
