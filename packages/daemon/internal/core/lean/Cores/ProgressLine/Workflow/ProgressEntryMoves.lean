@@ -374,6 +374,25 @@ theorem passAttested_held_keeps {P Q : List (String × Int64)} {st : Stepping} (
 
 theorem grows_tasks (E : Stepping) (ts : List Task) : Grows E { E with s.tasks := ts } := grows_of_eq rfl rfl
 
+/-- A return leaves the old place with that task and place exempt from the invariant. -/
+theorem leftFrom_keeps {P : List (String × Int64)} {B : Stepping} (h : Keeps P B) (T : Task) (d : Int64) :
+    Keeps ((T.id, T.«at») :: P) (leftFrom B T d) := by
+  unfold leftFrom
+  split
+  · refine mootOwed_keeps (h.mono fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
+    intro o _ hm t _ hid hat _
+    left
+    simp only [Bool.and_eq_true, beq_iff_eq] at hm
+    rw [hid, hat, hm.1, hm.2]
+    exact List.mem_cons_self
+  · exact h.mono fun x hx => List.mem_cons_of_mem _ hx
+
+theorem grows_leftFrom (B : Stepping) (T : Task) (d : Int64) : Grows B (leftFrom B T d) := by
+  unfold leftFrom
+  split
+  · exact grows_mootOwed _ _ _
+  · exact Grows.refl _
+
 /-- `moveOn` only adds effects. -/
 theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
     Grows st (moveOn st ti carried ended worked) := by
@@ -736,7 +755,7 @@ theorem grows_inputTail (st : Stepping) (id : String) (input : Task) (why : Fail
 theorem grows_returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Grows st (returnInput st id place why carried) := by
   rw [Rows.returnInput_eq]
-  exact grows_inputTail _ _ _ _ _
+  exact (grows_leftFrom _ _ _).trans (grows_inputTail _ _ _ _ _)
 
 /-- `inputTail` keeps the invariant: the input, written running at a step waiting for nothing and exempt, is entered
 (`enter_keeps`); the failure marks keep every field the invariant reads. -/
@@ -793,7 +812,15 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
       · have hx' := List.mem_filter.mp hx
         exact hPQ x hx'.1 (by simpa using hx'.2)
   obtain ⟨P', hK, hPQ'⟩ := hP'
-  exact inputTail_keeps hK id _ why carried hk hi rfl rfl rfl rfl rfl rfl hplace hPQ'
+  have hLK := leftFrom_keeps hK (st.s.tasks.getD k default) place
+  have hLt : (leftFrom st (st.s.tasks.getD k default) place).s.tasks = st.s.tasks :=
+    Rows.leftFrom_tasks st _ place
+  refine inputTail_keeps (k := k) hLK id _ why carried (by rw [hLt]; exact hk) (by rw [hLt]; exact hi)
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
+    fun x hx hne => ?_
+  rcases List.mem_cons.mp hx with rfl | hx
+  · exact absurd rfl hne
+  · exact hPQ' x hx hne
 
 /-! ## `returnInputs` -/
 

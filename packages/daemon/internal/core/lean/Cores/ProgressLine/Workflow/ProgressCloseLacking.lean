@@ -313,17 +313,27 @@ theorem rowsOf_inputTail (st : Stepping) (id : String) (input : Task) (why : Fai
   · rw [h]
   · rw [h, SettleAttest.rowOf_putRow_ne (by rw [hrow]; exact hx)]
 
-/-- A return of the input `id` writes the rows of that input alone. -/
+/-- A return writes only the input's rows; leaving its old place writes no row. -/
 theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (hf : (taskIndex st.s.tasks id).2 = true) {x : String} (hx : id ≠ x) :
     SettleAttest.RowsOf x st (returnInput st id place why carried) := by
   rw [Rows.returnInput_eq]
   dsimp only
-  refine rowsOf_inputTail st id _ why carried ?_ hf ?_
-  · rfl
-  · show (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).id ≠ x
-    rw [SettleFrame.taskIndex_found hf]
-    exact hx
+  generalize hX : st.s.tasks.getD (taskIndex st.s.tasks id).1 default = X
+  have hLt : (leftFrom st X place).s.tasks = st.s.tasks := Rows.leftFrom_tasks st X place
+  have hLr : (leftFrom st X place).s.rows = st.s.rows := by
+    unfold leftFrom
+    split
+    · exact SettleAttest.rows_mootOwed _ _ _
+    · rfl
+  have hT := rowsOf_inputTail (leftFrom st X place) id
+    { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 } why carried
+    (by rw [hLt, hX]) (by rw [hLt]; exact hf) (x := x) (by
+      show X.id ≠ x
+      rw [← hX, SettleFrame.taskIndex_found hf]
+      exact hx)
+  intro p r
+  rw [hT p r, hLr]
 
 /-- **The settle's last pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
 stands rejoined (`RejoinedBy`), every other task is as it was; and the rows of each task it does not return stand. -/
@@ -414,7 +424,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         show returnInput x _ (lastImplementation (x.s.tasks.getD (taskIndex x.s.tasks _).1 default)) _ default = _
         rw [hkk, hxn]
       rw [hstepEq]
-      obtain ⟨hlen', hothers, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
+      obtain ⟨hlen', hothers, -, _M, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
         (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
         (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
       have hret : ReturnedBy (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
