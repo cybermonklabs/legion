@@ -1451,6 +1451,8 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 		return "pending role", nil
 	case admits.has(wtobRoutedAttemptedPattern) && len(items) == 2 && wtobRoutedItem(items[0]) && wtobAttemptedItem(items[1]):
 		return "routed session then attempted session", nil
+	case admits.has(wtobRoutedAttemptedPattern) && len(items) == 2 && wtobRoutedItem(items[0]) && wtobHeldRoleAttempt(c, items[1]):
+		return "routed session then the held role's attempt", nil
 	case admits.has(wtobRoutedPersonPattern) && len(items) == 2 && wtobRoutedItem(items[0]) && wtobPersonItem(items[1]):
 		return "routed session and person inbox", nil
 	case admits.has(wtobPersonPattern) && every(items, wtobPersonItem),

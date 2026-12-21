@@ -1787,6 +1787,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 	if r4NativeHoldsLoneCR(reason) {
 		wantReason = "envoy listener: " + r4NativeLoneCRWords
 	}
+	// The role the handover comment mentions and the session the case seeds as its holder: the
+	// stack's role registry, the comment, the listener stand-in and WB-1's RoleRoutes all read them.
+	handoverRole, handoverHolder := "r4-d31-handover-role", "r4-d31-target"
 
 	type d31Obs struct {
 		obs       r4Observation
@@ -1852,9 +1855,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		allLogs = append(allLogs, bcastLogs...)
 
 		eph.ListenerProxy.SetIntercept(nil)
-		cleanSid := "r4-d31-target"
+		cleanSid := handoverHolder
 		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
-		r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", "r4-d31-handover-role", map[string]any{
+		r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", handoverRole, map[string]any{
 			"holder_session_id": cleanSid,
 			"claimed_at":        time.Now().UnixMilli(),
 		})
@@ -1886,7 +1889,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		cmtBody, _ := json.Marshal(map[string]any{
 			"body":     "d31 comment handover",
 			"delivery": "aside",
-			"mentions": []map[string]any{{"target": "role:r4-d31-handover-role"}},
+			"mentions": []map[string]any{{"target": "role:" + handoverRole}},
 		})
 		cAns, cObs := r4NativeSetupSend(t, eph.Stack, "handover comment", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
@@ -1903,7 +1906,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		})
 
 		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
-			if strings.HasSuffix(r.URL.Path, "/successors") || strings.HasPrefix(r.URL.Path, "/v1/roles/r4-d31-handover-role") {
+			if strings.HasSuffix(r.URL.Path, "/successors") || strings.HasPrefix(r.URL.Path, "/v1/roles/"+handoverRole) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": rawReason})
@@ -1949,7 +1952,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 
 		cmtHandover, cmtHandoverObs, cmtHandoverLogs := send("cmt_handover", identifierBuiltRequest{
 			Method:     http.MethodGet,
-			Path:       "/api/v1/comments/" + cOut.ID + "?delivery_session=" + idRefBrokerSession + "&delivery_target=role:r4-d31-handover-role&delivery_attempt=1",
+			Path:       "/api/v1/comments/" + cOut.ID + "?delivery_session=" + idRefBrokerSession + "&delivery_target=role:" + handoverRole + "&delivery_attempt=1",
 			Credential: credBrokerPerson,
 			UserAgent:  h.nextUserAgent("d31-cmth-" + role),
 		}, "/api/v1/comments/{id}")
@@ -2012,7 +2015,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		r4OutputsObserveRequestLogs(&out.obs, reqLogs)
 		out.native = mark.collect(t, nil,
 			r4NativeListenerLog(r4NativeLogSend, "target_session", cleanSid),
-			r4NativeListenerLog(r4NativeLogPublish, "topic", contracts.RoleTopicPrefix+"r4-d31-handover-role"))
+			r4NativeListenerLog(r4NativeLogPublish, "topic", contracts.RoleTopicPrefix+handoverRole))
 		return out
 	}
 
@@ -2121,6 +2124,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			bForW, bForWLogs := observedAs(*bOut, *wOut)
 			wb := r4WithWToB(r4ComparisonConfig{IDBinder: pairIDs(t, *wOut, *bOut)}, func(c *identifierWToBObservationCase) {
 				c.CaseID = caseID + "/" + form.name
+				c.Fixture.RoleRoutes = map[string]identifierWToBRoleRoute{
+					"setup:handover_comment": {Issue: bOut.issueKey, Role: handoverRole, Claim: wtobRoleClaimed, Holder: handoverHolder},
+				}
 			})
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
 			r4BindWindows(&wb, wOut.obs, bForW)
