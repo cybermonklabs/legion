@@ -169,6 +169,18 @@ func TestAKindsPrefixOpensAPlaceholderOnlyWhole(t *testing.T) {
 	}
 }
 
+func TestTheMaskHidesTheProxyPasswordWithoutAConfiguredPrefix(t *testing.T) {
+	credential := "airlock-" + strings.Repeat("A", 32)
+	_, _, got := valueThrough(t, "proxy: "+credential)
+	if got != "proxy: "+Mark {
+		t.Fatal("the log kept the proxy password")
+	}
+	ordinary := "proxy: " + credential[:len(credential)-1]
+	if _, _, got := valueThrough(t, ordinary); got != ordinary {
+		t.Fatal("the log masked text that was not a whole proxy password")
+	}
+}
+
 // TestPlaceholdersOfDifferentPrefixesWrittenTogetherAreEachMasked: each placeholder is a Mark of
 // its own whichever prefix it opens with, and none leaves a character of another in clear. A
 // kind's placeholder written right after another placeholder has a letter or digit before it,

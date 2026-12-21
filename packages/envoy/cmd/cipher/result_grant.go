@@ -36,8 +36,8 @@ import (
 // Nothing runs when the trade is refused, when the placeholder answered is not of the form the
 // broker mints a result grant's in, when DISPATCH_URL names a host the grant does not bind or
 // is not https on port 443 - the command's writes would go around the proxy with the placeholder in
-// them - or when the airlock release cannot be prepared. In a GitHub job the placeholder, which is the proxy's
-// password and which a proxy's error can quote, is masked in the job's log first.
+// them - or when the airlock release cannot be prepared. In a GitHub job the placeholder and the
+// proxy password are masked before the command can print them.
 func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	sep := -1
 	for i, arg := range args {
@@ -107,9 +107,8 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord); !placeholder.Whole(grant.Placeholder, results) {
-		// The placeholder goes on stdout as a workflow command in a GitHub job, and into the
-		// child's environment and its proxy's URL in every run: a line break in it would let the
-		// broker's answer write workflow commands of its own into the job's log.
+		// The placeholder goes on stdout as a workflow command in a GitHub job, where a
+		// line break in it could let the broker's answer inject a command into the job log.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
 			results, placeholder.Length)
 		return 1
@@ -132,9 +131,11 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		// The runner reads this from the step's output and writes *** for the placeholder in
-		// every later line of the job's log.
+		// Either credential could appear in the child's output, including in a proxy error.
 		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
+		if grant.Release.ProxyPassword != grant.Placeholder {
+			fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Release.ProxyPassword)
+		}
 	}
 	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
 	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY

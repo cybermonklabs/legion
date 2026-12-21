@@ -2637,6 +2637,8 @@ What the airlock does not stop is as much of the design as what it does:
 
 - The placeholder works as the proxy password for its grant's bound hosts until the grant ends,
   from wherever the proxy port is reachable.
+  A release of stored secrets supplies a separate password for the proxy URL, so application placeholders can keep the shape the service's client expects.
+  Its Basic authentication credentials fit on a single Base64 line even in clients that wrap at 76 characters.
 
 - Once the grant ends, every call through the proxy gets `407`, to any host. A call still running
   at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose answers

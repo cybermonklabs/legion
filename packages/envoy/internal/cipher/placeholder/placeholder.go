@@ -53,6 +53,12 @@ const (
 	Length   = 32
 )
 
+// ProxyPasswordPrefix identifies stored grants' proxy passwords for redaction.
+const ProxyPasswordPrefix = "airlock-"
+
+// Basic authentication must fit on one Base64 line in clients that wrap at 76 characters.
+var _ [57 - len(cipheraddr.AirlockProxyUser) - 1 - len(ProxyPasswordPrefix) - Length]struct{}
+
 // Mint draws one placeholder opening with prefix, Prefix or a MintedPrefix, from crypto/rand.
 //
 // Each character takes its own uniform 64-bit draw reduced modulo 62. 62 does not divide 2^64, so

@@ -99,7 +99,7 @@ var (
 	addMu   sync.Mutex
 )
 
-func init() { current.Store(newPrefixSet(nil)) }
+func init() { current.Store(newPrefixSet([]string{placeholder.ProxyPasswordPrefix})) }
 
 // AddPrefixes makes the mask read each of prefixes as a placeholder's prefix, beside
 // placeholder.Prefix: the placeholder_prefix of each kind of the profiles file

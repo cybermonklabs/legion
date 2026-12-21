@@ -1149,12 +1149,21 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
 	}
 	seconds, secondsErr := answer.ExpiresIn.Int64()
+	// Basic authentication encodes user:password. Clients that wrap Base64 at 76
+	// characters can send at most 57 bytes before encoding.
+	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
 		return nil, fmt.Errorf("the broker at %s answered issued_token_type %s, not the proxy placeholder", shown, c.brokerURL.Words(strconv.Quote(answer.IssuedTokenType)))
-	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil || answer.Proxy.ProxyPassword != answer.AccessToken ||
+	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+	// A legacy reply uses the application placeholder as its password. The command
+	// checks that placeholder's minted form before using or masking it.
+	case answer.Proxy.ProxyPassword != answer.AccessToken &&
+		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
+			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
+		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
 		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
 	}

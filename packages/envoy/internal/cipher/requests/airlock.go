@@ -88,6 +88,11 @@ const (
 	SlotAzureAccessPrefix  = "azure-access:"
 )
 
+// The password shares the placeholders' indexed grant lookup and lifetime, but
+// is never a value to swap. It sorts after the value slots even on a broker
+// replica that has not started filtering it out yet.
+const proxyPasswordSlot = "~proxy-password"
+
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
 // owner with its ASCII letters lowered (fold.ASCII). githubAppSplit writes each installation's
 // slot with it and the proxy reads the slot of the account a request's path names with it
@@ -140,7 +145,11 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 			if _, minted := held[name][slot]; minted {
 				continue
 			}
-			text, err := placeholder.Mint(cmp.Or(prefixes[name], placeholder.Prefix))
+			prefix := cmp.Or(prefixes[name], placeholder.Prefix)
+			if slot == proxyPasswordSlot {
+				prefix = placeholder.ProxyPasswordPrefix
+			}
+			text, err := placeholder.Mint(prefix)
 			if err != nil {
 				return nil, err
 			}
@@ -262,8 +271,7 @@ type airlockSplit struct {
 	azure secrets.AzureLoginValue
 }
 
-// slots are the name's slots, sorted, so they are in one order whatever the map iteration gave,
-// which is the order the proxy password is chosen in.
+// slots are the name's value slots, sorted independently of map iteration.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // airlockSplitOf reads value, the real value a release of an airlock name read or minted, and
@@ -487,6 +495,9 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 			prefixes[name] = kind.PlaceholderPrefix
 		}
 	}
+	names := slices.Sorted(maps.Keys(want))
+	passwordName := names[0]
+	want[passwordName] = append(want[passwordName], proxyPasswordSlot)
 	minted, err := m.mintPlaceholders(ctx, grantID, expires, want, prefixes)
 	if err != nil {
 		return nil, err
@@ -511,31 +522,16 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		}
 		released.Names[name] = entry
 	}
-	released.ProxyPassword = proxyPassword(released.Names)
+	released.ProxyPassword = minted[passwordName][proxyPasswordSlot]
 	// Which names went out as a placeholder rather than as their value, recorded where the
 	// request's own decision for each name is. Nothing reads it; it is the audit trail's answer
 	// to "what did this grant actually hand over".
 	if _, err := m.Store.Pool.Exec(ctx, `update request_secrets set delivery='proxy'
 		where request_id = (select request_id from grants where id=$1) and name = any($2)`,
-		grantID, slices.Sorted(maps.Keys(splits))); err != nil {
+		grantID, names); err != nil {
 		return nil, err
 	}
 	return released, nil
-}
-
-// proxyPassword is the placeholder of the first (name, slot) pair in sorted order, by name and
-// then by slot. Every placeholder of a live grant opens a connection anyway — they sit in one
-// command's environment and are of equal power — so one of them has to be the password, and
-// taking the first in sorted order is what makes a grant of several names unambiguous for the
-// command and for the proxy.
-func proxyPassword(names map[string]AirlockName) string {
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		slots := names[name].Slots
-		for _, slot := range slices.Sorted(maps.Keys(slots)) {
-			return slots[slot]
-		}
-	}
-	return ""
 }
 
 // AirlockConnection is what one proxy connection's password proves: the live grant behind it and
@@ -797,6 +793,10 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
+		delete(slots, proxyPasswordSlot)
+		if len(slots) == 0 {
+			continue
+		}
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
 		}

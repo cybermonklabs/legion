@@ -159,6 +159,15 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 		}
 	}
 
+	// A client that already holds the old password and sends it without wrapping
+	// must be able to use the grant until it ends.
+	legacy := cipheraddr.AirlockProxyUser + ":" + held
+	legacyAnswer, legacyConn, _ := b.connectRaw(target, header+base64.StdEncoding.EncodeToString([]byte(legacy))+"\r\n")
+	legacyConn.Close()
+	if legacyAnswer.StatusCode != http.StatusOK {
+		t.Fatalf("unwrapped application placeholder answered %d; want 200", legacyAnswer.StatusCode)
+	}
+
 	credential := cipheraddr.AirlockProxyUser + ":" + password
 	encoded := mime(credential)
 	if len(credential) > 57 || strings.Contains(encoded, "\n") {
@@ -170,6 +179,9 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 		t.Fatalf("minted credential answered %d; want 200", answer.StatusCode)
 	}
 	b.call(b.client(password), held).served(t, "separate proxy password and application placeholder")
+	if s := b.call(b.client(password), password); s.status != http.StatusForbidden || len(s.seen) != 0 {
+		t.Fatalf("a proxy password in the upstream Authorization was not stopped: status=%d upstream calls=%d", s.status, len(s.seen))
+	}
 
 	last := byte('A')
 	if password[len(password)-1] == last {
