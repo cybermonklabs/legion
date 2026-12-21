@@ -438,7 +438,7 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
         SameAgent I { planned := e.agent, claim := e.claimAgent }
       rw [forIn_congr _ _ (g := fun e _ => if decide (E e) = true then pure (ForInStep.done (some false, ()))
         else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning)) = true := by simp [hst]
+      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning)) = true := by rw [hst]; rfl
         have hnr : ¬ RunsUnder s w.task I :=
           fun h => hr ((runsUnder_iff _ _ _).1 h)
         by_cases hany : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
