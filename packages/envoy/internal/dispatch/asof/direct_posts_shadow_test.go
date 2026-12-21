@@ -10,11 +10,10 @@ import (
 )
 
 // A read at a cut gives a post of a direct conversation and its attempt as they stood then. The
-// post's session is the row's from its insert, but on a carried post to a role, whose session the
-// send of an attempt writes: there it is null before the attempt's receipt names that session. An
-// attempt's urgency and connected_only are the row's once its receipt dates it, its take and its
-// withdrawal the row's from their own times on, and its command outcome the row's once recorded,
-// each null before. The receipts of such a post are events of no owner, as a direct message's are.
+// post's session is the row's. An attempt's urgency and connected_only are the row's once its
+// receipt, an event of no owner as a direct message's is, dates it, its take and its withdrawal
+// the row's from their own times on, and its command outcome the row's once recorded, each null
+// before.
 func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 	w := newWorld(t)
 	const (
@@ -66,7 +65,7 @@ func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 		at   time.Time
 		want []string
 	}{
-		{"before the receipt", at("09:05"), []string{"-", "", "-", "-", "-", "-", "-", "-", "-"}},
+		{"before the receipt", at("09:05"), []string{"s1", "", "-", "-", "-", "-", "-", "-", "-"}},
 		{"after the receipt", at("09:15"), []string{"s1", "sent", "high", "connected_only", "-", "-", "-", "-", "-"}},
 		{"after the take", at("09:25"), []string{"s1", "sent", "high", "connected_only", "09:20", "user_turn", "-", "-", "-"}},
 		{"after the withdrawal", at("09:35"), []string{"s1", "sent", "high", "connected_only", "09:20", "user_turn", "09:30", "-", "-"}},

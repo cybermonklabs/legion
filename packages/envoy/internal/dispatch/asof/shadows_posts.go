@@ -204,9 +204,9 @@ func MessageHistoryRowsAtCut(cut string) string {
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut, and null for a
 //     comment with no issue and no document, for which the trigger computes none (20261221045319).
-//   - direct_session_id: the row's, but on a post that carried_role marks, whose session is
-//     written when an attempt of it first reaches one: there it is the row's from the attempt's
-//     comment.delivery receipt that names that session, and null at a cut before it.
+//   - direct_session_id: the row's. Its session is written at the insert, or, on a post that
+//     carried_role marks, when an attempt first reaches a session; no index keyed by the comment
+//     holds that attempt's receipt, so a read at a cut gives the row's session at every cut.
 //
 // Each read of the comment's events is a lateral join of one row, by the comment's id in their
 // payload, so it reads events_comment_state for that comment; each names the comment's id and its
@@ -241,7 +241,7 @@ func commentsShadow(cut string) string {
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence,
-		case when c.carried_role is null or s.id is not null then c.direct_session_id end as direct_session_id,
+		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.carried_role as carried_role,
@@ -258,13 +258,7 @@ func commentsShadow(cut string) string {
 		order by r.id desc limit 1
 	) p
 	left join lateral (` + rewriteAfterCut("c", commentStateList, commentRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b
-	left join lateral (
-		select x.id from (` + commentEvents("c", `c.carried_role is not null and e.type = 'comment.delivery'
-			and e.payload->>'comment_id' = c.id::text and e.payload->>'session_id' = c.direct_session_id
-			and e.created_at <= `+cut) + `) x
-		limit 1
-	) s on true`
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or

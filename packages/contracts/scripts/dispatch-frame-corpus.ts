@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 // The payloads fixtures/dispatch-frame-verdicts.json records a verdict for (readDispatchPayload):
@@ -179,17 +179,23 @@ function changed(base: Json, path: readonly string[], replacement: Json | undefi
 
 export type DispatchFrameCase = { readonly name: string; readonly payload: string };
 
+const directPostFramesFile = resolve(
+  import.meta.dir,
+  "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json"
+);
+
 // directPostBases is each frame of a direct post the frames fixture holds, as a base of its kind.
+// The image's web stage runs gen:go on a copy of this package that holds no testdata (the root
+// .dockerignore drops every testdata directory, packages/envoy/docker/Dockerfile) and reads none of
+// the verdicts; there the corpus has no such base. Every other run has the file, and check:go holds
+// its verdicts to the committed ones, so once the fixture holds frames a run that lost it fails.
 function directPostBases(): [string, Json, number][] {
-  const entries = JSON.parse(
-    readFileSync(
-      resolve(
-        import.meta.dir,
-        "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json"
-      ),
-      "utf8"
-    )
-  ) as { kind: string; withheld?: boolean; frame: Json }[];
+  if (!existsSync(directPostFramesFile)) return [];
+  const entries = JSON.parse(readFileSync(directPostFramesFile, "utf8")) as {
+    kind: string;
+    withheld?: boolean;
+    frame: Json;
+  }[];
   return entries
     .filter((entry) => entry.withheld !== true)
     .map((entry): [string, Json, number] => {
