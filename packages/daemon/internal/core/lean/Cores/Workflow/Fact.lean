@@ -351,7 +351,8 @@ def joinedTask (t : Task) (head : String) (inputs : List Input) (blocked : Bool)
 
 theorem joinedTask_eq (t : Task) (head : String) (inputs : List Input) (blocked : Bool) :
     joinedTask t head inputs blocked =
-      { t with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked,
+      { t with
+        wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked,
         gateSnapshot := if t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) then
             putInput t.gateSnapshot { key := gateJoinHead, head } else t.gateSnapshot } := by
   unfold joinedTask

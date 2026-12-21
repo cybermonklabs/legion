@@ -970,6 +970,14 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) l
 
+theorem Inv.same_step {st0 x y : Stepping} {S : List Task} {n : Nat}
+    (h : Inv st0 S n x) (hs : Same x y) : Inv st0 S (n + 1) y := by
+  refine h.step (hs.whole.frame n) fun _ l _ hM => ?_
+  have hd : DoneOrSame (x.s.tasks.getD n default) (y.s.tasks.getD n default) := by
+    rw [hs.1]
+    exact DoneOrSame.refl _
+  exact hM.done hd l
+
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x) :
     Inv st0 S (n + 1) (rejoinAttester x n) := by
   obtain ⟨hF, hr⟩ := rejoin_frame x n
@@ -1061,6 +1069,7 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     all_goals first
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
+      | with_reducible exact hx.same_step (same_queue _ _ _)
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
 
 theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st := by
