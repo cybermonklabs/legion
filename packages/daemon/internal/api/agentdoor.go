@@ -217,9 +217,9 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	}
 	if req.Claim != "" || !op.controllerPassesHold {
 		view := m.View()
-		if req.Claim != "" && view.Claim.Role != role {
+		if req.Claim != "" && view.Role != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Role, req.Issue, role))
 			release()
 			return claimTarget{}, false
 		}
