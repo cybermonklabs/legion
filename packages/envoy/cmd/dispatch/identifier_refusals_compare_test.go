@@ -6773,60 +6773,46 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}
 			})
 
-			t.Run("mixed-build-cases-count-compared-and-not-comparable-by-entry", func(t *testing.T) {
+			t.Run("mixed-build-cases-count-compared-by-entry", func(t *testing.T) {
 				const (
-					prefix              = "TestIdentifierRefusalsLive/mixed-build/"
-					both, seeded, other = "r01-both", "r01-seeded", "r01-other"
+					prefix       = "TestIdentifierRefusalsLive/mixed-build/"
+					both, seeded = "r01-both", "r01-seeded"
 				)
-				row := identifierMixedBuildRow{Table: "issues", KeySHA256: sha256HexString("key=FMXB-1")[:16], Side: "B-shared", Class: "w-seeds"}
-				notComparable := func(entry, class string) identifierMixedBuildRecord {
-					return identifierMixedBuildRecord{Entry: entry, Outcome: idRefMixedBuildNotComparable, Class: class, RowsByClass: map[string]int{class: 1}, Rows: []identifierMixedBuildRow{row}}
+				row := identifierMixedBuildRow{Table: "issues", KeySHA256: sha256HexString("key=FMXB-1")[:16], Side: "B-shared", Class: "h-writes"}
+				withRows := func(entry, class string) identifierMixedBuildRecord {
+					return identifierMixedBuildRecord{Entry: entry, Outcome: idRefMixedBuildCompared, Class: class, RowsByClass: map[string]int{class: 1}, Rows: []identifierMixedBuildRow{row}}
 				}
 				mark := func(rec identifierMixedBuildRecord) func(*testing.T, *identifierInventoryCase) {
 					return func(_ *testing.T, c *identifierInventoryCase) { c.inv.markMixedBuild(c, rec) }
 				}
 				byCase, _, sum, dir := run(t,
 					inventoryCase{name: prefix + both + "/first", compare: mark(identifierMixedBuildRecord{Entry: both, Outcome: idRefMixedBuildCompared})},
-					inventoryCase{name: prefix + both + "/second", compare: mark(notComparable(both, "h-writes"))},
-					inventoryCase{name: prefix + seeded, compare: mark(notComparable(seeded, "w-seeds"))},
-					inventoryCase{name: prefix + other, compare: mark(notComparable(other, "other"))},
+					inventoryCase{name: prefix + both + "/second", compare: mark(withRows(both, "h-writes"))},
+					inventoryCase{name: prefix + seeded, compare: mark(withRows(seeded, "w-seeds"))},
 				)
-				rec := byCase[prefix+seeded]
-				mixed, _ := rec["mixed_build"].(map[string]any)
+				mixed, _ := byCase[prefix+seeded]["mixed_build"].(map[string]any)
 				rows, _ := mixed["rows"].([]any)
-				if rec["status"] == "compared" || rec["reason"] != idRefMixedBuildNotComparableReason || rec["detail"] != "w-seeds" ||
-					mixed["outcome"] != idRefMixedBuildNotComparable || len(rows) != 1 {
-					t.Fatalf("a case whose prior states differ must be listed not comparable, with its class, never compared: %v", rec)
+				if mixed["outcome"] != idRefMixedBuildCompared || mixed["class"] != "w-seeds" || len(rows) != 1 {
+					t.Fatalf("a case whose prior states differ must be recorded compared, with its class and rows: %v", byCase[prefix+seeded])
 				}
 				if named, _ := rows[0].(map[string]any); named["table"] != "issues" || named["key_sha256"] != row.KeySHA256 || named["side"] != "B-shared" {
-					t.Fatalf("a not-comparable case must name each differing row by its table and key: %v", rows[0])
+					t.Fatalf("a record must name each differing row by its table and key: %v", rows[0])
 				}
 				if first, _ := byCase[prefix+both+"/first"]["mixed_build"].(map[string]any); first["outcome"] != idRefMixedBuildCompared {
 					t.Fatalf("a compared mixed-build case must say so: %v", byCase[prefix+both+"/first"])
 				}
-				mb := sum.MixedBuild
-				if mb.CasesCompared != 1 || mb.CasesNotComparable != 3 || sum.CasesCompared != 0 || sum.NotComparedByReason[idRefMixedBuildNotComparableReason] != 3 {
-					t.Fatalf("a not-comparable case must never count as compared: %+v", sum)
-				}
-				if !maps.Equal(mb.NotComparableByClass, map[string]int{"h-writes": 1, "w-seeds": 1, "other": 1}) {
-					t.Fatalf("the summary must count not-comparable cases by class: %v", mb.NotComparableByClass)
-				}
-				if !maps.Equal(mb.Entries, map[string]identifierMixedBuildEntryCounts{both: {Compared: 1, NotComparable: 1}, seeded: {NotComparable: 1}, other: {NotComparable: 1}}) {
-					t.Fatalf("the summary must count each entry's compared and not-comparable cases: %v", mb.Entries)
-				}
-				if !slices.Equal(mb.NoComparableForm, []string{other, seeded}) {
-					t.Fatalf("each entry with no comparable case, and no other, must be named: %v", mb.NoComparableForm)
+				if mb := sum.MixedBuild; mb.CasesCompared != 3 || !maps.Equal(mb.Entries, map[string]int{both: 2, seeded: 1}) {
+					t.Fatalf("the summary must count each case compared, by entry: %+v", mb)
 				}
 				var written map[string]any
 				if raw, err := os.ReadFile(filepath.Join(dir, idRefInventorySummaryFile)); err != nil || json.Unmarshal(raw, &written) != nil {
 					t.Fatalf("read the summary: %v", err)
 				}
-				writtenMixed, _ := written["mixed_build"].(map[string]any)
-				if listed, _ := writtenMixed["entries_with_no_comparable_form"].([]any); len(listed) != 2 {
-					t.Fatalf("summary.json must name the entries with no comparable form for the wrapper to print: %v", writtenMixed)
+				if writtenMixed, _ := written["mixed_build"].(map[string]any); writtenMixed["cases_compared"] != float64(3) || len(writtenMixed) != 2 {
+					t.Fatalf("summary.json must hold the compared count and the entries alone for the wrapper to print: %v", writtenMixed)
 				}
-				if _, _, idle, _ := run(t); idle.MixedBuild.CasesCompared != 0 || len(idle.MixedBuild.Entries) != 0 || idle.MixedBuild.NoComparableForm == nil || len(idle.MixedBuild.NoComparableForm) != 0 {
-					t.Fatalf("a run with no mixed-build case must count none and name none: %+v", idle.MixedBuild)
+				if _, _, idle, _ := run(t); idle.MixedBuild.CasesCompared != 0 || idle.MixedBuild.Entries == nil || len(idle.MixedBuild.Entries) != 0 {
+					t.Fatalf("a run with no mixed-build case must count none: %+v", idle.MixedBuild)
 				}
 			})
 
@@ -6836,8 +6822,8 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					seeded  = "r12-patch-api-v1-delivery-session-groups-id-add"
 					grouped = "TestIdentifierRefusalsLive/whole-set/labels"
 				)
-				rec := identifierMixedBuildRecord{Entry: seeded, Outcome: idRefMixedBuildNotComparable, Class: "other", RowsByClass: map[string]int{"other": 1},
-					Rows: []identifierMixedBuildRow{{Table: "request_keys", KeySHA256: sha256HexString("k")[:16], Side: "B-own", Class: "other"}}}
+				rec := identifierMixedBuildRecord{Entry: seeded, Outcome: idRefMixedBuildCompared, Class: "unclassed", RowsByClass: map[string]int{"unclassed": 1},
+					Rows: []identifierMixedBuildRow{{Table: "request_keys", KeySHA256: sha256HexString("k")[:16], Side: "B-own", Class: "unclassed"}}}
 				nothing := func(*testing.T, *identifierInventoryCase) {}
 				byCase, _, sum, _ := run(t,
 					inventoryCase{name: prefix + seeded + "/w-seed", compare: nothing},
@@ -6845,10 +6831,10 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					inventoryCase{name: grouped + "/exact-read", compare: nothing},
 					inventoryCase{name: grouped, compare: nothing},
 				)
-				if got := byCase[prefix+seeded]; got["reason"] != idRefMixedBuildNotComparableReason || got["mixed_build"] == nil {
-					t.Fatalf("a not-comparable mixed-build case whose W seed ran as its child must be listed with its outcome: %v", got)
+				if got := byCase[prefix+seeded]; got["mixed_build"] == nil {
+					t.Fatalf("a mixed-build case whose W seed ran as its child must be listed with its record: %v", got)
 				}
-				if sum.MixedBuild.CasesNotComparable != 1 || sum.MixedBuild.Entries[seeded].NotComparable != 1 {
+				if sum.MixedBuild.CasesCompared != 1 || sum.MixedBuild.Entries[seeded] != 1 {
 					t.Fatalf("the summary must count the case whose seed ran as its child: %+v", sum.MixedBuild)
 				}
 				if _, listed := byCase[grouped]; listed {
@@ -7863,8 +7849,8 @@ func TestIdentifierInventoryCountsCasesThatFailBeforeComparison(t *testing.T) {
 	if want := map[string]int{"mixed-build": 2}; !maps.Equal(sum.FailedByFamily, want) {
 		t.Errorf("failed before comparison by family %v, want %v", sum.FailedByFamily, want)
 	}
-	if sum.MixedBuild.CasesCompared != 1 || sum.MixedBuild.CasesNotComparable != 0 {
-		t.Errorf("mixed-build outcomes %+v, want the one compared case alone", sum.MixedBuild)
+	if sum.MixedBuild.CasesCompared != 1 || !maps.Equal(sum.MixedBuild.Entries, map[string]int{"r02-put-compared": 1}) {
+		t.Errorf("mixed-build records %+v, want the one compared case alone", sum.MixedBuild)
 	}
 	if got := sum.familiesNotComplete(); got != "mixed-build=2" {
 		t.Errorf("the reading must name mixed-build, and it alone, as not complete: %q", got)
@@ -9408,10 +9394,8 @@ const (
 	// case would not have compared, not why it ended.
 	idRefInventoryFailedBeforeComparisonReason = "failed-before-comparison"
 
-	idRefMixedBuildCompared            = "compared"
-	idRefMixedBuildNotComparable       = "not-comparable"
-	idRefMixedBuildNotComparableReason = "mixed-build-not-comparable"
-	idRefMixedBuildRowsKept            = 50
+	idRefMixedBuildCompared = "compared"
+	idRefMixedBuildRowsKept = 50
 )
 
 // identifierInventoryBaseAreas are the areas a comparison compares unless it names them among its
@@ -9638,16 +9622,17 @@ type identifierInventoryModeRecord struct {
 	UnexaminedAreas []identifierEffectCaptureFailure `json:"unexamined_areas,omitempty"`
 }
 
-// identifierMixedBuildRecord is a mixed-build case's outcome for its inventory entry (Entry):
-// compared, its two B answers compared under b-on-h-database, or not comparable, the rows the
-// prior-state check holds differing between the two databases B answers on before B's requests
-// (famMiscPriorStateDiffs), so its answers were never compared. Class is the case's class and
-// RowsByClass counts its differing rows by their own; RowsByHold counts them by the strongest read
-// that held each (famMiscHoldOf): the request's own seed or writes, a keyed read or the viewer, a
-// classified whole-table read, or one the census could not classify. Rows names the first
-// idRefMixedBuildRowsKept of them, each by its table and the SHA-256 of its key, which can hold a
-// protected identifier, with why the check held it. Unread names each side whose prior rows its
-// capture did not read. Selection is which rows the check held, and why.
+// identifierMixedBuildRecord is a mixed-build case's record for its inventory entry (Entry): its two
+// B answers compared under b-on-h-database (Outcome compared), and the rows the prior-state check
+// held differing between the two databases B answers on before B's requests
+// (famMiscPriorStateDiffs): an h-writes row left out of the comparison of rows, any other one failing
+// the case. Class is the case's strongest class and RowsByClass counts its differing rows by their
+// own; RowsByHold counts them by the strongest read that held each (famMiscHoldOf): the request's
+// own seed or writes, a keyed read or the viewer, a classified whole-table read, or one the census
+// could not classify. Rows names the first idRefMixedBuildRowsKept of them, findings first, each by
+// its table and the SHA-256 of its key, which can hold a protected identifier, with why the check
+// held it. Unread names each side whose prior rows its capture did not read. Selection is which rows
+// the check held, and why.
 type identifierMixedBuildRecord struct {
 	Entry       string                         `json:"entry"`
 	Outcome     string                         `json:"outcome"`
@@ -9725,20 +9710,11 @@ type identifierMixedBuildViewer struct {
 	SeesKept   int  `json:"sees_kept"`
 }
 
-// identifierMixedBuildSummary counts the run's mixed-build cases, compared or not comparable
-// (identifierMixedBuildRecord), the latter by class too, and each inventory entry's by its ID; an
-// entry no case of which was compared, and some not comparable, is named in NoComparableForm.
+// identifierMixedBuildSummary counts the run's mixed-build cases, each compared
+// (identifierMixedBuildRecord), and each inventory entry's by its ID.
 type identifierMixedBuildSummary struct {
-	CasesCompared        int                                        `json:"cases_compared"`
-	CasesNotComparable   int                                        `json:"cases_not_comparable"`
-	NotComparableByClass map[string]int                             `json:"not_comparable_by_class"`
-	Entries              map[string]identifierMixedBuildEntryCounts `json:"entries"`
-	NoComparableForm     []string                                   `json:"entries_with_no_comparable_form"`
-}
-
-type identifierMixedBuildEntryCounts struct {
-	Compared      int `json:"compared"`
-	NotComparable int `json:"not_comparable"`
+	CasesCompared int            `json:"cases_compared"`
+	Entries       map[string]int `json:"entries"`
 }
 
 // identifierComparisonRecord is one comparison. Comparison counts the case's comparisons of the
@@ -9860,8 +9836,6 @@ type identifierDifferenceInventory struct {
 	controls                    map[identifierComparisonMode]int
 	unattributed                map[uint64]*identifierInventoryCase
 	mixedBuild                  identifierMixedBuildSummary
-	// mixedEntries is mixedBuild's Entries as they count.
-	mixedEntries map[string]*identifierMixedBuildEntryCounts
 }
 
 // idRefInventoryState binds goroutines to cases: the comparator takes no *testing.T and families
@@ -9942,8 +9916,7 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 		controls:                    map[identifierComparisonMode]int{},
 		groups:                      map[string]*identifierInventoryGroup{},
 		unattributed:                map[uint64]*identifierInventoryCase{},
-		mixedBuild:                  identifierMixedBuildSummary{NotComparableByClass: map[string]int{}},
-		mixedEntries:                map[string]*identifierMixedBuildEntryCounts{},
+		mixedBuild:                  identifierMixedBuildSummary{Entries: map[string]int{}},
 	}
 	// The summary names each mode other than W-to-B, so a mode no comparison ran in reads as zero.
 	for _, mode := range []identifierComparisonMode{compareBToH, compareWToH, compareSameStack, compareBOnHDatabase} {
@@ -10423,8 +10396,7 @@ func identifierInventoryNotComparedReason(t identifierInventoryT, reason, detail
 	}
 }
 
-// identifierInventoryMixedBuild records rec, the outcome of t's mixed-build case. A case not
-// comparable is listed as not compared for that reason, with its class as the detail.
+// identifierInventoryMixedBuild records rec, the record of t's mixed-build case.
 func identifierInventoryMixedBuild(t identifierInventoryT, rec identifierMixedBuildRecord) {
 	identifierPrivateAnswersBind(t)
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
@@ -10436,9 +10408,6 @@ func (inv *identifierDifferenceInventory) markMixedBuild(c *identifierInventoryC
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 	c.mixedBuild = &rec
-	if rec.Outcome == idRefMixedBuildNotComparable {
-		c.reason, c.detail = idRefMixedBuildNotComparableReason, rec.Class
-	}
 }
 
 // identifierInventoryEnabled reports whether IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY is set: the
@@ -11176,20 +11145,8 @@ func (inv *identifierDifferenceInventory) writeCaseLocked(rec identifierInventor
 		identifierCountCaseAreas(m.ComparedAreas, m.UncomparedAreas, &counts.CasesWithUncomparedAreas, counts.CasesByUncomparedArea, counts.CasesByAreaCompared)
 	}
 	if mb := rec.MixedBuild; mb != nil {
-		counts := inv.mixedEntries[mb.Entry]
-		if counts == nil {
-			counts = &identifierMixedBuildEntryCounts{}
-			inv.mixedEntries[mb.Entry] = counts
-		}
-		switch mb.Outcome {
-		case idRefMixedBuildCompared:
-			inv.mixedBuild.CasesCompared++
-			counts.Compared++
-		case idRefMixedBuildNotComparable:
-			inv.mixedBuild.CasesNotComparable++
-			inv.mixedBuild.NotComparableByClass[mb.Class]++
-			counts.NotComparable++
-		}
+		inv.mixedBuild.CasesCompared++
+		inv.mixedBuild.Entries[mb.Entry]++
 	}
 	inv.writeLineLocked(inv.cases, rec)
 }
@@ -11249,16 +11206,7 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 		Files:                       map[string]string{},
 		MixedBuild:                  inv.mixedBuild,
 	}
-	sum.MixedBuild.NotComparableByClass = maps.Clone(inv.mixedBuild.NotComparableByClass)
-	sum.MixedBuild.Entries = make(map[string]identifierMixedBuildEntryCounts, len(inv.mixedEntries))
-	sum.MixedBuild.NoComparableForm = []string{}
-	for entry, counts := range inv.mixedEntries {
-		sum.MixedBuild.Entries[entry] = *counts
-		if counts.Compared == 0 && counts.NotComparable > 0 {
-			sum.MixedBuild.NoComparableForm = append(sum.MixedBuild.NoComparableForm, entry)
-		}
-	}
-	slices.Sort(sum.MixedBuild.NoComparableForm)
+	sum.MixedBuild.Entries = maps.Clone(inv.mixedBuild.Entries)
 	for _, n := range inv.notCompared {
 		sum.CasesNotCompared += n
 	}
