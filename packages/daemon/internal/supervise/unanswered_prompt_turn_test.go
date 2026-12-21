@@ -196,10 +196,12 @@ func TestTheAgentsRefusalOfAReSendEndsWhatAnUnansweredPromptStoodFor(t *testing.
 
 // A turn of another input's can take the task while an unanswered send is still on its way
 // (turnBySend), and the send's outcome then keeps that confirmation in doubt. The prompt's own turn
-// can still come after that turn, once the bound has taken the task back, with the re-send held
-// for it and its start naming no prompt: that turn is the task's, in doubt, so the claim is read
-// on the task's own entry through it, its end sends nothing, and the task's result retires the
-// task with no further prompt.
+// can still come after that turn, once the bound has taken the task back: the bound's re-send goes
+// out under the task's id while the agent is in that turn, and the shim answers it from its record
+// of the first prompt rather than prompt Oh My Pi twice (shimwire's Dedupe), here an
+// acknowledgement. That turn's start, naming no prompt, is then the task's on that
+// acknowledgement, in no doubt, so the claim is read on the task's own entry through it, its end
+// sends nothing, and the task is retired at that entry with no prompt past the re-send.
 func TestAnUnansweredPromptsLateTurnAfterAKeptConfirmationIsTheTasks(t *testing.T) {
 	t.Parallel()
 	h, gate, handle := sendGatedReady(t)
@@ -222,26 +224,35 @@ func TestAnUnansweredPromptsLateTurnAfterAKeptConfirmationIsTheTasks(t *testing.
 	handle(StreamTurnEnd{Claim: testToken})
 	h.m.Wait()
 
-	// The bound passes with the agent in a turn the daemon has not seen start, which holds the
-	// task's re-send, and that turn's own start then arrives.
+	// The bound passes with the agent in a turn the daemon has not seen start: the task is taken
+	// back and sent again once, under its id, and that turn's own start then arrives.
 	h.conn.SetStreaming(true)
+	before := len(h.prompts())
 	h.advance(testRPC)
 	h.m.Wait()
 	if lines := h.logs.lines(ResentInDoubtLine, task.ID); len(lines) != 1 {
 		t.Fatalf("lines of the bound's take-back = %v, want one", lines)
 	}
 	sent := len(h.prompts())
+	if prompts := h.prompts(); sent != before+1 || prompts[sent-1].DeliveryID != task.ID {
+		t.Fatalf("prompts after the bound = %+v, want the task sent once more under its id", prompts)
+	}
 	handle(StreamTurnStart{Claim: testToken})
 	h.m.Wait()
 	if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != 2 {
 		t.Fatalf("in the prompt's late turn the claim serves entry %d, want 2: it is the entry a completion of the turn is weighed against", entry)
 	}
-	if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 2 {
-		t.Fatalf("doubt lines naming the unanswered prompt = %v, want the kept confirmation's and the late turn's", lines)
+	if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 1 {
+		t.Fatalf("doubt lines naming the unanswered prompt = %v, want the kept confirmation's alone: the late turn rests on the re-send's acknowledgement", lines)
 	}
 
 	h.conn.SetStreaming(false)
 	handle(StreamTurnEnd{Claim: testToken})
+	h.m.Wait()
+	if prompts := h.prompts(); len(prompts) != sent {
+		t.Fatalf("prompts after the late turn's end = %+v, want none past the %d before it", prompts, sent)
+	}
+
 	handle(StreamPromptResult{Claim: testToken, DeliveryID: task.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 	h.m.Wait()
 	if c := h.claim(); c.Pending != nil || c.ServingEntry("") != 2 {
