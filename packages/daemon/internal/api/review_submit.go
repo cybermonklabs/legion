@@ -140,7 +140,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := githubrate.WithCaller(r.Context(), ReviewSubmitCaller)
 	var c supervise.Claim
-	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c)
+	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c, false)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the position of a review submission", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")

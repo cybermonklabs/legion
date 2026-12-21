@@ -10,9 +10,9 @@
 // processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when a limit
 // ends whatever their hosts' clocks say.
 //
-// Each write says why the hold was set, which process set it and when it began (migration
-// 20261219152435): the row's cause (Cause: GitHub's primary limit, its secondary limit, the
-// redelivery sweep's floor under the App's budget, or the sweep's own back-off), its set_by, the
+// Each write says why the hold was set, which process set it and when it began: the row's
+// cause (Cause: GitHub's primary limit, its secondary limit, the redelivery sweep's floor under
+// the App's budget, or the sweep's own back-off), its set_by, the
 // process (githubrate.ProcessName), and its started_at. The three name the hold in force: a write
 // that leaves an end already recorded later leaves them as they were, and a write that extends a
 // live hold of the same cause keeps its start, so one continuous hold keeps one start whoever

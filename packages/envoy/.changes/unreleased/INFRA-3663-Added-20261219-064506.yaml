@@ -19,8 +19,8 @@ body: |-
   call is in the messages alone.
 
   Each hold in `github_rate_limits` says why it was set, which Dispatch process set it and when it
-  began (`cause`, `set_by` and `started_at`, migration `20261219152435`): `primary_limit` where
-  GitHub answered that no request is left, `secondary_limit` for GitHub's secondary limit,
+  began (`cause`, `set_by` and `started_at`, from the `github_rate_limits_cause` migration):
+  `primary_limit` where GitHub answered that no request is left, `secondary_limit` for GitHub's secondary limit,
   `budget_floor` for the webhook redelivery sweep's hold until the App's budget resets, and
   `own_backoff` for the sweep's own back-off. A write that extends a live hold of the same cause
   keeps its start, so two processes that write one live hold name one hold. The process that
