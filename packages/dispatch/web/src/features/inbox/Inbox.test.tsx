@@ -7,7 +7,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { flushSync } from "react-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -10412,47 +10413,207 @@ test("j and k move the selection down and up the list, the address following eac
   }
 });
 
-test("a burst of row keys opens only the Inbox row it lands on", async () => {
+test("a burst selects its landing before the pane and address change", async () => {
   const narrow = widenToReadingPane();
   const rows = ["a", "b", "c", "d"].map((id, index) =>
     inboxIssue(`ask-${id}`, `ACME-${index + 1}`, `Question ${id}?`)
   );
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const commits = recordCommits<null>(() => selectedIds().join());
-  const { unmount } = renderInbox("/?item=ask-a", { commits });
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue(rows),
+    mockAskReads(rows),
+    mockIssueReads(),
+  ];
+  const { unmount } = renderInbox("/?item=ask-a");
   try {
-    await screen.findByTestId("ask-ask-a");
-    expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c", "ask-d"]);
-    const fromFirstKey = commits.markAt(window, "keydown");
-    const releaseFrame = holdFrames();
-    try {
-      act(() => {
-        for (const key of ["j", "j", "j", "k"]) {
-          document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
-        }
-        expect(selectedIds()).toEqual(["ask-a"]);
+    const pane = within(await screen.findByTestId("inbox-pane"));
+    await pane.findByTestId("ask-ask-a");
+    act(() => {
+      flushSync(() => {
+        for (const key of ["j", "j", "j", "k"]) fireEvent.keyDown(document.body, { key });
       });
-      const { promise, resolve } = Promise.withResolvers<void>();
-      window.setTimeout(resolve, 0);
-      await act(() => promise);
       expect(selectedIds()).toEqual(["ask-c"]);
-    } finally {
-      await releaseFrame();
-    }
+      expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+      expect(address()).toBe("/?item=ask-a");
+    });
+    await waitFor(() =>
+      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy()
+    );
     expect(address()).toBe("/?item=ask-c");
-    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy();
     expect(document.body).toHaveFocus();
-    expect(new Set(fromFirstKey().map(({ drawn }) => drawn))).toEqual(new Set(["ask-c"]));
   } finally {
     unmount();
     narrow();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+    for (const mock of mocks) mock.mockRestore();
   }
 });
+
+test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
+  const narrow = widenToReadingPane();
+  const restore = listThreads(2);
+  const dismiss = answerInboxDismisses();
+  const { unmount } = renderInbox("/?group=none&item=reply%3Ac1");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const button = within(pane).getByRole("button", { name: /^Dismiss:/ });
+    expect(button).toHaveAttribute("data-inbox-dismiss", "reply:c1");
+    act(() => {
+      flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
+      expect(selectedIds()).toEqual(["reply:c2"]);
+      expect(button).toHaveAttribute("data-inbox-dismiss", "reply:c1");
+      expect(button).toBeInTheDocument();
+      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+    expect(dismiss.mock.calls[0]?.[0].threads).toEqual(["reply:c1"]);
+  } finally {
+    unmount();
+    dismiss.mockRestore();
+    restore();
+    narrow();
+  }
+});
+
+test("a new Inbox thread does not reuse the previous thread's pointer target", async () => {
+  const narrow = widenToReadingPane();
+  const restore = listThreads(2);
+  const user = userEvent.setup();
+  const { unmount } = renderInbox("/?group=none&item=reply%3Ac1");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const old = pane.querySelector('[data-inbox-dismiss="reply:c1"]');
+    expect(old).not.toBeNull();
+    await user.keyboard("j");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-inbox-dismiss="reply:c2"]')).not.toBeNull()
+    );
+    expect(old).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    restore();
+    narrow();
+  }
+});
+
+test.each(["Space", "Enter"] as const)(
+  "%s activates the visible row control after a keyboard step",
+  async (key) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const rows = [
+      inboxIssue("ask-a", "ACME-1", "First question?"),
+      inboxIssue("ask-b", "ACME-2", "Second question?"),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { unmount } = renderInbox("/?item=ask-a");
+    try {
+      await screen.findByTestId("ask-ask-a");
+      const first = shortRow("ask-a");
+      const checkbox = within(first).getByRole("checkbox");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Action on first row";
+      let activations = 0;
+      button.addEventListener("click", () => activations++);
+      first.append(button);
+      await user.keyboard("j");
+      expect(selectedIds()).toEqual(["ask-b"]);
+      const control = key === "Space" ? checkbox : button;
+      act(() => control.focus());
+      await user.keyboard(key === "Space" ? "[Space]" : "{Enter}");
+      expect(control).toHaveFocus();
+      if (key === "Space") expect(checkbox).toBeChecked();
+      else expect(activations).toBe(1);
+      expect(within(shortRow("ask-b")).getByRole("checkbox")).not.toBeChecked();
+    } finally {
+      unmount();
+      narrow();
+      for (const mock of mocks) mock.mockRestore();
+    }
+  }
+);
+
+test("Back takes its own address before the staged pane can replace it", async () => {
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "ACME-1", "First question?"),
+    inboxIssue("ask-b", "ACME-2", "Second question?"),
+  ];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue(rows),
+    mockAskReads(rows),
+    mockIssueReads(),
+  ];
+  let back = () => {};
+  function BrowserBack() {
+    const navigate = useNavigate();
+    back = () => navigate(-1);
+    return null;
+  }
+  const previous = "/?item=ask-a&assignee=everyone";
+  const { unmount } = renderInbox([previous, "/?item=ask-a"], { beside: <BrowserBack /> });
+  try {
+    const pane = within(await screen.findByTestId("inbox-pane"));
+    await pane.findByTestId("ask-ask-a");
+    act(() => {
+      flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
+      expect(selectedIds()).toEqual(["ask-b"]);
+      expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+      back();
+    });
+    expect(address()).toBe(previous);
+    expect(selectedIds()).toEqual(["ask-a"]);
+    expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+  } finally {
+    unmount();
+    narrow();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test.each(["Enter", "o", "e", "x"] as const)(
+  "a separate %s key acts on the row selected by j",
+  async (key) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const asks = [
+      inboxIssue("ask-a", "ACME-1", "First question?"),
+      inboxIssue("ask-b", "ACME-2", "Second question?"),
+    ];
+    const restore = key === "e" ? listThreads(2) : listThreads(0, asks);
+    const dismiss = key === "e" ? answerInboxDismisses() : undefined;
+    const { unmount } = key === "o" ? renderRoutedInbox() : renderInbox();
+    try {
+      await screen.findByTestId("inbox-pane");
+      const [first, second] = rowIds();
+      if (first === undefined || second === undefined) throw new Error("expected two rows");
+      act(() => shortRow(first).focus());
+      await user.keyboard("j");
+      expect(selectedIds()).toEqual([second]);
+      await user.keyboard(key === "Enter" ? "{Enter}" : key);
+      if (key === "o") {
+        await waitFor(() => expect(address()).toBe("/issues/ACME-2/asks/ask-b"));
+      } else if (key === "Enter") {
+        const card = await screen.findByTestId("ask-ask-b");
+        expect(within(card).getByLabelText("Your answer")).toHaveFocus();
+      } else if (key === "x") {
+        expect(within(shortRow(second)).getByRole("checkbox")).toBeChecked();
+        expect(within(shortRow(first)).getByRole("checkbox")).not.toBeChecked();
+      } else {
+        await waitFor(() => expect(dismiss?.mock.calls[0]?.[0].threads).toEqual([second]));
+      }
+    } finally {
+      unmount();
+      dismiss?.mockRestore();
+      restore();
+      narrow();
+    }
+  }
+);
 
 test("a click on a row selects it", async () => {
   const user = userEvent.setup();

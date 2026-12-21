@@ -20,7 +20,9 @@ export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
  *  Copy reference (`y`); or the question's option at `index` (`1`-`9`), which is pressed, and the
  *  scroller where the question has no such option. */
 export type ReadingViewTarget =
+  | { readonly kind: "answer" }
   | { readonly kind: "copy-ref" }
+  | { readonly kind: "open-page" }
   | { readonly kind: "option"; readonly index: number }
   | { readonly kind: "scroller" }
   | { readonly kind: "snooze" };
@@ -39,6 +41,15 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     return element === null ? null : { focus: element };
   };
   switch (target.kind) {
+    case "answer": {
+      const card = view.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
+      const field = card?.querySelector<HTMLElement>("[data-ask-answer]");
+      return field === undefined || field === null ? null : { focus: field };
+    }
+    case "open-page": {
+      const link = view.querySelector<HTMLElement>("[data-inbox-owner]");
+      return link === null ? null : { press: link };
+    }
     case "scroller":
       return scroller();
     case "snooze": {
@@ -59,17 +70,16 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
 }
 
 /**
- * Below 1280 px, the reader's pick of a row by key or click: opens the row's reading view
- * (`open`) and, once it has drawn, takes the reader to `target` in it. The pick hid the row they
- * picked with the list, so the view takes the focus: its scroller by default, the focus stop `l`
+ * Opens the row (`open`) and, once it has drawn, takes the reader to `target` in it. Below
+ * 1280 px the pick hid the row with the list, so the view takes the focus: its scroller by
+ * default, the focus stop `l`
  * moves to beside the list, where the next Enter reaches the answer box. A decision block or an
  * approval draws a skeleton first, so the reader lands in the first commit or DOM change that
  * draws the target, and never on the view's Inbox control in its place, whose own Enter closes
  * the view. A reader who has put the focus somewhere of their own meanwhile keeps it there, and
  * a selection that moves to another row first drops the landing. Beside the list (`columns`) a
- * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight (a
- * phone's More holds the head's Snooze and Copy reference) is reached through `reach`, which
- * shows it before the landing acts on it.
+ * pick without a target leaves the reader in the list. A target the view keeps out of sight (a
+ * phone's More holds the head's Snooze and Copy reference) is reached through `reach`.
  *
  * A focus on the body as the target draws is the pick's own doing, its hiding of the list, only
  * while the reader has not moved the focus since the pick (`useLeavingWatch`): a focus that comes
@@ -112,6 +122,7 @@ export function useReadingViewLanding({
       if (
         active !== null &&
         active !== document.body &&
+        !(columns && active.matches(PANE_SCROLLER_SELECTOR)) &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
         pending.take();
@@ -132,8 +143,8 @@ export function useReadingViewLanding({
     return () => observer.disconnect();
   });
   return (id, target = READING_VIEW_SCROLLER) => {
-    if (!columns) {
-      // A row is no place the reader moved to: the pick is made from one, and the list hides it.
+    if (!columns || target.kind !== "scroller") {
+      // An explicit target can also wait for the column to draw the newly selected row.
       pending.start(
         { id, target },
         (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
