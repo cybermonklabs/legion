@@ -2185,20 +2185,17 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		rootCalls, childCalls := len(rootProject.rt.Calls()), len(childProject.rt.Calls())
 		began := time.Now()
 		edit()
-		for {
-			var running []string
+		var running []string
+		if !testwait.Holds(10*time.Second-time.Since(began), 20*time.Millisecond, func() bool {
+			running = nil
 			for _, m := range tree {
 				if !stopped(m) {
 					running = append(running, m.key)
 				}
 			}
-			if len(running) == 0 {
-				break
-			}
-			if time.Since(began) >= 10*time.Second {
-				t.Fatalf("Dispatch stop did not reach %v within 10 seconds", running)
-			}
-			time.Sleep(20 * time.Millisecond)
+			return len(running) == 0
+		}) {
+			t.Fatalf("Dispatch stop did not reach %v within 10 seconds", running)
 		}
 		for _, m := range tree {
 			testwait.Eventually(t, m.key+" to give its admission slot back", func() bool {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -112,15 +113,18 @@ func backlogStopOverAnEnd(t *testing.T, failStop bool) {
 		}
 		let.Do(func() { close(release) })
 	} else {
-		for until := time.Now().Add(heldLaunchQuiet); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		var stirred string
+		if testwait.Holds(heldLaunchQuiet, 100*time.Millisecond, func() bool {
 			running := r.d.claim(architect).Locator
 			if running == nil {
-				t.Fatalf("the architect of %s stopped although every stop of the runtime fails", root.Key)
-			}
-			if ended, held := r.backlogStopped(root.Key), slotHeld(t, r.pool, root.Key); ended || !held {
-				t.Fatalf("while %s's architect still ran process %s after its end failed, the backlog stop was written ended (%t) and the slot held (%t); want the stop open and the slot kept until no claim of the issue runs",
+				stirred = fmt.Sprintf("the architect of %s stopped although every stop of the runtime fails", root.Key)
+			} else if ended, held := r.backlogStopped(root.Key), slotHeld(t, r.pool, root.Key); ended || !held {
+				stirred = fmt.Sprintf("while %s's architect still ran process %s after its end failed, the backlog stop was written ended (%t) and the slot held (%t); want the stop open and the slot kept until no claim of the issue runs",
 					root.Key, running.Incarnation, ended, held)
 			}
+			return stirred != ""
+		}) {
+			t.Fatal(stirred)
 		}
 		r.rt.FailStop(nil)
 	}

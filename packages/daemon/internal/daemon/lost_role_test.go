@@ -70,11 +70,9 @@ func TestARestartWithoutARoleFailsOnlyTheDueStart(t *testing.T) {
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, working) {
 		t.Fatalf("%s's checker after the restart = %s on %q, want working in its own session %s", running, held.State, held.Session, checker.session)
 	}
-	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if !working() {
-			t.Fatalf("%s's checker after the restart became %s on %q, want it still working in %s: the boot fails only a due start",
-				running, held.State, held.Session, checker.session)
-		}
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return !working() }) {
+		t.Fatalf("%s's checker after the restart became %s on %q, want it still working in %s: the boot fails only a due start",
+			running, held.State, held.Session, checker.session)
 	}
 	r.on(waiting)
 	implementer := r.worker(claim.RoleImplementer)

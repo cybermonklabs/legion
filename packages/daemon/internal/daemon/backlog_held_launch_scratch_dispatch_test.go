@@ -123,15 +123,12 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 
 	moved := time.Now()
 	r.setStatus(root.Key, "backlog")
-	for {
-		left := r.backlogStopLeft(root.Key, architect, implementer, hold)
-		if len(left) == 0 {
-			break
-		}
-		if time.Since(moved) > backlogWritersBound {
-			t.Fatalf("within %s of the person's move of %s to backlog, the stop left %s", backlogWritersBound, root.Key, strings.Join(left, "; "))
-		}
-		time.Sleep(20 * time.Millisecond)
+	var left []string
+	if !testwait.Holds(backlogWritersBound-time.Since(moved), 20*time.Millisecond, func() bool {
+		left = r.backlogStopLeft(root.Key, architect, implementer, hold)
+		return len(left) == 0
+	}) {
+		t.Fatalf("within %s of the person's move of %s to backlog, the stop left %s", backlogWritersBound, root.Key, strings.Join(left, "; "))
 	}
 	t.Logf("%s's stop ended %s after the move; the held launch's context was cancelled: %t", root.Key, time.Since(moved).Round(time.Millisecond), hold.wasCancelled())
 	quietFrom := len(r.rt.Calls())
@@ -144,21 +141,20 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 		})
 	}
 
-	for until := time.Now().Add(heldLaunchQuiet); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+	var stirred string
+	if testwait.Holds(heldLaunchQuiet, 100*time.Millisecond, func() bool {
 		if launched := launchesSince(r.rt, implementer, quietFrom); len(launched) != 0 {
-			t.Fatalf("while %s stood in Dispatch backlog its implementer's claim launched %d time(s), first %s; want no launch",
-				root.Key, len(launched), launched[0].Method)
+			stirred = fmt.Sprintf("its implementer's claim launched %d time(s), first %s; want no launch", len(launched), launched[0].Method)
+		} else if held := r.d.claim(implementer); held.Locator != nil {
+			stirred = fmt.Sprintf("its implementer's claim ran process %+v in state %s; want none", *held.Locator, held.State)
+		} else if slotHeld(t, r.pool, root.Key) {
+			stirred = "it held an admission slot"
+		} else if now := r.implementerRecord(root.Key); !now.equal(before) {
+			stirred = fmt.Sprintf("its implementer's work moved: before %+v, now %+v; want its entry, its run and its one start row kept", before, now)
 		}
-		if held := r.d.claim(implementer); held.Locator != nil {
-			t.Fatalf("while %s stood in Dispatch backlog its implementer's claim ran process %+v in state %s; want none", root.Key, *held.Locator, held.State)
-		}
-		if slotHeld(t, r.pool, root.Key) {
-			t.Fatalf("while %s stood in Dispatch backlog it held an admission slot", root.Key)
-		}
-		if now := r.implementerRecord(root.Key); !now.equal(before) {
-			t.Fatalf("while %s stood in Dispatch backlog its implementer's work moved: before %+v, now %+v; want its entry, its run and its one start row kept",
-				root.Key, before, now)
-		}
+		return stirred != ""
+	}) {
+		t.Fatalf("while %s stood in Dispatch backlog %s", root.Key, stirred)
 	}
 
 	todoFrom := len(r.rt.Calls())
@@ -176,20 +172,19 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 		t.Fatalf("after the todo the implementer's claim of %s holds task %+v; want a start row's task of the original entry %d", root.Key, given, payload.Entry)
 	}
 	t.Logf("after the todo %s's implementer holds task %s of entry %d; the held start row was %d", root.Key, given.id, given.entry, start.ID)
-	for until := time.Now().Add(heldLaunchQuiet); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+	var redelivered string
+	if testwait.Holds(heldLaunchQuiet, 100*time.Millisecond, func() bool {
 		if launched := launchesSince(r.rt, implementer, todoFrom); len(launched) != 1 {
-			t.Fatalf("after the person's todo on %s its implementer's claim launched %d times; want once", root.Key, len(launched))
-		}
-		if now, held := r.pendingTaskOf(implementer); !held || !now.same(given) {
-			t.Fatalf("after the person's todo on %s the implementer's claim was given %+v (held %t) after %+v; want the task of entry %d delivered once",
-				root.Key, now, held, given, payload.Entry)
-		}
-		now := r.implementerRecord(root.Key)
-		if now.phaseEntry != before.phaseEntry || now.runEntry != before.runEntry || !slices.Equal(now.runs, before.runs) ||
+			redelivered = fmt.Sprintf("its implementer's claim launched %d times; want once", len(launched))
+		} else if now, held := r.pendingTaskOf(implementer); !held || !now.same(given) {
+			redelivered = fmt.Sprintf("the implementer's claim was given %+v (held %t) after %+v; want the task of entry %d delivered once", now, held, given, payload.Entry)
+		} else if now := r.implementerRecord(root.Key); now.phaseEntry != before.phaseEntry || now.runEntry != before.runEntry || !slices.Equal(now.runs, before.runs) ||
 			slices.ContainsFunc(now.starts, func(id int64) bool { return id != start.ID }) {
-			t.Fatalf("after the person's todo on %s its implementer's work moved: before %+v, now %+v; want the same entry and run, and no start row but the held one",
-				root.Key, before, now)
+			redelivered = fmt.Sprintf("its implementer's work moved: before %+v, now %+v; want the same entry and run, and no start row but the held one", before, now)
 		}
+		return redelivered != ""
+	}) {
+		t.Fatalf("after the person's todo on %s %s", root.Key, redelivered)
 	}
 }
 

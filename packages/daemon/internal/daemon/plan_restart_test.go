@@ -251,13 +251,16 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 		parked, tester := r.parkAtTesting()
 		r.restartWith(func() {})
 		r.waitBoots(2)
-		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		var started string
+		if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 			if launches := r.issueLaunches(parked); len(launches) != 0 {
-				t.Fatalf("the second boot launched %v on %s, want nothing: it is parked in Dispatch backlog", launches, parked)
+				started = fmt.Sprintf("the second boot launched %v on %s, want nothing: it is parked in Dispatch backlog", launches, parked)
+			} else if starts := r.startsQueued(parked); starts != 0 {
+				started = fmt.Sprintf("the second boot queued %d starts on %s, want none: it is parked in Dispatch backlog", starts, parked)
 			}
-			if starts := r.startsQueued(parked); starts != 0 {
-				t.Fatalf("the second boot queued %d starts on %s, want none: it is parked in Dispatch backlog", starts, parked)
-			}
+			return started != ""
+		}) {
+			t.Fatal(started)
 		}
 		if row := recordOf(t, r.st.Pool(), r.records, parked); row.DispatchStatus != "backlog" || row.BacklogAt == nil || row.Phase != phase.Testing {
 			t.Fatalf("%s after the second boot = %s with Dispatch status %q and backlog_at %v, want testing, still parked in backlog", parked, row.Phase, row.DispatchStatus, row.BacklogAt)

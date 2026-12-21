@@ -694,9 +694,21 @@ func TestBrokerBootKeepsAPersonsTodoThatCameAfterAChildsStop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record task a's run: %v", err)
 	}
-	// The stop came after the run's start; the person's todo comes after the stop.
-	// Dispatch dates its events as it does; a second apart, neither order can be read the other way.
-	time.Sleep(1100 * time.Millisecond)
+	// The stop came after the run's start; the person's todo comes after the stop. Dispatch dates
+	// the todo's event by its Postgres's clock (now()), the test DSN's Postgres, which holds the
+	// store too, and the run's start was read on this process's clock: once that Postgres reads
+	// later than the run's start as stored, every event it dates from then on is dated after the
+	// stop, whatever the skew between the two clocks.
+	type stopClocks struct{ Postgres, RunStart time.Time }
+	testwait.Until(t, "the test Postgres's clock, which dates Dispatch's events, to read later than the start of "+child+"'s stopped run",
+		func() (stopClocks, bool) {
+			var read stopClocks
+			if err := g.pool.QueryRow(g.ctx, `select clock_timestamp(), max(started_at) from step_starts where issue = $1`, child).
+				Scan(&read.Postgres, &read.RunStart); err != nil {
+				t.Fatalf("read the test Postgres's clock and the start of %s's stopped run: %v", child, err)
+			}
+			return read, read.Postgres.After(read.RunStart)
+		})
 	g.person(child, map[string]any{"status": "todo"})
 	todo := g.row(child)
 	if todo.Status != "todo" || todo.LastSeq <= stoppedAt {
