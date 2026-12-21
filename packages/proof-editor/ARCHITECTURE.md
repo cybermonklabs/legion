@@ -124,19 +124,29 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   The eighth case: the page deletes a character the replacing writer typed after her copy, equal to one the typist deleted less than 60 s before, only at the end of a text, and, in its second form, a character the replacing writer typed before her structural edit at the place of a character of her own look that the typist deleted.
   The paste bound: within 60 s of a deliberate delete of a list item or a row, a paste of that element, copied before the delete, is deleted, apart from the two cases the bound names; inside a paste that it leaves standing, worse than `main`, the page deletes the copies of the items it deleted, but for one that holds a list item or row whose block ID the log does not hold.
   The restore limit: a character the typist's Undo restored is lost where a third writer deleted it from a view without the delete and the Undo.
-  The format-cleanup family: another page's Yjs format cleanup, which removes a format item that changes nothing, can leave a character in a look that nobody typed; it touches only marks and authorship.
+  The format cleanup: another page's Yjs format cleanup, which removes a format item that changes nothing, can leave a character in a look that nobody typed; it touches only marks and authorship.
+  The generated check states no family for it: such a look blocks there, unless its character stands in a run of equal characters.
   The fallback in the fourth bound: in an element that takes the alignment's fallback, a character of the page's own that the copy also holds can read twice, unless its marks name its author and the copy holds a letter of its look beyond those the element's letters account for, and a character, a checked state or a block that the replacing writer deleted or changed can come back; and it carries the page's own items to the start of the target, off their place, where `main` loses them.
+
+- The spec's decisions also name these places and looks of carried characters, and these results of other deliveries, as worse than `main`'s, and rows of the carry's tests pin each.
   The eleventh case: the page writes its second hard break one letter off its place, where `main` loses it.
-  The equal-run family: a carried hard break or character can stand at another place inside a run of equal characters, where `main` loses it.
-  The third-writer and Undo family: a hard break the page carries can stand one letter off its place, where `main` loses it.
+  The equal-run family: a carried hard break or character can stand at another place inside a run of equal characters, where `main` loses it; and where the page deletes the copy of the replacing writer's character in place of the copy of an equal adjacent character the typist deleted, the character left can show another look than the same edits with no replacement give it.
+  A carried character written right before an equal character of the copy can take that character's look, since y-prosemirror sets looks by place.
+  The third-writer and Undo family: a hard break the page carries can stand one letter off its place, and a character it carries can stand away from its place among the characters that the third writer or the Undo edited, where `main` loses them.
+  A carried item beside characters that an editor rewrite wrote again or an Undo restored can stand on either side of them, within that stretch, where `main` loses it.
+  The fourth case's rest: the page carries the typist's later characters right after the copy of the character the fourth case matched, wherever that copy stands, so a character of the replacing writer beside it can stand on the other side of them than the same edits with no replacement give, where `main` loses them.
+  A character that the typist deleted and restored with Undo, beside an equal character the replacing writer typed before it, reads twice: once where `main` shows it and once where the same edits with no replacement show it.
+  The generated check also names five orders by seed as results worse than `main` that no case covers.
   The earlier frame: where a live frame of the replacing writer reaches the page before her move, a carried node follows her earlier letter, off its place, where `main` loses it.
   The two header-row deletes: where another writer types, at the very place a racing promotion inserts its run, letters that begin with a promoter's own run, that promoter takes them for the other promotion's run and, where the typist's client is the higher, deletes as many of them as its own run holds.
   The previous release: on one of its processes an API write keeps no commit order, so a page can bring a deleted character or inline node back after the copy, as in the relay race, until no process of the previous release serves; the guard above reads the wrong delete and the doubled break there as at `main` wherever the frame adds to what is parked, but not where a room of that release is behind or loading, which parks the delete of an update it lacks and sends the copy without it.
   On such a process a copy of a peer's marker that a client sends on purpose can bring back a character the replacing writer saw and deleted, or read a character or a line break twice or more (the marker's item above).
 
 - A host counts the page's compensating deletes of another writer's character or pasted item, its alignment fallbacks, and each reading it makes with no carry, as at `main`, through the reporter it passes the editor (`deliberateDeleteReporter`).
-  A reading with no carry is a reconnect's join window that the answer bound or an answer with no answer-start marker ends, or a transaction whose placements the relay-race guard withholds, and each is reported each time it runs.
-  The editor asks `enabled()` first and builds nothing when it is false, and a report carries only its case and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
+  A reading with no carry is a reconnect's join window that the answer bound or an answer with no answer-start marker ends, reported once for each window, where a frame the window read alone deleted an element the carry would have planned for, or where a later reading's earlier-copy rule left such an element as at `main` because a frame of the window brought its copy; or a transaction whose placements the relay-race guard withholds, reported once for each such transaction.
+  The case of a window is the cause in force when its frame was applied: a copy applied after the bound is `answer-bound`, even where its answer later drops.
+  The editor asks `enabled()` before it reads anything for a report, and when it is false it builds and tests nothing: no test of what a frame read alone or a later reading deleted, and no report.
+  A report carries only its case and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
 
 ## Decisions
 
