@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { runningPage } from "../__tests__/running-page";
@@ -291,16 +291,19 @@ test("a hidden Inbox tab downloads an attachment without waiting for timers", as
   const visible = Object.getOwnPropertyDescriptor(document, "visibilityState");
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
   const setTimer = window.setTimeout;
-  const timer = spyOn(window, "setTimeout").mockImplementation((handler, delay, ...args) => {
+  const timer = Object.getOwnPropertyDescriptor(window, "setTimeout");
+  const schedule: Window["setTimeout"] = (handler, delay, ...args) => {
     if (delay === 0) throw new Error("a hidden page cannot depend on a zero-delay timer");
     return setTimer(handler, delay, ...args);
-  });
+  };
+  Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
   try {
     const answer = await api.getArtifactVersion("artifact-1", 1);
     if (!("blob" in answer)) throw new Error("expected an attachment");
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
-    timer.mockRestore();
+    if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
+    else Object.defineProperty(window, "setTimeout", timer);
     if (visible === undefined) Reflect.deleteProperty(document, "visibilityState");
     else Object.defineProperty(document, "visibilityState", visible);
   }
