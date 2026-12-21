@@ -849,12 +849,9 @@ test("a reply quote, as a composer draws one, ends the open at the paint of its 
   );
 });
 
-/** The references read of the ask `ask-1`: one comment of OPS-1 cites it, with the excerpt
- *  `excerpt` where it has one, and its post's marks `marks`. */
-function citedByOneComment(
-  excerpt: string | undefined,
-  marks: Partial<GraphEdge["node"]> = {}
-): void {
+/** The references read of the ask `ask-1`: one node cites it, a comment of OPS-1 but for what
+ *  `node` says, with the excerpt `excerpt` where it has one. */
+function citedByOne(excerpt: string | undefined, node: Partial<GraphEdge["node"]> = {}): void {
   spies.push(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "getReferences").mockResolvedValue({
@@ -871,7 +868,7 @@ function citedByOneComment(
             kind: "comment",
             project: "OPS",
             ref: "dispatch://OPS-1/comment/comment-9",
-            ...marks,
+            ...node,
           },
           source_seq: 9,
         },
@@ -890,43 +887,68 @@ function openReferencedBy(main: HTMLElement): void {
   toggle.click();
 }
 
+/** The ask `ask-1`, cited once, as its card is handed it. */
+const citedAsk = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
+
 test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing comment's excerpt, built again once the excerpt parses", async () => {
   // Past the clamp's length, so the row draws it as a preview, and long enough to parse in the
   // worker.
-  citedByOneComment(`The rollout plan cites this ask${" again".repeat(400)}`);
-  const ask = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
+  citedByOne(`The rollout plan cites this ask${" again".repeat(400)}`);
   await endsAtItsPreviewsPaint(
-    <AskCard ask={ask} initialThread={thread(ask)} />,
+    <AskCard ask={citedAsk} initialThread={thread(citedAsk)} />,
     heldClient(),
     'section[aria-label="Referenced by"] [data-markdown-preview]',
     openReferencedBy
   );
 });
 
-test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a deleted citing comment's line", async () => {
-  citedByOneComment(undefined, {
-    deleted_at: "2026-10-20T11:00:00Z",
-    deleted_by: { id: "bob", kind: "user" },
-  });
-  const ask = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
-  const line = 'section[aria-label="Referenced by"] [data-post-deleted]';
+/**
+ * Draws the card of `citedAsk` as the selected result's (`withTimedResult`), opens its Referenced
+ * by, and holds that the open waits for the part of a row that `part` names, which shows `words`,
+ * though the rest of the result painted, and ends no earlier than that part's paint.
+ */
+async function referencedByEndsAt(part: string, words: string): Promise<void> {
   await withTimedResult(
-    <AskCard ask={ask} initialThread={thread(ask)} />,
+    <AskCard ask={citedAsk} initialThread={thread(citedAsk)} />,
     heldClient(),
     async (result) => {
       const { main, marks, paint } = result;
       act(() => openReferencedBy(main));
       await waitFor(() => {
-        expect(main.querySelector(line)).toHaveTextContent("Deleted by bob");
+        expect(main.querySelector(part)).toHaveTextContent(words);
         expect(main.querySelector("[data-markdown-pending]")).toBeNull();
       });
-      act(() => paint(performance.now(), (element) => element.closest(line) === null));
+      act(() => paint(performance.now(), (element) => element.closest(part) === null));
       await afterFrameAndTasks();
-      expect(marks(), "a mark before the deleted line painted").toEqual([]);
+      expect(marks(), "a mark before the row's part painted").toEqual([]);
       const painted = performance.now();
       act(() => paint(painted));
       await endsNoEarlierThan(result, painted);
     }
+  );
+}
+
+test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a deleted citing comment's line", async () => {
+  citedByOne(undefined, {
+    deleted_at: "2026-10-20T11:00:00Z",
+    deleted_by: { id: "bob", kind: "user" },
+  });
+  await referencedByEndsAt(
+    'section[aria-label="Referenced by"] [data-post-deleted]',
+    "Deleted by bob"
+  );
+});
+
+// A citing issue is listed by its title, the line it is, drawn as no stored body is.
+test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing issue's title", async () => {
+  citedByOne("Roll out the release train", {
+    id: "OPS-1",
+    kind: "issue",
+    ref: "dispatch://OPS-1",
+  });
+  await referencedByEndsAt(
+    'section[aria-label="Referenced by"] li > :is(p, [data-inbox-open-text])',
+    "Roll out the release train"
   );
 });
 

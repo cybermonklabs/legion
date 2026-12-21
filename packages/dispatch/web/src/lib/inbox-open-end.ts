@@ -130,6 +130,14 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "preview",
   },
   {
+    // A citing issue's, document's, component's or session's title or name in its row of
+    // Referenced by is a block of its own on both builds, a paragraph on the base, which the
+    // candidate draws as its box.
+    base: 'section[aria-label="Referenced by"] li > p',
+    candidate: 'section[aria-label="Referenced by"] li > [data-inbox-open-text]',
+    part: "citation-title",
+  },
+  {
     // At the frozen base a byline's name is inline words in its link, so the box that times them
     // is the nearest block box around them: its host (a turn head's flex item, the clamp of
     // AskHeader's "Asked by" or of a reply quote), the byline itself where a flex row lays it out,
