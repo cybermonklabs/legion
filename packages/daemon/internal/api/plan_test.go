@@ -460,7 +460,8 @@ func TestRegisterPlanNamesAllRunningAndWaitingSteps(t *testing.T) {
 	}
 	var answer struct {
 		Plan struct {
-			Tasks []struct {
+			Version int `json:"version"`
+			Tasks   []struct {
 				ID    string `json:"id"`
 				Fates []struct {
 					Place int    `json:"place"`
@@ -470,7 +471,12 @@ func TestRegisterPlanNamesAllRunningAndWaitingSteps(t *testing.T) {
 			} `json:"tasks"`
 		} `json:"plan"`
 	}
-	decodeInto(t, response, &answer)
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the plan registration: %v", err)
+	}
+	if answer.Plan.Version != 2 {
+		t.Fatalf("registration answered version %d, want 2: %s", answer.Plan.Version, response.Body)
+	}
 	var running, waiting bool
 	for _, task := range answer.Plan.Tasks {
 		for _, step := range task.Fates {
