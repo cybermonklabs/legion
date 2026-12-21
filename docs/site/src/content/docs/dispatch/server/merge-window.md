@@ -124,7 +124,10 @@ A queue read answers every queue move recorded before it began, and a move recor
 The list comes directly from GitHub, not from its search index.
 An open pull request gets a head row if none exists.
 If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.freshPullRequestHead`, on the window's clock (`WindowReconcile.headRow`).
-An agreeing row needs no GitHub read for attribution.
+In a repository whose merge bot mode is not `off`, it also refreshes an open pull request, draft or not, whose body claim is not current at its head and update time.
+If that refresh fails, the window owes a retry and reads the rank as unread only where the stored row still differs from its read or holds no current claim: a claim that an event stored while the refresh was in flight stands.
+An exact external link decides the issue without reading the body.
+Otherwise an agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
 A pass takes old retries before repairs can add new ones, so it does not retry a failed repair in the same pass.
@@ -220,8 +223,16 @@ It runs once at start, after each write of the window's facts (`dispatch_merge_w
 Each statement that inserts rows into the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window`, so the start or end of a merge-bot group, which writes its journal rows directly, wakes it too.
 A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`: the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_dispatch_changes`), so a record that touches none leaves no row.
 A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database) before judging heads.
-For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, all part of the completed input.
+For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, and of the open pull requests the gate places for that issue by explicit claims, all part of the completed input.
+The bot and the window use the issue whose external link is the pull request's own URL.
+If no issue links the pull request, they use the issue named on a standalone `Dispatch: KEY` line in its body.
+An issue mentioned elsewhere does not count.
+If neither source names an issue, the pull request has no issue rank and the bot reads no issue checks or acceptance for it.
+If a declaration names an issue Dispatch confirms does not exist, the bot leaves that pull request out without holding any other pull request.
+A failed issue read leaves the rank unread.
+Each read of a declaration records whether the head branch is in the pull request's own repository; a pull request event that names no head repository leaves the declaration unread until the window reads the pull request.
 An event of an issue's conversation, delivery or people's state (an ask, a comment, a message, a thread, a claim, among others) moves no revision.
+A change of the open pull requests the gate places for the issue moves it, though such a change writes no event: another pull request's `Dispatch:` line that names or stops naming the issue, a declaration that goes unread or is read again, or an owed link read.
 There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.

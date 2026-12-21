@@ -156,6 +156,9 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+If a standalone `Dispatch: KEY` line names an issue Dispatch confirms does not exist, the bot leaves only that pull request out.
+The verdict is `dispatch_claim_unknown_issue`. Fix the issue key in the pull request body.
+A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
@@ -198,12 +201,11 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`.
 
-The bot requires at a pull request only the checks that apply to it. It takes the pull request's
-branch from the issue's stored pull request heads, with no read of GitHub: a check that names
-branches applies to the pull requests on them, and one that names none to the pull requests on
-branches no check names. A pull request Dispatch holds no head of is left out as its results not
-read, and a head that is not the pull request's stored open head fails every check that applies to it.
-The routes, `?at=` included, read check runs from GitHub.
+The bot uses its explicit issue claim to decide which checks apply. It reads the pull request's
+stored branch. A check that names branches applies to the pull requests on those branches.
+An unread claim does not remove a possible head from check placement. Only a current claim of
+another issue removes it. A fork's branch never matches a branch in the repository it targets.
+The ordinary results routes do not use the bot's issue claim.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and

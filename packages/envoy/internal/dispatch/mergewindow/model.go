@@ -223,6 +223,7 @@ type PullRequest struct {
 	Stack                             *StackPlace
 	StackKnown                        bool
 	Rank                              DeliveryRank
+	ClaimIssueMissing                 bool `json:",omitempty"`
 	Unread                            []string
 	UnreadCauses                      map[string]string
 	QueueStay                         bool

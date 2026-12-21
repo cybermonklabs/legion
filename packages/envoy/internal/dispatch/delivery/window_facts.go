@@ -173,6 +173,7 @@ type WindowPullRequest struct {
 	cross         *bool
 	closedRead    bool
 	linkedFrom    *string
+	claimIssue    *string
 	files         []string
 	filesRead     bool
 	filesUnread   string
@@ -194,6 +195,7 @@ type WindowRead struct {
 	ApprovalCheck mergewindow.ApprovalCheck
 	CodeOwners    *WindowCodeOwners
 	observed      bool
+	claimsOnly    bool
 }
 
 // unreadSet is the assignments of one edit of a facts row's unread array and of its
@@ -751,7 +753,7 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 // answers each open pull request that is not a draft for itself too, as a repository whose merge
 // bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
 func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every, observed bool) (WindowRead, error) {
-	read := WindowRead{ApprovalCheck: check, observed: observed}
+	read := WindowRead{ApprovalCheck: check, claimsOnly: every, observed: observed}
 	var repository WindowRepository
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
@@ -1051,7 +1053,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom,
+			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision,
 			&f.GitHubReadiness); err != nil {
 			return p, err
@@ -1159,7 +1161,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 // statement reads that issue beside the row's own issue, its read time and whether a link's read
 // of it is owed, so a link change, which writes the link and owes the read in one commit
 // (Attributor.QueueLinkedReads), is either read whole or not at all.
-func windowPullRequestsQuery(linkedFrom string, reviewHistory bool) string {
+func windowPullRequestsQuery(linkedFrom, claimIssue string, reviewHistory bool) string {
 	vote := `null::text, null::text, null::bigint, null::bigint, null::text, null::timestamptz, 0::bigint, ''::text`
 	if reviewHistory {
 		vote = `f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
@@ -1184,7 +1186,7 @@ func windowPullRequestsQuery(linkedFrom string, reviewHistory bool) string {
 				else $5::text
 			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
-			` + linkedFrom + `,
+			` + linkedFrom + `, ` + claimIssue + `,
 			` + vote + `,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
 				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
@@ -1199,6 +1201,6 @@ func windowPullRequestsQuery(linkedFrom string, reviewHistory bool) string {
 }
 
 // ReadWindow exposes the retained legacy facts for diagnostics and rollback checks.
-var windowPullRequests = windowPullRequestsQuery("null::text", true)
+var windowPullRequests = windowPullRequestsQuery("null::text", "null::text", true)
 
-var windowTailPullRequests = windowPullRequestsQuery("null::text", false)
+var windowTailPullRequests = windowPullRequestsQuery("null::text", "null::text", false)

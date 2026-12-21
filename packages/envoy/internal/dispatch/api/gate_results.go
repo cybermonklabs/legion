@@ -58,7 +58,8 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil)
+	claims := &gateOpenHeads{repo: repo, number: number}
+	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -100,6 +101,11 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 	if err == nil {
 		err = g.faults["stored heads"]
 	}
+	if err != nil {
+		return delivery.AttributedHead{}, err
+	}
+	claims := gateOpenHeads{repo: repo, number: number}
+	heads, err = claims.forIssue(ctx, g.s, issueKey, heads)
 	if err != nil {
 		return delivery.AttributedHead{}, err
 	}
