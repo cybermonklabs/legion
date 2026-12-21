@@ -20,7 +20,8 @@ export function wasReadCut(snapshot: SessionAnswersSnapshot): boolean {
 export function answersDelta(
   present: readonly AnswersSent[],
   current: CarriedAnswers,
-  replaces: string
+  replaces: string,
+  cutoff: number | undefined
 ):
   | {
       readonly blocks: AnswersSent["blocks"];
@@ -90,13 +91,12 @@ export function answersDelta(
   const rendered = renderSessionAnswers(items, options);
   const currentIds = identitiesFromWords(current.words);
   const since = current.since === undefined ? Number.NaN : Date.parse(current.since);
-  // Dispatch can cut between items sharing the boundary timestamp.
-  const cutoff = wasReadCut(snapshot) ? Date.parse(snapshot.items.at(-1)?.at ?? "") : undefined;
   const invalidated: string[] = [];
   const removed: string[] = [];
   for (const [id, item] of known) {
     if (
       !currentIds.has(id) &&
+      // Dispatch can cut between items sharing the boundary timestamp.
       (cutoff === undefined || item.at > cutoff) &&
       (Number.isNaN(since) || Number.isNaN(item.at) || item.at >= since)
     ) {

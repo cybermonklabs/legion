@@ -986,12 +986,13 @@ function addedBlocks(
 function withAnswersSent(
   messages: readonly unknown[],
   entries: readonly unknown[],
-  carried: CarriedAnswers | undefined,
+  read: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   withdrawn: ReadonlySet<string>,
   gate: TakeGate,
   omittedLegacy: LegacyOmission | undefined
 ): unknown[] | undefined {
+  const carried = takenOnly(withoutWithdrawn(read, withdrawn), gate);
   const sent = rebuilt(messages, entries, withdrawn, carried, gate);
   const omitted =
     omittedLegacy === "stop" || sent?.omitted === "stop"
@@ -1021,9 +1022,15 @@ function withAnswersSent(
   const missingBase =
     visible.some((sent) => isList(sent.blocks[0])) &&
     !visible.some((sent) => isList(sent.blocks[0]) && sent.blocks[1] === SESSION_ANSWERS_REPLACES);
+  // Stop and take filtering can hide the oldest item Dispatch returned, not move the read's cut.
+  const source = read?.snapshot;
+  const cutoff =
+    source !== undefined && wasReadCut(source)
+      ? Date.parse(source.items.at(-1)?.at ?? "")
+      : undefined;
   const delta =
     (full !== undefined || missingBase) && eligible?.text !== undefined && isList(eligible.text)
-      ? answersDelta(visible, eligible, SESSION_ANSWERS_REPLACES)
+      ? answersDelta(visible, eligible, SESSION_ANSWERS_REPLACES, cutoff)
       : undefined;
   const added = delta === null ? undefined : (delta?.blocks ?? full);
   tellFailure(carried, request, added !== undefined);
@@ -1117,10 +1124,14 @@ function decide(
     omittedLegacy = withdrawn.size > 0 ? "stop" : "untaken";
   }
   const gate = takeGate(conversation, carried, branch, request);
-  const safe = takenOnly(withoutWithdrawn(current, withdrawn), gate);
   const result = compacting
-    ? whileCompacting(conversation, safe, request, withdrawn)
-    : withAnswersSent(conversation, branch, safe, request, withdrawn, gate, omittedLegacy);
+    ? whileCompacting(
+        conversation,
+        takenOnly(withoutWithdrawn(current, withdrawn), gate),
+        request,
+        withdrawn
+      )
+    : withAnswersSent(conversation, branch, current, request, withdrawn, gate, omittedLegacy);
   const output = result ?? stripped;
   if (output !== undefined) markDecided(output);
   return output;

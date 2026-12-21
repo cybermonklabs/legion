@@ -293,6 +293,36 @@ test("a cut read with a newer item reports only removals inside the returned ran
   );
 });
 
+test("a take filter does not shrink the range in which a cut read can report a removal", async () => {
+  const removed = writtenBefore(2, "m-removed", "This answer was retracted.");
+  const held = writtenBefore(3, "m-untaken", "Wait for this Send.", { ...ITEM, targeted: true });
+  const newer = writtenBefore(1, "m-new", "Check the docs.");
+  let items = [removed];
+  let total = 1;
+  const read = dispatchReading(
+    (session) =>
+      Response.json({
+        session_id: session,
+        since: new Date(NOW - 72 * 3_600_000).toISOString(),
+        total,
+        items,
+      }),
+    () => NOW
+  );
+  const session = {};
+  const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(JSON.stringify(first?.at(-1))).toContain(removed.text);
+
+  items = [newer, held];
+  total = 3;
+  const turn = [skill, ask, readCall, readResult];
+  const next = await withSessionAnswers(turn, requestOf(read, noBranch, session));
+  const update = JSON.stringify(next?.at(-1));
+  expect(update).toContain(newer.text);
+  expect(update).not.toContain(held.text);
+  expect(update).toContain("Items no longer in the latest read: Direct message m-removed");
+});
+
 test("a second oversized item appends an update counting both items without printing their words", async () => {
   const first = writtenBefore(2, "m-first", "w".repeat(9_000));
   let items = [first];
