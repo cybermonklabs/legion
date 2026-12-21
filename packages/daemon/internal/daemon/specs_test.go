@@ -473,15 +473,16 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
+		want   string
 	}{
-		{"two owners", owners},
-		{"one owner", []string{"acme"}},
-		{"no installation", nil},
+		{"two owners", owners, "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
+		{"no installation", nil, "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.appOwners = func(appauth.AppRole, claim.Role) []string { return tc.owners }
 			got := launch()
-			for _, value := range []string{"acme/widgets", "release/v7.1", RepositoriesClause(tc.owners)} {
+			for _, value := range []string{"acme/widgets", "release/v7.1", tc.want} {
 				if !strings.Contains(got, value) {
 					t.Fatalf("addressing = %q, want it to carry %q", got, value)
 				}
@@ -686,12 +687,13 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
+		want   string
 	}{
-		{"two owners", []string{"acme", "sjawhar"}},
-		{"one owner", []string{"acme"}},
+		{"two owners", []string{"acme", "sjawhar"}, "Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "Your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
 		// A deployment with no installation is a state a running project reaches, never a
 		// refusal to launch.
-		{"no installation", nil},
+		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			type asked struct {
@@ -710,7 +712,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + RepositoriesSentence(tc.owners); spec.Prompt.Addressing != want {
+			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
 			if want := []asked{{appauth.Review, claim.RoleController}}; !slices.Equal(asks, want) {

@@ -280,7 +280,7 @@ func TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit(t *testing.T) {
 	if len(reads) != 2 {
 		t.Fatalf("GitHub answered %d contents reads, want one per read: %+v", len(reads), reads)
 	}
-	lease, err := roleTokens{}.ReadToken(context.Background(), appauth.Implement, "acme", []string{"legion"})
+	lease, err := roleTokens{}.ReadToken(context.Background(), appauth.Implement, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
