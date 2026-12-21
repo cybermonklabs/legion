@@ -35,7 +35,9 @@
 #   LEGION_TEST_PG_DSN=… ANTHROPIC_API_KEY=<gateway key> SESSION_SETTINGS_ANTHROPIC_BASE_URL=<gateway> \
 #     SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 #
-# Pass late-direct-send to run just the browser delivery check with the local model fixture.
+# Pass late-direct-send to run the browser delivery check and the late model-switch control.
+#
+# This focused run uses the local model fixture and needs no provider credentials.
 #
 # Inputs, each refused when missing, naming it:
 #   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as

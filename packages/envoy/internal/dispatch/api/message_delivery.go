@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -157,14 +156,8 @@ const acceptedAsUserTurn = "user_turn"
 // MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-// acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
-// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
-// claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
-// can be taken, and one that reached its session as a card - an older plugin, a card fallback of
-// the last minute's accept - can never be taken as a turn later.
-// Inside that minute the session itself keeps a carded attempt a card, since only it knows that
-// frame already reached it (the handled attempts of `@legion/pi-shared/dispatch-user-turn`, kept
-// in an Oh My Pi session's transcript and in claude-envoy's `turns/<session id>.json`).
+// The original accept window uses the time the attempt was opened. A retry of the
+// same relay claim can move claimed_at; it must not reopen this window.
 const acceptFresh = `created_at >= now() - interval '1 minute'`
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
@@ -240,8 +233,8 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
 // row lock, and it succeeds only for a person's direct message to that session (acceptDirect)
 // which that person wrote themselves, sent as a Send or an Aside, and only for the latest attempt
-// of one none of whose attempts was accepted before, which the message's own author asked for
-// within the last minute and which did not fail; a refusal names the check.
+// of one none of whose attempts was accepted before. The author's request must be fresh,
+// or the listener must prove this request comes from the first handling of that delivery.
 //
 // "That person wrote themselves" is two checks, because a person's own credential now reaches the
 // send route through an agent: the author is a person (byPerson), and that author carries no act
@@ -452,7 +445,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		if receipt.receivedAt.IsZero() {
 			key := r.Header.Get(contracts.IdempotencyKeyHeader)
 			reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
-			if !ok || !bus.FirstHandlingKey(key) || !bus.FirstHandlingToken(receipt.token) {
+			if !ok || key == "" || receipt.token == "" {
 				stale()
 				return
 			}

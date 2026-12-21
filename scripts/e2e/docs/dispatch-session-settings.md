@@ -243,7 +243,7 @@ Each item below names a check, then what it holds.
   Resume it more than a minute after Dispatch stored the second Send.
   Both messages become one user turn each, not a card or a pending row.
   The check reads the session file and Dispatch's acceptance record, then checks the delayed turn again after the page reloads.
-  Pass `late-direct-send` to `dispatch-session-settings.sh` to run only this check with the local model fixture and no provider key.
+  Pass `late-direct-send` to `dispatch-session-settings.sh` to run this check and `no-answer` with the local model fixture and no provider key.
 
 - `no-answer`
 

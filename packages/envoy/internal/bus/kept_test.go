@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -10,9 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // TestKeepTimeRoleSubjects checks the two lane formats and the parser a sweep uses to tell
@@ -245,7 +246,7 @@ func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing
 	}
 	for _, row := range []struct {
 		name, session, key, token string
-		attempt int
+		attempt                   int
 	}{
 		{"different invocation", session, "26e7bc18-8092-4c8f-aec8-25f9528cbe7e", token, 1},
 		{"different capability", session, key, "ZYXWVUTSRQPONMLKJIHGFEDCBA", 1},

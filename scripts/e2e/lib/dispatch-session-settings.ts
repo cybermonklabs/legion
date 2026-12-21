@@ -1292,7 +1292,7 @@ async function run(rigFile: string, onlyLateSend: boolean): Promise<void> {
   try {
     const context = await setUp(rig, services, startOmp, launched, onlyLateSend);
     for (const check of checks) {
-      if (onlyLateSend && check.run !== lateDirectSend) continue;
+      if (onlyLateSend && check.run !== lateDirectSend && check.run !== noAnswer) continue;
       begin(check.name);
       await check.run(context);
       pass();
