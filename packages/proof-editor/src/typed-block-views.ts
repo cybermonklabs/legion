@@ -175,7 +175,11 @@ export function createAnchoredBlockViews(
         }
         return;
       }
-      next.frame.append(slot);
+      // A slot already standing last in the block's frame is where it belongs: placing it again
+      // would only take it out of the page and put it back.
+      if (next.frame.lastChild !== slot) {
+        next.frame.append(slot);
+      }
       slot.dataset.dispatchThreadSlot = next.blockId;
       if (host?.blockId !== next.blockId) {
         host = { blockId: next.blockId, key, slot };

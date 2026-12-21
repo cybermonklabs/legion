@@ -57,3 +57,43 @@ for (const next of ["second", undefined, "missing"] as const) {
     });
   });
 }
+
+// The block that gains the slot takes it as it is drawn, so the move places the slot nowhere
+// again: placing it in the frame it already stands last in would change nothing on the page.
+test("a live editor's move places its anchored slot in the new block's frame once", async () => {
+  await withMarksEditor("First block\n\nSecond block", ({ view }) => {
+    const first = String(view.state.doc.child(0).attrs.blockId);
+    const second = String(view.state.doc.child(1).attrs.blockId);
+    const current: {
+      move?: (blockId: string | undefined) => void;
+      host?: AnchoredBlockHost;
+    } = {};
+    const anchored = createAnchoredBlockViews(view, {
+      blockId: first,
+      onHostChange: (nextHost) => {
+        current.host = nextHost;
+      },
+      onReady: (setBlockId) => {
+        current.move = setBlockId;
+      },
+    });
+    view.setProps({
+      nodeViews: { ...view.props.nodeViews, paragraph: anchored.nodeView },
+      plugins: [...(view.props.plugins ?? []), anchored.plugin],
+    });
+    const slot = current.host?.slot;
+    const window = view.dom.ownerDocument.defaultView;
+    if (slot === undefined || current.move === undefined || window === null) {
+      throw new Error("no anchored slot, mover or window");
+    }
+    const watch = new window.MutationObserver(() => {});
+    watch.observe(view.dom, { childList: true, subtree: true });
+
+    current.move(second);
+
+    const records = watch.takeRecords();
+    watch.disconnect();
+    expect(slot.previousElementSibling?.getAttribute("data-block-id")).toBe(second);
+    expect(records.filter((record) => [...record.addedNodes].includes(slot)).length).toBe(0);
+  });
+});
