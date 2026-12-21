@@ -4,10 +4,11 @@ import {
   MessagePrimitive,
   type ThreadMessageLike,
   ThreadPrimitive,
+  useAuiState,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import type { NearCards } from "../../lib/near-cards";
@@ -15,7 +16,7 @@ import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { NearTurns, ReadersLine, ReasoningBody } from "./reasoning-body";
+import { NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -50,11 +51,27 @@ function Part({ text }: { text: string }): ReactNode {
   return useContext(Open) ? <ReasoningBody text={text} /> : null;
 }
 
+/** What the held part's block holds in the commit that first draws the thread. */
+const firstDraw: (string | null)[] = [];
+
+function FirstDraw(): null {
+  useLayoutEffect(() => {
+    firstDraw.push(document.querySelector("[data-markdown-held]")?.textContent ?? null);
+  }, []);
+  return null;
+}
+
+/** A turn as the view draws one: its parts read the turn's key, and only `newest` is one of the
+ *  newest screenful. */
 function Turn(): ReactNode {
+  const turn = useAuiState((state) => state.message.id);
+  const facts = useMemo(() => ({ newest: turn === "newest", running: false, turn }), [turn]);
   return (
-    <MessagePrimitive.Root>
-      <MessagePrimitive.Parts components={{ Reasoning: Part }} />
-    </MessagePrimitive.Root>
+    <ReasoningTurn.Provider value={facts}>
+      <MessagePrimitive.Root>
+        <MessagePrimitive.Parts components={{ Reasoning: Part }} />
+      </MessagePrimitive.Root>
+    </ReasoningTurn.Provider>
   );
 }
 
@@ -83,6 +100,7 @@ function Thread({
             />
           </ReadersLine.Provider>
         </NearTurns.Provider>
+        <FirstDraw />
       </Open.Provider>
     </AssistantRuntimeProvider>
   );
@@ -174,6 +192,27 @@ test("a part folded before its body paints lets go of the line once", async () =
     expect(released).toBe(1);
     await act(() => worker.answer(0));
     expect(released).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part draws its words after the commit that mounts it, and a near one at once", async () => {
+  const worker = installFakeParseWorker();
+  const { cards } = nearCards();
+  firstDraw.length = 0;
+  const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    // The thread's first commit holds the held part's block with none of its words, so a page of
+    // earlier turns paints with no text of theirs to lay out; the near part's body is already
+    // with the worker.
+    expect(firstDraw).toEqual([""]);
+    expect(worker.requests[0].markdown).toBe(long("Newest."));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(long("Held."))
+    );
   } finally {
     view.unmount();
   }

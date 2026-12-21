@@ -41,7 +41,7 @@ import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
-import { useNearCards } from "../../lib/near-cards";
+import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -103,7 +103,7 @@ import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
-import { NearTurns, ReadersLine, ReasoningBody } from "./reasoning-body";
+import { NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
@@ -499,6 +499,13 @@ function AssistantMessage(): ReactNode {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
+  // Whether the turn is one of the newest screenful, whose reasoning is never held: with the key
+  // and the running mark above, what each reasoning part reads of its turn (`ReasoningTurn`), one
+  // reading per turn rather than selectors of every part's own.
+  const newest = useAuiState(
+    (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
+  );
+  const reasoningTurn = useMemo(() => ({ newest, running, turn }), [newest, running, turn]);
   if (fromDispatch) {
     return (
       <div
@@ -535,9 +542,11 @@ function AssistantMessage(): ReactNode {
           writing…
         </p>
       ) : null}
-      <MessagePrimitive.Parts
-        components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
-      />
+      <ReasoningTurn.Provider value={reasoningTurn}>
+        <MessagePrimitive.Parts
+          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+        />
+      </ReasoningTurn.Provider>
     </div>
   );
 }

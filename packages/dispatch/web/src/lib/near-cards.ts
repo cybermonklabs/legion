@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { keyedListeners } from "./keyed-listeners";
 
@@ -127,19 +127,33 @@ export function useNearCards(
 /**
  * Whether the card `id` has come near the screen, or is one of the cards where the reader starts
  * (`kept`, `FIRST_CARDS`), which never hold; always where the browser reports no intersections.
- * It reads the card's nearness alone (`useSyncExternalStore`), so a card that comes near draws
- * again the component that reads it, and nothing else.
+ * A card that comes near draws again the component that reads it, and nothing else. Its one
+ * subscription is taken in the commit that draws the card, so no report of the card coming near
+ * is missed between that commit and a later effect, and `comingNear` is called in the report's
+ * own call, before the component draws again: what must happen before the card's work changes
+ * the page, such as a hold on the reader's line.
  */
-export function useCardNear(cards: NearCards, id: string, kept: boolean): boolean {
-  const subscribe = useCallback(
-    (listener: () => void) => cards.subscribe(id, listener),
-    [cards, id]
-  );
-  const near = useSyncExternalStore(subscribe, () => kept || cards.near(id));
+export function useCardNear(
+  cards: NearCards,
+  id: string,
+  kept: boolean,
+  comingNear?: () => void
+): boolean {
+  const coming = useRef(comingNear);
+  coming.current = comingNear;
+  const [, drawAgain] = useReducer((count: number) => count + 1, 0);
   // A kept card stays near once cards drawn beside it move it out of the kept screenful: its
   // work ran as it was drawn, and no hold comes back.
   useLayoutEffect(() => {
-    if (kept) cards.keep(id);
+    if (kept) {
+      cards.keep(id);
+      return;
+    }
+    if (cards.near(id)) return;
+    return cards.subscribe(id, () => {
+      coming.current?.();
+      drawAgain();
+    });
   }, [cards, id, kept]);
-  return near || !cards.watches;
+  return kept || cards.near(id) || !cards.watches;
 }
