@@ -304,16 +304,17 @@ func signInRule(boot bootConfig) identity.SignInRule {
 // identity, dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting, which signs nobody
 // in). It reads nothing: the issuer's discovery document is read when first needed
 // (oidc.CodeFlow.Run, which main starts at boot, or the first request), so a sign-in issuer that
-// is down at boot delays sign-ins and nothing else.
-func signInFlow(boot bootConfig) *oidc.CodeFlow {
-	return signInFlowOn(boot, clock.Real())
+// is down at boot delays sign-ins and nothing else. A test of its own pool's answers passes its
+// wait arm (oidc.WithWaitArm) in options; main passes none.
+func signInFlow(boot bootConfig, options ...oidc.LazyOption) *oidc.CodeFlow {
+	return signInFlowOn(boot, clock.Real(), options...)
 }
 
 // signInFlowOn is signInFlow with each refresh request's and revocation's bound, oidc.TokenTimeout,
 // armed on c (oidc.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
-// must move it to time out a request the pool holds. A test of its own pool's answers passes its
-// wait arm (oidc.WithWaitArm) in options, which then bounds those requests in c's place;
-// signInFlow passes none.
+// must move it to time out a request the pool holds. A wait arm in options (oidc.WithWaitArm)
+// replaces every IO bound of the flow with the test's give-up: the discovery read, the key read,
+// the code exchange, and each refresh and revocation in c's place.
 func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *oidc.CodeFlow {
 	if boot.SignInIssuer == "" {
 		return nil

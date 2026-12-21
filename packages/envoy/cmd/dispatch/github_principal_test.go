@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +84,7 @@ func (d principalDatabase) process(t *testing.T, pool *oidctest.Issuer, keys aut
 		People:     peoplestore.NewPgPeopleStore(d.database.Pool, keys, nil),
 		ServerURL:  principalOrigin,
 		Sessions:   d.sessions,
-		SignIn:     signInFlowOn(boot, clock.Real(), oidc.WithWaitArm(testwait.BoundArm(t))),
+		SignIn:     signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))),
 		SigningKey: keys,
 		Store:      d.database,
 	})

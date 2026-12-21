@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -581,12 +580,12 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 }
 
 // signInRouter is the router main serves for boot over people, with the sign-in pool's code flow
-// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlowOn on the wall clock, as signInFlow
-// builds it) armed with the test's give-up (docs/testing/a-product-bound-a-test-does-not-measure.md),
-// and a store of its own, whose event log's head GET /auth/whoami answers.
+// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), which the test arms with its
+// give-up (docs/testing/a-product-bound-a-test-does-not-measure.md), and a store of its own, whose
+// event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
-	flow := signInFlowOn(boot, clock.Real(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
