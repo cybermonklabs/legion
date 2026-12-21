@@ -2387,8 +2387,9 @@ type identifierRoleStack struct {
 	Process     *dispatchProcess
 	// servingOutput, on a stack with no Process of its own (the recovery exercise's database
 	// stack), is each line holding text that the Dispatch process serving its database has logged
-	// (servingLines).
+	// (servingLines), and servingAPI how a settle reaches that process (noteCompaction).
 	servingOutput      func(text string) (string, error)
+	servingAPI         identifierServingAPI
 	BinarySHA          string
 	Health             dispatchHealthzSnapshot
 	ClockAlignment     *identifierProcessAlignment
@@ -2443,6 +2444,9 @@ type identifierRoleStack struct {
 	// stack's process first migrated or wrote it: a row whose xmin committed before it was written by
 	// what served the database earlier (famMiscPriorStateClass).
 	startXact string
+	// compactionNotes are the documents a settle noted on the compaction queue of the stack's
+	// serving process itself (compactionReading).
+	compactionNotes identifierCompactionNotes
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -5869,7 +5873,8 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // spec vector pass to mark each issue version that a version the keyword fill wrote replaced
 // (identifierAwaitSpecVectors). It also waits for a listener_ready report
 // (identifierListenerReadyOwed), a document compaction the stack's serving process will make
-// (identifierCompactionOwed, over compactionReading) and the lapse of the sign-in confirmation of
+// (identifierCompactionOwed, over compactionReading, which first notes on that process's queue each
+// document no queue of it may hold, identifierCompactionToNote) and the lapse of the sign-in confirmation of
 // the person the stack signed in as (signInConfirmationBusy) due within readyLead, which its caller takes
 // from its place (identifierSettleReadyLead); a readyLead of 0, a settle's inside an open window,
 // waits for none of these three. A compaction it waits for has bounds of its own
