@@ -31,13 +31,43 @@ type SavedResult struct {
 	Listed, Total           int
 }
 
+type savedToolCall struct {
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// ReadSavedCall reads a stored step's call descriptor without its result text.
+func ReadSavedCall(raw json.RawMessage) (string, json.RawMessage, error) {
+	var call savedToolCall
+	if err := json.Unmarshal(raw, &call); err != nil {
+		return "", nil, err
+	}
+	return calledTool(call)
+}
+
+func calledTool(call savedToolCall) (string, json.RawMessage, error) {
+	switch call.Tool {
+	case "":
+		return "", nil, errors.New("the step names no tool call")
+	case "call_tool":
+		var named savedToolCall
+		if err := json.Unmarshal(call.Arguments, &named); err != nil || named.Tool == "" {
+			return "", nil, errors.New("the step names no underlying tool")
+		}
+		return named.Tool, named.Arguments, nil
+	case "search":
+		return "dispatch_search", call.Arguments, nil
+	case "read":
+		return "dispatch_read", call.Arguments, nil
+	default:
+		return call.Tool, call.Arguments, nil
+	}
+}
+
 func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	var step struct {
-		Call struct {
-			Tool      string          `json:"tool"`
-			Arguments json.RawMessage `json:"arguments"`
-		} `json:"call"`
-		Result string `json:"result"`
+		Call   savedToolCall `json:"call"`
+		Result string        `json:"result"`
 	}
 	if err := json.Unmarshal(body, &step); err != nil {
 		return SavedResult{}, fmt.Errorf("the step is not a tool step: %w", err)
@@ -48,23 +78,13 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	if !line || numbers == nil || step.Call.Tool == "" {
 		return SavedResult{}, errors.New("the step holds no call's answer")
 	}
-	r := SavedResult{Tool: step.Call.Tool, Arguments: step.Call.Arguments, ETag: numbers[4]}
+	tool, arguments, err := calledTool(step.Call)
+	if err != nil {
+		return SavedResult{}, err
+	}
+	r := SavedResult{Tool: tool, Arguments: arguments, ETag: numbers[4]}
 	r.Call, _ = strconv.Atoi(numbers[2])
 	r.Status, _ = strconv.Atoi(numbers[3])
-	switch step.Call.Tool {
-	case "call_tool":
-		var named struct {
-			Tool      string          `json:"tool"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if json.Unmarshal(step.Call.Arguments, &named) == nil && named.Tool != "" {
-			r.Tool, r.Arguments = named.Tool, named.Arguments
-		}
-	case "search":
-		r.Tool = "dispatch_search"
-	case "read":
-		r.Tool = "dispatch_read"
-	}
 	if line, content, found := strings.Cut(rest, "\n"); found {
 		if counts := resultTotalLine.FindStringSubmatch(line); counts != nil {
 			rest, r.Counted = content, true

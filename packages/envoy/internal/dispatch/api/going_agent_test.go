@@ -308,7 +308,7 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 		t.Fatalf("frames = %+v, %v", frames, err)
 	}
 	step, err := client.Step(ctx, agentwire.StepRequest{Run: id, LeaseToken: token, Kind: agentwire.StepTool, Step: 1,
-		Body: json.RawMessage(`{"call":{"tool":"dispatch_issues"},"result":"step 1, call 1: status 200\n[{\"key\":\"DEMO-1\"},{\"key\":\"DEMO-2\"}]"}`)})
+		Body: json.RawMessage(`{"call":{"tool":"dispatch_priorities"},"result":"step 1, call 1: status 200\n[{\"priority\":1},{\"priority\":2}]"}`)})
 	if err != nil || step.Sequence != 1 {
 		t.Fatalf("step = %+v, %v", step, err)
 	}
@@ -402,5 +402,233 @@ func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
 	var spent int
 	if err := db.Pool.QueryRow(ctx, `select (budget_used->>'calls')::int from going_runs where id = $1`, id).Scan(&spent); err != nil || spent != 6 {
 		t.Fatalf("persisted calls = %d, %v; want six, not double counted at End", spent, err)
+	}
+}
+
+func TestAgentSocketDiscardsBufferedReadAfterAuthorityLoss(t *testing.T) {
+	for _, tc := range []struct{ kind, loss string }{
+		{agentwire.KindRoute, "stop"}, {agentwire.KindRoute, "revoke"},
+		{agentwire.KindBlock, "stop"}, {agentwire.KindBlock, "revoke"},
+	} {
+		t.Run(tc.kind+"/"+tc.loss, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			entered, released := make(chan struct{}), make(chan struct{})
+			served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-released
+				_, _ = w.Write([]byte(`{"title":"undisclosed fixture"}`))
+			})
+			listener, err := served.listenAgentAtItsDirectory("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			t.Cleanup(func() { close(released) })
+			ctx, done := context.WithTimeout(t.Context(), 10*time.Second)
+			defer done()
+			id := startCommandBarRun(t, mux, "alice")
+			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+			claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "buffered-read"})
+			if err != nil || claim.Run == nil {
+				t.Fatalf("claim = %+v, %v", claim, err)
+			}
+			req := agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: tc.kind, Tool: "dispatch_priorities"}
+			if tc.kind == agentwire.KindBlock {
+				if _, err := client.Step(ctx, agentwire.StepRequest{Run: id, LeaseToken: claim.Run.LeaseToken,
+					Step: 1, Kind: agentwire.StepTool,
+					Body: json.RawMessage(`{"call":{"tool":"dispatch_priorities"},"result":"step 1, call 1: status 200\n[]"}`),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				req.Block = json.RawMessage(`{"kind":"metric","title":"Issues","steps":[{"step":1,"call":1}],"chain":[{"op":"count"}],"field":"count"}`)
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.Call(ctx, req)
+				result <- err
+			}()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("route did not start")
+			}
+			code := agentwire.CodeStaleLease
+			switch tc.loss {
+			case "stop":
+				if res := dispatchRequest(t, mux, http.MethodPut, commandBarRuns+"/"+id+"/state", map[string]string{"state": "stopped"}, "alice"); res.Code != http.StatusOK {
+					t.Fatalf("stop = %d %s", res.Code, res.Body)
+				}
+			case "revoke":
+				code = agentwire.CodeGrantEnded
+				if _, err := db.Pool.Exec(ctx, `delete from going_run_grants where run_id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			released <- struct{}{}
+			requireAgentCode(t, <-result, code)
+		})
+	}
+}
+
+func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
+	for _, revokeAt := range []string{"credential-read", "retry"} {
+		t.Run(revokeAt, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			id := startCommandBarRun(t, mux, "alice")
+			revoke := func(ctx context.Context) error {
+				_, err := db.Pool.Exec(ctx, `delete from going_run_grants where run_id = $1`, id)
+				return err
+			}
+			var calls atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 && revokeAt == "retry" {
+					if err := revoke(r.Context()); err != nil {
+						t.Errorf("revoke during provider retry: %v", err)
+					}
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"fixture":{"type":"noul","noul":0.9}},"usage":{"input_tokens":1,"output_tokens":1}}`))
+			}))
+			t.Cleanup(provider.Close)
+			served.deps.Decider = &Decider{timeout: 5 * time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+				Kind: agentloop.SystemOne, BaseURL: provider.URL, Token: func(ctx context.Context) (string, error) {
+					if revokeAt == "credential-read" {
+						return "fixture", revoke(ctx)
+					}
+					return "fixture", nil
+				},
+			}}}
+			listener, err := served.listenAgentAtItsDirectory("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			ctx, done := context.WithTimeout(t.Context(), 10*time.Second)
+			defer done()
+			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+			claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "provider-attempt"})
+			if err != nil || claim.Run == nil {
+				t.Fatalf("claim = %+v, %v", claim, err)
+			}
+			_, err = client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindDecision,
+				Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
+					Questions: map[string]agentloop.Question{"fixture": {Type: "noul"}}}})
+			requireAgentCode(t, err, agentwire.CodeGrantEnded)
+			var want int32
+			if revokeAt == "retry" {
+				want = 1
+			}
+			if got := calls.Load(); got != want {
+				t.Fatalf("provider received %d attempts, want %d before authority ended", got, want)
+			}
+		})
+	}
+}
+
+func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	var visible atomic.Bool
+	visible.Store(true)
+	served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/projects/DEMO/issues" {
+			http.NotFound(w, r)
+			return
+		}
+		if !visible.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	})
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	ctx, done := context.WithTimeout(t.Context(), 15*time.Second)
+	defer done()
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	run := startCommandBarRun(t, mux, "alice")
+	claim := func(instance string) (*agentwire.ClaimedRun, error) {
+		got, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: instance})
+		return got.Run, err
+	}
+	held, err := claim("first")
+	if err != nil || held == nil || held.ID != run {
+		t.Fatalf("claim = %+v, %v", held, err)
+	}
+	read, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: held.LeaseToken, Kind: agentwire.KindRoute,
+		Tool: "read_progress", Arguments: json.RawMessage(`{"project":"DEMO"}`)})
+	if err != nil || read.Status != http.StatusOK || string(read.Body) != "[]" {
+		t.Fatalf("read = %+v, %v", read, err)
+	}
+	save := func(number int, padding string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"call":   map[string]any{"tool": "read_progress", "arguments": map[string]string{"project": "DEMO"}},
+			"result": "step 1, call 1: status 200\n" + string(read.Body), "padding": padding,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: held.LeaseToken,
+			Step: number, Kind: agentwire.StepTool, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(1, "")
+	block := func(steps string) (agentwire.CallAnswer, error) {
+		return client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: held.LeaseToken, Kind: agentwire.KindBlock,
+			Block: json.RawMessage(`{"kind":"metric","title":"Issues","steps":` + steps +
+				`,"chain":[{"op":"count"}],"field":"count"}`)})
+	}
+	single := `[{"step":1,"call":1}]`
+	answer, err := block(single)
+	if err != nil || !strings.Contains(string(answer.Body), `"count":0`) {
+		t.Fatalf("authorized zero-row block = %+v, %v", answer, err)
+	}
+	expire := func() {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expire()
+	held, err = claim("authorized-takeover")
+	if err != nil || held == nil || len(held.History) != 1 || len(held.History[0].Body) == 0 {
+		t.Fatalf("authorized takeover failed to retain replay history: %+v %v", held, err)
+	}
+	visible.Store(false)
+	_, err = block(single)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	expire()
+	rejected, err := claim("inaccessible-takeover")
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	if rejected != nil {
+		t.Fatal("inaccessible takeover returned history")
+	}
+	visible.Store(true)
+	expire()
+	held, err = claim("restored-takeover")
+	if err != nil || held == nil {
+		t.Fatalf("restored takeover = %+v %v", held, err)
+	}
+	save(2, strings.Repeat("a", 600<<10))
+	save(3, strings.Repeat("b", 600<<10))
+	_, err = block(`[{"step":2,"call":1},{"step":3,"call":1}]`)
+	requireAgentCode(t, err, agentwire.CodeBlockRefused)
+	if !strings.Contains(err.Error(), "saved step bodies and whole answers use") {
+		t.Fatalf("block did not refuse before reading oversized payloads: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from going_run_grants where run_id = $1`, run); err != nil {
+		t.Fatal(err)
+	}
+	expire()
+	rejected, err = claim("revoked-takeover")
+	requireAgentCode(t, err, agentwire.CodeGrantEnded)
+	if rejected != nil {
+		t.Fatal("revoked takeover returned history")
 	}
 }

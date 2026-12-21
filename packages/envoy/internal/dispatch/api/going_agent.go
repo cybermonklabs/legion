@@ -262,6 +262,10 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 		if run != nil || err != nil {
 			done()
 			if err != nil {
+				var refusal *agentwire.Error
+				if errors.As(err, &refusal) {
+					return agentwire.ClaimAnswer{}, refusal
+				}
 				return agentwire.ClaimAnswer{}, goingAgentFailed(agentwire.CallClaim, err)
 			}
 			return agentwire.ClaimAnswer{Run: run}, nil
@@ -283,6 +287,35 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	run, err := goingrun.Claim(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
 	if err != nil || run == nil {
 		return nil, err
+	}
+	authority := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken}
+	caller, refusal := a.authorizeCall(ctx, authority)
+	if refusal != nil {
+		return nil, refusal
+	}
+	if len(run.History) != 0 {
+		checked := make(map[string]bool)
+		for _, step := range run.History {
+			if step.Kind != agentwire.StepTool {
+				continue
+			}
+			tool, args, err := agentwire.ReadSavedCall(step.Source)
+			if err != nil {
+				return nil, goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
+			}
+			var roster []byte
+			if tool == "read_roster" {
+				if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && !saved.Cut && !saved.Shortened {
+					roster = saved.Body
+				}
+			}
+			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
+				return nil, refusal
+			}
+		}
+		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
+			return nil, refusal
+		}
 	}
 	claimed := &agentwire.ClaimedRun{ID: run.ID, Conversation: run.Conversation, Words: run.Words,
 		Kind: run.Kind, Level: run.Level, Mode: run.Mode, Shape: run.Shape, Decider: a.s.deps.Decider != nil,

@@ -64,17 +64,29 @@ func (d *Decider) Reachable(ctx context.Context) bool {
 // by goingDecisionTime. A token that cannot be read is ErrDecisionModelUnreachable, wrapping why,
 // with no request made; every other outcome is agentloop.Decide's own, a fault included.
 func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage) (agentloop.DecideResult, error) {
+	return d.decide(ctx, questions, state, nil)
+}
+
+// decide authorizes each transport attempt after the token source returns.
+func (d *Decider) decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
 	model := d.model
 	read := model.Endpoint.Token
 	// The transport reads the token on the goroutine of the call, once per attempt, so the
 	// attempts of this one call never read it at once.
-	var unread error
+	var unread, unauthorized error
 	model.Endpoint.Token = func(ctx context.Context) (string, error) {
 		token, err := read(ctx)
 		if err != nil {
 			unread = err
+			return "", err
 		}
-		return token, err
+		if authorize != nil {
+			if err := authorize(ctx); err != nil {
+				unauthorized = err
+				return "", err
+			}
+		}
+		return token, nil
 	}
 	result, err := agentloop.Decide(ctx, agentloop.DecideRequest{
 		Model:     model,
@@ -82,6 +94,9 @@ func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Que
 		Questions: questions,
 		Bounds:    agentloop.Bounds{Time: d.timeout},
 	})
+	if unauthorized != nil {
+		return agentloop.DecideResult{}, unauthorized
+	}
 	if err == nil && unread != nil {
 		return agentloop.DecideResult{}, fmt.Errorf("%w: %w", ErrDecisionModelUnreachable, unread)
 	}

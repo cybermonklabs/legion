@@ -49,6 +49,8 @@ type SavedStep struct {
 	Kind   string
 	Note   string
 	Body   json.RawMessage
+	// Source is the call descriptor for a tool step, even after its body is compacted.
+	Source json.RawMessage
 }
 
 // Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
@@ -162,13 +164,15 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 			select step from going_run_steps where run_id = $1::uuid and kind = 'model'
 			order by step desc offset $2 limit 1
 		), history as (
-			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body
+			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
+			  case when kind = 'tool' then body->'call' end as source
 			from going_run_steps where run_id = $1::uuid
 		), sized as (
-			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0)), 0) > $3 as too_large
+			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0) +
+			  coalesce(octet_length(source::text), 0)), 0) > $3 as too_large
 			from history
 		)
-		select s.too_large, h.step, h.kind, h.note, h.body
+		select s.too_large, h.step, h.kind, h.note, h.body, h.source
 		from sized s left join history h on not s.too_large order by h.step
 	`, id, historyFullTurns-1, historyByteLimit)
 	if err != nil {
@@ -180,15 +184,15 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 		var tooLarge bool
 		var number *int
 		var kind, note *string
-		var body []byte
-		if err := rows.Scan(&tooLarge, &number, &kind, &note, &body); err != nil {
+		var body, source []byte
+		if err := rows.Scan(&tooLarge, &number, &kind, &note, &body, &source); err != nil {
 			return nil, false, err
 		}
 		if tooLarge {
 			return nil, true, nil
 		}
 		if number != nil {
-			history = append(history, SavedStep{Number: *number, Kind: *kind, Note: *note, Body: body})
+			history = append(history, SavedStep{Number: *number, Kind: *kind, Note: *note, Body: body, Source: source})
 		}
 	}
 	return history, false, rows.Err()
