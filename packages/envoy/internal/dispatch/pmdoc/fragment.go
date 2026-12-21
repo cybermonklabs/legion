@@ -1115,3 +1115,59 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 		return fragmentWord
 	}
 }
+
+// CodeSpans is the code spans of text as CommonMark pairs backtick runs into them: a run opens a
+// span that the next run of the same length closes, and a run that no such run follows is text.
+// Each span is the offset of its opening run and the offset past its closing run, in text order.
+// A backtick a backslash escapes (escapedByBackslashes) opens no span, and the rest of its run is
+// a run of its own; inside a span a backslash escapes nothing, so a closing run is never escaped.
+func CodeSpans(text string) [][2]int {
+	var spans [][2]int
+	for index := 0; index < len(text); {
+		if text[index] != '`' || escapedByBackslashes(text, index) {
+			index++
+			continue
+		}
+		runEnd := index
+		for runEnd < len(text) && text[runEnd] == '`' {
+			runEnd++
+		}
+		fence := text[index:runEnd]
+		closer := indexFrom(text, fence, runEnd)
+		for closer >= 0 && closer+len(fence) < len(text) && text[closer+len(fence)] == '`' {
+			// A longer run is not this span's closer; skip past it.
+			past := closer
+			for past < len(text) && text[past] == '`' {
+				past++
+			}
+			closer = indexFrom(text, fence, past)
+		}
+		if closer < 0 {
+			index = runEnd
+			continue
+		}
+		spans = append(spans, [2]int{index, closer + len(fence)})
+		index = closer + len(fence)
+	}
+	return spans
+}
+
+// WithoutBacktickEscapes is text that lies outside every code span of a line (CodeSpans), with
+// the backslash that escapes a backtick (escapedByBackslashes) taken off: it says that backtick is
+// text and opens no span, and is no text itself. Every other backslash is text. text starts at its
+// line's start or just past a span's closing backtick, so the backslashes before each of its
+// backticks are all in it.
+func WithoutBacktickEscapes(text string) string {
+	if !strings.Contains(text, "\\`") {
+		return text
+	}
+	var unescaped strings.Builder
+	unescaped.Grow(len(text))
+	for index := range len(text) {
+		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && escapedByBackslashes(text, index+1) {
+			continue
+		}
+		unescaped.WriteByte(text[index])
+	}
+	return unescaped.String()
+}

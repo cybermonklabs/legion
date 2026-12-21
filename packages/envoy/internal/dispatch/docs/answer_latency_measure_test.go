@@ -67,7 +67,7 @@ const (
 // before the page reconnects with it.
 const staleKeystrokes = 200
 
-// answerLatencySize is one document measured: the prose fixture (proseMarkdownMeasured), of
+// answerLatencySize is one document measured: the prose fixture (proseMarkdown), of
 // headings, marked-up paragraphs, lists, tables and code, up to bytes of markdown.
 type answerLatencySize struct {
 	name  string
@@ -197,7 +197,8 @@ func answerLatencySizesChosen(t *testing.T) []answerLatencySize {
 // stale pages asking from states those answers left them holding, with all three typing.
 func measureAnswersOf(t *testing.T, service *Service, database *store.Store, serverURL string, issue int, size answerLatencySize, reconnects, stale int, settlements *atomic.Int64, random *rand.Rand) []answerSample {
 	t.Helper()
-	markdown, measured := proseMarkdownMeasured(t, size.bytes)
+	markdown := proseMarkdown(t, size.bytes)
+	measured := pmdoc.MeasureDocument(markdown)
 	artifactID := createIssueDocument(t, database, issue, markdown)
 	seedServiceText(t, service, artifactID, markdown)
 	writers := startLiveWriters(t, serverURL, artifactID, random)
