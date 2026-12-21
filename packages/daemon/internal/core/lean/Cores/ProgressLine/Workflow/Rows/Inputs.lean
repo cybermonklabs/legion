@@ -42,13 +42,14 @@ def inputTail (st : Stepping) (id : String) (input : Task) (why : FailedInput) (
       break
   return st
 
+/-- `returnInput` withdraws the place the input leaves, then enters it at the returned place. -/
 theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     returnInput st id place why carried =
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-      inputTail st id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 } why
-        carried := by
+      inputTail (leftFrom st X place) id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+        why carried := by
   unfold returnInput inputTail
-  simp only [Id.run_bind, id_pure, id_run, id_bind]
+  simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks]
 
 theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : FailedInput) :
     (setAgentWaitFailure st ep why).s.tasks = st.s.tasks ∧ (setAgentWaitFailure st ep why).effects = st.effects := by
@@ -82,6 +83,14 @@ theorem countP_oweFailedFrom (p : Effect → Bool) (hp : ∀ (e : Effect) (w : F
 
 theorem isStart_failed (i : String) (e : Effect) (w : FailedInput) :
     isStart i { e with owe.failed := w } = isStart i e := rfl
+
+/-- Leaving appends only moots, so it preserves counts that exclude them. -/
+theorem count_leftFrom (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = EffectMoot → p e = false)
+    (st : Stepping) (T : Task) (P : Int64) : count p (leftFrom st T P) = count p st := by
+  unfold leftFrom
+  split
+  · exact count_mootOwed p hm _ _ _
+  · rfl
 
 /-- What one input's tail leaves: only the input's index written, its key the one it was written with,
 the input's start owed or held, and no task's start removed. -/
@@ -179,12 +188,19 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   have heq := returnInput_eq st id place why carried
   rw [hkk] at heq
   let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
-  have hout : out = inputTail st id X1 why carried := heq
+  have hout : out = inputTail (leftFrom st X place) id X1 why carried := heq
+  have hLt : (leftFrom st X place).s.tasks = st.s.tasks := leftFrom_tasks st X place
+  have hLs : ∀ i, count (isStart i) (leftFrom st X place) = count (isStart i) st := fun i =>
+    count_leftFrom _ (moot_not_start i) st X place
+  generalize hLdef : leftFrom st X place = L at hout hLt hLs
   have hs : stepAt X1 X1.«at» = stepAt X place := rfl
-  obtain ⟨hfr, hkey, hst, hge, hent⟩ := inputTail_spec st id X1 why carried k hkk hk hid hid
+  obtain ⟨hfr, hkey, hst, hge, hent⟩ := inputTail_spec L id X1 why carried k (by rw [hLt]; exact hkk)
+    (by rw [hLt]; exact hk) (by rw [hLt]; exact hid) hid
     (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm)
-  rw [← hout] at hfr hkey hst hge hent
-  refine ⟨?_, fun j hj => ?_, ?_, hst, hge, ?_⟩
+  rw [← hout, hLt] at hfr
+  rw [← hout] at hkey hst hge hent
+  simp only [starts] at hst hge ⊢
+  refine ⟨?_, fun j hj => ?_, ?_, by rw [← hLs]; exact hst, fun i => by rw [← hLs]; exact hge i, ?_⟩
   · rw [hfr.1]; simp [putTask]
   · rw [hfr.2.1 j hj]
     simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]

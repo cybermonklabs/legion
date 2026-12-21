@@ -29,8 +29,8 @@ made (`takeMerge`) where the issue's pull request merged to main.
 - `merged_gate_takes_merge`: under the loader's contract on a `Settle`'s state (`GatePullLoaded`, LEGION's decision of
   2026-12-17 05:01Z: a task at its merge's gate has its own pull request loaded), the move of such a task (`MergedAtGate`:
   its merge next, no link holding the close, no hold of the owner's retro) takes the merge already made: the task is
-  verifying, `take_merge` is emitted, and no start is owed. `Faults/MergedGateUnloaded.lean` breaks the contract: the
-  merger's start is owed (`unloaded_owes_merger`), and the statement without the contract is refuted.
+  verifying, `take_merge` is emitted, and no start is owed. The move reads the moving task's own pull request, so the
+  take holds even if the loader contract is broken (`Witnesses/MergedGateUnloaded.lean`).
 - `revoke_skips_merged`: the second question of the review (its B5): a task that stands as on main, which holds no task
   that needs it (`inputDone`), is never returned by the revoke (`returnInputs`): `revocable` is false for it
   (`revocable_false_of_standsOnMain`), and the return of a failure's inputs leaves it as it was, over every stepping
@@ -178,7 +178,7 @@ instance (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : 
 /-- Under the loader's contract, the gate that lets such a task through takes the merge: from every stepping (the
 settle's own at the task's move among them, `settleAt`, whose state's pull request is the `Settle`'s), the move on
 (`moveOn`) leaves the task verifying, emits `take_merge`, and owes no start: the merger is not started for a merge
-already made (LEGION's decision of 2026-12-17 05:01Z). `Faults/MergedGateUnloaded.lean` shows the contract is needed. -/
+already made. The move reads the moving task's own pull request, so the loader contract is no longer needed. -/
 theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (h : MergedAtGate x j) (hL : GatePullLoaded x.s) : TakesMerge x j c n w := by
   obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold⟩ := h
@@ -236,8 +236,8 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
     (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
-      unfold takesMergeAtMove
-      simp [hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
+      unfold takesMergeAtMove onMainByOwnPullRequest
+      simp [hcl, hm'.1, hm'.2, hc])
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']

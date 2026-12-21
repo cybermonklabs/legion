@@ -638,6 +638,23 @@ theorem ReturnStep.emits {q X : Stepping} {k : Nat} {id : String} (l : List Effe
   obtain ⟨h1, h2, ⟨m, h3⟩, h4⟩ := hp
   exact ⟨h1, h2, ⟨m ++ [{ e with id := p.s.lastEffect + 1 }], by simp [emit, h3]⟩, h4⟩
 
+private theorem return_left_shape (st : Stepping) (t : Task) (d : Int64) :
+    ∃ ow L m, leftFrom st t d =
+      { st with s := { st.s with owed := ow, lastEffect := L }, effects := st.effects ++ m } := by
+  unfold leftFrom
+  split
+  · rw [mootOwed_eq]
+    exact ⟨_, _, _, rfl⟩
+  · exact ⟨st.s.owed, st.s.lastEffect, [], by rw [List.append_nil]⟩
+
+/-- A return after leaving also returns from the preceding state, including the appended effects. -/
+theorem ReturnStep.of_left {q r : Stepping} {k : Nat} {id : String} {ow : List Owed} {L : Core.EffectID}
+    {m : List Effect}
+    (h : ReturnStep { q with s := { q.s with owed := ow, lastEffect := L }, effects := q.effects ++ m } r k id) :
+    ReturnStep q r k id := by
+  obtain ⟨h1, h2, ⟨m', h3⟩, h4⟩ := h
+  exact ⟨h1, h2, ⟨m ++ m', by rw [h3, List.append_assoc]⟩, h4⟩
+
 theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id)) (input : Task)
     (c : Handoff) (why : FailedInput)
     (hid : input.id = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).id)
@@ -791,11 +808,12 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
   let input := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
   if !revocable input || lastImplementation input == 0 then st
   else
+    let q := leftFrom st input (lastImplementation input)
     let moved := returnedInput st.s id
-    let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
+    let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
       carried "" default
-    markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
-      st.effects.length id (returnWhy st.s t row id)
+    markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
+      q.effects.length id (returnWhy st.s t row id)
 
 def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
     List String → List (String × List Effect × List Effect) × Stepping
@@ -839,11 +857,13 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
     (h : (!revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = false) :
     returnInputStep st t row carried id =
+      let q := leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)
+        (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
       let moved := returnedInput st.s id
-      let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
+      let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
         carried "" default
-      markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
-        st.effects.length id (returnWhy st.s t row id) := by
+      markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
+        q.effects.length id (returnWhy st.s t row id) := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
 
 theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
@@ -862,14 +882,15 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
   unfold returnInput returnedInput
   simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
 
-/-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
-the entry of the moved task, the failure written into its owe, then the search for its start. The settle's last pass
-(`returnLacking`) returns each task so. -/
+/-- The return of `id` withdraws its old place, enters the moved task, marks its failure, then searches
+for its start. The settle's last pass (`returnLacking`) returns each task so. -/
 def returnMoved (st : Stepping) (id : String) (why : FailedInput) : Stepping :=
+  let q := leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)
+    (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
   let moved := returnedInput st.s id
-  let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true default ""
+  let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true default ""
     default
-  markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id why } st.effects.length id why
+  markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id why } q.effects.length id why
 
 theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
@@ -944,7 +965,12 @@ private theorem returnInputStep_returnStep {q : Stepping} {id : String} (hfound 
     ReturnStep q (returnInputStep q t row carried id) (taskIndex q.s.tasks id).1 id := by
   obtain ⟨hid, hat, hl⟩ := returnedInput_keeps q.s id
   rw [returnInputStep_moved q t row carried id hmove]
-  exact returnStep_shape hfound (returnedInput q.s id) carried (returnWhy q.s t row id) hid hat hl
+  obtain ⟨ow, L, m, hL⟩ := return_left_shape q (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)
+    (lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default))
+  simp only [hL]
+  refine ReturnStep.of_left (ow := ow) (L := L) (m := m) ?_
+  exact returnStep_shape (q := { q with s := { q.s with owed := ow, lastEffect := L }, effects := q.effects ++ m })
+    hfound (returnedInput q.s id) carried (returnWhy q.s t row id) hid hat hl
 
 private theorem forIn_yield_invariant {α β : Type} (l : List α) (init : β) (g : α → β → β) (P : β → Prop)
     (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (g a b)) :
@@ -1527,31 +1553,34 @@ theorem emits_effects (l : List Effect) (X : Stepping) :
   · simp [emit, h1]
   · simp [h2]
 
-/-- The returned input's entry effects, with the failure details written from where they start. The failure
-marking independently specifies the last matching owe, or leaves the effects unchanged. -/
+/-- The returned input's entry effects after the withdrawal of its old place, with failure details
+written from where the entry starts. -/
 theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (hmove : (!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = false) :
+    let q := leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
     ∃ entered marked,
-      (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-        (returnedInput p.s id) true carried "" default).effects = p.effects ++ entered ∧
-      FailureMark (p.effects ++ entered) marked p.effects.length id (returnWhy p.s t row id) ∧
+      (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        (returnedInput p.s id) true carried "" default).effects = q.effects ++ entered ∧
+      FailureMark (q.effects ++ entered) marked q.effects.length id (returnWhy p.s t row id) ∧
       (returnInputStep p t row carried id).effects = marked := by
+  intro q
   obtain ⟨-, -, entered, he⟩ := enter_append
-    { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+    { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
     (returnedInput p.s id) true carried "" default
   let X : Stepping :=
-    { (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+    { (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
         (returnedInput p.s id) true carried "" default) with
       effects := oweFailedFrom
-        (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
           (returnedInput p.s id) true carried "" default).effects
-        p.effects.length id (returnWhy p.s t row id) }
-  obtain ⟨ws, hw⟩ := markAgentWait_eq X p.effects.length id (returnWhy p.s t row id)
-  refine ⟨entered, oweFailedFrom (p.effects ++ entered) p.effects.length id (returnWhy p.s t row id),
+        q.effects.length id (returnWhy p.s t row id) }
+  obtain ⟨ws, hw⟩ := markAgentWait_eq X q.effects.length id (returnWhy p.s t row id)
+  refine ⟨entered, oweFailedFrom (q.effects ++ entered) q.effects.length id (returnWhy p.s t row id),
     he, oweFailedFrom_last_returned_owe _ _ _ _, ?_⟩
   rw [returnInputStep_moved p t row carried id hmove]
-  show (markAgentWait X p.effects.length id (returnWhy p.s t row id)).effects = _
+  show (markAgentWait X q.effects.length id (returnWhy p.s t row id)).effects = _
   rw [hw]
   show oweFailedFrom _ _ _ _ = _
   rw [he]
