@@ -1589,8 +1589,9 @@ theorem stays_step (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) (h
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact Stays.returnLacking (Stays.joinCarried (Stays.releaseHeldRetro (Stays.endOverRuns
-      (Stays.settleAttestations (x := { s, effects := [], «at» := e.«at» }) hS hN))))
+    exact Stays.returnLacking (Rows.oweCarriedReruns_induct _ (Stays.joinCarried (Stays.releaseHeldRetro
+      (Stays.endOverRuns (Stays.settleAttestations (x := { s, effects := [], «at» := e.«at» }) hS hN))))
+      (fun _ _ _ hx => Stays.oweRerun hx))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

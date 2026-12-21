@@ -4801,7 +4801,8 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
 /-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
+made again, the carried reruns that nothing starts are started (ee7c1f79), and the tasks whose own head's read lacks an
+input return (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
@@ -4810,7 +4811,8 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
+  exact (Ok.returnLacking (Rows.oweCarriedReruns_induct _ (Ok.joinCarried h3)
+    (fun _ _ _ hx => Ok.oweRerun hx (Or.inr (Or.inr he)))) he).good
 
 /-! ### A run's end, on the pass -/
 

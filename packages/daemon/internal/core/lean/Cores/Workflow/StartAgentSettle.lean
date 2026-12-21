@@ -348,15 +348,17 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+release of held retros, the join of the carried joins, the start of the carried reruns (ee7c1f79) and the return pass,
+in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+  show AgentInv (returnLacking (oweCarriedReruns
+    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none))))).s
+  exact returnLacking_keeps _ (Rows.oweCarriedReruns_induct (P := fun x => AgentInv x.s) _
+    (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _ (settleAttestations_keeps_of hmove _ h))))
+    (fun x ti why hx => oweRerun_keeps x ti why hx))
 
 end StartAgentSettle
 

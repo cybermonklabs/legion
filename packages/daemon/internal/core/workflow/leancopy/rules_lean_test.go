@@ -2134,6 +2134,41 @@ func TestLean_Faults_LastRerunIdles_control_stale(t *testing.T) {
 	faultsLastRerunIdles.Check(t, "Workflow.Faults.LastRerunIdles.control_stale")
 }
 
+// ee7c1f79: the old settle, which starts no stale step a re-admission carried, refuted by CarriedStarts over the
+// settle's pass, with the copy's controls: the start owed or held, and an owed start not owed twice.
+
+var faultsCarriedRerunsIdle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CarriedRerunsIdle",
+	"Workflow.Faults.CarriedRerunsIdle.oweCarriedReruns_starts",
+	"Workflow.Faults.CarriedRerunsIdle.fires",
+	"Workflow.Faults.CarriedRerunsIdle.refutes",
+	"Workflow.Faults.CarriedRerunsIdle.control",
+	"Workflow.Faults.CarriedRerunsIdle.control_here",
+	"Workflow.Faults.CarriedRerunsIdle.control_owed")
+
+func TestLean_Faults_CarriedRerunsIdle_oweCarriedReruns_starts(t *testing.T) {
+	faultsCarriedRerunsIdle.Check(t, "Workflow.Faults.CarriedRerunsIdle.oweCarriedReruns_starts")
+}
+
+func TestLean_Faults_CarriedRerunsIdle_fires(t *testing.T) {
+	faultsCarriedRerunsIdle.Check(t, "Workflow.Faults.CarriedRerunsIdle.fires")
+}
+
+func TestLean_Faults_CarriedRerunsIdle_refutes(t *testing.T) {
+	faultsCarriedRerunsIdle.Check(t, "Workflow.Faults.CarriedRerunsIdle.refutes")
+}
+
+func TestLean_Faults_CarriedRerunsIdle_control(t *testing.T) {
+	faultsCarriedRerunsIdle.Check(t, "Workflow.Faults.CarriedRerunsIdle.control")
+}
+
+func TestLean_Faults_CarriedRerunsIdle_control_here(t *testing.T) {
+	faultsCarriedRerunsIdle.Check(t, "Workflow.Faults.CarriedRerunsIdle.control_here")
+}
+
+func TestLean_Faults_CarriedRerunsIdle_control_owed(t *testing.T) {
+	faultsCarriedRerunsIdle.Check(t, "Workflow.Faults.CarriedRerunsIdle.control_owed")
+}
+
 // W2: a review decides the members of the round alone, and only members wait on GitHub (CoreDeletions' gap 8); the
 // table on the step, and the old readings planted, each refuted by its rule, with the copy's controls.
 

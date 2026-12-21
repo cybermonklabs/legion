@@ -500,8 +500,8 @@ retro held for children is released or held again, the carried joins are asked, 
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
   unfold settle
   obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
-  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
-    (KeepsMerged.endOverRuns hk))))
+  exact mout_keepsR hr (KeepsMerged.returnLacking (Rows.oweCarriedReruns_induct _ (KeepsMerged.joinCarried
+    (KeepsMerged.releaseHeldRetro (KeepsMerged.endOverRuns hk))) (fun _ _ _ hx => KeepsMerged.oweRerun hx)))
 
 theorem low_of_passed_false {T : Task} (h : stepsPassed T = false) : onMain T = true → stepsPassed T = false :=
   fun _ => h

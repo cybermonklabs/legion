@@ -193,6 +193,7 @@
       "Cores.Workflow.Faults.ClarifySilent",
       "Cores.Workflow.Faults.OnMainOutsideMoves",
       "Cores.Workflow.Faults.LastRerunIdles",
+      "Cores.Workflow.Faults.CarriedRerunsIdle",
       "Cores.Workflow.Witnesses.ClearedEntryReview",
       "Cores.Workflow.Faults.ClearedEntryMoves",
       "Cores.Workflow.RoundMembers",
@@ -5906,6 +5907,36 @@
       "name": "Workflow.Faults.LastRerunIdles.control_stale",
       "module": "Cores.Workflow.Faults.LastRerunIdles",
       "test": "TestLean_Faults_LastRerunIdles_control_stale"
+    },
+    {
+      "name": "Workflow.Faults.CarriedRerunsIdle.oweCarriedReruns_starts",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "test": "TestLean_Faults_CarriedRerunsIdle_oweCarriedReruns_starts"
+    },
+    {
+      "name": "Workflow.Faults.CarriedRerunsIdle.fires",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "test": "TestLean_Faults_CarriedRerunsIdle_fires"
+    },
+    {
+      "name": "Workflow.Faults.CarriedRerunsIdle.refutes",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "test": "TestLean_Faults_CarriedRerunsIdle_refutes"
+    },
+    {
+      "name": "Workflow.Faults.CarriedRerunsIdle.control",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "test": "TestLean_Faults_CarriedRerunsIdle_control"
+    },
+    {
+      "name": "Workflow.Faults.CarriedRerunsIdle.control_here",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "test": "TestLean_Faults_CarriedRerunsIdle_control_here"
+    },
+    {
+      "name": "Workflow.Faults.CarriedRerunsIdle.control_owed",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "test": "TestLean_Faults_CarriedRerunsIdle_control_owed"
     },
     {
       "name": "Workflow.step_merged_never_back",
@@ -12432,6 +12463,16 @@
       "test": "TestLean_Faults_LastRerunIdles_refutes",
       "valid": "Workflow.Faults.LastRerunIdles.control",
       "valid_test": "TestLean_Faults_LastRerunIdles_control"
+    },
+    {
+      "id": "carried-reruns-idle",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CarriedRerunsIdle",
+      "refutes": "Workflow.Faults.CarriedRerunsIdle.oweCarriedReruns_starts",
+      "witness": "Workflow.Faults.CarriedRerunsIdle.refutes",
+      "test": "TestLean_Faults_CarriedRerunsIdle_refutes",
+      "valid": "Workflow.Faults.CarriedRerunsIdle.control",
+      "valid_test": "TestLean_Faults_CarriedRerunsIdle_control"
     },
     {
       "id": "merged-passed-pull-request-moves",

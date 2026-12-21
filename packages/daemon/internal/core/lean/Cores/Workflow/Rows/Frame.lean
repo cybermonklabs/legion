@@ -578,6 +578,57 @@ theorem reruns_take {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes 
     rw [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne hk, ← List.getD_eq_getElem?_getD, hP]
     exact hr
 
+/-! ### The start of the carried reruns (`oweCarriedReruns`, ee7c1f79) -/
+
+/-- What every start of a stale step at the merge keeps (`oweRerun`), the settle's pass of the carried reruns keeps. -/
+theorem oweCarriedReruns_induct {P : Stepping → Prop} (st : Stepping) (h : P st)
+    (hstep : ∀ x ti why, P x → P (oweRerun x ti why)) : P (oweCarriedReruns st) := by
+  unfold oweCarriedReruns
+  generalize List.range st.s.tasks.length = l
+  induction l generalizing st with
+  | nil => exact h
+  | cons ti l ih =>
+    refine ih _ ?_
+    unfold oweCarriedRerun
+    dsimp only
+    split
+    · exact h
+    · split
+      · exact h
+      · exact hstep _ _ _ h
+
+theorem oweCarriedReruns_tasks (st : Stepping) : (oweCarriedReruns st).s.tasks = st.s.tasks :=
+  oweCarriedReruns_induct (P := fun x => x.s.tasks = st.s.tasks) st rfl
+    (fun x ti why hx => (oweRerun_tasks x ti why).trans hx)
+
+/-- Where no task stands at its merge with reruns, the start of the carried reruns changes nothing. -/
+theorem oweCarriedReruns_of_none (st : Stepping)
+    (h : ∀ t ∈ st.s.tasks, t.reruns = [] ∨ standing t ≠ Merging) : oweCarriedReruns st = st := by
+  have hg : ∀ ti, (st.s.tasks.getD ti default).reruns = [] ∨ standing (st.s.tasks.getD ti default) ≠ Merging := by
+    intro ti
+    by_cases hti : ti < st.s.tasks.length
+    · exact h _ (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti]; exact List.getElem_mem hti)
+    · left
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]
+      rfl
+  have hstep : ∀ ti, oweCarriedRerun st ti = st := by
+    intro ti
+    unfold oweCarriedRerun
+    dsimp only
+    rcases hg ti with hr | hs
+    · rw [hr]
+      rfl
+    · split
+      · rfl
+      · rw [if_pos (by simp [hs])]
+  unfold oweCarriedReruns
+  generalize List.range st.s.tasks.length = l
+  induction l with
+  | nil => rfl
+  | cons ti l ih =>
+    rw [List.foldl_cons, hstep ti]
+    exact ih
+
 /-- `enterReady` writes at most the task at its id's index, keeping its key. -/
 theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
