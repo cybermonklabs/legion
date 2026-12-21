@@ -375,6 +375,7 @@ type StagingLeft struct {
 	Reason       string
 	Run          int64  // zero for a conflict
 	Test         string // failed target, cancelled works or conflicting files
+	Log          string // the failed build's log line of an own failure's target; empty for none
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time // database-derived retry time for infrastructure endings

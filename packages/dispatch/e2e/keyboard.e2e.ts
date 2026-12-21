@@ -11,8 +11,7 @@ import { asUser } from "./users";
  * roving are in `keyboard.stub.e2e.ts`.
  */
 
-// @pr: Create through answer to close: the create itself - c opens the dialog, and the issue the API returns is the one the SPA opens.
-test("c opens the create dialog; project and title create an issue the API returns and the SPA opens @pr", async ({
+test("c opens the create dialog; project and title create an issue the API returns and the SPA opens", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
