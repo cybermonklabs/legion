@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -90,13 +91,79 @@ func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
 	}
 }
 
-func githubSessionTestDir(t *testing.T) string {
-	t.Helper()
-	dir := testtmp.Dir(t, githubSessionSocket)
-	canonical, err := filepath.EvalSymlinks(dir)
+func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
+	unsafe, err := filepath.EvalSymlinks(testtmp.Dir(t, filepath.Join(strings.Repeat("x", 24), githubSessionSocket)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(unsafe, 0775); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", unsafe)
+	rejected := testtmp.Dir(t, githubSessionSocket)
+	if filepath.Dir(rejected) != unsafe {
+		t.Fatal("control: the short-socket directory helper did not select the unsafe base")
+	}
+	logGitHubSessionFixtureModes(t, "rejected candidate", rejected)
+	if root, err := openGitHubSessionDir(rejected); err == nil {
+		root.Close()
+		t.Fatal("control: the relay accepted a group-writable non-sticky ancestor")
+	} else if !strings.Contains(err.Error(), "an ancestor can be replaced by another user") {
+		t.Fatalf("control: the relay refused for a different reason: %v", err)
+	}
+
+	selected := githubSessionTestDir(t)
+	logGitHubSessionFixtureModes(t, "selected fixture", selected)
+	root, err := openGitHubSessionDir(selected)
+	if err != nil {
+		t.Fatalf("the selected fixture cannot start a relay: %v", err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func logGitHubSessionFixtureModes(t *testing.T, label, dir string) {
+	t.Helper()
+	for depth := 0; ; depth++ {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid, ok := fileOwner(info)
+		if !ok {
+			t.Fatal("the fixture path has no owner")
+		}
+		t.Logf("%s depth=%d mode=%s uid=%d euid=%d", label, depth, info.Mode(), uid, os.Geteuid())
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return
+		}
+		dir = parent
+	}
+}
+
+func githubSessionTestDir(t *testing.T) string {
+	t.Helper()
+	var canonical string
+	testtmp.WithoutAccepting(t, githubSessionSocket, "", func(candidate string) error {
+		dir, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return err
+		}
+		if size := len(filepath.Join(dir, githubSessionSocket)); size > testtmp.MaxSocketPath {
+			return fmt.Errorf("canonical socket path is %d bytes (limit %d)", size, testtmp.MaxSocketPath)
+		}
+		root, err := openGitHubSessionDir(dir)
+		if err != nil {
+			return err
+		}
+		if err := root.Close(); err != nil {
+			return err
+		}
+		canonical = dir
+		return nil
+	})
 	return canonical
 }
 
