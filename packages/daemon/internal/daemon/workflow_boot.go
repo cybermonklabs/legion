@@ -364,13 +364,18 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 
 // workflowCore is the workflow core as the daemon runs it over engine, which workflow.New builds it
 // with (workflow.CoreDoor): the adapter over the runtime's records and engine's writes, the core's
-// runner over the runtime's pool on the daemon's clock, the engine's (w.runner, which the outbox's
-// doors and the boot apply through too), and the engine's door to that runner. The runtime's
-// records are the store openWorkflow gives the engine (composeWorkflow), so the store New passes
-// is not read again.
+// runner over the runtime's pool on the daemon's clock, the engine's, under the runtime's limits
+// (coreLimits, the default ones where it holds none) (w.runner, which the outbox's doors and the
+// boot apply through too), and the engine's door to that runner. The runtime's records are the
+// store openWorkflow gives the engine (composeWorkflow), so the store New passes is not read
+// again.
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {
 	adapter := workflowcore.New(w.records, engine)
-	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+	limits := w.coreLimits
+	if limits == (coredaemon.Limits{}) {
+		limits = coredaemon.DefaultLimits()
+	}
+	w.runner = workflowcore.RunnerUnder(w.pool, adapter, limits).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
 }
 
