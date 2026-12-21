@@ -921,7 +921,7 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
       split
       -- while a task verifies the reports are shared and the failed inputs held (`waitVerifying_keeps`)
       · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_
-        refine shareFailedInputs_preserves (fun _ e hp _ => emit_keeps hp e) _ _ ?_
+        refine shareFailedInputs_preserves (P := Keeps Q) (fun p e hp _ => hp.fr (fr_emit p e)) _ _ ?_
         exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
       · refine returnInputs_keeps_with ?_ _ _ _ _ (fun _ _ hp =>
           shareFailedInput_preserves hp fun e _ => emit_keeps hp e)
