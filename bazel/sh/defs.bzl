@@ -466,6 +466,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             **run_attrs
         )
 
+def step_args(command, directory = "."):
+    """checkout.sh's args for a step: command run from directory, each word quoted (step_test)."""
+    return ["--in", directory, "--"] + [shell.quote(word) for word in command]
+
 def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
@@ -484,18 +488,14 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
       cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
-    deadline_test(src = "//bazel/sh:checkout.sh", **step_attributes(name, command, directory, data, tags, deadline, cacheable, **kwargs))
-
-def step_attributes(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
-    """step_test's attributes but the program it runs, checkout.sh: deadline_test's src, or
-    with_tools_test's test for tool_step_test (bazel/tools/defs.bzl). Its arguments are step_test's."""
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    return dict(
+    deadline_test(
         name = name,
+        src = "//bazel/sh:checkout.sh",
         deadline = deadline,
         data = data + ["//:bazel_pins"],
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
+        args = step_args(command, directory),
         env = kwargs.pop("env", {}),
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
