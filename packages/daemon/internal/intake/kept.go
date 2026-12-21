@@ -954,7 +954,7 @@ func keptFactsBound(maxAge time.Duration) time.Duration {
 // count.
 func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	bound := keptFactsBound(c.maxAge)
-	before := c.spec.Now().Add(-bound)
+	before := c.spec.Clock.Now().Add(-bound)
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	var expired bool
 	if err := store.TransactWith(ctx, c.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
