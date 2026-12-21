@@ -1203,7 +1203,8 @@ same approval passes `m`'s review. On a plan that does not attest `m` moves on t
 approval writes the pass of `a` by `m`, and the transition reaches the merge's gate (`engineMergeAttested`: the review
 is `m`'s last step before its merge), which holds `m` waiting for its attestation or lets it on to its merge. `m`'s own
 work on main and its reviewer's row completed (`reportedRow`): the guard reads the completion first (Go
-`!row.Completed()`), so the approval passes the review as before. -/
+`!row.Completed()`), and since 8662e71a the report alone decides the step (`engineSettleByReport`): its verdict, no
+fail, passes the review, and GitHub's approval attests nothing. -/
 theorem handler_approval_off_main :
     ((reviewHandler { approvalOffBase with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
     (((reviewHandler approvalOffBase 200 approves).1.tasks.getD 1 default).wait = WaitAttestation ∨
@@ -1212,7 +1213,7 @@ theorem handler_approval_off_main :
     ((reviewHandler { approvalReported with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
     (((reviewHandler approvalReported 200 approves).1.tasks.getD 1 default).wait = WaitAttestation ∨
       ((reviewHandler approvalReported 200 approves).1.tasks.getD 1 default).«at» = 2) ∧
-    (evidenceOf (reviewHandler approvalReported 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass := by
+    (reviewHandler approvalReported 200 approves).1.evidence = [] := by
   decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_approval_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1286,16 +1287,17 @@ theorem handler_inputs_on_main :
 /-- info: 'Workflow.ReviewHandler.handler_inputs_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_inputs_on_main
 
-/-- **The control and the guard's reading of the completion.** `a` on main and `m`'s reviewer's row completed: the
-approval writes the pass of `a` by `m` and passes `m`'s review, to the merge's gate, which holds `m` waiting for its
-attestation or lets it on to its merge. `b` off main: GitHub decides `m`'s step, and the request, naming neither input
+/-- **The control and the guard's reading of the completion.** `a` on main and `m`'s reviewer's row completed: since
+8662e71a the report alone decides the step (`engineSettleByReport`): its verdict, no fail, passes `m`'s review, to the
+merge's gate, which holds `m` waiting for its attestation or lets it on to its merge, and GitHub's approval attests
+nothing. `b` off main: GitHub decides `m`'s step, and the request, naming neither input
 of the two, records nothing and tells nothing of main (Go asks the reviewer to name the failed inputs,
 `clarifyAttestationFailure`, a prompt of a kind the core does not load, which the copy does not hold). `a` off main:
 the request of `m0` tells nothing. -/
 theorem handler_inputs_off_main :
     (((reviewHandler inputOnBaseReported 200 approves).1.tasks.getD 1 default).wait = WaitAttestation ∨
       ((reviewHandler inputOnBaseReported 200 approves).1.tasks.getD 1 default).«at» = 2) ∧
-    (evidenceOf (reviewHandler inputOnBaseReported 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass ∧
+    (reviewHandler inputOnBaseReported 200 approves).1.evidence = [] ∧
     (reviewHandler inputsOffBase 200 maintainerRequest).1.evidence = [] ∧
     (reviewHandler inputsOffBase 200 maintainerRequest).1.tasks = inputsOffBase.tasks ∧
     (reviewHandler inputsOffBase 200 maintainerRequest).1.told = [] ∧
@@ -1405,6 +1407,47 @@ theorem handler_pass_head_off_main :
       default).joinedHead = "m1" ∧
     ((reviewHandler { reportedAtOther with tasks := [inputA, reviewerOffBase] } 200 approves).1.tasks.getD 1
       default).passedHead = "m1" := by
+  decide +kernel
+
+/-! ## A completed review of work on main is decided by its report (INFRA-6532 t-g1-wom, phase 2)
+
+Go's `work_on_main_report_decides_test.go` (`workflow/`, infra-6532/t-g1-wom-p2-go 8662e71a): `settleReview` settles
+the round of a reviewer that completed, where GitHub does not decide the step, by the report alone, whatever GitHub's
+round came to (`settleByReport`). -/
+
+/-- `a` passed at `a1`; `m`'s read of it at `m1`, of its review's run at entry 1 and its join attempt 1. -/
+def readOfA : Attestation :=
+  { task := "a", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "a1", readHead := "m1",
+    verdict := VerdictRead, report := "rec-rev" }
+
+/-- `a`, the one input `m` attests, on main, `m`'s reviewer completed with verdict pass, its read of `a` kept. -/
+def readReported : State :=
+  { inputOnBase with rows := [{ reportedRow with verdict := VerdictPass }], evidence := [readOfA] }
+
+/-- `m`'s own work on main (the base of its branch holds its passed head), on a plan that does not attest, its reviewer
+completed with `verdict`. -/
+def ownReported (verdict : String) : State :=
+  { approvalOnBase with attests := false, rows := [{ reportedRow with verdict }] }
+
+/-- **The case.** A completed review of work on main is decided by its report, whatever GitHub's round. `m`'s own work
+on main: a pass beside a round GitHub left undecided moves `m` on to its merge; a fail of `m` beside the reviewer's own
+request for changes is told once in the core's words, records the fail of work no return can take back, and goes on as
+after a pass. `a` on main and `m` not: `m`'s read of `a` at its review's run becomes a pass, as the core keeps a
+reviewer's pass where its report decides (`attestationOf`). Before 8662e71a the undecided round held the step, the
+request was told and moved nothing, and the read stayed a read. The control is `handler_report_decides_off_main`. -/
+theorem handler_report_decides_on_main :
+    ((reviewHandler (ownReported VerdictPass) 200 comment).1.tasks.getD 1 default).«at» = 2 ∧
+    ((reviewHandler (ownReported VerdictFail) 200 changesRequested).1.tasks.getD 1 default).«at» = 2 ∧
+    (reviewHandler (ownReported VerdictFail) 200 changesRequested).1.told = [ownOnMainTold] ∧
+    (evidenceOf (reviewHandler readReported 200 comment).1.evidence "a" "m" 1).1.verdict = VerdictPass := by
+  decide +kernel
+
+/-- **The control.** `m`'s work not on main: GitHub decides the step, and the round it left undecided holds `m` whatever
+its report. `m`'s work on main and its reviewer not completed: nothing is decided, and `m` stands at its review. -/
+theorem handler_report_decides_off_main :
+    ((reviewHandler { ownReported VerdictPass with tasks := [inputA, reviewerOffBase] } 200 comment).1.tasks.getD 1
+      default).«at» = 1 ∧
+    ((reviewHandler { approvalOnBase with attests := false } 200 comment).1.tasks.getD 1 default).«at» = 1 := by
   decide +kernel
 
 /-- **The join reads a step GitHub does not decide as the core reads a review step's report.** Wherever GitHub does not
