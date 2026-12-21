@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -13,8 +15,11 @@ import (
 
 // Admission records only roots and orphans because this runs first in intake.ApplyFact.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if !fact.ChildTodo() || fact.UnprovenChildTodo() {
+	if !fact.ChildTodo() {
 		return intake.Result{}, nil
+	}
+	if fact.UnprovenChildTodo() {
+		return intake.Result{}, e.TellUnprovenChildTodo(ctx, tx, fact)
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil || parent == nil {
@@ -29,6 +34,103 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+// unprovenTodoTold is the processed-event source that keeps TellUnprovenChildTodo to one notice
+// per todo. Its event id is the child's key and the sequence of the status change that set the
+// todo, so the engine and admission, which both meet one live event, and each later listing that
+// shows the same todo again tell it once between them.
+const unprovenTodoTold = "unproven-child-todo-told"
+
+// TellUnprovenChildTodo tells who manages the child fact shows, where fact is a session's todo
+// that Dispatch did not mark authorized (intake.DispatchIssue.UnprovenChildTodo), that the todo
+// started nothing, and logs it at Warn: Dispatch marks a child's status write only in a project its
+// parent-status rule lists, so in any other project every todo of an architect or the controller
+// lands here, and nothing else shows that the child waits.
+//
+// The notice goes to the architect that owns the child's parent where the record holds that parent
+// in a live tree, else to the architect of the child's own live tree, else to the project's
+// controller for a child Legion holds, recorded or handed over to it (unprovenTodoOwner). A child of
+// no live tree that Legion neither records nor was handed is a person's subtask outside Legion, and
+// nobody is told of it.
+func (e *Engine) TellUnprovenChildTodo(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	if !fact.UnprovenChildTodo() {
+		return nil
+	}
+	on, architect, err := e.unprovenTodoOwner(ctx, tx, fact)
+	if err != nil || on == "" {
+		return err
+	}
+	seq := fact.Seq
+	if !fact.StatusChanged {
+		seq = fact.StatusSourceSeq
+	}
+	fresh, err := e.store.MarkProcessed(ctx, tx, unprovenTodoTold, fmt.Sprintf("%s:%d", fact.Key, seq))
+	if err != nil || !fresh {
+		return err
+	}
+	project, _, _ := strings.Cut(fact.Key, "-")
+	reason := fmt.Sprintf("%s is todo, but it started nothing: session %s set it at Dispatch sequence %d, and Dispatch did not mark the change authorized. "+
+		"A person's todo starts it. Its managing architect's or the controller's todo starts it only once the operator lists project %s in "+
+		"Dispatch's parent-status rule (DISPATCH_PARENT_STATUS_RULE_PROJECTS).", fact.Key, fact.ActorSession, seq, project)
+	told := "controller"
+	if architect {
+		told = "architect of " + on
+	}
+	e.warnOnCommit(ctx, "workflow: a session's todo on a child started nothing: Dispatch did not mark it authorized",
+		"issue", fact.Key, "session", fact.ActorSession, "sequence", seq, "told", told)
+	if architect {
+		return e.notice(ctx, tx, on, record.Notice{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: reason})
+	}
+	return e.enqueue(ctx, tx, on, record.ControllerNotice{Kind: "child-release-stalled", Reason: reason})
+}
+
+// unprovenTodoOwner is the issue TellUnprovenChildTodo queues its notice on, and whether the notice
+// is an architect's. An architect's goes on the child's parent where the record holds the parent in
+// a live tree, so the owner walk starts at the architect that manages the child, and else on the
+// root of the child's own live tree. The controller's goes on the child, where the record holds the
+// child or Dispatch shows it handed over to Legion. "" is nobody to tell.
+func (e *Engine) unprovenTodoOwner(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (string, bool, error) {
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil {
+		return "", false, err
+	}
+	if parent != nil {
+		live, err := e.treeLiveOf(ctx, tx, parent.Tree)
+		if err != nil {
+			return "", false, err
+		}
+		if live {
+			return parent.Key, true, nil
+		}
+	}
+	child, err := e.store.Issue(ctx, tx, fact.Key)
+	if err != nil {
+		return "", false, err
+	}
+	if child != nil {
+		live, err := e.treeLiveOf(ctx, tx, child.Tree)
+		if err != nil {
+			return "", false, err
+		}
+		if live {
+			return child.Tree, true, nil
+		}
+	}
+	if child != nil || fact.HandedOver {
+		return fact.Key, false, nil
+	}
+	return "", false, nil
+}
+
+// treeLiveOf says whether the tree rooted at tree is live (record.TreeLive), false where the record
+// holds no such root.
+func (e *Engine) treeLiveOf(ctx context.Context, tx pgx.Tx, tree string) (bool, error) {
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
 }
 
 // recordChild records an unrecorded todo child under root's live tree on the repository its event

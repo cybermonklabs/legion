@@ -19,8 +19,9 @@ type adoption struct {
 // or was handed over stays independent even if it never took a slot of its own.
 // Reconciliation defers either end of a move that still has Dispatch events outstanding;
 // the pass must not join a root based on a link the consumer may correct.
-// Only queued roots are candidates here: a parked member moves with its Dispatch
-// observation (workflow.Engine.AdoptMember), not on an admission sweep.
+// Only queued roots are candidates here: a parked or closed tree's member moves with its Dispatch
+// observation (workflow.Engine.AdoptMember), and later in the pass once what held that move back
+// has ended (promoteHolds, workflow.Engine.FollowOwedMoves).
 //
 // It loops until a pass adopts nothing, and returns the read that pass took (readPass, with the
 // transaction's count of the rows a judgement reads): it wrote nothing, so the issues, slots and

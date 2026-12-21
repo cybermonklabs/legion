@@ -196,8 +196,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 	}
 	// A session's todo on a child that Dispatch did not authorize starts nothing, and a todo the
-	// current row no longer shows is spent. Both still take their links above.
-	if fact.UnprovenChildTodo() || fact.SupersededTodo {
+	// current row no longer shows is spent. Both still take their links above. Who manages the
+	// child hears of the first (TellUnprovenChildTodo), since nothing else shows that it waits.
+	if fact.UnprovenChildTodo() {
+		if err := e.TellUnprovenChildTodo(ctx, tx, fact); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	if fact.SupersededTodo {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if adopted && !fact.StatusChanged && !statusMoved(issue, fact) {
@@ -303,8 +310,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		byArchitect := fact.StatusRights && fact.ActorSession != "" && fact.Requester != claim.RoleController
-		switch coreworkflow.ChildTodoOf(coreworkflow.Phase(issue.Phase), byArchitect, record.InWorkflow(*issue)) {
+		switch coreworkflow.ChildTodoOf(coreworkflow.Phase(issue.Phase), fact.ArchitectStatus(), record.InWorkflow(*issue)) {
 		case coreworkflow.ChildTodoFirstStart, coreworkflow.ChildTodoObserve:
 			return intake.Result{}, nil
 		case coreworkflow.ChildTodoKeep:

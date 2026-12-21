@@ -871,9 +871,9 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		idle(stopped, stopped)
 
 		// 7. An issue whose phases have started, waiting in awaiting_children on an open Dispatch
-		// child of its own that nobody has released (dispatch://INFRA-3320 R9). The measure reads
-		// that phase as it reads a first phase that waits on its children (R13): a wait on a child
-		// nobody released is a wait by design while the project's line can move, which this
+		// child of its own that the workflow does not run (dispatch://INFRA-3320 R9). The measure
+		// reads that phase as it reads a first phase that waits on its children (R13): a wait on
+		// such a child is a wait by design while the project's line can move, which this
 		// project's can, so its tree is not told.
 		const working, workingChild = "LEGION-550", "LEGION-551"
 		seedQuietRoot(t, pool, working, "F", phase.AwaitingChildren)
@@ -1069,7 +1069,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		want := []string{stopped, held, awaitingMerge, suspended, mixedAwaiting, mixedBlocked}
 		if got := stalledRoots(t, pool); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the controller was told of %v, want %v: a tree is silent only where every quiet issue of it waits by design, the two mixed trees are told, %s waits for its children while %s waits in the line for its first slot, which is the cap's own hold, and %s waits in awaiting_children on a child nobody released",
+			t.Fatalf("the controller was told of %v, want %v: a tree is silent only where every quiet issue of it waits by design, the two mixed trees are told, %s waits for its children while %s waits in the line for its first slot, which is the cap's own hold, and %s waits in awaiting_children on a child the workflow does not run",
 				got, want, firstSlotRoot, firstSlot, working)
 		}
 	})
@@ -1616,9 +1616,10 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	return told
 }
 
-// The negative control is an unrecorded backlog child: the architect can advance it
-// in Dispatch, so the stopped line must not silence a stall notice. A recorded child
-// blocked by another project is work the waiting architect cannot advance.
+// The negative control is an unrecorded backlog child: it is paused, so only a person or the
+// controller resumes it in Dispatch, and the stopped line must not silence the stall notice that
+// tells the controller. A recorded child blocked by another project is work the waiting tree
+// cannot advance.
 func TestAWaitOnAnUnrecordedChildIsNotAnOutsideWorkWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1647,7 +1648,7 @@ func TestAWaitOnAnUnrecordedChildIsNotAnOutsideWorkWait(t *testing.T) {
 		seedMirrorChild(t, pool, child, "backlog", root)
 		for pass, roots := range waitPasses(t, pool, admission, []string{root}, root) {
 			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work, which its architect can do",
+				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a paused child the workflow does not run is the tree's own work, which the controller or a person resumes",
 					pass+1, roots, want)
 			}
 		}
@@ -1662,7 +1663,7 @@ func TestAWaitOnAnUnrecordedChildIsNotAnOutsideWorkWait(t *testing.T) {
 		seedClaim(t, records, root, child, claim.RoleImplementer, supervise.StateIdle)
 		for pass, roots := range waitPasses(t, pool, admission, []string{root, child}, root, child) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
+				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the workflow runs, and that child waits on %s",
 					pass+1, roots, root, other)
 			}
 		}

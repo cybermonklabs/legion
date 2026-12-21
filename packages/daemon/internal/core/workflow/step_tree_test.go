@@ -1,9 +1,9 @@
 package workflow
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -29,7 +29,7 @@ func TestStepTree(t *testing.T) {
 				if !reflect.DeepEqual(got, st.state) {
 					t.Errorf("after event %d (%s) the state is\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(got), encoded(st.state), c.control)
 				}
-				if !sameTreeEffects(effects, st.effects) {
+				if !reflect.DeepEqual(effects, st.effects) {
 					t.Errorf("event %d (%s) emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(effects), encoded(st.effects), c.control)
 				}
 				s = st.state
@@ -44,8 +44,8 @@ func TestTheTreeWordsAreTheDaemons(t *testing.T) {
 	for _, c := range []struct {
 		name, got, want string
 	}{
-		{"the sentence on a status not taken yet", statusNotTakenYet, record.StatusNotTakenYet},
-		{"the rules for ending a child", childStatusRule, record.ChildStatusRule},
+		{"where to read why a todo child has not started", statusNotTakenYet, record.StatusNotTakenYet},
+		{"who sets a child's status", childStatusRule, record.ChildStatusRule},
 		{"what starts a held parent's retro", heldParentRetroStarts, intake.HeldParentRetroStarts},
 		{"what a parent held for its children waits before", heldBeforeRetro, intake.HeldParentWaitsBefore(phase.Retro)},
 		{"the phase of a parent's wait on its children", string(AwaitingChildren), string(phase.AwaitingChildren)},
@@ -60,43 +60,27 @@ func openChildren(children ...OpenChild) func(*State) {
 	return func(s *State) { s.OpenChildren = children }
 }
 
-// sameTreeEffects is reflect.DeepEqual but for the Why of a children notice, whose prose the Lean
-// comparison holds equal to its copy. Here that Why must name each line of the wanted Why, the facts
-// the state decides, and carries the instructions for a child exactly where the wanted one does.
-func sameTreeEffects(got, want []Effect) bool {
-	return (got == nil) == (want == nil) && slices.EqualFunc(got, want, func(actual, expected Effect) bool {
-		if expected.Kind == EffectNotice && (expected.Notice.Kind == NoticeAwaitingChildren || expected.Notice.Kind == NoticeRetroHeld) {
-			for fact := range strings.SplitSeq(expected.Notice.Why, "\n") {
-				if !strings.Contains(actual.Notice.Why, fact) {
-					return false
-				}
-			}
-			if strings.Contains(actual.Notice.Why, childStatusRule) != strings.Contains(expected.Notice.Why, childStatusRule) {
-				return false
-			}
-			actual.Notice.Why = expected.Notice.Why
-		}
-		return reflect.DeepEqual(actual, expected)
-	})
-}
-
-// awaitingWords is the facts of LEG-7's awaiting-children notice: the start it holds and why, its
-// open children, the cycles among them and where the return takes the start.
-func awaitingWords(held, cause, children, cycles, back string) string {
-	return factLines("LEG-7", held, cause, children, cycles, back, waitingOnChildren, childrenLeave)
-}
-
-// heldNoticeWords is the facts of LEG-7's retro-held notice: what it waits before, the issues that
-// hold it and, where childRules, the instructions for a child.
-func heldNoticeWords(before, holding string, childRules bool) string {
-	if childRules {
-		return factLines("LEG-7", before, holding, childStatusWords)
+// awaitingWords is LEG-7's awaiting-children notice over s, the state the wait leaves, in the
+// core's own words (awaitingChildrenWords), so a case pins no wording and holds every fact the
+// state decides: the start s's task holds, cause, each open child of s and the cycle its own
+// blocked_by link makes, and where the return out of the wait takes the start. back is that
+// return's phase, stated apart from the words, since they read it from the same rule
+// (childrenReturnPlace): where the rule answers another phase, the wanted notice names the
+// mismatch, and the case fails on it.
+func awaitingWords(s State, cause string, back Phase) string {
+	t := s.Tasks[0]
+	if returned := t.Line[childrenReturnPlace(t)-1].Phase; returned != back {
+		return fmt.Sprintf("the return out of the wait takes the start back as %s, want %s", returned, back)
 	}
-	return factLines("LEG-7", before, holding)
+	return awaitingChildrenWords("LEG-7", t, cause, s.OpenChildren)
 }
 
-func factLines(facts ...string) string {
-	return strings.Join(slices.DeleteFunc(facts, func(fact string) bool { return fact == "" }), "\n")
+// heldNoticeWords is LEG-7's retro-held notice in the core's own words (retroHeldWords) for the
+// hold of code, which names names and stands before before: the hold clause, the owner's
+// instruction for that hold and the instructions for a child where the hold carries them are each
+// the state's to decide, and a case pins none of their wording.
+func heldNoticeWords(before, code, names string) string {
+	return retroHeldWords("LEG-7", retroHold{code: code, names: names, before: before})
 }
 
 // waited is s once its wait on LEG-7's open children began at at: every run it holds started before.
@@ -147,10 +131,11 @@ func treeSequences() []sequence {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
 			Phase: Testing, Summary: "tests pass", Verdict: VerdictPass, Why: why}}
 	}
-	const backAsTesting = "as testing"
-
+	cycledWaits := reviewerWaits(testingCycled,
+		"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo), LEG-9 (backlog)", "LEG-8", "LEG-9")
 	merged := with(testingOpen, func(s *State) { s.PullRequest.State = PullRequestMerged })
 	intoBase := with(merged, func(s *State) { s.PullRequest.MergedIntoIssueBase = true })
+	intoBaseWaits := reviewerWaits(intoBase, "the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", "LEG-8")
 	twoTasks := with(testingOpen, func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}}})
 	})
@@ -165,6 +150,14 @@ func treeSequences() []sequence {
 	}
 
 	reviewingOpen := with(atReviewing(DecisionChangesRequested, "h2"), openChildren(leg8))
+	reviewWaits := with(reviewingOpen, func(s *State) {
+		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
+		s.Rows[3] = reviewedRow(DecisionChangesRequested, "h2")
+		s.MovedAt = 200
+		s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].State = 2, 1, TaskAwaitingChildren
+		waited(s, Implementing, "a review asked for changes, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", 200, "LEG-8")
+		s.LastEffect = 3
+	})
 
 	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
 	// besideMerge is approvedBeneath on the line of the retro beside the merge: no retro place, the
@@ -259,7 +252,7 @@ func treeSequences() []sequence {
 						MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}},
 					{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 						Phase: Testing, Summary: "tests fail", Verdict: VerdictFail,
-						Why: awaitingWords("implementing", "the tester completed testing", "LEG-8 (todo)", "", "")}},
+						Why: awaitingWords(implementerWaits, "the tester completed testing", Implementing)}},
 					testerEnd(3, 1, ResultFailed, 2),
 				}},
 				{NewReport(300, implementerLate), with(implementerWaits, func(s *State) {
@@ -273,11 +266,9 @@ func treeSequences() []sequence {
 			control: "the return clause is never said, the held start coming back as itself; and an open child's cycle goes unsaid",
 			start:   testingCycled,
 			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(testingCycled,
-					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo), LEG-9 (backlog)", "LEG-8", "LEG-9"),
-					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo), LEG-9 (backlog)",
-						"LEG-9 is blocked_by LEG-1",
-						backAsTesting)), testerEnd(3, 1, ResultPassed, 0)}},
+				{NewReport(200, testerPass()), cycledWaits,
+					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords(cycledWaits, "the tester completed testing", Testing)),
+						testerEnd(3, 1, ResultPassed, 0)}},
 			},
 		},
 		{
@@ -291,9 +282,8 @@ func treeSequences() []sequence {
 			control: "a merge into another issue's branch reads as the issue's own merge",
 			start:   intoBase,
 			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(intoBase,
-					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", "LEG-8"),
-					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo)", "", backAsTesting)),
+				{NewReport(200, testerPass()), intoBaseWaits,
+					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords(intoBaseWaits, "the tester completed testing", Testing)),
 						testerEnd(3, 1, ResultPassed, 0)}},
 			},
 		},
@@ -314,18 +304,11 @@ func treeSequences() []sequence {
 			control: "a request for changes is told as an approval",
 			start:   reviewingOpen,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(reviewingOpen, func(s *State) {
-					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionChangesRequested, "h2")
-					s.MovedAt = 200
-					s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].State = 2, 1, TaskAwaitingChildren
-					waited(s, Implementing, "a review asked for changes, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", 200, "LEG-8")
-					s.LastEffect = 3
-				}), []Effect{
+				{NewReport(200, reviewerReport()), reviewWaits, []Effect{
 					{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
 						MovedBack: true, Report: reviewHandoff()}},
 					{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
-						Phase: Reviewing, Summary: "reviewed", Why: awaitingWords("implementing", "a review asked for changes", "LEG-8 (todo)", "", "")}},
+						Phase: Reviewing, Summary: "reviewed", Why: awaitingWords(reviewWaits, "a review asked for changes", Implementing)}},
 					reviewerEnd(3, ResultFailed, 2),
 				}},
 			},
@@ -336,7 +319,7 @@ func treeSequences() []sequence {
 			start:   approvedBeneath,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(approvedBeneath, signOffChildInWorkflow, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords(heldBeforeRetro, "LEG-9", true)),
+					retroHeld(heldNoticeWords(heldBeforeRetro, signOffChildInWorkflow, "LEG-9")),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -355,7 +338,7 @@ func treeSequences() []sequence {
 			}), signOffChildInWorkflow, 3), func(s *State) {
 				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 5, Agent: "builder", ClaimAgent: "impl"}}
 			}), []Effect{reviewFinished,
-				retroHeld(heldNoticeWords(heldBeforeRetro, "LEG-9", true)),
+				retroHeld(heldNoticeWords(heldBeforeRetro, signOffChildInWorkflow, "LEG-9")),
 				reviewerEnd(3, ResultPassed, 0)}}},
 		},
 		{
@@ -365,7 +348,7 @@ func treeSequences() []sequence {
 			start:   besideMerge,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(besideMerge, signOffChildInWorkflow, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords(heldBeforeMerge, "LEG-9", true)),
+					retroHeld(heldNoticeWords(heldBeforeMerge, signOffChildInWorkflow, "LEG-9")),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -382,7 +365,7 @@ func treeSequences() []sequence {
 			start:   restingAndOpen,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(restingAndOpen, signOffRestingRoot, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords(heldBeforeRetro, "LEG-20 (its spec step, in implementing)\nLEG-21 (its criteria and spec steps, in planning)", false)),
+					retroHeld(heldNoticeWords(heldBeforeRetro, signOffRestingRoot, restingNames(restingAndOpen.Resting))),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -392,7 +375,7 @@ func treeSequences() []sequence {
 			start:   restingNoSteps,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(restingNoSteps, signOffRestingRoot, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords(heldBeforeRetro, "LEG-20 (in implementing)", false)),
+					retroHeld(heldNoticeWords(heldBeforeRetro, signOffRestingRoot, restingNames(restingNoSteps.Resting))),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -402,7 +385,7 @@ func treeSequences() []sequence {
 			start:   approvedOpen,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(approvedOpen, signOffChildOpen, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords(heldBeforeRetro, "LEG-8 (todo)", true)),
+					retroHeld(heldNoticeWords(heldBeforeRetro, signOffChildOpen, openChildNames(approvedOpen.OpenChildren))),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},

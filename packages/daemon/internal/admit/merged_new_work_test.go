@@ -326,8 +326,11 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
 }
 
-// The labelled fixture covers a person's Dispatch write, a session write, and old
-// daemon-authored events that carried an operator, controller or architect requester.
+// mnwMove is a Dispatch event of key moving to status at seq, as the consumer decodes it, by who:
+// a person; the project's controller through its Dispatch session, which Dispatch names by
+// status_role and marks authorized (status_rights) on a child, a write its parent-status rule
+// judges; a managing architect through its session, marked authorized; or another session, whose
+// change Dispatch did not mark. "" names no actor.
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: "B",
 		HandedOver: true, ResolvedRepo: "acme/widgets"}
@@ -337,12 +340,10 @@ func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchI
 	switch who {
 	case "person":
 		fact.PersonActor = "a-person"
-	case "operator":
-		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester, fact.PersonActor = true, seq, record.RequesterPerson, "operator"
 	case "controller":
-		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
+		fact.ActorSession, fact.Requester, fact.StatusRights, fact.StatusChanged = controllerStatusActor.ID, claim.RoleController, parent != "", true
 	case "architect":
-		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleArchitect
+		fact.ActorSession, fact.StatusRights, fact.StatusChanged = "ses-architect", true, true
 	case "session":
 		fact.ActorSession = "ses-elsewhere"
 	}
@@ -819,18 +820,14 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 	})
 
-	t.Run("an architect's recorded todo and its echo start one change", func(t *testing.T) {
+	t.Run("an architect's todo starts one change, its request the architect's", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
 		mnwSnapshot(t, pool, mnwChild)
 		mnwGate(t, pool, mnwChild)
-		rerun := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "architect")
-		echo := rerun
-		echo.StatusMoveSeq, echo.Requester = 0, ""
-		mnwMoves(t, pool, admission, rerun)
-		apply(t, pool, admission, "mnw-rerun-echo", echo, admission.engine)
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "architect"))
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
 	})
 
@@ -1017,20 +1014,20 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 
 // Only a person confirms that closed work with no proof of its merge (PARTIAL or NONE) never merged:
 // a person's backlog in Dispatch, then a todo, runs the child again as today and takes the
-// confirmation. The operator's, the controller's, an architect's, a boot listing's whose log names
-// no person's change, and an event of no actor cannot: their backlog, then todo, waits for the merge
-// read, and the record keeps the issue closed meanwhile. The operator's grant proves no person,
-// since under `controller: operator` the controller's agent holds the operator token too: a request
-// through it is still a person's, and its backlog confirms nothing. A rank or label edit at backlog
-// confirms nothing. A confirmation allows one rerun: the child closed again waits at its next
-// request. A merge that comes before the todo wins, a merge snapshot or a merged pull request row:
-// it starts one next change, and the confirmation is gone. The class never moves for a
-// confirmation. A child the controller parked while it ran, and which never closed, runs as today.
+// confirmation. The controller's backlog, a boot listing's whose log names no person's change, and
+// an event of no actor cannot: their backlog, then a todo, waits for the merge read, and the record
+// keeps the issue closed meanwhile. A managing architect cannot park a child, so its row is the
+// controller's backlog and then the architect's todo, whose request waits as the architect's. A
+// rank or label edit at backlog confirms nothing. A confirmation allows one rerun: the child closed
+// again waits at its next request. A merge that comes before the todo wins, a merge snapshot or a
+// merged pull request row: it starts one next change, and the confirmation is gone. The class never
+// moves for a confirmation. A child the controller parked while it ran, and which never closed,
+// runs as today.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {
 		class := map[bool]record.MergeHistoryClass{false: record.MergeHistoryNone, true: record.MergeHistoryPartial}[partial]
-		for _, who := range []string{"person", "operator", "controller", "architect", "boot listing", "unknown"} {
+		for _, who := range []string{"person", "controller", "architect", "boot listing", "unknown"} {
 			t.Run(fmt.Sprintf("%s, %s", class, who), func(t *testing.T) {
 				pool := migratedPool(t)
 				admission := quiet(t, 4)
@@ -1048,7 +1045,11 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 					mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwChild, Title: mnwChild, Status: "todo", Parent: new(mnwRoot),
 						Rank: "B", HandedOver: true, LastSeq: mnwSeq + 2, ResolvedRepo: "acme/widgets"})
 				default:
-					mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+1, who))
+					parker := who
+					if who == "architect" {
+						parker = "controller"
+					}
+					mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+1, parker))
 					if got := mnwClass(t, pool, mnwChild); got != class {
 						t.Fatalf("the class of %s after the backlog = %s, want %s: a confirmation is no evidence", mnwChild, got, class)
 					}
@@ -2126,9 +2127,6 @@ func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 		name  string
 		later func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "the operator's later todo", later: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+2, "operator"))
-		}},
 		{name: "the boot listing's todo", later: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
 				LastSeq: mnwSeq + 2, ResolvedRepo: "acme/widgets"})

@@ -362,9 +362,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // the controller when a slot it released is still free after that (wakeForFreeSlot), in the pass
 // the pass rule below gives each fact, its own or the owed pass (intake.OwedPass). The workflow
 // handler runs first: it records every live-tree child, leaving admission to record only a
-// still-unrecorded root or orphan. A release's adoption of children it cannot adopt
-// (adoptChildren) is the one fact admission refuses. A Dispatch issue fact's Reread is written
-// first (applyReread), before anything of the fact itself is recorded or promoted. The entry
+// still-unrecorded root or orphan, and admission refuses no fact. A Dispatch issue fact's Reread is
+// written first (applyReread), before anything of the fact itself is recorded or promoted. The entry
 // sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
 // (convergeEntries). The linger deadline (intake.LingerDeadline) does nothing at all but end its
 // pass. Every fact, those two included, ends at endPass: the project's admission block, judged
@@ -774,6 +773,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
+	// A session's todo Dispatch did not authorize admits nothing, a labelled orphan's included. The
+	// workflow handler, which runs first on the same event, has told who manages the child
+	// (workflow.Engine.TellUnprovenChildTodo), so this exit tells nobody a second time.
 	if observation.UnprovenChildTodo() {
 		a.refreshHeldSummary(observation)
 		return a.issuePass(ctx, tx, reparents)
@@ -1889,8 +1891,13 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status != "todo" || summary.UnprovenChildTodo() {
+		if summary.Status != "todo" {
 			return nil
+		}
+		// A session's todo Dispatch did not authorize records nothing, here as on its live event:
+		// who manages the child is told once per todo, however many listings show it again.
+		if summary.UnprovenChildTodo() {
+			return a.engine.TellUnprovenChildTodo(ctx, tx, summary)
 		}
 		// An unrecorded todo child of a live tree is the workflow's to record, as its own todo event
 		// would (the engine's recordChildUnderLiveTree, which runs before admission on every live
@@ -1927,6 +1934,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
 	}
+	adopted, err := a.engine.AdoptMember(ctx, tx, stored, summary)
+	if err != nil {
+		return err
+	}
 	// The record's repository follows the one Dispatch resolves the issue to, as it does for a
 	// live event (the engine's ApplyRepositoryChange). A recorded issue reaches this from the boot
 	// listing, and from the retry after the boot of an issue the boot's listing left out (the
@@ -1938,10 +1949,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// carries the repository the record held at that preparation
 	// (intake.DispatchIssue.PreparedAgainst), so a summary whose record a correction moved since, a
 	// held one's among them, writes nothing and owes the issue a follow.
-	adopted, err := a.engine.AdoptMember(ctx, tx, stored, summary)
-	if err != nil {
-		return err
-	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
@@ -3446,6 +3453,24 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// One re-read and one second judgement answer for both releases: each took rows away, and
 	// what the promotion loop and record.OwnSlots must read is the state after the last of them.
 	if len(waiting) > 0 || unslotted {
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return 0, released, err
+		}
+		issues, slots = read.issues, read.slots
+		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+			return 0, released, err
+		}
+		judgement = a.judged(read, rows, facts, line, dropped)
+	}
+	// A parked or closed tree's member whose move to a parent in another tree something held back
+	// moves once nothing does (workflow.Engine.FollowOwedMoves): after the releases, so a slot of
+	// its subtree they freed holds it no longer, and before the line is promoted, which reads the
+	// moved records.
+	followed, err := a.engine.FollowOwedMoves(ctx, tx, issues, heldKeys)
+	if err != nil {
+		return 0, released, err
+	}
+	if followed {
 		if read, err = a.readPass(ctx, tx); err != nil {
 			return 0, released, err
 		}

@@ -973,7 +973,8 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	// A stopped child that did not already await its merge can stay held until boot takes its links.
+	// A child held for its stopped task that the take did not move on stays held: the settle of a
+	// later fact judges its merge again (mergeAfterSettle), and so does the boot (sweepMerged).
 	if now == nil || !awaitsMerge(*now) && (awaitsMerge(merged) || now.Phase != merged.Phase) {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
@@ -988,14 +989,19 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 // the upgrade's data move left an issue that was held in production_check. The merge is what ends
 // merging, so a merged pull request there is a merge still to be taken rather than a merger still
 // at work. It stays a question of its own rather than folding into record.Accepted: a root in
-// retro has been accepted and does not await its merge, and this is what takes an issue's merge
-// (merged, closeMerged), what takes a merge in hand whose wait on its set is judged again
-// (judgeMergeWait) and what takes a merge already recorded at the boot (sweepMerged). A reader of
-// one task reads that task's own standing in its place (TaskScope.awaitsMerge).
+// retro has been accepted and does not await its merge. A reader of one task reads that task's own
+// standing in its place (TaskScope.awaitsMerge).
 func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }
 
+// mayTakeItsMerge says whether a merge in hand can move issue on: it awaits its merge
+// (awaitsMerge), or it is a child held for its stopped task (stoppedChildMergeCandidate), whose
+// merge closeMerged takes on its merging step's scope once every other task of its plan is done
+// (stoppedChildMergeScope). It decides which issues take a merge in hand whose wait on its set is
+// judged again (judgeMergeWait, which the settle of each fact asks again of a child held for its
+// stopped task: mergeAfterSettle) and a merge already recorded at the boot (sweepMerged); the
+// pull request's own merge asks the same of its task (merged, closeMerged).
 func mayTakeItsMerge(issue record.Issue) bool {
 	return awaitsMerge(issue) || stoppedChildMergeCandidate(issue)
 }
@@ -1311,6 +1317,18 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		closed = append(closed, "retrosOpen", kept)
 	}
 	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
+	// A member whose own move out of this tree the linger held back (memberMoveOwed) moves now,
+	// before the hand-overs, so it joins the tree its link names rather than becoming a root of its
+	// own.
+	moved, err := e.FollowOwedMoves(ctx, tx, members, nil)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if moved {
+		if members, err = e.treeMembers(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
 	if err != nil {
 		return intake.Result{}, err

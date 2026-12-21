@@ -24,7 +24,7 @@ func TestStepSettle(t *testing.T) {
 				if !reflect.DeepEqual(got, st.state) {
 					t.Errorf("after event %d (%s) the state is\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(got), encoded(st.state), c.control)
 				}
-				if !sameTreeEffects(effects, st.effects) {
+				if !reflect.DeepEqual(effects, st.effects) {
 					t.Errorf("event %d (%s) emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(effects), encoded(st.effects), c.control)
 				}
 				s = st.state
@@ -393,7 +393,7 @@ func settleSequences() []sequence {
 			start:   childOpen,
 			steps: []step{
 				{NewSettle(300), childOpenTold, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a",
-					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, "LEG-8 (todo)", true)}}}},
+					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, signOffChildOpen, "LEG-8 (todo)")}}}},
 				unchanged(400, childOpenTold),
 			},
 		},
@@ -467,7 +467,7 @@ func settleSequences() []sequence {
 					s.Tasks[0].RetroHeldTold = []string{signOffChildInWorkflow}
 					s.LastEffect = 4
 				}), []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a", Place: 5, Role: Implementer,
-					Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, "LEG-9", true)}}}},
+					Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, signOffChildInWorkflow, "LEG-9")}}}},
 			},
 		},
 		{

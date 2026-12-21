@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -181,7 +180,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		for _, id := range []string{"tick-1", "tick-2"} {
 			applyFact(t, pool, admission, id, intake.ControllerTick{})
 			if got := snapshot(t, pool, members...); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
+				t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only a committed parent link moves a member", id, got, before)
 			}
 			if rows := handoverRows(t, pool); rows != 1 {
 				t.Fatalf("hand-over fences after %s = %d, want the one the closed tree's linger left", id, rows)
@@ -252,9 +251,9 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	t.Run("ineligible members stay in their old tree", func(t *testing.T) {
 		const refused = "LEGION-601"
 		for _, tc := range []struct {
-			name, slotted string
-			seed          func(t *testing.T, pool *pgxpool.Pool)
-			pass          bool
+			name string
+			seed func(t *testing.T, pool *pgxpool.Pool)
+			pass bool
 		}{
 			{name: "a member of a tree that is live",
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
@@ -277,19 +276,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 					parked.Status, parked.DispatchStatus, parked.LingerUntil = "backlog", "backlog", &until
 					putIssue(t, pool, parked)
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
-				}},
-			{name: "a member with a slotted descendant", slotted: "LEGION-602",
-				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					parked := closedRoot("LEGION-600", 2)
-					parked.Status, parked.DispatchStatus = "backlog", "backlog"
-					putIssue(t, pool, parked)
-					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
-					putIssue(t, pool, treeMember("LEGION-602", "LEGION-600", refused, "E2", 1))
-					inTx(t, pool, func(tx pgx.Tx) {
-						if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-602", Index: 1, AdmittedAt: fixedNow}); err != nil {
-							t.Fatalf("seed the slot beneath the member: %v", err)
-						}
-					})
 				}},
 			{name: "a member of a tree still in its linger",
 				pass: true,
@@ -314,15 +300,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 					handed.HandedOverFrom = closedTree
 					putIssue(t, pool, handed)
 				}},
-			{name: "a member that holds an admission slot", slotted: refused,
-				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					putIssue(t, pool, treeMember(refused, closedTree, closedTree, "E1", 2))
-					inTx(t, pool, func(tx pgx.Tx) {
-						if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: refused, Index: 1, AdmittedAt: fixedNow}); err != nil {
-							t.Fatalf("seed the member's slot: %v", err)
-						}
-					})
-				}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -338,16 +315,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				}
 				if rows := joinedNotices(t, pool, refused); len(rows) != 0 {
 					t.Fatalf("%s got a placement notice without moving: %v", refused, rows)
-				}
-				if tc.slotted != "" {
-					var named bool
-					for _, row := range effects(t, pool) {
-						n, ok := row.payload.(record.ControllerNotice)
-						named = named || ok && n.Kind == record.TreeMemberMovedNotice && strings.Contains(n.Reason, tc.slotted)
-					}
-					if !named {
-						t.Fatalf("the controller was not told that %s held the subtree's slot", tc.slotted)
-					}
 				}
 				if !reflect.DeepEqual(issue(t, pool, adoptable), before[adoptable]) {
 					t.Fatalf("%s changed although no link moved it", adoptable)
@@ -387,7 +354,7 @@ func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 	for _, id := range []string{"tick-1", "tick-2"} {
 		applyFact(t, pool, admission, id, intake.ControllerTick{})
 		if got := snapshot(t, pool, keys...); !reflect.DeepEqual(got, before) {
-			t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
+			t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only a committed parent link moves a member", id, got, before)
 		}
 		assertHeld(t, pool, admission, record.HeldTreeParked, member, grandchild, sibling)
 	}
@@ -426,4 +393,128 @@ func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 		t.Fatalf("the move queued %d Dispatch status writes, want none", writes)
 	}
 	assertHeld(t, pool, admission, record.HeldTreeParked, sibling)
+}
+
+// A parent link a member's own event commits while something holds the move back is decided again
+// once that hold ends, not only at the member's next event: a slot of the moving subtree, which the
+// same pass frees after the event, its old tree's linger running out, and its new tree going live.
+// A parked tree gives up the member with its subtree; a closed tree gives up the member alone and
+// never the child beneath it, whose own link did not move. Each moved issue keeps its generation.
+func TestAMemberMoveHeldBackIsDecidedAgainWhenTheHoldEnds(t *testing.T) {
+	t.Parallel()
+	const source, member, child, target = "LEGION-600", "LEGION-601", "LEGION-602", "LEGION-800"
+	// sourceRoot is the tree member and child stand in: parked, or closed, with its linger running
+	// until until.
+	sourceRoot := func(parked bool, until time.Time) record.Issue {
+		root := closedRoot(source, 2)
+		if parked {
+			root.Status, root.DispatchStatus = "backlog", "backlog"
+		}
+		root.LingerUntil = &until
+		return root
+	}
+	// seed records sourceRoot's tree with member under its root and child under member, beside the
+	// live tree that takes members, and answers the two records as they stand.
+	seed := func(t *testing.T, pool *pgxpool.Pool, root record.Issue) map[string]record.Issue {
+		t.Helper()
+		seedClosedTreeAndItsTaker(t, pool)
+		putIssue(t, pool, root)
+		putIssue(t, pool, treeMember(member, source, source, "E1", 1))
+		putIssue(t, pool, treeMember(child, source, member, "E2", 1))
+		return snapshot(t, pool, member, child)
+	}
+	slotted := func(t *testing.T, pool *pgxpool.Pool, key string) {
+		t.Helper()
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: key, Index: 1, AdmittedAt: fixedNow}); err != nil {
+				t.Fatalf("seed the slot of %s: %v", key, err)
+			}
+		})
+	}
+	// standsIn fails the test unless each of keys stands in tree at the generation before held.
+	standsIn := func(t *testing.T, pool *pgxpool.Pool, tree string, before map[string]record.Issue, keys ...string) {
+		t.Helper()
+		for _, key := range keys {
+			if got := issue(t, pool, key); got.Tree != tree || got.Generation != before[key].Generation {
+				t.Fatalf("%s stands in the tree of %s at generation %d, want the tree of %s at generation %d", key, got.Tree, got.Generation, tree, before[key].Generation)
+			}
+		}
+	}
+	joined := func(t *testing.T, pool *pgxpool.Pool, tree, from string) {
+		t.Helper()
+		if want := member + " joined the tree of " + tree + " from " + from; !slices.Contains(joinedNotices(t, pool, member), want) {
+			t.Fatalf("the placement notices of %s = %q, want one naming both trees: %q", member, joinedNotices(t, pool, member), want)
+		}
+	}
+	ended := fixedNow.Add(-time.Minute)
+
+	t.Run("a slot beneath the parked member, which the same pass frees", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		before := seed(t, pool, sourceRoot(true, ended))
+		slotted(t, pool, child)
+		observeParent(t, pool, admission, member, liveTree)
+		standsIn(t, pool, liveTree, before, member, child)
+		joined(t, pool, liveTree, "the parked tree of "+source)
+		if holdsSlot(t, pool, child) {
+			t.Fatalf("%s still holds its slot after it moved", child)
+		}
+	})
+
+	t.Run("the closed member's own slot, which the same pass frees", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		before := seed(t, pool, sourceRoot(false, ended))
+		slotted(t, pool, member)
+		observeParent(t, pool, admission, member, liveTree)
+		standsIn(t, pool, liveTree, before, member)
+		standsIn(t, pool, source, before, child)
+		joined(t, pool, liveTree, "the closed tree of "+source)
+	})
+
+	for _, parked := range []bool{true, false} {
+		from := map[bool]string{true: "the parked tree of " + source, false: "the closed tree of " + source}[parked]
+		t.Run("its old tree's linger running out, "+from, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			root := sourceRoot(parked, fixedNow.Add(time.Hour))
+			before := seed(t, pool, root)
+			observeParent(t, pool, admission, member, liveTree)
+			standsIn(t, pool, source, before, member, child)
+
+			root.LingerUntil = &ended
+			putIssue(t, pool, root)
+			applyFact(t, pool, admission, "linger-ends", intake.LingerExpired{Issue: source, Generation: root.Generation})
+
+			standsIn(t, pool, liveTree, before, member)
+			joined(t, pool, liveTree, from)
+			if parked {
+				standsIn(t, pool, liveTree, before, child)
+			} else {
+				standsIn(t, pool, source, before, child)
+			}
+		})
+	}
+
+	t.Run("its new tree going live", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		before := seed(t, pool, sourceRoot(true, ended))
+		putIssue(t, pool, closedRoot(target, 1))
+		observeParent(t, pool, admission, member, target)
+		standsIn(t, pool, source, before, member, child)
+
+		// A person's todo re-admits the closed root whose work never merged, which puts it in the
+		// waiting line: its tree is live from then on.
+		confirmNeverMerged(t, pool, target)
+		apply(t, pool, admission, "target-todo", intake.DispatchIssue{Key: target, ResolvedRepo: closedTreeRepo, Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: target, Rank: "C", HandedOver: true}, admission.engine)
+		if got := issue(t, pool, target); got.Generation != 2 || got.LingerUntil != nil {
+			t.Fatalf("%s after the todo = %#v, want it re-admitted at generation 2: the premise of this case", target, got)
+		}
+		applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+
+		standsIn(t, pool, target, before, member, child)
+		joined(t, pool, target, "the parked tree of "+source)
+	})
 }

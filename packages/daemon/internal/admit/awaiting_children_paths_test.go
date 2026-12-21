@@ -127,9 +127,10 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	return pool, admission
 }
 
-// Waiting on an unrecorded backlog child can be a stall: the tree's architect has
-// work it can advance in Dispatch. Waiting on a recorded child blocked by another
-// project is a wait by design, even if this project's admission line cannot move.
+// Waiting on an unrecorded backlog child can be a stall: the child is paused, the tree's own work,
+// which the controller the stall notice tells, or a person, resumes in Dispatch. Waiting on a
+// recorded child blocked by another project is a wait by design, even if this project's admission
+// line cannot move.
 func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -143,7 +144,7 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 		seedMirrorChild(t, pool, child, "backlog", root)
 		for pass, roots := range waitPasses(t, pool, admission, nil, root) {
 			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work", pass+1, roots, want)
+				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a paused child the workflow does not run is the tree's own work", pass+1, roots, want)
 			}
 		}
 	})
@@ -159,12 +160,12 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 		seedClaim(t, claimStore(t, pool), root, child, claim.RoleImplementer, supervise.StateIdle)
 		for pass, roots := range waitPasses(t, pool, admission, []string{child}, root, child) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
+				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the workflow runs, and that child waits on %s",
 					pass+1, roots, root, other)
 			}
 		}
 		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still on its released child", root, got.Phase)
+			t.Fatalf("%s after the passes = %s, want it waiting still on its running child", root, got.Phase)
 		}
 	})
 }

@@ -746,9 +746,12 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
-// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
-// hand-off:
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's
+// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread), or a child of no live tree that a
+// session's todo started nothing on, since Dispatch did not mark it authorized
+// (`child-release-stalled`, workflow's TellUnprovenChildTodo): only a person's todo starts it, or
+// the operator's listing of the project in Dispatch's parent-status rule. An escalation is an
+// architect's hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
@@ -781,6 +784,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
 	MergeUnreadNotice:              ClassWake,
+	"child-release-stalled":        ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
 	TreeMemberMovedNotice:          ClassEscalation,
