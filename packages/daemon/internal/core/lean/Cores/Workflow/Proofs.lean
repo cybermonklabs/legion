@@ -361,15 +361,13 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
       st := if merged then goesOnFailed st' ti carried ended worked
         else returnWork st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
-    let reviewed := if !githubDecides st.s t (attestedInputs st.s t t.«at») then reportReviewed row entry r else row
-    if !githubDecides st.s t (attestedInputs st.s t t.«at») then
-      st := { st with s.rows := putRow st.s.rows reviewed }
-    let (merged, st') := recordMergedDefects st t reviewed r
+    st := recordReport st t row entry r
+    let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
-      else if onMain t && (namedFailed st'.s t reviewed).length > 0 then returnWork st' ti 0 carried "" ended worked
+      else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
       else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
-        moveOn (tellRequestOnMain st' t reviewed «at») ti carried ended worked
-      else settleRound st' ti reviewed (reviewRound s t (Case.row s r) «at») «at» carried ended worked
+        moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
+      else settleRound st' ti row (reviewRound s t (Case.row s r) «at») «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -1141,9 +1139,39 @@ names is on main, and the stepping once the defect of each named task on main is
 def testFailSt (s : State) (t : Core.Time) (r : Report) : Bool × Stepping :=
   recordMergedDefects (stepTaken s t r) (Case.task s r) (completedRow s t r) r
 
-/-- A review's reading of its failure (`recordMergedDefects` from rule 17's taken step). -/
+/-- The row a review's report leaves at its key where the report decides the step (`reportReviewed`, Go ab3771a5): the
+completed row keeping the commit the report read; the completed row where GitHub decides the step. -/
+def reviewRow (s : State) (t : Core.Time) (r : Report) : Row :=
+  if !githubDecides (takenSt s t r).s (Case.task s r)
+      (attestedInputs (takenSt s t r).s (Case.task s r) (Case.task s r).«at») then
+    reportReviewed (completedRow s t r) (Case.entry s r) r
+  else completedRow s t r
+
+/-- Rule 17's taken step of a review, its row recorded where the report decides the step (`recordReport`, Go ab3771a5):
+it writes the rows alone, so every other field is rule 17's. -/
+def reviewTaken (s : State) (t : Core.Time) (r : Report) : Stepping :=
+  recordReport (takenSt s t r) (Case.task s r) (completedRow s t r) (Case.entry s r) r
+
+/-- A review's reading of its failure (`recordMergedDefects` from rule 17's taken step, its row recorded). -/
 def reviewSt (s : State) (t : Core.Time) (r : Report) : Bool × Stepping :=
-  recordMergedDefects (takenSt s t r) (Case.task s r) (completedRow s t r) r
+  recordMergedDefects (reviewTaken s t r) (Case.task s r) (completedRow s t r) r
+
+/-- Where GitHub decides the step, the record writes nothing: the review's taken step is rule 17's. -/
+theorem reviewTaken_of_decides {s : State} {t : Core.Time} {r : Report}
+    (h : githubDecides (takenSt s t r).s (Case.task s r)
+      (attestedInputs (takenSt s t r).s (Case.task s r) (Case.task s r).«at») = true) :
+    reviewTaken s t r = takenSt s t r := by
+  unfold reviewTaken recordReport
+  rw [h]
+  rfl
+
+/-- The review's taken step writes rule 17's rows, and the recorded row where the report decides the step. -/
+theorem reviewTaken_rows {s : State} {t : Core.Time} {r : Report} :
+    (reviewTaken s t r).s.rows = if !githubDecides (takenSt s t r).s (Case.task s r)
+        (attestedInputs (takenSt s t r).s (Case.task s r) (Case.task s r).«at») then
+      putRow (takenSt s t r).s.rows (reviewRow s t r) else (takenSt s t r).s.rows := by
+  unfold reviewTaken recordReport reviewRow
+  split <;> simp_all
 
 /-- The stepping a review settles its round from: rule 17's taken step, its defects recorded. -/
 def reviewBase (s : State) (t : Core.Time) (r : Report) : Stepping := (reviewSt s t r).2
@@ -1928,7 +1956,7 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
         settleRound (reviewBase s t r) (Case.index s r) (completedRow s t r)
           (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
-    rateStep, reviewSt, reviewBase, ownReturns, githubDecidesOf]
+    rateStep, reviewSt, reviewTaken, reviewBase, ownReturns, githubDecidesOf]
   simp only [hc, hl, hp, hi, ht, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
   rfl
@@ -2923,13 +2951,14 @@ theorem ownReturns_off (hv : Valid s r) (ha : s.attests = false) (hm : mergedOf 
   have hst : (Case.stands s r == StepPhase) = false := by rw [hR]; decide
   have h0 := takenSt_off (t := t) ha hst
   have hrm : (reviewSt s t r).1 = false := by simpa [mergedOf, hR] using hm
-  have hrs : reviewSt s t r = (false, takenSt s t r) :=
-    recordMergedDefects_off (by rw [h0]; exact ha) hrm
+  have hrs : reviewSt s t r = (false, reviewTaken s t r) :=
+    recordMergedDefects_off (by show (takenSt s t r).s.attests = false; rw [h0]; exact ha) hrm
   have h1 : onMainFailure (takenSt s t r).s (namedFailed (takenSt s t r).s (Case.task s r) (completedRow s t r)) =
       false := hrm
   unfold ownReturns
   rw [hrs]
-  dsimp only
+  show (onMain (Case.task s r) && (namedFailed (takenSt s t r).s (Case.task s r) (completedRow s t r)).length > 0) =
+    false
   rw [h0] at h1 ⊢
   have ha0 : (taken0 s t r).s.attests = false := ha
   rw [namedFailed_off ha0] at h1 ⊢
@@ -2954,23 +2983,36 @@ theorem afterTaken_reviewing_off (hv : Valid s r) (ha : s.attests = false) (hm :
   have hst : (Case.stands s r == StepPhase) = false := by rw [hR]; decide
   have h0 := takenSt_off (t := t) ha hst
   have hrm : (reviewSt s t r).1 = false := by simpa [mergedOf, hR] using hm
-  have hrs : reviewSt s t r = (false, takenSt s t r) :=
-    recordMergedDefects_off (by rw [h0]; exact ha) hrm
-  have hb : reviewBase s t r = takenSt s t r := by unfold reviewBase; rw [hrs]
+  have hrs : reviewSt s t r = (false, reviewTaken s t r) :=
+    recordMergedDefects_off (by show (takenSt s t r).s.attests = false; rw [h0]; exact ha) hrm
+  have hg : githubDecides (takenSt s t r).s (Case.task s r)
+      (attestedInputs (takenSt s t r).s (Case.task s r) (Case.task s r).«at») = true := by
+    have h' := hgd
+    unfold githubDecidesOf at h'
+    rw [hrs] at h'
+    exact h'
+  have hb : reviewBase s t r = takenSt s t r := by
+    unfold reviewBase
+    rw [hrs]
+    exact reviewTaken_of_decides hg
   rw [afterTaken_reviewing hv.2 hl (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide),
     hrm, ownReturns_off hv ha hm hR, hb]
   simp only [hgd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
-/-- A review that does not go on settles from rule 17's taken step, its defects emitted first (`defectsOf`). -/
+/-- A review that does not go on settles from rule 17's taken step, its row recorded where the report decides the step
+(`reviewTaken`), its defects emitted first (`defectsOf`). -/
 theorem reviewBase_open (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r = false) :
-    reviewBase s t r = reviewFrom s t r := by
-  have hrm : onMainFailure (takenSt s t r).s
-      (namedFailed (takenSt s t r).s (Case.task s r) (completedRow s t r)) = false := by
+    reviewBase s t r = emitAll (reviewTaken s t r) (defectsOf s t r) := by
+  have hrm : onMainFailure (reviewTaken s t r).s
+      (namedFailed (reviewTaken s t r).s (Case.task s r) (completedRow s t r)) = false := by
     have : (reviewSt s t r).1 = false := by simpa [mergedOf, hR] using hm
     exact this
-  have hd : defectsOf s t r = defectsAt (takenSt s t r) (Case.task s r) (completedRow s t r) r := by
+  have e : defectsAt (reviewTaken s t r) (Case.task s r) (completedRow s t r) r =
+      defectsAt (takenSt s t r) (Case.task s r) (completedRow s t r) r := rfl
+  have hd : defectsOf s t r = defectsAt (reviewTaken s t r) (Case.task s r) (completedRow s t r) r := by
+    rw [e]
     simp [defectsOf, hR]
-  unfold reviewBase reviewSt reviewFrom
+  unfold reviewBase reviewSt
   rw [recordMergedDefects_emitAll hrm, hd]
 
 theorem reviewSt_open (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r = false) : (reviewSt s t r).1 = false := by
@@ -2987,9 +3029,18 @@ theorem afterTaken_reviewing_on (hc : Case.current s r = true)
         (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
   have ho : ownReturns s t r = false := by
     simp only [ownReturns, onMain_of_githubDecidesOf hgd, Bool.false_and]
+  have hrm : onMainFailure (reviewTaken s t r).s
+      (namedFailed (reviewTaken s t r).s (Case.task s r) (completedRow s t r)) = false := reviewSt_open hR hm
+  obtain ⟨-, -, ⟨L, hL⟩, -⟩ := recordMergedDefects_open (r := r) hrm
+  have hg : githubDecides (takenSt s t r).s (Case.task s r)
+      (attestedInputs (takenSt s t r).s (Case.task s r) (Case.task s r).«at») = true := by
+    have h' := hgd
+    unfold githubDecidesOf reviewSt at h'
+    rw [hL] at h'
+    exact h'
   rw [afterTaken_reviewing hc hl (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide),
-    reviewSt_open hR hm, ho, reviewBase_open hR hm]
-  simp only [hgd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    reviewSt_open hR hm, ho, reviewBase_open hR hm, reviewTaken_of_decides hg]
+  simp only [hgd, Bool.not_true, Bool.false_eq_true, ↓reduceIte, reviewFrom]
 
 /-- The round reads no allocator. -/
 theorem reviewRound_last (x : State) (L : Core.EffectID) (T : Task) (row : Row) (t : Core.Time) :

@@ -423,9 +423,14 @@ theorem mergedOf_eq (hc : Case.current s r = true) (hR : ReadsFailure s r) :
       have : Case.stands s r = Reviewing := by simpa using hV
       rw [this]; decide
     obtain ⟨a1, a2, a3, a4⟩ := takenSt_reads (t := t) hc (Or.inl hst)
+    -- The review's record writes the rows alone, which the failure's reading does not read.
+    have b1 : (reviewTaken s t r).s.attests = s.attests := a1
+    have b2 : (reviewTaken s t r).s.tasks.map DoneOnly.shape = s.tasks.map DoneOnly.shape := a2
+    have b3 : (reviewTaken s t r).s.tasks.map (·.id) = s.tasks.map (·.id) := a3
+    have b4 : (reviewTaken s t r).s.tasks.map onMain = s.tasks.map onMain := a4
     simp only [mergedOf, hV, ↓reduceIte]
     unfold reviewSt
-    rw [recordMergedDefects_fst, names_on hR a1 a2 a4, onMainFailure_state a3 a4]
+    rw [recordMergedDefects_fst, names_on hR b1 b2 b4, onMainFailure_state b3 b4]
   · simp only [mergedOf, hV, Bool.false_eq_true, ↓reduceIte]
     obtain ⟨a1, a2, a3, a4⟩ := stepTaken_reads (t := t) hc
     unfold testFailSt

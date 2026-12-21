@@ -708,6 +708,13 @@ def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
       (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
         activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
 
+/-- Go's record of a report-decided review in `report`'s case Reviewing (`step.go` at infra-6532/t-g1-wom-p2-go
+ab3771a5): where GitHub does not decide the step of `t` (`githubDecides` false), the row the report completed keeps the
+commit it read (`reportReviewed`) and is stored; else nothing changes. It writes the rows alone. -/
+def recordReport (st : Stepping) (t : Task) (row : Row) (entry : Run) (r : Report) : Stepping :=
+  { st with s.rows := if !githubDecides st.s t (attestedInputs st.s t t.«at») then
+      putRow st.s.rows (reportReviewed row entry r) else st.s.rows }
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -889,17 +896,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     -- attester, every input it attests (LEGION 2026-12-20 18:41Z): its pass moves on whatever GitHub holds, and a request
     -- for changes there is told, not applied (spec v135, "A review round").
     -- The report alone decides a step of work on main, so it is the review the history holds as read
-    -- (`reportReviewed`; Go `report` at infra-6532/t-g1-wom-p2-go ab3771a5), whichever way it moves the step below. The
-    -- branch binds the recorded row apart (`reviewed`): no later part of `report` reads the row of a review.
-    let reviewed := if !githubDecides st.s t (attestedInputs st.s t t.«at») then reportReviewed row entry r else row
-    if !githubDecides st.s t (attestedInputs st.s t t.«at») then
-      st := { st with s.rows := putRow st.s.rows reviewed }
-    let (merged, st') := recordMergedDefects st t reviewed r
+    -- (`recordReport`; Go `report` at infra-6532/t-g1-wom-p2-go ab3771a5), whichever way it moves the step below. The
+    -- branches read the stored row (`recordMergedDefects` marks the row the state holds), and none reads the fields
+    -- the record writes, so they take the completed row.
+    st := recordReport st t row entry r
+    let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
-      else if onMain t && (namedFailed st'.s t reviewed).length > 0 then returnWork st' ti 0 carried "" ended worked
+      else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
       else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
-        moveOn (tellRequestOnMain st' t reviewed «at») ti carried ended worked
-      else settleRound st' ti reviewed before «at» carried ended worked
+        moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
+      else settleRound st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro

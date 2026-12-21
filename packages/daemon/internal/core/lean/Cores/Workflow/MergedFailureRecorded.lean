@@ -201,9 +201,10 @@ theorem row_eq (h : Prem s r) : Case.row s r = rowAt s.rows (Case.task s r).id (
 
 /-! ## The stepping the failure is read on, and its defects -/
 
-/-- The stepping `report` reads the failure on: rule 17's taken step for a review, the step taken for a test or step. -/
+/-- The stepping `report` reads the failure on: rule 17's taken step for a review, its row recorded where the report
+decides the step (`reviewTaken`, Go ab3771a5), the step taken for a test or step. -/
 def baseSt (s : State) (t : Core.Time) (r : Report) : Stepping :=
-  if (Case.stands s r == Reviewing) = true then takenSt s t r else stepTaken s t r
+  if (Case.stands s r == Reviewing) = true then reviewTaken s t r else stepTaken s t r
 
 theorem failSt_eq : failSt s t r = (recordMergedDefects (baseSt s t r) (Case.task s r) (completedRow s t r) r).2 := by
   unfold failSt failureSt reviewSt testFailSt baseSt
@@ -224,7 +225,12 @@ theorem baseSt_reads (hc : Case.current s r = true) :
 
 theorem baseSt_frame (h : Prem s r) :
     (baseSt s t r).s.runs = s.runs ∧ (baseSt s t r).s.issue = s.issue ∧ (baseSt s t r).effects = closes s r ∧
-    (baseSt s t r).s.rows = takenRows s t r := by
+    (baseSt s t r).s.rows = if (Case.stands s r == Reviewing) = true then
+      (if !githubDecides (takenSt s t r).s (Case.task s r)
+          (attestedInputs (takenSt s t r).s (Case.task s r) (Case.task s r).«at») then
+        putRow (takenRows s t r) (reportReviewed (completedRow s t r) (Case.entry s r) r)
+      else takenRows s t r)
+    else takenRows s t r := by
   have hc : Case.current s r = true := h.current
   unfold baseSt
   split
@@ -232,19 +238,29 @@ theorem baseSt_frame (h : Prem s r) :
     have hst : (Case.stands s r == StepPhase) = false := by
       have : Case.stands s r = Reviewing := by simpa using hV
       rw [this]; decide
+    have hT : (takenSt s t r).s.runs = s.runs ∧ (takenSt s t r).s.issue = s.issue ∧
+        (takenSt s t r).effects = closes s r ∧ (takenSt s t r).s.rows = takenRows s t r := by
+      cases ha : s.attests
+      · rw [takenSt_off ha hst]
+        exact ⟨rfl, rfl, rfl, rfl⟩
+      · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
+        have hf := takenSt_frame (t := t) hc ha
+        refine ⟨hf.1, by rw [hE]; rfl, hf.2.2.2.2.1, ?_⟩
+        rw [hE]
+        show clearRows s t r = takenRows s t r
+        unfold takenRows
+        have : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
+          rintro ⟨-, h2⟩; rw [h2] at hst; exact absurd hst (by decide)
+        rw [if_neg this]
+    obtain ⟨t1, t2, t3, t4⟩ := hT
+    refine ⟨t1, t2, t3, ?_⟩
+    rw [if_pos hV]
+    unfold reviewTaken recordReport
+    dsimp only
+    rw [t4]
+  · rename_i hV
+    rw [if_neg hV]
     cases ha : s.attests
-    · rw [takenSt_off ha hst]
-      exact ⟨rfl, rfl, rfl, rfl⟩
-    · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
-      have hf := takenSt_frame (t := t) hc ha
-      refine ⟨hf.1, by rw [hE]; rfl, hf.2.2.2.2.1, ?_⟩
-      rw [hE]
-      show clearRows s t r = takenRows s t r
-      unfold takenRows
-      have : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
-        rintro ⟨-, h2⟩; rw [h2] at hst; exact absurd hst (by decide)
-      rw [if_neg this]
-  · cases ha : s.attests
     · rw [stepTaken_off ha hc]
       exact ⟨rfl, rfl, rfl, rfl⟩
     · have hf := stepTaken_attests (t := t) hc ha
@@ -272,6 +288,7 @@ theorem defectsOf_base (h : Prem s r) :
   unfold defectsOf baseSt
   by_cases hV : (Case.stands s r == Reviewing) = true
   · rw [if_pos hV, if_pos hV]
+    all_goals rfl
   · rw [if_neg hV, if_neg hV]
     have hR := readsFailure_of h.named
     rcases hR with ⟨hT, hf⟩ | hV'
@@ -616,6 +633,19 @@ theorem reviewedHead_fields (s : State) (row : Row) (e : Run) (r : Report) :
     · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- A report-decided review's record (`reportReviewed`, Go ab3771a5) writes the reviewed commit and the reviews alone. -/
+theorem reportReviewed_fields (row : Row) (e : Run) (r : Report) :
+    (reportReviewed row e r).verdict = row.verdict ∧ (reportReviewed row e r).record = row.record ∧
+      (reportReviewed row e r).report = row.report ∧ (reportReviewed row e r).task = row.task ∧
+      (reportReviewed row e r).place = row.place ∧ (reportReviewed row e r).role = row.role ∧
+      (reportReviewed row e r).failedTasks = row.failedTasks ∧
+      (reportReviewed row e r).decision.state = row.decision.state := by
+  unfold reportReviewed
+  split
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · dsimp only
+    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 theorem completedRow_reads {s : State} {t : Core.Time} {r : Report} :
     (completedRow s t r).failedTasks = r.failedTasks ∧
       (completedRow s t r).decision.state = (Case.row s r).decision.state := by
@@ -647,7 +677,8 @@ theorem clears_true (h : Prem s r) : clears s r = true := by
   rw [show Case.current s r = true from h.current, h.late]
   rfl
 
-/-- The row the failure is read on: rule 17's completion at the report's key, in rows sorted and unique by key. -/
+/-- The row the failure is read on: rule 17's completion at the report's key, with the commit a report-decided review
+read (`reportReviewed`), in rows sorted and unique by key. -/
 theorem base_row (h : Prem s r) :
     RowsSorted (baseSt s t r).s.rows ∧
     (rowAt (baseSt s t r).s.rows (Case.task s r).id (Case.task s r).«at» r.role).verdict = r.verdict ∧
@@ -668,17 +699,32 @@ theorem base_row (h : Prem s r) :
       (Case.task s r).«at» r.role = completedRow s t r := by
     have := rowAt_of_mem hs2 hmem
     rwa [k1, k2, k3] at this
+  have hT : RowsSorted (takenRows s t r) ∧
+      (rowAt (takenRows s t r) (Case.task s r).id (Case.task s r).«at» r.role).verdict = r.verdict ∧
+      (rowAt (takenRows s t r) (Case.task s r).id (Case.task s r).«at» r.role).record = r.record ∧
+      (rowAt (takenRows s t r) (Case.task s r).id (Case.task s r).«at» r.role).report = r.body ∧
+      (rowAt (takenRows s t r) (Case.task s r).id (Case.task s r).«at» r.role).failedTasks = r.failedTasks ∧
+      (rowAt (takenRows s t r) (Case.task s r).id (Case.task s r).«at» r.role).decision.state =
+        (Case.row s r).decision.state := by
+    unfold takenRows clearRows
+    rw [if_pos (clears_true h)]
+    by_cases hS : Case.current s r = true ∧ Case.stands s r = StepPhase
+    · rw [if_pos hS]
+      obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8⟩ := reviewedHead_fields s (completedRow s t r) (Case.entry s r) r
+      refine ⟨sorted_putRow hs2 _, ?_⟩
+      rw [rowAt_put_key hs2 _ (f4.trans k1) (f5.trans k2) (f6.trans k3)]
+      exact ⟨f1.trans c3, f2.trans c2, f3.trans c4, f7.trans c5, f8.trans c6⟩
+    · rw [if_neg hS, hC]
+      exact ⟨hs2, c3, c2, c4, c5, c6⟩
   rw [(baseSt_frame (t := t) h).2.2.2]
-  unfold takenRows clearRows
-  rw [if_pos (clears_true h)]
-  by_cases hS : Case.current s r = true ∧ Case.stands s r = StepPhase
-  · rw [if_pos hS]
-    obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8⟩ := reviewedHead_fields s (completedRow s t r) (Case.entry s r) r
-    refine ⟨sorted_putRow hs2 _, ?_⟩
-    rw [rowAt_put_key hs2 _ (f4.trans k1) (f5.trans k2) (f6.trans k3)]
-    exact ⟨f1.trans c3, f2.trans c2, f3.trans c4, f7.trans c5, f8.trans c6⟩
-  · rw [if_neg hS, hC]
-    exact ⟨hs2, c3, c2, c4, c5, c6⟩
+  split
+  · split
+    · obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8⟩ := reportReviewed_fields (completedRow s t r) (Case.entry s r) r
+      refine ⟨sorted_putRow hT.1 _, ?_⟩
+      rw [rowAt_put_key hT.1 _ (f4.trans k1) (f5.trans k2) (f6.trans k3)]
+      exact ⟨f1.trans c3, f2.trans c2, f3.trans c4, f7.trans c5, f8.trans c6⟩
+    · exact hT
+  · exact hT
 
 /-- The marked row the failure's defects leave: its verdict, record and report, and the mark of the run and join
 attempt of the step. -/
@@ -731,6 +777,7 @@ theorem base_map (hc : Case.current s r = true) {β : Type} (f : Task → β)
     have hst : (Case.stands s r == StepPhase) = false := by
       have : Case.stands s r = Reviewing := by simpa using hV
       rw [this]; decide
+    show (takenSt s t r).s.tasks.map f = s.tasks.map f
     cases ha : s.attests
     · rw [takenSt_off ha hst]; rfl
     · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
