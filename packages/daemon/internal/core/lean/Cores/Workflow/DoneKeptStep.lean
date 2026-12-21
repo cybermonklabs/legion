@@ -101,6 +101,34 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
         | exact KeepsPast.openRound h
         | kp_step
 
+/-- A group's hand-off to its members (`handMembers`), each at a step place of the task at `ti`: each member's entry
+keeps the walk (`KeepsPast.enterMember`, no member is a merge) and writes no task (`Rows.enterMember_tasks`). -/
+theorem KeepsPast.handMembers {a : Stepping} {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (x : Stepping), KeepsPast a x →
+      (∀ p ∈ ps, isStepPlace (x.s.tasks.getD ti default) p = true) → KeepsPast a (handMembers ti start ps x)
+  | [], _, h, _ => h
+  | p :: ps, x, h, hsp => by
+    simp only [Workflow.handMembers]
+    split
+    · exact KeepsPast.handMembers ps x h fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+    · have hm := Rows.enterMember_tasks x (x.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed (hsp p List.mem_cons_self)
+      refine KeepsPast.handMembers ps _
+        (KeepsPast.enterMember h (isStepPlace_eq_true (hsp p List.mem_cons_self)).2.2) ?_
+      rw [hm]
+      exact fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+
+/-- A group's hand-off (`handGroup`) of a task that stands at a step place: its members' entries. -/
+theorem KeepsPast.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsPast a x)
+    (hsp : isStepPlace (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = true) :
+    KeepsPast a (handGroup x ti start) := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      KeepsPast a (Workflow.handMembers ti start' (groupOf (x.s.tasks.getD ti default)) { x with carry := cy }) :=
+    fun _ _ => KeepsPast.handMembers _ _ (KeepsPast.mk h rfl rfl) fun p hp => mem_groupOf_isStepPlace hsp hp
+  unfold Workflow.handGroup
+  dsimp only
+  exact KeepsPast.mk (key _ _) rfl rfl
+
 namespace DoneKept
 
 /-- Each task's place and state of a stepping whose `Places` are the input's. -/
@@ -222,20 +250,22 @@ theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine pastOut_keeps (X := _) ?_
          repeat' kp_step)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
-`AwaitAgentRepeat.awaitAgent_cases`. -/
+/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), holds it in a wait (`waitAgent`), or, at a
+task in a group, hands it to the members the group has not started (`handGroup`): `AwaitAgentRepeat.awaitAgent_cases`.
+-/
 theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (awaitAgent s t start) := by
   have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
       EnterPast { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := EnterPast.fresh_ref (E := []) (t := t) hN start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, -, h⟩ | ⟨ti, stp, -, hg, h⟩ <;> rw [h]
   · exact pastOut_same hN []
   · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1))
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
+  · exact pastOut_keeps (KeepsPast.handGroup (KeepsPast.refl _ hN) (isStepPlace_of_grouped hg))
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
