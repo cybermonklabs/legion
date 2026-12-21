@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
   A merge task that implements nothing rejoins when its attestation read lacks a required head.
-  The join tries to merge that head, and names it if there is a conflict. If the task still lacks the head
-  with unchanged inputs, the architect is notified instead of repeatedly rejoining. A read that
-  holds the head still lets the task move into its merge.
+  The join tries to merge that head, and names it if there is a conflict. If the same join still
+  lacks an attestation head after its ordinary work is current, the architect is told once.
+  Missing ordinary work rejoins if possible; a blocked join tells the architect what it lacks.
+  If a fresh read cannot be queued, an unblocked task rejoins. A read that holds the head still
+  lets the task move into its merge.
 time: 2026-12-21T00:43:19Z
 custom:
   Issue: pr11504
