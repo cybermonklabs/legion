@@ -16,8 +16,9 @@ import (
 
 type planItem struct {
 	docs.OwnerItem
-	Kind  string               `json:"kind" enum:"owner,legion"`
-	Steps *[]model.PlannedStep `json:"steps,omitempty"`
+	Kind      string                  `json:"kind" enum:"owner,legion"`
+	Steps     *[]model.PlannedStep    `json:"steps,omitempty"`
+	TaskState workflowstore.TaskState `json:"task_state,omitempty" enum:"waiting,running,held,passed,done,stopped,left"`
 }
 
 type planItemCounts struct {
@@ -78,6 +79,10 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 	answer := issueItems{LegionManaged: managed, Items: make([]planItem, 0, len(owners))}
 	legion := legionItemIDs(selected)
 	if selected != nil {
+		states, stateRevision, err := workflowstore.IssueTaskStates(ctx, tx, issue, selected.Generation)
+		if err != nil {
+			return issueItems{}, err
+		}
 		runs, err := workflowstore.IssueSteps(ctx, tx, issue)
 		if err != nil {
 			return issueItems{}, err
@@ -96,9 +101,14 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 			if title == "" {
 				title = task.Task
 			}
+			state := states[task.Task]
+			var revision int64
+			if state != "" {
+				revision = stateRevision
+			}
 			answer.Items = append(answer.Items, planItem{
-				OwnerItem: docs.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title},
-				Kind:      "legion", Steps: &task.Planned,
+				OwnerItem: docs.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title, Revision: revision},
+				Kind:      "legion", Steps: &task.Planned, TaskState: state,
 			})
 		}
 	}

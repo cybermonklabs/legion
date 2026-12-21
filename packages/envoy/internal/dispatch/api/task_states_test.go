@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -20,7 +22,7 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	}
 	makeIssue := func(project string) string {
 		return createdIssue(t, "file the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": project, "title": "Task state", "force": true,
+			"project": project, "title": "Task state", "force": true, "labels": []string{"legion"},
 		})).Key
 	}
 	own, other := makeIssue(brokerTestProject), makeIssue("OTH")
@@ -33,6 +35,31 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	withoutScope.Scope = "dispatch.write"
 	rig.broker.Says(unscoped, withoutScope)
 	path := func(issue string) string { return "/api/v2/issues/" + issue + "/task-state-set" }
+	selectPlan := func(issue string, generation int) {
+		t.Helper()
+		route := "/api/v1/issues/" + issue + "/plans/" + uuid.NewString()
+		put := rig.serve(caller.presenting(t, http.MethodPut, route, daemon, defaultPlanBody(nil, generation)))
+		requireTaken(t, "publish the selected plan", put, http.StatusOK)
+	}
+	assertItem := func(issue string, state string, revision int) {
+		t.Helper()
+		read := rig.asPerson(t, http.MethodGet, "/api/v2/issues/"+issue+"/items", nil)
+		requireTaken(t, "read Legion item", read, http.StatusOK)
+		var items struct {
+			Items []struct {
+				Kind      string `json:"kind"`
+				TaskState string `json:"task_state"`
+				Revision  int    `json:"revision"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(read.Body.Bytes(), &items); err != nil || len(items.Items) != 1 ||
+			items.Items[0].Kind != "legion" || items.Items[0].TaskState != state || items.Items[0].Revision != revision {
+			t.Fatalf("item list = %s (%v), want one Legion item with state %q and revision %d", read.Body.String(), err, state, revision)
+		}
+	}
+	selectPlan(own, 1)
+	selectPlan(other, 1)
+	assertItem(own, "", 0)
 	write := func(generation, seq int, state string) map[string]any {
 		return map[string]any{"plan_generation": generation, "seq": seq, "tasks": []map[string]string{{"task_id": "default", "state": state}}}
 	}
@@ -65,10 +92,12 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	first["tasks"] = append(first["tasks"].([]map[string]string), map[string]string{"task_id": "side", "state": "waiting"})
 	requireTaken(t, "write two task states", rig.serve(caller.presenting(t, http.MethodPut, path(own), daemon, first)), http.StatusOK)
 	assertRevision(own, 1)
+	assertItem(own, "running", 1)
 	assertWrite(own, 1, 2, "passed", ack{1, 2, false})
 	assertPassed := func() {
 		t.Helper()
 		assertRevision(own, 2)
+		assertItem(own, "passed", 2)
 		states, revision, err := workflowstore.IssueTaskStates(t.Context(), rig.database.Pool, own, 1)
 		if err != nil || len(states) != 1 || states["default"] != "passed" || revision != 2 {
 			t.Fatalf("current snapshot=%v revision=%d error=%v, want only default=passed at revision 2", states, revision, err)
@@ -82,6 +111,9 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	assertWrite(other, 2, 1, "done", ack{2, 1, false})
 	assertWrite(other, 1, 9, "stopped", ack{2, 1, true})
 	assertRevision(other, 1)
+	assertItem(other, "", 0)
+	selectPlan(other, 2)
+	assertItem(other, "done", 1)
 	for _, token := range []string{architect, unscoped} {
 		refused := rig.serve(caller.presenting(t, http.MethodPut, path(own), token, write(1, 3, "done")))
 		requireRefused(t, refused, http.StatusForbidden, "STEP_WRITER")
@@ -98,6 +130,7 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	}))
 	requireTaken(t, "clear task states", cleared, http.StatusOK)
 	assertRevision(own, 3)
+	assertItem(own, "", 0)
 	states, revision, err := workflowstore.IssueTaskStates(t.Context(), rig.database.Pool, own, 1)
 	if err != nil || len(states) != 0 || revision != 3 {
 		t.Fatalf("after clearing: snapshot=%v revision=%d error=%v", states, revision, err)
