@@ -198,7 +198,7 @@ def answer : List Input := [{ key := "head:t", head := "h" }, { key := "v", head
 
 /-- The engine's write of the answer `inputs` (E1, `EngineWrite.readAnswer`), its digest `d-t`. -/
 def readOf (s : State) (inputs : List Input) : State :=
-  withTask s 2 (answeredTask s (s.tasks.getD 2 default) inputs "d-t")
+  withTask s 2 (answeredTask s (s.tasks.getD 2 default) inputs "d-t" "c-t")
 
 def acts2 (s : State) : List Act := [.write (readOf s answer)]
 def r2 : State := factOf step r1 (acts2 r1) 300 [] []
@@ -220,7 +220,7 @@ theorem guard_takes :
   refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
-  refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" "c-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -253,7 +253,7 @@ theorem route_stalls :
 def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 [] []
 
 theorem full_ok : FactActs step 300 [] [] r1 [] [.write (readOf r1 full)] := by
-  refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" "c-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -271,7 +271,7 @@ theorem control_full :
 /-- The Prop that closes the case on this route: an answer holding each input `t`'s read compares. -/
 theorem answer_closes :
     ∀ x ∈ (readInputs r1 (r1.tasks.getD 2 default)).1,
-      headOf (answeredTask r1 (r1.tasks.getD 2 default) full "d-t").joinedInputs x.key = x.head := by
+      headOf (answeredTask r1 (r1.tasks.getD 2 default) full "d-t" "c-t").joinedInputs x.key = x.head := by
   decide +kernel
 
 def r2own : State := factOf step r1 [.write (readOf r1 ownOnly)] 300 [] []

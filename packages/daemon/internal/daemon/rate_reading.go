@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -27,14 +26,14 @@ import (
 // for, one github_rate_reading line (githubrate.Write): GitHub's used count, limit and reset of the
 // installation's REST core counter and of its GraphQL counter, the daemon's own answered calls on
 // each since that counter's reset, by the code path that made them (githubrate.Counter), and the
-// GraphQL points of those calls, measured and bounded, by the same paths. An installation on an
-// owner no repository of the project is on gets an informational line instead
-// (rateReadingNoRepository). A pass runs as the workflow starts, and each next one when
-// githubrate.Next says it is due after the last: an Interval later, or BeforeReset before the
-// earliest reset the reading holds of any installation, which is how the last minute of each
-// counter's hour is read. GitHub budgets each installation, not each program, so the counters are
-// the whole installation's, other programs' calls included; the own counts are calls, not GitHub's
-// units, so the used count less them is no measure of anyone else's use.
+// GraphQL points of those calls, measured and bounded, by the same paths. A pass runs as the
+// workflow starts, and each next one when githubrate.Next says it is due after the last: an
+// Interval later, or BeforeReset before the earliest reset the reading holds of any installation,
+// which is how the last minute of each counter's hour is read. GitHub budgets each installation,
+// not each program, so every installation an App has is read, whichever project the daemon
+// serves, and the counters are the whole installation's, other programs' calls included; the own
+// counts are calls, not GitHub's units, so the used count less them is no measure of anyone else's
+// use.
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
@@ -81,11 +80,6 @@ const rateReadingKeyless = "github rate reading: the App is on token_command and
 // and wrote nothing from one that never ran.
 const rateReadingStarts = "github rate reading: reading the GitHub rate counters of each installation of each App the daemon holds a key for"
 
-// rateReadingNoRepository is what each pass logs, at INFO, for an installation on an owner no
-// repository of the project is on: a read lease names one repository of the owner, so this daemon
-// mints none there and reads nothing, and a daemon of a project with repositories there reads it.
-const rateReadingNoRepository = "github rate reading: the project names no repository of the installation's owner, so this daemon does not read it"
-
 // tlsTimeouts is the record the daemon writes to its standard error when a call meets `net/http:
 // TLS handshake timeout` (tlstimeout.Recorder.Record) through its GitHub REST client
 // (countingTokens), its agent-secrets login's client (secretsBrokerClient), or a client
@@ -127,7 +121,7 @@ func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) 
 // answers both calls, and a test can stand in for it to check the reader's deadlines and stop.
 type rateApps interface {
 	ListInstallations(context.Context, appauth.AppRole) (appauth.AppInstallations, error)
-	ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error)
+	ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error)
 }
 
 // rateApp is one App of the daemon's configuration as the reading takes it: its id, and the role
@@ -187,12 +181,6 @@ type rateReader struct {
 	// GitHub REST root the reading's own calls go to (empty is api.github.com).
 	project, process, githubAPI string
 	log                         *slog.Logger
-	// repositories is the repositories the project works, under the names GitHub holds them by,
-	// one of whose owner each installation's read lease names (namedRepository).
-	repositories func() []ghrepo.Repository
-	// ready is closed by the daemon's first read of the live records (repositories.liveReadDone),
-	// which the first pass waits for; nil waits for nothing.
-	ready <-chan struct{}
 	// readBound is rateReadBound; a test shortens it.
 	readBound time.Duration
 	// after is the wait before the next pass, time.After; a test cuts it short.
@@ -216,17 +204,13 @@ type rateTarget struct {
 	installation appauth.ListedInstallation
 }
 
-// newRateReader is the reading of configured's Apps through apps, counting on counter, the
-// counter apps tells of each token it mints, each installation's read lease naming one of
-// repositories of its owner, its first pass taken once ready is closed. Two roles that name one
-// App read it once.
-func newRateReader(apps rateApps, counter *githubrate.Counter, configured config.GitHubApps, project, githubAPI string,
-	repositories func() []ghrepo.Repository, ready <-chan struct{}, log *slog.Logger) *rateReader {
+// newRateReader reads the configured Apps' installations and counts on counter.
+func newRateReader(apps rateApps, counter *githubrate.Counter, configured config.GitHubApps, project, githubAPI string, log *slog.Logger) *rateReader {
 	process, err := os.Hostname()
 	if err != nil {
 		log.Warn("github rate reading: the host's name cannot be read, so each line names no process", "error", err)
 	}
-	r := &rateReader{apps: apps, counter: counter, project: project, process: process, githubAPI: githubAPI, log: log, repositories: repositories, ready: ready,
+	r := &rateReader{apps: apps, counter: counter, project: project, process: process, githubAPI: githubAPI, log: log,
 		readBound: rateReadBound, after: time.After, now: time.Now, installations: map[string]map[string]rateKept{}, slugs: map[string]string{}}
 	byRole := map[appauth.AppRole]config.GitHubApp{appauth.Implement: configured.Implement, appauth.Review: configured.Review}
 	seen := map[string]bool{}
@@ -247,12 +231,7 @@ func newRateReader(apps rateApps, counter *githubrate.Counter, configured config
 	return r
 }
 
-// run says once that each keyless App is not read, and, when the daemon holds an App's key, that
-// the reading starts (rateReadingStarts); then, once the daemon's first read of the live records
-// has given it the project's repositories (ready), it takes a pass, and each next one when
-// githubrate.Next says it is due after the last, from the resets the reading holds that no pass
-// has read in their last minute (heldResets), until ctx ends. A daemon holding no App's key reads
-// nothing.
+// run logs the reader's start and samples installations until ctx ends.
 func (r *rateReader) run(ctx context.Context) {
 	for _, app := range r.keyless {
 		r.log.Info(rateReadingKeyless, "app", app.role, "app_id", app.id)
@@ -265,13 +244,6 @@ func (r *rateReader) run(ctx context.Context) {
 		ids = append(ids, app.id)
 	}
 	r.log.Info(rateReadingStarts, "app_ids", ids, "interval", githubrate.Interval.String())
-	if r.ready != nil {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.ready:
-		}
-	}
 	for ctx.Err() == nil {
 		r.pass(ctx)
 		if ctx.Err() != nil {
@@ -311,10 +283,8 @@ func (r *rateReader) heldResets(now time.Time) []time.Time {
 // reading holds of them, the soonest reset first, then the rest in the order the Apps listed them,
 // and keeps what the next pass needs. Listing every App before reading any one keeps an App's
 // last-minute reading from waiting on every installation of the Apps before it. An installation
-// whose mint or read fails has its line all the same, carrying the failure, so a pass writes as
-// many lines as each list held; an installation on an owner no repository of the project is on
-// has an informational line instead (rateReadingNoRepository), since this daemon mints nothing
-// there. A failed reading keeps the resets the installation's last readings
+// whose mint or read fails has its line all the same, carrying the failure. A failed reading
+// keeps the resets the installation's last readings
 // read. A list GitHub refuses writes the lines of the installations the reading holds of the App
 // (refusedList); a list naming no installation writes one line naming none and carrying the empty
 // list: a pass that wrote nothing for an App the daemon holds a key for would be silent, with
@@ -383,15 +353,7 @@ func (r *rateReader) pass(ctx context.Context) {
 		}
 		installation := target.installation
 		state := r.installations[target.app.id][installation.ID]
-		named, ok := r.namedRepository(installation.Owner)
-		if !ok {
-			state.owner, state.permissions = installation.Owner, installation.Permissions
-			kept[target.app.id][installation.ID] = state
-			r.log.Info(rateReadingNoRepository, "program", "daemon", "process", r.process, "project", r.project,
-				"app_id", target.app.id, "app_slug", target.slug, "owner", installation.Owner, "installation_id", installation.ID)
-			continue
-		}
-		reading := r.readInstallation(ctx, target.app, installation, named, &state)
+		reading := r.readInstallation(ctx, target.app, installation, &state)
 		if ctx.Err() != nil {
 			return
 		}
@@ -436,8 +398,7 @@ func (r *rateReader) write(reading githubrate.Reading) {
 	githubrate.Write(r.log, reading)
 }
 
-// readInstallation reads installation's two counters under a read lease of its own naming named,
-// the core counter as rateReader.core reads it and the GraphQL counter from GET /rate_limit, then
+// readInstallation reads installation's counters under its own installation-wide read lease, then
 // the daemon's own calls on each and the GraphQL points they measured and bounded
 // (githubrate.Counter.OwnWithPoints), read last so the reading's own calls are among them. It
 // returns the counters, or the failure alone. The line says before_reset when the
@@ -453,10 +414,10 @@ func (r *rateReader) write(reading githubrate.Reading) {
 // that read the core counter before it failed among them, and which is marked read in its last
 // minute where this reading was taken there (rateReset.readAt). The mint and every read share
 // readBound, independently of every other installation.
-func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installation appauth.ListedInstallation, named ghrepo.Repository, state *rateKept) githubrate.Reading {
+func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installation appauth.ListedInstallation, state *rateKept) githubrate.Reading {
 	ctx, cancel := context.WithTimeout(ctx, r.readBound)
 	defer cancel()
-	core, graphQL, err := r.readCounters(ctx, app, installation, named, state)
+	core, graphQL, err := r.readCounters(ctx, app, installation, state)
 	var points, bound map[string]int
 	if err == nil {
 		core.Own, graphQL.Own, points, bound = r.counter.OwnWithPoints(installation.ID)
@@ -477,19 +438,17 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 // readCounters is readInstallation's reads: the counters as far as GitHub answered them, a core
 // counter read before the GraphQL read failed among them, and the failure. An installation GitHub
 // lists as suspended is read no further, since GitHub mints no token of it, and neither is one a
-// secondary limit holds (secondaryHeld), before any call and between its calls. The read lease
-// names named alone, one repository the project works on the installation's owner, since a lease
-// naming none would reach every repository the installation holds.
-func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation appauth.ListedInstallation, named ghrepo.Repository, state *rateKept) (core, graphQL githubrate.Bucket, err error) {
+// secondary limit holds (secondaryHeld), before any call and between its calls.
+func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation appauth.ListedInstallation, state *rateKept) (core, graphQL githubrate.Bucket, err error) {
 	if installation.Suspended {
 		return core, graphQL, errors.New("GitHub lists the installation as suspended, and mints no token of a suspended installation")
 	}
 	if err := r.secondaryHeld(installation.ID); err != nil {
 		return core, graphQL, err
 	}
-	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner, []string{named.Name()})
+	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner)
 	if err != nil {
-		return core, graphQL, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, named, err)
+		return core, graphQL, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, installation.Owner, err)
 	}
 	if lease.Installation != installation.ID {
 		return core, graphQL, fmt.Errorf("the %s App's read token on %s is of installation %q, not of the installation GitHub lists", app.role, installation.Owner, lease.Installation)
@@ -520,24 +479,6 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	}
 	graphQL = accepted
 	return core, graphQL, nil
-}
-
-// namedRepository is the first by name of the repositories the project works (repositories) whose
-// owner is owner, compared without case, and whether there is one.
-func (r *rateReader) namedRepository(owner string) (ghrepo.Repository, bool) {
-	if r.repositories == nil {
-		return ghrepo.Repository{}, false
-	}
-	held := r.repositories()
-	slices.SortFunc(held, func(a, b ghrepo.Repository) int {
-		return strings.Compare(strings.ToLower(a.String()), strings.ToLower(b.String()))
-	})
-	for _, repo := range held {
-		if strings.EqualFold(repo.Owner(), owner) {
-			return repo, true
-		}
-	}
-	return ghrepo.Repository{}, false
 }
 
 // secondaryHeld is the error of a secondary limit that holds installation's calls on the reading's

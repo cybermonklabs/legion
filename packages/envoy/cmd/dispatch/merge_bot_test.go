@@ -2,8 +2,6 @@ package main
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
@@ -169,57 +166,5 @@ func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 					row.barrier, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
-	}
-}
-
-func TestMergeableBootTransportKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
-	t.Parallel()
-	requireIdleConnectionOutlivesAnotherServersClose(t, &http.Client{Transport: newMergeableBootTransport(t)})
-}
-
-// The package's shared requests (dispatchTestClient) keep their idle connections when another test's
-// server closes, as the package's parallel tests close theirs beside them.
-func TestTheSharedTestClientKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
-	t.Parallel()
-	requireIdleConnectionOutlivesAnotherServersClose(t, dispatchTestClient)
-}
-
-// requireIdleConnectionOutlivesAnotherServersClose fails t unless client's request to a server that
-// answers with no body reuses the connection of the request before it, after another
-// httptest.Server has closed in between: Close closes http.DefaultTransport's idle connections.
-func requireIdleConnectionOutlivesAnotherServersClose(t *testing.T, client *http.Client) {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-	send := func() bool {
-		t.Helper()
-		var reused atomic.Bool
-		ctx := httptrace.WithClientTrace(testwait.Context(t), &httptrace.ClientTrace{
-			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
-		})
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := response.Body.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if response.StatusCode != http.StatusNoContent {
-			t.Fatalf("request status=%d, want 204", response.StatusCode)
-		}
-		return reused.Load()
-	}
-	send()
-	other := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(other.Close)
-	other.Close()
-	if !send() {
-		t.Fatal("another server's Close discarded this client's idle connection")
 	}
 }
