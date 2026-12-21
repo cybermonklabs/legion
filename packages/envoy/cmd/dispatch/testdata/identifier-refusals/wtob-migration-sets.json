@@ -1,6 +1,6 @@
 {
  "b": {
-  "commit": "58d974a3ef759d75df928c40f9246ed6df607211",
+  "commit": "da72fb0f0755e02c71e318f2e52502f698ad4126",
   "migrations": {
    "20261110214252_issue_design_gates.up.sql": {
     "creates": [
