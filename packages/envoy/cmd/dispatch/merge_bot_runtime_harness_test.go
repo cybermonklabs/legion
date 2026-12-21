@@ -146,7 +146,7 @@ type runtimeScenario struct {
 	// Pulls is how many pull requests the scenario opens, 3 where it is 0, each editing a file of
 	// its own (runtimePullFile).
 	Pulls int
-	// OneIssue titles every pull request for ACME-1, so all of them are that issue's.
+	// OneIssue declares ACME-1 in every pull request body, so all of them claim that issue.
 	OneIssue bool
 	// Verification is ACME-1's Verification document, which the real CLI writes once the server
 	// is healthy and before any pull request is published; none where it is "".
@@ -645,7 +645,7 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
 
 // publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
@@ -679,13 +679,19 @@ func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	}
 }
 
-// pullTitle is the title of pull request number, which attributes it to its issue: ACME-<number>,
-// or ACME-1 where the scenario opens every pull request for one issue (runtimeScenario.OneIssue).
+// pullTitle includes the issue key as a mention. The body, not the title, claims the issue.
 func (h *mergeBotRuntime) pullTitle(number int) string {
 	if h.scenario.OneIssue {
 		return fmt.Sprintf("ACME-1: Runtime member %d", number)
 	}
 	return fmt.Sprintf("ACME-%d: Runtime member", number)
+}
+
+func (h *mergeBotRuntime) pullBody(number int) string {
+	if h.scenario.OneIssue {
+		number = 1
+	}
+	return fmt.Sprintf("Dispatch: ACME-%d", number)
 }
 
 // listings is how many times the GitHub stand-in was asked to list a commit's check runs, whatever

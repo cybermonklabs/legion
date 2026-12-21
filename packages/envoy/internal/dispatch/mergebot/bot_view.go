@@ -93,10 +93,10 @@ type ViewStore interface {
 	// conflict or a stale stack.
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
 	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
-	// design gate are computed from: its newest event, its newest design-gate change and the newest
-	// write of its plan or of a run of one of its acceptance steps. An issue Dispatch holds no row of
-	// is left out.
-	IssueRevisions(ctx context.Context, issues []string) (map[string]string, error)
+	// design gate are computed from: its newest event, its newest design-gate change, the newest
+	// write of its plan or of a run of one of its acceptance steps, and the open heads of repo the
+	// gate places for it by explicit claims. An issue Dispatch holds no row of is left out.
+	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 }
 
 // Facts is the bot's facts of s's repository (mergewindow.BotView), nil where its mode is off:
@@ -135,7 +135,7 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 		}
 	}
 	slices.SortFunc(excluded, compareHeadRefs)
-	revisions, err := v.Store.IssueRevisions(ctx, issues)
+	revisions, err := v.Store.IssueRevisions(ctx, s.Repo, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues' revisions: %w", err)
 	}
