@@ -89,10 +89,12 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	reads := []threadScaleRead{
 		{"the issue thread's root", "/api/v1/comments/" + issueThread.root,
 			threadScaleMembers(issueThread.root, issueThread.replies)},
-		{"the reply B an older build stored", "/api/v1/comments/" + issueThread.b,
+		{"the issue thread's reply B an older build stored", "/api/v1/comments/" + issueThread.b,
 			threadScaleMembers(issueThread.b, issueThread.underB)},
 		{"the document thread's root", "/api/v1/comments/" + documentThread.root,
 			threadScaleMembers(documentThread.root, documentThread.replies)},
+		{"the document thread's reply B an older build stored", "/api/v1/comments/" + documentThread.b,
+			threadScaleMembers(documentThread.b, documentThread.underB)},
 		{"the issue message thread", "/api/v1/issues/" + shape.issue + "/messages/" + conversation,
 			threadScaleMembers(conversation, conversationReplies)},
 	}
