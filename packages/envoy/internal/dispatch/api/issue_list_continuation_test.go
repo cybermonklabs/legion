@@ -722,7 +722,6 @@ var keyStatementFilterReads = []string{
 	"advances_above", "advances_spread", "filter_chain", "filter_priority", "priority_descent",
 }
 
-// filterReadsOf are the members of keyStatementFilterReads that reads (readKeyStatementPlan) holds.
 func filterReadsOf(reads map[string]bool) []string {
 	var held []string
 	for _, read := range keyStatementFilterReads {
@@ -782,7 +781,7 @@ func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) 
 func requireStoredPrioritySide(t testing.TB, database *store.Store, name string, statement speedStatement, level int16, drops bool) {
 	t.Helper()
 	arguments := slices.Clone(statement.arguments)
-	arguments[len(arguments)-len(issueContinuationRow{}.arguments())] = uuid.NewString()
+	arguments[len(arguments)-issueContinuationRowArguments] = uuid.NewString()
 	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.sql, nil, arguments...)
 	read := 0.0
 	for _, scan := range explaintest.Scans(t, plan) {

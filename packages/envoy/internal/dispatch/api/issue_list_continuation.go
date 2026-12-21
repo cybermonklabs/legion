@@ -75,11 +75,16 @@ func newIssueContinuationRow(r *http.Request, owner string) issueContinuationRow
 	}
 }
 
-// arguments are the row's parameters of a key statement, the last five it binds
-// (issueContinuationWrite): the id, as text the statement casts to uuid, the owner, the route, the
-// path and the filters.
+// issueContinuationRowArguments is how many parameters a key statement binds last for its row
+// (issueContinuationRow.arguments), the id first among them.
+const issueContinuationRowArguments = 5
+
+// arguments are the row's parameters of a key statement, the last issueContinuationRowArguments it
+// binds (issueContinuationWrite): the id, as text the statement casts to uuid, the owner, the
+// route, the path and the filters.
 func (row issueContinuationRow) arguments() []any {
-	return []any{row.id.String(), row.owner, row.route, row.path, row.filters}
+	arguments := [issueContinuationRowArguments]any{row.id.String(), row.owner, row.route, row.path, row.filters}
+	return arguments[:]
 }
 
 // continuedFirstPage is what the transaction of a first page with continuation=true read and
@@ -157,7 +162,6 @@ type keyStatementSettings struct{ set, restore string }
 // statement runs under.
 type keyStatementSetting struct{ name, value string }
 
-// newKeyStatementSettings writes the keyStatementSettings that set each of settings.
 func newKeyStatementSettings(settings ...keyStatementSetting) keyStatementSettings {
 	before := make([]string, len(settings))
 	set := make([]string, 0, 2*len(settings))
@@ -250,19 +254,20 @@ func settingsAroundKeyStatement(read v2IssueListRead) *keyStatementSettings {
 	}
 }
 
-// sendKeyStatement sends read's key statement, text with arguments, on tx in one batch with the
-// statements around it: the transaction's own settings (issueContinuationTransactionStatement),
-// the settings the key statement runs under (settingsAroundKeyStatement), the key statement, whose
-// results scan reads, and the settings' restore, so the first page reaches its key statement's
-// answer one round trip after its BEGIN rather than one for each statement.
-func sendKeyStatement(ctx context.Context, tx pgx.Tx, read v2IssueListRead, text string, arguments []any, scan func(pgx.BatchResults) error) error {
+// sendKeyStatement sends read's key statement, the builder's text of read.continued, with arguments
+// on tx in one batch with the statements around it: the transaction's own settings
+// (issueContinuationTransactionStatement), the settings the key statement runs under
+// (settingsAroundKeyStatement), the key statement, whose results scan reads, and the settings'
+// restore, so the first page reaches its key statement's answer one round trip after its BEGIN
+// rather than one for each statement.
+func sendKeyStatement(ctx context.Context, tx pgx.Tx, read v2IssueListRead, arguments []any, scan func(pgx.BatchResults) error) error {
 	settings := settingsAroundKeyStatement(read)
 	batch := &pgx.Batch{}
 	batch.Queue(issueContinuationTransactionStatement)
 	if settings != nil {
 		batch.Queue(settings.set)
 	}
-	batch.Queue(text, arguments...)
+	batch.Queue(v2IssueListBuiltByKey[read.continued], arguments...)
 	if settings != nil {
 		batch.Queue(settings.restore)
 	}
@@ -348,7 +353,7 @@ func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row
 	}
 	var page continuedFirstPage
 	var pageKeys []string
-	if err := sendKeyStatement(ctx, tx, read, v2IssueListBuiltByKey[read.continued], arguments, func(results pgx.BatchResults) error {
+	if err := sendKeyStatement(ctx, tx, read, arguments, func(results pgx.BatchResults) error {
 		return results.QueryRow().Scan(&page.total, &pageKeys, &page.expires)
 	}); err != nil {
 		return continuedFirstPage{}, nil, err
@@ -365,7 +370,7 @@ func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row
 // kept keys, the page's keys and the continuation's expires_at, nil where it kept none.
 func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, []string, error) {
 	var candidates []v2IssueRouteCandidate
-	if err := sendKeyStatement(ctx, tx, read, v2IssueListBuiltByKey[read.continued], read.arguments(true, 0, 0), func(results pgx.BatchResults) error {
+	if err := sendKeyStatement(ctx, tx, read, read.arguments(true, 0, 0), func(results pgx.BatchResults) error {
 		rows, err := results.Query()
 		if err != nil {
 			return err
