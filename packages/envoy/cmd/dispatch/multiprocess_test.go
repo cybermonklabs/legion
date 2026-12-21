@@ -8320,8 +8320,8 @@ func requireAcceptedWithin(t *testing.T, pair *dispatchPair, listener *fakeListe
 		claimed := sends[0].Attempts.ClaimedAt.Sub(firstTries)
 		accepted := sends[0].Attempts.Read.Sub(firstTries)
 		if len(lines) == 0 {
-			t.Errorf("%s: no try logged for %s; want the accepted send to come from a try after at least one wait:\n%s",
-				delivery.what, route, pair.buffers())
+			t.Errorf("%s: no %q line logged for %s; want the accepted send to come from a try after at least one wait:\n%s",
+				delivery.what, takeoverRetryMessage, route, pair.buffers())
 			continue
 		}
 		gap := -1
@@ -8408,7 +8408,7 @@ const quickTakeoverWindow = time.Second
 // delivery attempt lasts at worst the take-over window from its first try (api's
 // listenerTakeoverWindow, 12 s) and the listener client's 5 s for the try that starts just inside
 // it (api's deliverySweepBatch), 17 s. The 12 s past that leave room for a sent write that waits
-// that long behind its row's lock after the accept, as the row's control holds it.
+// that long behind its row's lock after the accept, which the order of events allows.
 const takeOverSettleGiveUp = 29 * time.Second
 
 // While the active listener is replaced, its successor refuses connections, then answers 503

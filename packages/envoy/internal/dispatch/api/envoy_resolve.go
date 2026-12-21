@@ -406,10 +406,10 @@ type takeoverRetry struct {
 	// window is how long after first a try may still start: listenerTakeoverWindow, or the
 	// server's Deps.ListenerTakeoverWindow when set.
 	window time.Duration
-	// target is the route the sender tries, which each retry's log line names (again), on log, the
-	// server's logger.
+	// target is the route the sender tries, which each wait's log line names (again). log is the
+	// server's log, called at each line: it keeps no answer (server.log).
 	target string
-	log    *slog.Logger
+	log    func() *slog.Logger
 	// waits is how many waits the sender has made, and planned their sum: the moment, from first,
 	// at which the schedule put its latest try, however long its tries took.
 	waits   int
@@ -425,7 +425,7 @@ func (s *server) newTakeoverRetry(target string) takeoverRetry {
 		backoff: takeoverBackoff.Next(0),
 		window:  cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow),
 		target:  target,
-		log:     s.log(),
+		log:     s.log,
 	}
 }
 
@@ -518,7 +518,7 @@ func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 	}
 	r.waits++
 	r.planned += r.backoff
-	r.log.Info("dispatch: a sender tries again through a listener take-over",
+	r.log().Info("dispatch: a sender tries again through a listener take-over",
 		"target", r.target, "try", r.waits, "planned", r.planned)
 	r.backoff = takeoverBackoff.Next(r.backoff)
 	return true
