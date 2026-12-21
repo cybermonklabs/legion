@@ -20,13 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// launchSpecNamesList is the tmux runtime's committed list of the names a launch spec carries,
-// read from this package's directory. internal/runtime/tmux's
-// TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves reads each of its lines as a
-// variable the runtime sets on a pane, a row of the guide's `runtime.tmux` table each. That
-// package cannot run the builders that put the names in a spec, and this one cannot read the
-// runtime's own lists, so the list is the seam between the two tests, as the table's committed
-// copy is between the guide and that test.
+// launchSpecNamesList is the tmux runtime's committed inventory of names the daemon supplies in a
+// launch spec, read from this package's directory.
+// The operator-facing runtime.tmux table is in docs/deployment.md.
 const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 
 // The tmux runtime's list of the names a launch spec carries is every name the daemon's builders
@@ -39,10 +35,8 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // (stallLimitVariables), and with a reviewer's host launch, its two commits, their preparation and
 // the compiled git it reads with (reviewerEnvironment); a numbered GIT_CONFIG_KEY_<n> or
 // GIT_CONFIG_VALUE_<n> a builder carried would be read as its class. The secrets are the launch
-// secrets (launchSecrets) with each of them configured. So a
-// name a builder starts carrying fails here until the list has its line, and then the tmux
-// runtime's table test until the guide's table has its row; and a name no builder carries any more
-// fails here until its line is out, and then that test until its row is.
+// secrets (launchSecrets) with each of them configured. A builder adding or dropping a name changes
+// this inventory and the runtime.tmux table.
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
 	// Not parallel: it sets the stall limits in the whole process's environment (t.Setenv).
 	for _, name := range stallLimitVariables {

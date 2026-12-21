@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  The token exchange admits a machine's own trade (a Google identity token as the subject) whose
+  token names no person and no project under a session name another principal holds, when its
+  DPoP proof is signed with the key of that holder's own live session enrollment of the name. The
+  name stays the holder's: the claim extends the holder's hold and changes no holder. So a person's
+  agent box, whose session key the person's launcher enrolled under the session's name, presents
+  that session's token with its machine's identity, and every process that cannot read the key is
+  refused the name. The key alone is the credential: any listed machine whose entry names no person
+  qualifies with it. The token names the machine's fleet and no person; the Envoy hub and listener
+  take it as the session, and Dispatch reads as the session and refuses every write it makes
+  (`SIGN_IN_REQUIRED`). The holder's Dispatch hold is enforced at the trade, at the hub and at the
+  broker's session routes, not at Dispatch: while Dispatch holds the holder, or cannot be asked
+  about them, the trade is refused, and every token the rule minted answers held at introspection
+  (it records the holder as `held_for`), which the NATS auth service and the Envoy listener refuse;
+  the listener's refusal names the session's person by that role, since the token names none.
+  Dispatch reads no hold on any broker token yet, so a token minted before a hold can still read
+  Dispatch as the session for the rest of its `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as
+  a person's own can. A key enrolled under another name, one whose enrollment ended or lapsed, a
+  token acting for a person, a job entry's machine, a token of another kind of credential and a
+  name the configuration fixes are refused as before. Ending the enrollment refuses the next such
+  trade; a token already minted lives out its lifetime. Each such trade logs
+  `broker: the token exchange wrote under a session name with the key of its holder's own
+  enrollment of it` at INFO, naming the session, the holder, the trade's principal and the
+  enrollment.
+time: 2026-12-19T02:56:18Z
+custom:
+    Issue: INFRA-7414

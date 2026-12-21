@@ -20,8 +20,8 @@ body: |-
   so the issue's next change carries it and the issue does not close while it is open. A required
   check that also fails on the base is the merger's to fix in a separate pull request against the
   base, linked on no issue, which the architect takes to its merge, and no other role waits for
-  it; where `assign_review` refuses that pull request for every reviewer of the tree, its approval
-  comes from a person through a `dispatch ask`. A `ci_check` whose job no
+  it. If the base requires an approval that the tree's reviewer cannot give, the architect asks
+  a person whose approval GitHub counts. A `ci_check` whose job no
   required check covers is the implementer's. After the third round of testing or review that
   sends the work back, no round starts again: the planner, the tester and the reviewer write one
   new plan at the root cause, and the implementer, the tester and the reviewer work through it in
