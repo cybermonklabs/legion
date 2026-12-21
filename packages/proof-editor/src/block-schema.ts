@@ -1,4 +1,4 @@
-import { PARENT_ATTRIBUTE } from "@legion/contracts";
+import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 import type {
   BlockAttributeKind,
   BlockAttributeSchema,

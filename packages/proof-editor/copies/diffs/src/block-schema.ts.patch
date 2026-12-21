@@ -4,7 +4,7 @@
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
 @@ -1,27 +1,134 @@
-+import { PARENT_ATTRIBUTE } from "@legion/contracts";
++import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
