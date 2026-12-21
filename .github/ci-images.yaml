@@ -115,8 +115,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-d0d99b79
-    digest: sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c
+    tag: pgvector-textsearch-9521c4ab
+    digest: sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 
   # PostgreSQL 16.16, which no test starts: packages/envoy/internal/dockercanary names it by its tag
   # as an image no loader of //bazel/images loads, whose start the test Docker must refuse, and a tag
@@ -321,8 +321,8 @@ images:
   # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
   # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-6ae6a8dc
-    digest: sha256:6ae6a8dcbb0a19860e7e52cc7ee6123b04f5e0453b819cd39f1aceae8f28a743
+    tag: browser-048540b6
+    digest: sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.
