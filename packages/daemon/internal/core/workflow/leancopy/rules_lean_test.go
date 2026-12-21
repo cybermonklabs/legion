@@ -3334,7 +3334,9 @@ var witnessesMarkReadByAttester = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.Witnesses.MarkReadByAttester.congr_needs_mark",
 	"Workflow.Witnesses.MarkReadByAttester.same_mark_control",
 	"Workflow.Witnesses.MarkReadByAttester.agree_needs_mark",
-	"Workflow.Witnesses.MarkReadByAttester.return_control")
+	"Workflow.Witnesses.MarkReadByAttester.return_control",
+	"Workflow.Witnesses.MarkReadByAttester.rej_needs_mark",
+	"Workflow.Witnesses.MarkReadByAttester.rejoin_control")
 
 func TestLean_Witnesses_MarkReadByAttester_congr_needs_mark(t *testing.T) {
 	witnessesMarkReadByAttester.Check(t, "Workflow.Witnesses.MarkReadByAttester.congr_needs_mark")
@@ -3350,4 +3352,12 @@ func TestLean_Witnesses_MarkReadByAttester_agree_needs_mark(t *testing.T) {
 
 func TestLean_Witnesses_MarkReadByAttester_return_control(t *testing.T) {
 	witnessesMarkReadByAttester.Check(t, "Workflow.Witnesses.MarkReadByAttester.return_control")
+}
+
+func TestLean_Witnesses_MarkReadByAttester_rej_needs_mark(t *testing.T) {
+	witnessesMarkReadByAttester.Check(t, "Workflow.Witnesses.MarkReadByAttester.rej_needs_mark")
+}
+
+func TestLean_Witnesses_MarkReadByAttester_rejoin_control(t *testing.T) {
+	witnessesMarkReadByAttester.Check(t, "Workflow.Witnesses.MarkReadByAttester.rejoin_control")
 }

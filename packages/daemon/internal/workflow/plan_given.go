@@ -164,7 +164,12 @@ func holdsWaitingTask(stored *record.StoredPlan) bool {
 // (record.Store.CarryPlan, carried), each task whose work did not merge marked so
 // (record.Store.MarkEndedUnmerged), which no join and no attester reads as an input once its steps
 // passed (record.StoredPlan.JoinInputs, AttestedInputs, and the workflow core's joinInputs and
-// attestedInputs). A nil carry or no change started carries nothing.
+// attestedInputs), and the completion rules of the run it came from (record.Store.CarryRunRules).
+// The change's own run has no row until its first phase starts, and a plan whose run has no row
+// reads as one that does not attest; with the rules carried, a task carried waiting on a need that
+// passed counts that need as done at the change's gate (needsDone), as the run it came from did,
+// and the run's row takes the same rules at its start. A nil carry or no change started carries
+// nothing.
 func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *versionCarry, started *record.Issue) error {
 	if carry == nil || started == nil {
 		return nil
@@ -173,6 +178,9 @@ func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry 
 		return err
 	}
 	if err := e.store.MarkEndedUnmerged(ctx, tx, key, started.Generation, carry.unmerged); err != nil {
+		return err
+	}
+	if err := e.store.CarryRunRules(ctx, tx, key, carry.from, started.Generation); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a next change carries the plan a version wrote while the issue stood in verifying", "issue", key,
@@ -516,18 +524,17 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 
 // mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
 // stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
-// runs, is held, or passed its own steps, as compareVersion reads a started task that is not done:
-// next keeps that task and makes another task need it, so it would merge no more
-// (intake.MergeMovedFromRunningTask). That
-// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and its pull request is the issue's merge (record.Store.MergePullRequest), on the
-// issue's own branch where it needs no task and on its own task branch where it needs others
-// (record.Store.AssignTaskBranch); the version would end its line at its last step
-// and give the merge to a task that started on none of that. A task that waits, and a stopped
-// task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
+// runs, is held, or passed its own steps, the states in which compareVersion keeps a task to its
+// text (a held task may stand at no act, before its first step): next keeps that task and makes
+// another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That task's
+// line, as the task that merges, ends at its retro and its merge (plan.Line, Walk.Merges), and its
+// pull request is the issue's merge (record.Store.MergePullRequest), on the issue's own branch where
+// it needs no task and on its own task branch where it needs others (record.Store.AssignTaskBranch);
+// the version would end its line at its last step and give the merge to a task that holds none of
+// that. A task that waits, and a stopped task that starts again, start on whatever the plan in
+// force gives them then (startReady, startAtFirstStep), so a version that moves the merge away from
+// one of those is taken. None where refused, the reasons compareVersion gives already, names that
+// task (a change of it beyond its text, plan.RunningChange), so no task is named twice.
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
 	merging, ok := stored.MergingTask()
 	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
@@ -553,11 +560,14 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 // (record.TaskState.StepsPassed: passed, waiting for its attestation, or done) and that does not
 // merge now (record.StoredPlan.MergingTask) the task that merges: next leaves no task needing it,
 // so it is the one task no task needs (plan.Sinks). Its line ended at its last step, which it
-// passed, and no move takes such a task to a merge, and the issue's phase passes over it
-// (tasksPhaseBesides), so the issue would reach done with its work never merged. A running or held
-// task takes the merge, since its walk reads the plan in force and goes on to the retro and the
-// merge after its last step. None where refused, the reasons compareVersion gives already, names
-// that task, so no task is named twice.
+// passed, so no move takes it to a merge step, and the issue's phase passes over it
+// (tasksPhaseBesides): the version would give the issue's merge to a task that takes no new merge
+// step. It reads the plan in force and the task's state alone, not what of the task's work merged
+// before, which a done task's may have in an earlier change; so the reason says that the version
+// changes which task merges (intake.MergeMovedToPassedTask), not that the task's work never merged.
+// A running or held task takes the merge, since its walk reads the plan in force and goes on to the
+// retro and the merge after its last step. None where refused, the reasons compareVersion gives
+// already, names that task, so no task is named twice.
 func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
 	sinks := plan.Sinks(next.Tasks)
 	if len(sinks) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == sinks[0] }) {
@@ -605,12 +615,14 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	return plan.RunningChange(held, kept, task.Task) == nil
 }
 
-// startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
-// is held, read as a running task as compareVersion reads it, and that no reason in refused names
-// already, so no task is named twice: a task whose pull request base the version would move
-// (record.StoredPlan.BaseOf), and else a task whose step at its place the version would run as
-// another agent. It compares the version as givenRows would write it, without writing it, and keeps
-// the branch of each task the generation already knows.
+// startedTasksMoved is the refusal of the version for each task of the plan in force that runs, is
+// held, or passed its own steps, read as a running task as compareVersion reads it, and that no
+// reason in refused names already, so no task is named twice: a task whose pull request base the
+// version would move (record.StoredPlan.BaseOf), and else a task whose step at its place the version
+// would run as another agent. A held task may stand at no act, before its first step, so the base
+// reason says where the task stands, not that it started. It compares the version as givenRows
+// would write it, without writing it, and keeps the branch of each task the generation already
+// knows.
 //
 // A changed task count cannot change a stored run's worker. Compare the stored logical step
 // names directly, beside the pull request base, without deriving a worker from the task count.
@@ -646,7 +658,7 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		}
 		if before != after {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
+				"task %s stands on the base %s (it runs, is held, or passed its own steps), and this version would base it on %s: stop it with stop_task before you change its base.",
 				task.Task, before, after)})
 			continue
 		}
@@ -853,10 +865,13 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // longer defined its role or model, and that the core still owes, starts where the version defines
 // that role so the step can start (definesRefusedRole, CoreEvents.HandBack), once, on the refused
 // start's own obligation.
-// A version over an issue out of the workflow (record.InWorkflow: its status moved to backlog, its
-// label removed, or it is done) is taken and starts nothing, no stop ended and no ready task, until
+// A version over an issue out of the workflow short of done (record.InWorkflow: its status moved to
+// backlog or its label removed) is taken and starts nothing, no stop ended and no ready task, until
 // the issue is back in work, as the owner's stop rule says: the start of the run that takes it back
-// in reads the plan in force then.
+// in reads the plan in force then. A version over a closed issue, its own state done, takes it back
+// into its work as the release before did: each task whose needs are done starts (startReady), so
+// the end of the retro beside its merge that the version made (writeVersion) stops nothing of it
+// (finishRetroAfterClose).
 // While a task of the issue verifies (verifies, CoreEvents.TaskVerifies: the task the issue's
 // verifying stands over, while its close waits), the version is taken and starts nothing either, no
 // stop ended and no ready task: a task it started would run at the generation whose work ended,
@@ -865,7 +880,7 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // carryVersion), so this version's text joins it.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion, verifies bool) error {
 	issue := *given.issue
-	if !record.InWorkflow(issue) {
+	if !record.InWorkflow(issue) && issue.OwnState != record.IssueDone {
 		e.logOnCommit(ctx, "workflow: a version of an issue out of the workflow starts nothing", "issue", issue.Key,
 			"generation", issue.Generation, "version", fact.Plan.Version, "phase", issue.Phase, "status", issue.Status)
 		return nil

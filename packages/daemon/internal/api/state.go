@@ -1201,9 +1201,10 @@ type Issue struct {
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
-// counts. A task whose rejoin or return the verifying of the task that merges holds (a passed task,
-// or a running one that waited for its attestation) waits for that verifying: Wait is "verifying"
-// and WaitsFor names that task (AgentStepView.Task). A task that has
+// counts. A task whose rejoin or return a verifying of its issue holds (a passed task, or a running
+// one that waited for its attestation) waits for that verifying: Wait is "verifying" and WaitsFor
+// names the task the verifying stands over (AgentStepView.Task, record.StoredPlan.VerifyingTask),
+// which stays that task once a version makes a task it adds the plan's sink. A task that has
 // not started names no place, and a branch only once one was given to it.
 // Needs is empty when it has none. Claim is the token of the claim that works the task's current
 // step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is

@@ -4,9 +4,10 @@ package store
 // than copies: a store on an empty database of its own (emptyStore), the embedded migrations
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
-// (savedStartPullVersion), the draft columns (PullRequestDraftVersion) and
+// (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
 // plan_tasks.agent_wait_effect, ended_unmerged and verifying_over (coreAgentWaitVersion,
-// endedUnmergedVersion, verifyingOverVersion), which this release's run and plan readers name. A
+// endedUnmergedVersion, verifyingOverVersion) and issue_plans.carried_task_attestations
+// (carriedTaskAttestationsVersion), which this release's run and plan readers name. A
 // test that reads the daemon's state through internal/projection cannot be part of this package,
 // since projection imports internal/api, which imports this package, so such a test is
 // store_test's, and it runs under this package's TestMain.
@@ -17,10 +18,11 @@ var (
 )
 
 const (
-	SavedStartPullVersion = savedStartPullVersion
-	CoreAgentWaitVersion  = coreAgentWaitVersion
-	EndedUnmergedVersion  = endedUnmergedVersion
-	VerifyingOverVersion  = verifyingOverVersion
+	SavedStartPullVersion          = savedStartPullVersion
+	CoreAgentWaitVersion           = coreAgentWaitVersion
+	EndedUnmergedVersion           = endedUnmergedVersion
+	VerifyingOverVersion           = verifyingOverVersion
+	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
 )
 
 const PullRequestDraftVersion = 20261212225005

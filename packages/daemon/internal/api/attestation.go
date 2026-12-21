@@ -110,14 +110,19 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 }
 
 // attestationWaitingMessage is why a completion of task, whose step waits, is refused: a task held
-// while the issue's merging task verifies (a passed task, or a running one that waited for its
-// attestation) waits for that verifying, while which nothing re-attests, and any other wait is its
-// inputs' or its gate's. The refusal is the same for every wait; only its words differ.
+// while a task of the issue verifies (a passed task, or a running one that waited for its
+// attestation) waits for that verifying, while which nothing re-attests, and its words name the task
+// the verifying stands over (record.StoredPlan.VerifyingTask), not the plan's sink, which a version
+// that adds a task needing that task moves; any other wait is its inputs' or its gate's. The refusal
+// is the same for every wait; only its words differ.
 func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) string {
 	if task.StepWait != record.StepWaitVerifying {
 		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
 	}
-	merging, _ := stored.MergingTask()
-	return fmt.Sprintf("task %s waits for the verifying of task %s, while which nothing re-attests, "+
-		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
+	of := "its issue"
+	if over, ok := stored.VerifyingTask(); ok {
+		of = "task " + over
+	}
+	return fmt.Sprintf("task %s waits for the verifying of %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, of)
 }

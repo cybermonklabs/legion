@@ -579,6 +579,11 @@ type Store interface {
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
 	// of the same issue, in toTree, for an orphan carried into a tree of its own.
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	// CarryRunRules writes, on the plan of issue at generation to, the completion rules of the run
+	// at generation from (RunRetro.TaskAttestations, false for a run with no row), for a next change
+	// that carried that plan with its run state; the plan reads them until its own run starts, and
+	// that run's row takes them (MarkRunStarted).
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in

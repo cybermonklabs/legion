@@ -5,8 +5,9 @@ import Cores.Workflow.VersionRules
 # MarkReadByAttester: what an attester reads depends on the carried mark of the task it reads
 
 An attesting step of a task that implements nothing reads each implementation input whose carried mark is unset
-(`attestedInputs`, `endedUnmerged`), and a return to the input's own work ends that mark (`returnInput`). So two
-statements that read attesters through the shapes and views alone are false:
+(`attestedInputs`, `endedUnmerged`), and a return to the input's own work ends that mark (`returnInput`), as a rejoin
+ends a task's (`SettleAttest.Rejoined`). So three statements that read attesters through the shapes and views alone are
+false:
 
 - `congr_needs_mark`: `DoneOnly.attested_congr` without its premise on the read task's mark (a task marked in the first
   state is marked in the second). On `markState true` and `markState false` (attests, shapes and evidence equal; `a`
@@ -17,6 +18,11 @@ statements that read attesters through the shapes and views alone are false:
   views let a mark end. `returnInput` sends `a`, marked, back to its implementation, which ends its mark: the tasks
   before and after are of one view, and `t` reads `a` after and not before. `return_control`: where `a` is unmarked
   before its return, `t` reads it before and after alike.
+- `rej_needs_mark`: `RejoinMono`'s equality of attested inputs over a state and the state with some tasks rejoined or
+  held (`RejoinMono.Rej`, which lets a rejoin take any task). Rejoining `a`, marked, ends its mark: `t` reads `a` after
+  and not before. `RejoinMono.attestedInputs_rej` now states the exact relation: what a step reads before is what it
+  reads after but the inputs marked before. `rejoin_control`: where `a` is unmarked, `t` reads it before and after its
+  rejoin alike.
 -/
 
 namespace Workflow.Witnesses.MarkReadByAttester
@@ -146,6 +152,40 @@ theorem return_control :
       attestedInputs (markState false) tTesting 1 = ["a"] := by
   refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
 
+/-- `markState m` with `a` rejoined (`SettleAttest.Rejoined`), as `RejoinMono.Rej` allows of any task: the rejoin ends
+`a`'s carried mark. -/
+def rejoinedState (m : Bool) : State := { markState m with tasks := [SettleAttest.Rejoined (aTask m), tTesting] }
+
+/-- `rejoinedState m` is `markState m` with a task rejoined (`RejoinMono.Rej`). -/
+theorem rejoined_rej (m : Bool) : RejoinMono.Rej (markState m) (rejoinedState m) := by
+  refine ⟨⟨rfl, fun i => ?_⟩, rfl, rfl⟩
+  rcases i with _ | _ | i
+  · exact Or.inr (Or.inl rfl)
+  · exact Or.inl rfl
+  · exact Or.inl rfl
+
+/-- **The attested inputs of a state and of the state with a task rejoined are not equal**: `RejoinMono` stated
+`attestedInputs sb t p = attestedInputs sa t p` for every `Rej sa sb`. On `markState true` and `rejoinedState true`, `t`
+reads nothing of `a`, which is marked, before the rejoin, and reads `a` after it: the input that
+`RejoinMono.attestedInputs_rej` removes, being marked before. -/
+theorem rej_needs_mark :
+    ¬ (∀ (sa sb : State), RejoinMono.Rej sa sb → ∀ (t : Task) (p : Int64),
+      attestedInputs sb t p = attestedInputs sa t p) := by
+  intro h
+  obtain ⟨-, -, -, -, h1, -⟩ := marked_unread
+  have h2 : attestedInputs (rejoinedState true) tTesting 1 = ["a"] := by decide +kernel
+  have := h (markState true) (rejoinedState true) (rejoined_rej true) tTesting 1
+  rw [h1, h2] at this
+  exact absurd this (by decide)
+
+/-- **Control**: where `a` is unmarked, its rejoin leaves what `t` reads alike: `t` reads `a` before and after. -/
+theorem rejoin_control :
+    attestedInputs (rejoinedState false) tTesting 1 = attestedInputs (markState false) tTesting 1 ∧
+      attestedInputs (markState false) tTesting 1 = ["a"] := by
+  obtain ⟨-, -, -, -, -, h1, -⟩ := marked_unread
+  have h2 : attestedInputs (rejoinedState false) tTesting 1 = ["a"] := by decide +kernel
+  exact ⟨h2.trans h1.symm, h1⟩
+
 /-- info: 'Workflow.Witnesses.MarkReadByAttester.congr_needs_mark' depends on axioms: [propext] -/
 #guard_msgs in #print axioms congr_needs_mark
 /-- info: 'Workflow.Witnesses.MarkReadByAttester.same_mark_control' depends on axioms: [propext, Quot.sound] -/
@@ -158,5 +198,9 @@ info: 'Workflow.Witnesses.MarkReadByAttester.agree_needs_mark' depends on axioms
 info: 'Workflow.Witnesses.MarkReadByAttester.return_control' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms return_control
+/-- info: 'Workflow.Witnesses.MarkReadByAttester.rej_needs_mark' depends on axioms: [propext] -/
+#guard_msgs in #print axioms rej_needs_mark
+/-- info: 'Workflow.Witnesses.MarkReadByAttester.rejoin_control' depends on axioms: [propext] -/
+#guard_msgs in #print axioms rejoin_control
 
 end Workflow.Witnesses.MarkReadByAttester

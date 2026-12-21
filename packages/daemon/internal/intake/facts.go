@@ -3368,16 +3368,16 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task has started
-// and is not done (it runs, is held, or passed its own steps): needers, in id order, are the tasks
-// the version makes need it, so it would merge no more. It started as the task that merges, and its
-// line ends at its retro and its merge.
+// merge away from task, the task that merges (the one task no task needs), while task runs, is
+// held, or passed its own steps (a held task may stand at no act, before its first step): needers,
+// in id order, are the tasks the version makes need it, so it would merge no more. Its line, as the
+// task that merges, ends at its retro and its merge.
 func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	named := "task " + needers[0]
 	if len(needers) > 1 {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s has started and is not done (it runs, is held, or passed its own steps), and it is the task that merges; "+
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s runs, is held, or passed its own steps, and it is the task that merges; "+
 		"this version makes %s need it, which moves the merge away from it.", task, named)}
 }
 

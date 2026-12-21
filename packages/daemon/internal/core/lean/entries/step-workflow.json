@@ -8621,6 +8621,16 @@
       "test": "TestLean_Witnesses_MarkReadByAttester_return_control"
     },
     {
+      "name": "Workflow.Witnesses.MarkReadByAttester.rej_needs_mark",
+      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
+      "test": "TestLean_Witnesses_MarkReadByAttester_rej_needs_mark"
+    },
+    {
+      "name": "Workflow.Witnesses.MarkReadByAttester.rejoin_control",
+      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
+      "test": "TestLean_Witnesses_MarkReadByAttester_rejoin_control"
+    },
+    {
       "name": "Workflow.Progress.Holds.reviewHandler_unheld",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_reviewHandler_unheld"

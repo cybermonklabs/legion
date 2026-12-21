@@ -624,6 +624,34 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return "", false
 }
 
+// VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
+// reads it while the issue's close waits (corerun/workflowcore's line.verifiesOver): the done task
+// the record names so (PlanTask.VerifyingOver, which every entry into verifying writes), else the
+// done task at its merge place, where the merge's move into verifying leaves its task, else, only on
+// rows that name no task (a release before the name, or an older daemon after its migration), the
+// plan's one task no task needs (MergingTask) where it is done. It answers none (false) where no
+// task fits, as where such a daemon's version moved the sink off the done tasks, which the loader
+// reads as no task verifying. It is the one rule by which a reader names the task a held task waits
+// for: the state's waitsFor of a task that waits for the verifying (projection) and the completion
+// refusal of such a task (api's attestationWaitingMessage), never the plan's sink, which a version
+// that adds a task needing the task the verifying stands over moves. The loader's one other
+// reading, a task whose own pull request merged as the issue's work, is of pull request rows that p
+// does not hold.
+func (p *StoredPlan) VerifyingTask() (string, bool) {
+	named := slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.VerifyingOver })
+	merging, one := p.MergingTask()
+	for _, over := range []func(PlanTask) bool{
+		func(task PlanTask) bool { return task.VerifyingOver },
+		func(task PlanTask) bool { return task.Place.Kind == PlaceMerge },
+		func(task PlanTask) bool { return !named && one && task.Task == merging },
+	} {
+		if at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.State == TaskDone && over(task) }); at >= 0 {
+			return p.Tasks[at].Task, true
+		}
+	}
+	return "", false
+}
+
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
 // the task that merges and a task with no step of the type implementation, the need's branch for a
 // task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
@@ -1112,8 +1140,13 @@ const planVersionColumns = `issue, generation, version, source, artifact_id, giv
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
 	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
 
+// planTaskAttestations is the run's completion rules, which Plan and PlansOf both read: its row's,
+// else, for a run with no row yet, the rules a next change carried onto its plan from the run before
+// (CarryRunRules, issue_plans.carried_task_attestations), else none.
 const planTaskAttestations = `coalesce((select run_retros.task_attestations from run_retros
-	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
+	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation),
+	(select bool_or(carried.carried_task_attestations) from issue_plans carried
+		where carried.issue = issue_plans.issue and carried.generation = issue_plans.generation), false)`
 
 // AddPlanGiver adds giver to the givers of version of the plan of issue at generation
 // (PlanVersion.EarlierGivers): the giver it named moves to the end of the earlier givers, and

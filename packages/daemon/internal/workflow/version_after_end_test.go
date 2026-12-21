@@ -117,16 +117,18 @@ func joinsAndStartsOn(t *testing.T, rig *waitRig, key, task string) ([]record.Ta
 // changeGeneration, a done at an empty passed head; the owner's version 2 keeps a and adds x, which
 // needs a. The version is taken; one next change starts at changeGeneration+1, at admitted with the
 // status todo; the plan goes on there with its run state, a done and marked carried unmerged, x waiting
-// at no act; nothing of x starts at the generation that ended. The change's gate opens on a run that
-// attests, as production's runs do: x starts at its first step and waits for its join, queued at the
-// change's generation, and that join is ready with no input, a's empty head being no join input: x
-// joins the base. The same version given again at the change's generation writes nothing.
+// at no act; nothing of x starts at the generation that ended. The ended change's run attests, as
+// production's runs do, and the next change carries its rules (record.Store.CarryRunRules), so the
+// change's gate opens on a run that attests: x starts at its first step and waits for its join, queued
+// at the change's generation, and that join is ready with no input, a's empty head being no join
+// input: x joins the base. The same version given again at the change's generation writes nothing.
 //
 // The fault it catches is a version that starts x at the ended generation: the issue moved to
 // implementing, and x's join reads a at an empty head, so under task attestation it is never ready.
 func TestAVersionAfterANextChangeEndedStartsOneNextChange(t *testing.T) {
 	t.Parallel()
 	rig := endedChangeRig(t)
+	execSQL(t, rig.pool, "update run_retros set task_attestations = true where issue = $1 and generation = $2", waitRoot, int64(changeGeneration))
 	next := uint64(changeGeneration + 1)
 	result := rig.fact(versionTwo(t, changeGeneration))
 	changed := rig.issue(waitRoot)
@@ -155,7 +157,6 @@ func TestAVersionAfterANextChangeEndedStartsOneNextChange(t *testing.T) {
 			a.State, a.PassedHead, x.State)
 	}
 
-	execSQL(t, rig.pool, "alter table run_retros alter column task_attestations set default true")
 	firstStepRaw(t, rig.pool, rig.engine, waitRoot)
 	gated := planAt(t, rig, next)
 	x, _ = gated.TaskOf("x")

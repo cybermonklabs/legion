@@ -877,6 +877,12 @@ const (
 	verifyingOverVersion = 20261221042131
 )
 
+// carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
+// adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
+// so a fixture below it that reads a plan through record applies it with the two above
+// (applyVersion). It only adds a nullable column.
+const carriedTaskAttestationsVersion = 20261221181800
+
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.

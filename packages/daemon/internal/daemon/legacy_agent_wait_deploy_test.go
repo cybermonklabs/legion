@@ -70,9 +70,10 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 }
 
 // planColumnMigrations are the migrations after legacyAgentWaitsMigration that add a column this
-// release's reads of plan_tasks name (record's planTaskColumns): 20261221042130_ended_unmerged and
-// 20261221042131_verifying_over.
-var planColumnMigrations = map[int]bool{20261221042130: true, 20261221042131: true}
+// release's reads of a plan name (record's planTaskColumns and planTaskAttestations):
+// 20261221042130_ended_unmerged, 20261221042131_verifying_over and
+// 20261221181800_carried_task_attestations.
+var planColumnMigrations = map[int]bool{20261221042130: true, 20261221042131: true, 20261221181800: true}
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over
 // the deploy and starts its step once the agent is free: tasks x and y each test on agent k, x runs,
