@@ -158,7 +158,7 @@ Each `.down.sql` is an operator-run rollback script, not a migration boot applie
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) includes the project, issue, and document columns so the unread count can filter by access and owner without fetching table rows.
-Keep `user_threads_unread` for the previous build and for reads that still choose the narrower index.
+Keep `user_threads_unread` during this release's roll for the previous build; retire it in a later release through [Retired indexes](#retired-indexes), once all serving builds have the covering index.
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.

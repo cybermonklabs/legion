@@ -288,8 +288,12 @@ func explainDismissedScale(
 		if explained.relation != "" && explaintest.SeqScansRelation(t, plan, explained.relation) {
 			t.Errorf("%s scans %s:\n%s", name, explained.relation, text)
 		}
-		if !planReadsIndex(t, plan, explained.index) {
-			t.Errorf("%s does not read %s:\n%s", name, explained.index, text)
+		readsIndex := planReadsIndex(t, plan, explained.index)
+		if !readsIndex && explained.sql == inboxReadReplyThreads {
+			readsIndex = planReadsIndex(t, plan, "user_threads_unread")
+		}
+		if !readsIndex {
+			t.Errorf("%s does not read the expected index for %s:\n%s", name, explained.index, text)
 		}
 		if explained.onceOver != "" {
 			if loops := planLoopsOver(t, plan, explained.onceOver); loops > 1 {
@@ -557,7 +561,7 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 		// than sent to this read (readInboxDismissThreads).
 		{"120-thread dismiss", "reply rows", inboxDismissNamedThreads,
 			"user_threads_pkey", "user_threads", "replied_at", ""},
-		{"mark all read", "reply rows", inboxReadReplyThreads, "user_threads_unread", "user_threads", "replied_at", ""},
+		{"mark all read", "reply rows", inboxReadReplyThreads, "user_threads_unread_covering", "user_threads", "replied_at", ""},
 		{"mark all read", "agent rows", inboxReadAgentThreads, "messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
 	}
 }

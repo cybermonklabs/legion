@@ -14,10 +14,9 @@ import (
 // The Inbox's thread read and its count run on every page view and every badge refresh, so each
 // must read only the caller's own rows through the index its state has, never a scan of
 // user_threads, which holds a row for every thread anyone ever wrote in, and never a sort of what
-// it reads, since the index already answers in the state's own order: user_threads_unread
-// (migration 0095) for state=unread, user_threads_inbox (20261105093502) for state=inbox and
-// user_threads_dismissed (20261105093503) for state=dismissed, which is also the cursor the
-// Dismissed view resumes from.
+// it reads, since the index already answers in the state's own order: user_threads_unread_covering
+// for state=unread, user_threads_inbox for state=inbox, and user_threads_dismissed for
+// state=dismissed. The last also serves the Dismissed cursor.
 //
 // The Agent half of each state is here too. Its rows come from the messages themselves, read one
 // root at a time (api/replies_agent.go), and the dismissal it tests is a row of
