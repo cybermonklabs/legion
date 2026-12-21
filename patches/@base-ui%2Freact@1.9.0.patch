@@ -71,7 +71,6 @@ diff --git a/combobox/popup/ComboboxPopup.js b/combobox/popup/ComboboxPopup.js
      openInteractionType: openMethod,
      initialFocus: resolvedInitialFocus,
      returnFocus: resolvedFinalFocus,
-
 diff --git a/combobox/root/AriaCombobox.mjs b/combobox/root/AriaCombobox.mjs
 --- a/combobox/root/AriaCombobox.mjs
 +++ b/combobox/root/AriaCombobox.mjs
@@ -642,7 +641,6 @@ diff --git a/select/trigger/SelectTrigger.js b/select/trigger/SelectTrigger.js
      },
      onBlur(event) {
        // If focus is moving into the popup, don't count it as a blur.
-
 diff --git a/floating-ui-react/components/FloatingFocusManager.mjs b/floating-ui-react/components/FloatingFocusManager.mjs
 --- a/floating-ui-react/components/FloatingFocusManager.mjs
 +++ b/floating-ui-react/components/FloatingFocusManager.mjs
