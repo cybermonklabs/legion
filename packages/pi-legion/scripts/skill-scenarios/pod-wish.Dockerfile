@@ -41,7 +41,7 @@ git -C /opt/pod-wish/legion checkout --detach "$RELEASE_COMMIT"
 git -C /opt/pod-wish/legion remote remove origin
 seed=/opt/pod-wish/release.git
 git init --quiet --bare --template= --initial-branch=release "$seed"
-printf '%s\n' /opt/pod-wish/legion/.git/objects >"$seed/objects/info/alternates"
+cp -al -- /opt/pod-wish/legion/.git/objects/. "$seed/objects/"
 printf '%s\n' "$RELEASE_COMMIT" >"$seed/shallow"
 git --git-dir="$seed" update-ref refs/heads/release "$RELEASE_COMMIT"
 [[ $(git --git-dir="$seed" rev-parse HEAD) = "$RELEASE_COMMIT" ]]
