@@ -128,8 +128,9 @@ theorem wf_normal_delivery_is_original (l : Limits) (s0 : WorkflowState) (h0 : s
     (evs : List WorkflowEvent) (k : Nat) (id : ID) (x : Entry)
     (hx : find? id (wfStateAt stepWorkflow l s0 evs k).table.entries = some x)
     (normal : ¬ WorkOnlyKind id.kind) : x.deliveryPoint = x.workPoint := by
+  have normal' : id.kind ≠ TechnicalReadBound := normal
   have zero := wf_normal_retry_points l s0 h0 evs k x (find?_mem hx)
-    (by simpa only [find?_id hx] using normal)
+    (by simpa only [find?_id hx] using normal')
   simp [Entry.deliveryPoint, zero]
 
 /-- For a reachable normal entry, the original work point still triggers its owner notice exactly
@@ -145,7 +146,7 @@ theorem wf_normal_owner_told_at_original_point (l : Limits) (s0 : WorkflowState)
       f.table.ref = e.table.ref ∧ f.table.to = x.owner) ↔ ¬ EndedByCore s e e.table.ref := by
   have schedule := wf_normal_delivery_is_original l s0 h0 evs k _ x hx normal
   exact (workflow_owner_told_at_check l _ e (wf_inv l s0 h0 evs k)).1
-    x hp hk hw hx normal (schedule.symm ▸ arrived) notDue notTold
+    x hp hk hw hx normal (by simpa only [schedule] using arrived) notDue notTold
 
 /-- An entry gone from the table stays gone across a routed step. -/
 theorem route_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID)
