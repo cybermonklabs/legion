@@ -1,0 +1,21 @@
+{
+  "issue": "DETAIL-1",
+  "asks": [
+    {
+      "id": "120f6ea7-95e5-405a-8f08-103888222106",
+      "question": "Which image?"
+    },
+    {
+      "id": "489f5fdd-4dc5-452b-922b-99d15cbebcf5",
+      "question": "Which mirror?"
+    },
+    {
+      "id": "ba78f658-c7b1-4fda-98fc-a52cc2186198",
+      "question": "Which window?"
+    },
+    {
+      "id": "f505c22d-9c18-412c-b348-7eb29f6f80bf",
+      "question": "Which floor?"
+    }
+  ]
+}
