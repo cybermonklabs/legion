@@ -470,6 +470,7 @@ for (const ended of ["confirmed", "retired"] as const) {
 const failedSync: NativeRowSync = {
   sync: async () => "failed",
   held: async () => false,
+  holds: async () => false,
   close: async () => undefined,
 }
 
@@ -2170,6 +2171,7 @@ test.each(
     const reading: NativeRowSync = {
       sync: () => new Promise(() => undefined),
       held: async () => false,
+      holds: async () => false,
       close: async () => undefined,
     }
     const saving = userTurnState(

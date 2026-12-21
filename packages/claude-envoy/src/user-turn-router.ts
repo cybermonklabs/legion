@@ -101,6 +101,7 @@ import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import {
   type CardReply,
+  HANDLED_ATTEMPTS_MAX,
   type LateWrite,
   NativeRowUnsyncedError,
   type PostedAnswer,
@@ -2669,15 +2670,46 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The syncs superseding a posted cannot-tell answer that run (`supersedeCannotTell`), by
    *  attempt key. */
   const superseding = new Map<string, Promise<void>>()
+  /** The attempts whose last sync superseding a posted cannot-tell answer found their own row
+   *  missing from the transcript (`TranscriptRowMissingError`). A recovery pass syncs none of them
+   *  again, since each sync would wait out `ROW_SYNC_WAIT_MS` again for a row nothing has written
+   *  yet: the row's own append starts the sync again (`observe`), and a pass that finds the row with
+   *  one read and no wait lifts the mark (`readLandedRows`). */
+  const rowMissing = new Set<string>()
+
+  /** Reads Claude Code's transcript once, with no wait, for the rows no live event may report to
+   *  the record resting on them. An attempt in `rowMissing` whose row the read finds leaves it, so
+   *  the pass's sync supersedes its answer: a Send taken into a running turn lands as a fold whose
+   *  append carries the fold's own id and names the Send's row only by `source_uuid`, a row that
+   *  merged earlier frames names them only by `mergedSendUuids`, and the mod reports a terminal
+   *  Send's row before it answers the write, while the record is no cannot-tell yet, so `observe`
+   *  matches none of them. A Send saved written while its receipt waited for the bridge's take that
+   *  no read has counted is counted where the read finds its row
+   *  (`RecordTurnState.readTakesPending`), as in a terminal session, whose restore reads no
+   *  transcript. A read that fails is a warning, and the next pass reads again, so a transcript
+   *  that cannot be read warns at each pass while a row waits on it. */
+  const readLandedRows = async (records: RecordTurnState): Promise<void> => {
+    try {
+      await records.readTakesPending()
+      for (const key of records.supersedable()) {
+        if (rowMissing.has(key) && (await records.rowLanded(key))) rowMissing.delete(key)
+      }
+    } catch (error) {
+      warn(
+        `could not read this session's transcript for the rows recovery waits on: ${messageFor(error)}`,
+      )
+    }
+  }
 
   /** Starts, as an action on the attempt `key` names, after any its caller holds, the sync that
    *  supersedes its posted cannot-tell answer resting on its own row (`supersedesCannotTell`): one
    *  that finds the row durable moves the record to written, which proves Claude Code has the
    *  Send, and the next frame or pass posts its receipt once. `recordTake` records the take of its
    *  message then, which the row's own count records where it came before the answer posted
-   *  (`takeWrittenEvidence`). A sync that rejects, or that the end of the process cut off, leaves
-   *  the answer as it was, and each recovery pass starts it again (`RecordTurnState.supersedable`).
-   *  One that runs already answers a second call. */
+   *  (`takeWrittenEvidence`). A sync that finds the row missing leaves the answer as it was until a
+   *  read or the row's append finds that row (`rowMissing`); one that rejects otherwise, or that
+   *  the end of the process cut off, leaves it as it was too, and each recovery pass starts it again
+   *  (`RecordTurnState.supersedable`). One that runs already answers a second call. */
   const supersedeCannotTell = (
     records: RecordTurnState,
     key: string,
@@ -2694,12 +2726,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const sync = writes.track(
       actOnAttempt(key, async () => {
         if (!supersedes()) return
+        rowMissing.delete(key)
         await records.recordNativeWrite(key)
         if (recordTake && messageId !== undefined && records.nativeWritten(key)) {
           void writes.take({ sessionId: rowRecipient, messageId })
         }
       })
         .catch((error: unknown) => {
+          if (error instanceof TranscriptRowMissingError) {
+            rememberBounded(rowMissing, key, HANDLED_ATTEMPTS_MAX)
+          }
           warn(`could not record the write of attempt ${key}: ${messageFor(error)}`)
         })
         .finally(() => superseding.delete(key)),
@@ -3029,29 +3065,51 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  recorded handled by such a release (`recordBeforeReceipts`): that frame, whose accept never
    *  decided the Send, comes back, since the listener delivers it again until this session
    *  acknowledges it. The walk of reservations and the walk of the Sends whose write cannot be
-   *  told are both this pass, over their own keys. */
-  const recoverReservedByRecords = (
+   *  told are both this pass, over their own keys. A write counted on other evidence
+   *  (`UserTurnState.nativeWritten`) whose sync finds its own row missing from the transcript is
+   *  saved as the owed cannot-tell answer of cause `missing`, which drops that count, in place of
+   *  the warning recovery would give it, and once the walk ends this pass walks those attempts
+   *  again. Recovery asks Dispatch of each once more, except where it asks of none (a frame's
+   *  handoff holds the attempt, or this process settled its unaccepted path), whose owed answer
+   *  is then its frame's to post: one still unwritten at Dispatch gets that reply, whose
+   *  record starts the sync that would supersede it (`recordAnswerPosted`), which finds the row
+   *  missing again and warns once; one something else settled is confirmed with nothing posted. */
+  const recoverReservedByRecords = async (
     records: RecordTurnState,
     actorId: string,
     attempts: () => readonly string[],
-  ): Promise<void> =>
-    recoverReservations({
-      actorId,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
-      state: { ...reconciled, receiptAttempts: attempts },
-      recovery: {
-        kind: "handoff",
-        handoff: async ({ delivery, confirmWrite }) => {
-          await answerByRecord(records, delivery, "pass", { confirmWrite })
+  ): Promise<void> => {
+    const missing = new Set<string>()
+    const walk = (keys: () => readonly string[]): Promise<void> =>
+      recoverReservations({
+        actorId,
+        dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        state: {
+          ...reconciled,
+          receiptAttempts: keys,
+          settleNativeWrite: (key, confirm) =>
+            records.settleNativeWrite(key, confirm).catch(async (error: unknown) => {
+              if (!(error instanceof TranscriptRowMissingError)) throw error
+              await records.oweCannotTell(key, "missing")
+              missing.add(key)
+            }),
         },
-      },
-      withdrawals,
-      recordsHandoff,
-      recordBeforeReceipts: state.recordBeforeReceipts,
-      commandRunning: (key) => state.command(key) === "started",
-      warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
-      queued: (step) => logQueuedRecovery(options.log, step),
-    })
+        recovery: {
+          kind: "handoff",
+          handoff: async ({ delivery, confirmWrite }) => {
+            await answerByRecord(records, delivery, "pass", { confirmWrite })
+          },
+        },
+        withdrawals,
+        recordsHandoff,
+        recordBeforeReceipts: state.recordBeforeReceipts,
+        commandRunning: (key) => state.command(key) === "started",
+        warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+        queued: (step) => logQueuedRecovery(options.log, step),
+      })
+    await walk(attempts)
+    if (missing.size > 0) await walk(() => attempts().filter((key) => missing.has(key)))
+  }
 
   /** The answer a frame or a recovery pass gives the Send of the attempt `delivery` names, which
    *  Dispatch holds accepted with its write receipt still to post (`confirmWrite`) and for which no
@@ -3943,10 +4001,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await recoverCardReplies(actorId)
           if (options.sessionId() !== actorId) return
           // A sync superseding a posted cannot-tell answer on its own row that rejected, or that a
-          // process end cut off, runs again, so the walk below posts the receipt it gives.
+          // process end cut off, runs again and records the take as the live path does, so the
+          // walk below posts the receipt it gives. One that found the row missing runs again only
+          // once a read finds that row (`readLandedRows`).
           if (state.kind === "record") {
+            await readLandedRows(state)
             await Promise.all(
-              state.supersedable().map((key) => supersedeCannotTell(state, key, false)),
+              state
+                .supersedable()
+                .filter((key) => !rowMissing.has(key))
+                .map((key) => supersedeCannotTell(state, key, true)),
             )
           }
           // Beside a bridge that takes receipts, an owed give-up reply has a pass of its own

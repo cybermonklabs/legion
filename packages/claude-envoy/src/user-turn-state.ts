@@ -462,8 +462,8 @@ export interface TurnState {
   receiptAttempts(): readonly string[]
   /** Records that Dispatch holds the outcome of the reservation `key` names, which leaves nothing
    *  to recover: its receipt, or an answer it holds of a Stop, a command or a card, confirms the
-   *  record (`settledRecord`); the error reply of an answer state is saved by
-   *  `RecordTurnState.answerPosted` instead. An attempt that holds no reservation is left as it
+   *  record (`settledRecord`). Where records are kept, the error reply of an answer state is saved
+   *  by `RecordTurnState.answerPosted` instead. An attempt that holds no reservation is left as it
    *  is. A withdrawal that owes its Stop's answer apart from the receipt still owes it
    *  (`stopAnswerDue`). */
   confirmReceipt(key: string): Promise<void>
@@ -737,9 +737,21 @@ export interface RecordTurnState extends TurnState {
    *  (`supersedesCannotTell`), which a sync that finds `row` durable moves to `written`. */
   cannotTellRow(row: string): string | undefined
   /** The attempts whose posted cannot-tell answer rests on their own row (`supersedesCannotTell`)
-   *  that no failed fsync may have dropped: each recovery pass syncs that row again until a sync
-   *  finds it durable and moves the record to `written`. */
+   *  that no failed fsync may have dropped, which a sync that finds that row durable moves to
+   *  `written`. A recovery pass syncs each again, but one whose last sync in this process found
+   *  the row missing, until a read finds that row (`rowLanded`). */
   supersedable(): readonly string[]
+  /** Whether Claude Code's transcript now holds a row a sync of the write of attempt `key` reads
+   *  (`syncRows`), read once with no wait and no fsync; false where this process syncs no rows. A
+   *  read that fails rejects. */
+  rowLanded(key: string): Promise<boolean>
+  /** Reads the transcript once, with no wait, for each Send saved written while its receipt waited
+   *  for the bridge's take that no read has counted (`take_pending`), while no receipt of it is
+   *  recorded and it still rests on its own row unanswered, or a Stop's withdrawal of it owes its
+   *  answer apart from the receipt (`withdrawn_after_write`), and counts the write of each whose
+   *  row it finds, as the restore's read counts it. Nothing is read where this process syncs no
+   *  rows. A read that fails rejects, and the next call reads again. */
+  readTakesPending(): Promise<void>
   /** Saves the record of the reserved attempt `key` as `handed`, before its hand-over. A save that
    *  fails rejects and leaves the record reserved. */
   handOver(key: string): Promise<void>
@@ -754,7 +766,9 @@ export interface RecordTurnState extends TurnState {
   /** Saves the record of the attempt `key` as `cannot-tell`, owed for `cause`, before its reply
    *  posts, keeping the links of held rows, which an earlier release reads (`held_links`), until
    *  the reply is posted. A save that fails rejects and puts the record back. An answered record
-   *  is left as it is. */
+   *  is left as it is. Cause `missing` also drops the attempt's write counted on other evidence
+   *  (`nativeWritten`), also where the save fails: a sync that found the attempt's own row missing
+   *  from the transcript outweighs the read, the live row or the take that counted it. */
   oweCannotTell(key: string, cause: CannotTellCause): Promise<void>
   /** Saves the record of the attempt `key` as `refused`, owed, before its refusal posts. */
   oweRefusal(key: string): Promise<void>
@@ -1176,9 +1190,10 @@ function takenWatchRows(restored: UserTurnStateFile): ReadonlyMap<string, string
 
 /** The attempts a file with receipt states and no records saved `written` while their receipt
  *  waited for the bridge's take (`take_pending`), whose native write that session recorded: each
- *  rests on its own row (`restoredRecords`), and its write stands whatever Dispatch answers since,
- *  as the agent's own reply or a host failure settles an attempt whose write receipt is still
- *  pending. An attempt the file holds withdrawn keeps its withdrawal (`keepsWithdrawal`). */
+ *  rests on its own row (`restoredRecords`), and where the restore's read of the transcript holds
+ *  that row, its write stands whatever Dispatch answers since, as the agent's own reply or a host
+ *  failure settles an attempt whose write receipt is still pending. An attempt the file holds
+ *  withdrawn keeps its withdrawal (`keepsWithdrawal`). */
 function writtenAwaitingTake(restored: UserTurnStateFile): readonly string[] {
   const awaited = new Set(restored.take_pending ?? [])
   const keeps = keepsWithdrawal(restored)
@@ -1187,6 +1202,14 @@ function writtenAwaitingTake(restored: UserTurnStateFile): readonly string[] {
       ? [key]
       : [],
   )
+}
+
+/** Whether a file with receipt states and no records holds a Send saved written while its
+ *  receipt waited for the bridge's take (`writtenAwaitingTake`): a session that keeps records
+ *  counts its write only where the restore's read of Claude Code's transcript holds its own row,
+ *  so its restore reads the transcript for it. */
+export function restoredTakesPending(restored: UserTurnStateFile): boolean {
+  return restored.attempts === undefined && writtenAwaitingTake(restored).length > 0
 }
 
 /** An error reply a card of a person's Send is owed (`UserTurnState.oweCardReply`): its
@@ -1218,14 +1241,15 @@ export interface UnreadNativeRows {
 }
 
 /** `nativeRows` is what the restore read of Claude Code's transcript for the restored plain
- *  reservations (`restoredNativeCandidates`) and the watched Sends whose row has not come
- *  (`lateRowsUnread`): the user row ids it holds, or the read that failed (`UnreadNativeRows`), or
- *  undefined for a host whose transcript gives no such evidence. `syncRow` makes a Send's
- *  transcript row durable before its write is saved (`NativeRowSync`). `receiptBridge` says the
- *  session's Legion bridge takes receipts, which the server reads from the router's inbox before
- *  it builds the state (`inbox.receipts`): such a session keeps each reservation's receipt and no
- *  records (`receiptTurnState`); every other session keeps one record per attempt
- *  (`recordTurnState`). */
+ *  reservations (`restoredNativeCandidates`), the watched Sends whose row has not come
+ *  (`lateRowsUnread`) and, where records are kept, the Sends saved written while their receipt
+ *  waited for the bridge's take (`restoredTakesPending`): the user row ids it holds, or the read
+ *  that failed (`UnreadNativeRows`), or undefined where no read was made, as for a host whose
+ *  transcript gives no such evidence. `syncRow` makes a Send's transcript row durable before its
+ *  write is saved (`NativeRowSync`). `receiptBridge` says the session's Legion bridge takes
+ *  receipts, which the server reads from the router's inbox before it builds the state
+ *  (`inbox.receipts`): such a session keeps each reservation's receipt and no records
+ *  (`receiptTurnState`); every other session keeps one record per attempt (`recordTurnState`). */
 export function userTurnState(
   file: string,
   restored: UserTurnStateFile,
@@ -1465,13 +1489,33 @@ function recordTurnState(
   } else if (nativeRows !== undefined) {
     takeRows(nativeRows, restoredRows.keys())
   }
-  // The bridge's settled line proved the write of each watched attempt whose take came, and that
-  // bridge's session recorded the write of each one saved written whose receipt waited for its
-  // take, so the receipt of each posts once whatever receipt state the file holds, also where
-  // Dispatch's recovery answers the attempt settled (`nativeWritten`).
+  // A watch's take is its write's proof, since the bridge's settled line came only once a read
+  // found that row and an fsync covered it. A Send saved written while its receipt waited for that
+  // bridge's take was never synced by this plugin, so only a read of its own row, or of the row its
+  // line was handed over again under, proves it: the restore's, or a recovery pass's
+  // (`readTakesPending`). Each one counted posts its receipt once whatever receipt state the file
+  // holds, also where Dispatch's recovery answers the attempt settled (`nativeWritten`). Until a
+  // read finds its row it rests on that row uncounted, and its take's sync decides it, but for one
+  // whose withdrawal owes its answer apart from the receipt, which keeps its withdrawal and gets
+  // the Stop's reply where that is owed and Dispatch holds the attempt accepted and not settled,
+  // with no sync.
+  /** The Sends saved written while their receipt waited for the bridge's take that no read of the
+   *  transcript has counted yet (`readTakesPending`). */
+  const takesUnread = new Set<string>()
   if (restored.attempts === undefined) {
-    for (const key of [...takenWatchRows(restored).keys(), ...writtenAwaitingTake(restored)]) {
-      countWritten(key)
+    for (const key of takenWatchRows(restored).keys()) countWritten(key)
+    const read = nativeRows !== undefined && !("read" in nativeRows) ? nativeRows : undefined
+    for (const key of writtenAwaitingTake(restored)) {
+      const own = ownIdOf(key).ownId
+      const rehanded = rowUuids.get(key)
+      if (
+        read !== undefined &&
+        ((own !== undefined && read.has(own)) || (rehanded !== undefined && read.has(rehanded)))
+      ) {
+        countWritten(key)
+      } else {
+        takesUnread.add(key)
+      }
     }
   }
   const hostQueued = new Set(restored.host_queued ?? [])
@@ -2451,6 +2495,23 @@ function recordTurnState(
           ? [key]
           : [],
       ),
+    rowLanded: (key) =>
+      syncRow === undefined ? Promise.resolve(false) : syncRow.holds(() => syncRows(key)),
+    async readTakesPending() {
+      if (syncRow === undefined) return
+      for (const key of [...takesUnread]) {
+        const record = records.get(key)
+        const restsOnRow =
+          record?.state === "row-by-identity" ||
+          (record?.state === "withdrawn" && record.withdrawal?.afterWrite === true)
+        if (recoverNative.has(key) || !restsOnRow || lifecycleOf(key) !== "reserved") {
+          takesUnread.delete(key)
+        } else if (await syncRow.holds(() => syncRows(key))) {
+          takesUnread.delete(key)
+          countWritten(key)
+        }
+      }
+    },
     handOver: (key) =>
       transition(key, (record) =>
         record.state === "reserved" ? { ...record, state: "handed" } : undefined,
@@ -2468,14 +2529,16 @@ function recordTurnState(
       else if (record.state !== "prompt-taken") return settled
       return write()
     },
-    oweCannotTell: (key, cause) =>
-      transition(key, (record) =>
+    oweCannotTell: (key, cause) => {
+      if (cause === "missing") recoverNative.delete(key)
+      return transition(key, (record) =>
         awaitsAnswer(record) ||
         record.state === "written" ||
         (record.state === "cannot-tell" && record.posted !== true)
           ? { ...record, state: "cannot-tell", posted: false, cause }
           : undefined,
-      ),
+      )
+    },
     oweRefusal: (key) =>
       transition(key, (record) =>
         awaitsAnswer(record) ||

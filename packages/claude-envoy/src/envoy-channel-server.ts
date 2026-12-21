@@ -266,6 +266,7 @@ import {
   pruneStaleSessionTurns,
   readUserTurnState,
   restoredNativeCandidates,
+  restoredTakesPending,
   type UnreadNativeRows,
   type UserTurnState,
   userTurnState,
@@ -2923,7 +2924,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (
       nativeUserRows !== undefined &&
       (restoredNativeCandidates(restored).length > 0 ||
-        (options.receiptBridge === true && lateRowsUnread(restored)))
+        (options.receiptBridge === true
+          ? lateRowsUnread(restored)
+          : restoredTakesPending(restored)))
     ) {
       // Every read is for the session id this record was restored for, and none is made once a
       // `/clear` moved this session to another id, whose transcript proves nothing of this

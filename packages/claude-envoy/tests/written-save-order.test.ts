@@ -55,6 +55,7 @@ test("a receipt posts only once written is saved, when two callers share one row
   const state = userTurnState(file, await readUserTurnState(file), undefined, undefined, {
     sync: () => synced.promise,
     held: async () => false,
+    holds: async () => false,
     close: async () => undefined,
   })
   const receipts: string[] = []

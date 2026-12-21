@@ -1211,7 +1211,8 @@ interface SameWordsSession {
  *  reply ends in `repliesFail` where it is given, and `rowSync` is the sync of a Send's transcript
  *  row its turn state saves a write behind (`harness`). While `receiptFails` says so, each write
  *  receipt's post fails. `now` is the turn state's clock where it is given, and `taken` records
- *  each take where it is given (`harness`). */
+ *  each take where it is given (`harness`). Where `settled` is given, Dispatch answers each
+ *  recovery settled, as the agent's own reply leaves an attempt whose write receipt is pending. */
 async function sameWordsSession(
   answers: readonly Answer<"session.message">[],
   options: {
@@ -1221,9 +1222,10 @@ async function sameWordsSession(
     readonly receiptFails?: () => boolean
     readonly now?: () => number
     readonly taken?: UserTurnRouterOptions["taken"]
+    readonly settled?: boolean
   } = {},
 ): Promise<SameWordsSession> {
-  const { directory, repliesFail, rowSync, receiptFails, now, taken } = options
+  const { directory, repliesFail, rowSync, receiptFails, now, taken, settled } = options
   let writes = 0
   const receipts: string[] = []
   const mod = fakeMod({
@@ -1244,7 +1246,11 @@ async function sameWordsSession(
     dispatch: async () =>
       ({
         acceptMessageDelivery: accepted,
-        recoverMessageDelivery: accepted,
+        recoverMessageDelivery: async (id: string) => ({
+          ...stored(id),
+          write_receipt: "pending",
+          ...(settled === true ? { answered: true } : {}),
+        }),
         confirmMessageDeliveryWritten: async (id: string) => {
           if (receiptFails?.() === true) throw new Error("Dispatch is unreachable")
           receipts.push(id)
@@ -2111,9 +2117,11 @@ test("in a terminal session, a turn file with receipt states and no records answ
 // resumes in a terminal, where it keeps records: no bridge's take of the Send can come there, and
 // this plugin never synced its row, so its record rests on the Send's own row
 // (`inboxAttemptUUID`), which the take's sync reads before the receipt posts. A transcript that
-// holds that row gets the receipt once; one that holds none gets the cannot-tell reply once.
-// Nothing is handed over either way. Control: the record state restoring the take's wait, which
-// posts nothing (`take-pending-restored`).
+// holds that row gets the receipt once; one that holds none gets the cannot-tell reply once, from
+// the recovery pass. Nothing is handed over either way. Controls: the record state restoring the
+// take's wait, which posts nothing (`take-pending-restored`); a restore that counts the Send
+// written with no read of its row, beside a pass that only warns when the row's sync finds it
+// missing (`take-pending-counted-and-warned`).
 test.each([
   ["holds its own row", true],
   ["holds no row of it", false],
@@ -2147,6 +2155,61 @@ test.each([
       expect(handedOver(restarted)).toEqual([])
       expect(restarted.receipts).toEqual(found ? [MESSAGE] : [])
       expect(cannotTellOn(restarted, MESSAGE)).toBe(found ? 0 : 1)
+    } finally {
+      await restarted.session.close()
+      await sync.close()
+    }
+  },
+)
+
+// The same file, where Dispatch answers the Send settled, as the agent's own reply leaves it. A
+// terminal session makes no restore read, so the first recovery pass reads the transcript once,
+// with no wait, for the Send's own row: where that row is there it counts the recorded write, whose
+// sync finds the row, and one write receipt posts; where it is not, nothing counts the write, no
+// sync of the row is made, and Dispatch's settled answer confirms the Send with no receipt.
+// Nothing is handed over and nothing replied either way. Controls: a pass that reads nothing for
+// such a Send (`take-pending-unread-by-pass`), for the row that is there; a pass whose read counts
+// such a Send whether or not it finds the row (`take-pending-counted-without-row`), for the row
+// that is not.
+test.each([
+  ["holds its own row", true],
+  ["holds no row of it", false],
+] as const)(
+  "in a terminal session, a written Send a receipt bridge's file left awaiting the bridge's take, which Dispatch answers settled and whose transcript %s, gets a write receipt only from that row",
+  async (_name, found) => {
+    const directory = turnDirectory()
+    const key = `${MESSAGE}#1`
+    const file = userTurnStateFile(directory, SESSION)
+    await mkdir(join(file, ".."), { recursive: true })
+    await writeFile(
+      file,
+      `${JSON.stringify({
+        handled: [key],
+        handled_before_receipts: [],
+        commands: [],
+        rows: [],
+        receipt_states: [[key, "written"]],
+        take_pending: [key],
+      })}\n`,
+    )
+    const syncs = { count: 0 }
+    const sync = found
+      ? await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+      : await transcriptWithoutTheRow(directory)
+    const restarted = await sameWordsSession([], {
+      directory,
+      rowSync: countedSync(sync, syncs),
+      settled: true,
+    })
+    try {
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      await restarted.session.recover()
+      expect(restarted.receipts).toEqual(found ? [MESSAGE] : [])
+      expect(syncs.count).toBe(found ? 1 : 0)
+      expect(restarted.session.state.receiptConfirmed(key)).toBe(true)
+      expect(restarted.session.replies).toEqual([])
+      expect(handedOver(restarted)).toEqual([])
     } finally {
       await restarted.session.close()
       await sync.close()
@@ -2268,6 +2331,262 @@ test("in a terminal session, a Send's own row that lands after its cannot-tell r
     expect(restarted.session.replies).toEqual([])
   } finally {
     await restarted.session.close()
+    await sync.close()
+  }
+})
+
+/** `sync`, with each sync of a row counted in `syncs`. */
+function countedSync(sync: NativeRowSync, syncs: { count: number }): NativeRowSync {
+  return {
+    ...sync,
+    sync: (wanted, failures) => {
+      syncs.count += 1
+      return sync.sync(wanted, failures)
+    },
+  }
+}
+
+// A live write's sync found its own row missing, and so did the pass that settled the Send, which
+// gave the cannot-tell reply; the sync that the posted reply starts to supersede that answer finds
+// the row missing too. No later recovery pass runs that sync again, so none waits out the sync's
+// bound for a row nothing has written, and stderr says once that the row has not come. Control: a
+// pass that runs every rejected supersession again (`supersede-retries-missing`).
+test("in a terminal session, a sync superseding a cannot-tell reply that finds the Send's own row missing is run again by no recovery pass", async () => {
+  const directory = turnDirectory()
+  const syncs = { count: 0 }
+  const sync = await transcriptWithoutTheRow(directory)
+  const live = await sameWordsSession([() => ({ as: "row", uuid: "row-own" })], {
+    directory,
+    rowSync: countedSync(sync, syncs),
+  })
+  try {
+    await expect(live.send(MESSAGE)).rejects.toThrow(TranscriptRowMissingError)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    const synced = syncs.count
+    await live.session.recover()
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(syncs.count).toBe(synced)
+    expect(
+      live.session.warnings.filter(
+        (line) =>
+          line.includes(`${MESSAGE}#1`) && line.includes(new TranscriptRowMissingError().message),
+      ),
+    ).toHaveLength(1)
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(live.receipts).toEqual([])
+  } finally {
+    await live.session.close()
+    await sync.close()
+  }
+})
+
+// The same Send, whose own row then lands: its append starts the superseding sync again, with no
+// recovery pass, and that sync finds the row durable, so the next pass posts the write receipt
+// once, with no other reply and nothing handed over again. Control: an append of the Send's own
+// row that starts no sync (`own-row-append-syncs-nothing`).
+test("in a terminal session, a Send's own row that lands after the sync superseding its cannot-tell reply found it missing supersedes that answer with one write receipt", async () => {
+  const directory = turnDirectory()
+  const sync = await transcriptWithoutTheRow(directory)
+  const live = await sameWordsSession([() => ({ as: "row", uuid: "row-own" })], {
+    directory,
+    rowSync: sync,
+  })
+  try {
+    await expect(live.send(MESSAGE)).rejects.toThrow(TranscriptRowMissingError)
+    await live.session.recover()
+    await live.session.router.idle()
+    await live.session.recover()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(live.receipts).toEqual([])
+    await appendFile(
+      join(directory, "transcript.jsonl"),
+      `${JSON.stringify({ type: "user", uuid: "row-own", message: { role: "user" } })}\n`,
+    )
+    live.append("row-own")
+    await live.session.router.idle()
+    expect(live.session.state.nativeWritten(`${MESSAGE}#1`)).toBe(true)
+    await live.session.recover()
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.receipts).toEqual([MESSAGE])
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(handedOver(live)).toEqual([MESSAGE])
+  } finally {
+    await live.session.close()
+    await sync.close()
+  }
+})
+
+// A Send's row that lands after the sync superseding its cannot-tell reply found it missing, where
+// no append the router can match to that Send's record comes: the mod reports a terminal Send's
+// row before it answers the write, while the record is no cannot-tell yet; a Send taken into a
+// running turn lands as a fold, whose append carries the fold's own id and names the Send's row
+// only by `source_uuid`; and a row that merged earlier frames carries its own id and names them
+// only by `mergedSendUuids`. The next recovery pass reads the transcript once, with no wait, finds
+// the row, and its sync supersedes the reply with one write receipt and records the Send's take;
+// nothing more posts after it. Control: a pass that reads nothing for such a row, leaving an
+// append the only way back (`missing-row-unread`).
+test.each([
+  ["its row, which the mod reported before its answer", "row"],
+  ["a fold that names its row", "fold"],
+  ["a row that merged its frame", "merged"],
+] as const)(
+  "in a terminal session, a Send whose row lands as %s after the sync superseding its cannot-tell reply found it missing gets one write receipt from the next recovery pass",
+  async (_name, landing) => {
+    const directory = turnDirectory()
+    const sync = await transcriptWithoutTheRow(directory)
+    const reporter: { append?: (uuid: string) => void } = {}
+    const takes: TakenMessage[] = []
+    const live = await sameWordsSession(
+      [
+        () => {
+          if (landing === "row") reporter.append?.("row-own")
+          return { as: "row", uuid: "row-own" }
+        },
+      ],
+      {
+        directory,
+        rowSync: sync,
+        taken: async (take) => {
+          takes.push(take)
+        },
+      },
+    )
+    reporter.append = live.append
+    try {
+      await expect(live.send(MESSAGE)).rejects.toThrow(TranscriptRowMissingError)
+      await live.session.recover()
+      await live.session.router.idle()
+      await live.session.recover()
+      expect(cannotTellOn(live, MESSAGE)).toBe(1)
+      expect(live.receipts).toEqual([])
+      const landed = {
+        row: { type: "user", uuid: "row-own", message: { role: "user" } },
+        fold: {
+          type: "attachment",
+          uuid: "fold-row",
+          attachment: { type: "queued_command", source_uuid: "row-own", prompt: "ship it" },
+        },
+        merged: {
+          type: "user",
+          uuid: "merged-row",
+          mergedSendUuids: ["row-own"],
+          message: { role: "user" },
+        },
+      }[landing]
+      await appendFile(join(directory, "transcript.jsonl"), `${JSON.stringify(landed)}\n`)
+      if (landing === "fold") {
+        live.session.observe({
+          kind: "append",
+          uuid: "fold-row",
+          door: "delivery",
+          origin: { kind: "sdk" },
+          message: {
+            type: "attachment",
+            role: "user",
+            content: [{ type: "text", text: "ship it" }],
+          },
+        })
+      }
+      if (landing === "merged") live.append("merged-row")
+      await live.session.router.idle()
+      expect(live.receipts).toEqual([])
+      const takenBefore = takes.length
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(live.receipts).toEqual([MESSAGE])
+      expect(takes.slice(takenBefore)).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(live.receipts).toEqual([MESSAGE])
+      expect(cannotTellOn(live, MESSAGE)).toBe(1)
+      expect(handedOver(live)).toEqual([MESSAGE])
+    } finally {
+      await live.session.close()
+      await sync.close()
+    }
+  },
+)
+
+// A turn file a pane's process saved beside a bridge that takes receipts holds MESSAGE written, its
+// receipt waiting for that bridge's take, and a Stop's withdrawal of it that owes its answer apart
+// from the receipt (`withdrawn_after_write`), as a Stop after its write leaves it. The session
+// resumes in a terminal, which makes no restore read, and the transcript holds the Send's own row:
+// the first pass reads it with no wait and counts the write, so the row's one sync posts the write
+// receipt, and the Stop's reply posts once; no other reply posts, the cannot-tell reply among them,
+// and nothing is handed over. Control: a pass whose read leaves out such a withdrawn Send
+// (`take-pending-withdrawal-unread`).
+test("in a terminal session, a written Send a receipt bridge's file left awaiting the bridge's take, withdrawn by a Stop after its write, gets one sync, one write receipt and the Stop's reply", async () => {
+  const directory = turnDirectory()
+  const key = `${MESSAGE}#1`
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(join(file, ".."), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [key],
+      handled_before_receipts: [],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "written"]],
+      take_pending: [key],
+      withdrawn: [[key, "stopped"]],
+      withdrawn_recorded_at: [[key, 1]],
+      withdrawn_after_write: [key],
+    })}\n`,
+  )
+  const syncs = { count: 0 }
+  const sync = await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+  const receipts: string[] = []
+  const stopReplies: string[] = []
+  const stored = { message_id: MESSAGE, body: "ship it", delivery: "steer" }
+  const mod = fakeMod()
+  const session = await harness({
+    link: mod.link,
+    directory,
+    rowSync: countedSync(sync, syncs),
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => ({ ...stored, write_receipt: "pending" }),
+        confirmMessageDeliveryWritten: async (id: string) => {
+          receipts.push(id)
+          return { ...stored, write_receipt: "written" }
+        },
+        getMessageThread: async () => ({
+          message: {
+            id: MESSAGE,
+            deliveries: [{ attempt: 1, withdrawn_at: null, reply_id: null }],
+          },
+          replies: [],
+        }),
+        deliveryReply: async (
+          _resource: string,
+          id: string,
+          reply: { readonly error?: string },
+        ) => {
+          stopReplies.push(`${id}: ${reply.error ?? ""}`)
+          return {}
+        },
+      }) as unknown as DispatchClient,
+  })
+  try {
+    await session.recover()
+    await session.router.idle()
+    await session.recover()
+    await session.router.idle()
+    expect(syncs.count).toBe(1)
+    expect(receipts).toEqual([MESSAGE])
+    expect([
+      ...stopReplies,
+      ...session.replies.map((reply) => `${reply.delivery.id}: ${reply.error ?? reply.body ?? ""}`),
+    ]).toEqual([`${MESSAGE}: ${STOP_WITHDREW_SEND}`])
+    expect(mod.madeOf("session.message")).toEqual([])
+    expect(session.state.withdrawal(key)).toBe("stopped")
+  } finally {
+    await session.close()
     await sync.close()
   }
 })

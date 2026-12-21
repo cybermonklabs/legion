@@ -650,6 +650,7 @@ test("a sync of the write's row that rejects puts the record back as it was, and
   const rejecting: NativeRowSync = {
     sync: () => Promise.reject(new Error("the transcript could not be opened")),
     held: () => Promise.resolve(false),
+    holds: () => Promise.resolve(false),
     close: () => Promise.resolve(),
   }
   const { state } = await reservedState(

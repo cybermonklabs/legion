@@ -1821,6 +1821,9 @@ export interface NativeRowSync {
   /** Reads on to a row that holds one of `rows` written, as `sync` does, and answers whether a
    *  failure in `failures` holds it, with no fsync. */
   held(rows: SyncedRows, failures: RowSyncFailures): Promise<boolean>
+  /** Reads on once, with no wait for a row and no fsync, and answers whether the transcript now
+   *  holds a row that holds one of `rows` written. A read that fails rejects. */
+  holds(rows: SyncedRows): Promise<boolean>
   /** Closes the transcript handle the syncs keep open, once every sync under way has ended; a
    *  sync after it rejects. The session closes it when it ends. */
   close(): Promise<void>
@@ -2040,6 +2043,7 @@ export function claudeTranscriptRowSync(
         const row = await rowOf(wanted)
         return row === undefined ? undefined : heldBy(failures, row.current.inode, row.start)
       }),
+    holds: (wanted) => exclusive(async () => (await rowOf(wanted)) !== undefined),
     close: () =>
       exclusive(async () => {
         closed = true

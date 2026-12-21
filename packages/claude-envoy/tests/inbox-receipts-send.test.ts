@@ -3861,6 +3861,7 @@ test("a Send whose write's sync was still reading when its pane's file was saved
   const reading: NativeRowSync = {
     sync: () => new Promise(() => undefined),
     held: async () => false,
+    holds: async () => false,
     close: async () => undefined,
   }
   await recordSessionFile(
@@ -3902,6 +3903,7 @@ test("a Send saved written on a row of its words, whose receipt had not posted w
   const synced: NativeRowSync = {
     sync: async () => "synced",
     held: async () => false,
+    holds: async () => false,
     close: async () => undefined,
   }
   await recordSessionFile(
