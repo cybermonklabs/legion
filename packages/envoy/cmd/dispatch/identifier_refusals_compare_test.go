@@ -974,11 +974,15 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 		pairedGETEqual, framing.head = verifyPairedGETs(left, right, nested, &res)
 	}
 	getsGoverned := verifyExchangedGETFramings(left, right, &res)
-	bodyDifferences := len(res.Differences)
+	bodyDifferences, bodyBindings := len(res.Differences), len(res.Bindings)
 	compareBodies(left, right, cfg, &res)
 	bodyEqual := len(res.Differences) == bodyDifferences
 	// A framing difference is only the bodies' own where those bodies compare equal.
 	framing.get = getsGoverned && bodyEqual
+	framing.written = !getsGoverned && bodyEqual && identifierWB1ExplainedBody(res.Bindings[bodyBindings:])
+	if framing.written {
+		verifyWrittenFramings(left, right, &res)
+	}
 	compareHeaders(left, right, cfg, bodyEqual, pairedGETEqual, framing, &res)
 	compareStorageSnapshots(left.Storage, right.Storage, cfg, &res)
 	compareEffectCounters(left.Effects, right.Effects, &res)
@@ -1132,7 +1136,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 	}
 	slices.Sort(keys)
 
-	if !framing.get && !slices.Equal(left.TransferEncoding, right.TransferEncoding) {
+	if !framing.get && !framing.written && !slices.Equal(left.TransferEncoding, right.TransferEncoding) {
 		res.differ(fmt.Sprintf("Transfer-Encoding mismatch: left=%v right=%v", left.TransferEncoding, right.TransferEncoding), identifierDifferenceFact{
 			Kind: "header", Location: "header:Transfer-Encoding", Detail: "Transfer-Encoding mismatch",
 			Left:  identifierFactPresence(len(left.TransferEncoding) > 0, left.TransferEncoding),
@@ -1198,7 +1202,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			}
 			continue
 		case "Content-Length":
-			if framing.get || framing.head[0] != nil && framing.head[1] != nil {
+			if framing.get || framing.written || framing.head[0] != nil && framing.head[1] != nil {
 				// Each side's Content-Length is bound to what its own bytes, or for a HEAD one of its
 				// own candidates, give it.
 				continue
@@ -1230,9 +1234,10 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			}
 			continue
 		case "Content-Encoding":
-			// A GET's encoding is derived from its own bytes, and a HEAD's whose candidates fall on
-			// both sides of the compression threshold is bound with its length.
-			if framing.get || framing.head[0] != nil && framing.head[1] != nil && (framing.head[0].encodingVaries() || framing.head[1].encodingVaries()) {
+			// A GET's encoding, and that of an answer whose body difference WB-1 explains, is derived
+			// from its own bytes, and a HEAD's whose candidates fall on both sides of the compression
+			// threshold is bound with its length.
+			if framing.get || framing.written || framing.head[0] != nil && framing.head[1] != nil && (framing.head[0].encodingVaries() || framing.head[1].encodingVaries()) {
 				continue
 			}
 		case "Etag":
@@ -1692,11 +1697,13 @@ func identifierHeadCandidateFramings(head, get identifierObservedAnswer, cfg ide
 }
 
 // identifierDerivedFraming is what the comparison derived of each side's framing on its own, so
-// compareHeaders compares none of those headers across sides: each side's HEAD candidates, and
-// whether both sides are GETs whose framing follows their own bytes.
+// compareHeaders compares none of those headers across sides: each side's HEAD candidates, whether
+// both sides are GETs whose framing follows their own bytes, and whether both sides' framing
+// follows their own written bytes because WB-1 explained their bodies' difference.
 type identifierDerivedFraming struct {
-	head [2]identifierHeadFramings
-	get  bool
+	head    [2]identifierHeadFramings
+	get     bool
+	written bool
 }
 
 // identifierGETFraming is how an answer was framed: its Content-Encoding, its Content-Length and
@@ -1788,15 +1795,7 @@ func identifierExchangedGETFraming(obs identifierObservedAnswer) (want identifie
 	if !strings.EqualFold(obs.Method, http.MethodGet) {
 		return want, nil, false, nil
 	}
-	exchange = obs.Exchange
-	for _, path := range sortedMapKeys(obs.Clocks, nil) {
-		if exchange != nil {
-			break
-		}
-		if witness := obs.Clocks[path].Witness; witness != nil {
-			exchange = witness.Exchange
-		}
-	}
+	exchange = identifierAnswerExchange(obs)
 	if exchange == nil || exchange.Route == "" || obs.Status < http.StatusOK || obs.Status == http.StatusNoContent || obs.Status == http.StatusNotModified {
 		return want, nil, false, nil
 	}
@@ -1825,6 +1824,87 @@ func identifierExchangedGETFraming(obs identifierObservedAnswer) (want identifie
 		want.TransferEncoding = "chunked"
 	}
 	return want, exchange, true, nil
+}
+
+// identifierAnswerExchange is the exchange recorded for obs, on the answer or on the witness of one
+// of its mapped clock values, nil where none was.
+func identifierAnswerExchange(obs identifierObservedAnswer) *identifierWitnessedExchange {
+	exchange := obs.Exchange
+	for _, path := range sortedMapKeys(obs.Clocks, nil) {
+		if exchange != nil {
+			break
+		}
+		if witness := obs.Clocks[path].Witness; witness != nil {
+			exchange = witness.Exchange
+		}
+	}
+	return exchange
+}
+
+// identifierWB1ExplainedBody reports whether a WB-1 rule bound the write_recipients member among
+// bindings, which compareBodies recorded: WB-1's positive value contract explained the difference
+// of the two bodies.
+func identifierWB1ExplainedBody(bindings []identifierBindingRecord) bool {
+	return slices.ContainsFunc(bindings, func(b identifierBindingRecord) bool {
+		return b.Path == "$.write_recipients" && b.Kind == "compat" && b.Source == "WB-1"
+	})
+}
+
+// identifierWrittenFraming is the framing WB-23's framing rule gives an answer from its own written
+// bytes: Content-Encoding gzip where its request accepted gzip and it is at least
+// compressibleMinimum bytes, a Content-Length of its bytes where they fit net/http's buffer, and
+// chunked with none above it. Only an exchange records whether the request accepted gzip, since
+// the harness's clients add no Accept-Encoding of their own (DisableCompression). A body WB-1
+// explained decoded as JSON, so its bytes are the uncompressed ones.
+func identifierWrittenFraming(obs identifierObservedAnswer) (identifierGETFraming, error) {
+	var want identifierGETFraming
+	if exchange := identifierAnswerExchange(obs); exchange != nil {
+		if exchange.GoVersion != "" && exchange.GoVersion != identifierFramingServerGo {
+			return want, fmt.Errorf("changed producer: the answer was framed by a %q build, and the framing rules are those of %s's net/http", exchange.GoVersion, identifierFramingServerGo)
+		}
+		if api.AcceptsEncoding(exchange.AcceptEncoding, "gzip") && len(obs.Body) >= identifierCompressibleMinimum {
+			want.Encoding = "gzip"
+		}
+	}
+	if len(obs.Body) <= identifierBufferBeforeChunkingLength {
+		want.Length = strconv.Itoa(len(obs.Body))
+	} else {
+		want.TransferEncoding = "chunked"
+	}
+	return want, nil
+}
+
+// verifyWrittenFramings checks each side's framing, of an answer whose body difference a WB-1 rule
+// explained, against the one its own written bytes give it (identifierWrittenFraming). WB-1's
+// Content-Length clause (A002) holds each build's Content-Length present or absent, with its value,
+// as WB-23's framing rule gives it from that build's own answer, so W's object and B's, longer by
+// its write_recipients member, may frame apart: one with its Content-Length, the other past
+// net/http's 2,048-byte buffer and chunked.
+func verifyWrittenFramings(left, right identifierObservedAnswer, res *identifierComparisonResult) {
+	for _, side := range []struct {
+		name string
+		obs  identifierObservedAnswer
+	}{{"left", left}, {"right", right}} {
+		want, err := identifierWrittenFraming(side.obs)
+		var headers identifierHeadFraming
+		if err == nil {
+			headers, err = identifierFramingHeadersOf(side.obs.Header)
+		}
+		if err != nil {
+			res.differ(fmt.Sprintf("%s framing: %v", side.name, err),
+				identifierOneSidedFact(side.name, "wire", "header:Content-Length", "framing cannot be derived from its own bytes", err.Error()))
+			continue
+		}
+		got := identifierGETFraming{Encoding: headers.Encoding, Length: headers.Length, TransferEncoding: strings.Join(side.obs.TransferEncoding, ",")}
+		if got != want {
+			res.differ(fmt.Sprintf("%s framing Content-Encoding=%q Content-Length=%q Transfer-Encoding=%q is not the %q/%q/%q its own %d written bytes give it (A002, WB-23's framing rule)",
+				side.name, got.Encoding, got.Length, got.TransferEncoding, want.Encoding, want.Length, want.TransferEncoding, len(side.obs.Body)),
+				identifierOneSidedFact(side.name, "wire", "header:Content-Length", "framing differs from the one its own written bytes give it", got))
+			continue
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:Content-Length", Kind: "derived-written-framing",
+			Source: fmt.Sprintf("%s WB-1 A002 WB-23 framing rule wire-bytes=%d framing=%q/%q/%q", side.name, len(side.obs.Body), want.Encoding, want.Length, want.TransferEncoding)})
+	}
 }
 
 // verifyExchangedGETFramings checks each side's framing against the one its own bytes give it
