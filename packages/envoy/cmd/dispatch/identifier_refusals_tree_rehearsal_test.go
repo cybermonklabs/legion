@@ -118,11 +118,20 @@ func (v identifierTreeRehearsalVerdict) failed() bool {
 	return len(v.Kept) > 0 || len(v.Unexplained) > 0
 }
 
-// identifierTreeRehearsalConfig is the owner comparison without the conversions and the guard
-// row's write or skip that H's own judge takes as R4: a rehearsal keeps none of them.
+// identifierTreeRehearsalConfig is the owner comparison without what H's own judge takes as R4:
+// the conversions, the window guard row's write or skip and the refusal guard's converting write.
+// A rehearsal keeps none of them. Of the owner comparison's pair permissions it keeps only the
+// search coverage inputs', whose parts each run mints.
 func identifierTreeRehearsalConfig(test string, b, rehearsal identifierTreeSide) identifierTreeCompareConfig {
 	cfg := identifierTreeOwnerConfig(test, b, rehearsal)
+	owner := cfg.PairPermissions
 	cfg.LoneCRColumns, cfg.TakeOut = nil, nil
+	cfg.PairPermissions = func(table, leftKey string, left, right map[string]any) []r4TablePermission {
+		if table != "search_coverage_issues" {
+			return nil
+		}
+		return owner(table, leftKey, left, right)
+	}
 	return cfg
 }
 
@@ -362,8 +371,9 @@ func runIdentifierTreeRehearsalControls(t *testing.T, names []string, pair func(
 }
 
 // The rehearsal judge passes a rehearsal that equals B, fails a rehearsal that keeps H's
-// conversion or the window guard row's skip as kept protections, and each of its controls holds
-// on dumps written here, so they need no owner test's run.
+// conversion, the window guard row's skip or the refusal guard's converting write as kept
+// protections, and each of its controls holds on dumps written here, so they need no owner test's
+// run.
 func TestIdentifierTreeRehearsalJudgeControls(t *testing.T) {
 	t.Parallel()
 	pairs := identifierTreeSyntheticPairs(t)
@@ -376,6 +386,14 @@ func TestIdentifierTreeRehearsalJudgeControls(t *testing.T) {
 		same[name] = [2]identifierTreeSide{sides[0], asRehearsal(sides[0])}
 		if v := judgeIdentifierTreeRehearsal(name, sides[0], asRehearsal(sides[0]), nil, false); v.failed() || len(v.Recorded) > 0 {
 			t.Fatalf("a rehearsal equal to B on %s was not passed: %+v", name, v)
+		}
+	}
+	// The synthetic pairs whose H side converts a lone CR B keeps: its stored reason, the window
+	// guard row's skip of B's write of GitHub's lone CR, and the refusal guard's converting write.
+	for _, name := range []string{"synthetic/owner-rows", "synthetic/TestWindowReconcileRecordsAndLogsEachUnreadCause" + identifierTreeGuardSkipRow, identifierTreeSyntheticRefusalGuard} {
+		sides, ok := pairs[name]
+		if !ok {
+			t.Fatalf("identifierTreeSyntheticPairs holds no pair %s", name)
 		}
 		v := judgeIdentifierTreeRehearsal(name, sides[0], asRehearsal(sides[1]), nil, false)
 		t.Logf("H's dumps as the rehearsal's on %s: kept=%q", name, v.Kept)
