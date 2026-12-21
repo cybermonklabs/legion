@@ -12,8 +12,12 @@ import {
   requireProbeOutcome,
   requireStoredProbe,
 } from "./actions-result-proof";
-import { CANDIDATE_START_BOUND_MS, candidateDeadline } from "./candidate-deadline";
-import { untilStopped } from "./envoy-stack";
+import {
+  CANDIDATE_START_BOUND_MS,
+  candidateDeadline,
+  reportCandidateStartFailure,
+} from "./candidate-start";
+import { PartNotReady, untilStopped } from "./envoy-stack";
 import { GITHUB_ACTIONS_ISSUER } from "./fake-github-actions";
 
 const A = "a1".repeat(20);
@@ -269,6 +273,23 @@ describe("Actions result proof contract", () => {
     expect(deadline).toBeLessThanOrEqual(after + CANDIDATE_START_BOUND_MS);
     expect(lines).toEqual([
       `actions-result-proof: LEGION_PROOF_DEADLINE_MS is not set, so the candidate's start waits 120000 ms from its spawn, until ${new Date(deadline).toISOString()}; set it to the step's start plus its timeout-minutes, less 30 s, in epoch milliseconds`,
+    ]);
+  });
+
+  test("the candidate's start failure names the stage, and a part and its reason, never child text", () => {
+    const secret = "child-log-secret-4f1c";
+    const lines: string[] = [];
+    const report = (failure: unknown) =>
+      reportCandidateStartFailure("Dispatch stack", failure, (line) => lines.push(line));
+    report(new PartNotReady("Dispatch", { kind: "guard" }, `booting ${secret}`));
+    report(new PartNotReady("Dispatch", { kind: "exited", status: 3 }, `panic ${secret}`));
+    report(new PartNotReady("Dispatch", { kind: "stopped" }, ""));
+    report(new Error(`go build ./cmd/dispatch exited 1: undefined: ${secret}`));
+    expect(lines).toEqual([
+      "actions-result-proof: candidate startup: Dispatch was not ready by the guard in force",
+      "actions-result-proof: candidate startup: Dispatch exited (3)",
+      "actions-result-proof: candidate startup: Dispatch was not ready: its wait was stopped",
+      "actions-result-proof: candidate startup: the Dispatch stack did not start",
     ]);
   });
 

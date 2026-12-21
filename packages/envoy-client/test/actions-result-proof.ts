@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { z } from "zod";
-import { candidateDeadline } from "./candidate-deadline";
+import { candidateDeadline, reportCandidateStartFailure } from "./candidate-start";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import { releaseAll, untilStopped } from "./envoy-stack";
@@ -744,6 +744,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     stack = await startDispatchStack({
       work: dispatchWork,
       ...candidateDeadline(),
+      reportStartFailure: reportCandidateStartFailure,
       checkout: options.candidateCheckout,
       signal: stopped.signal,
       buildEnv: {

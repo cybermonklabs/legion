@@ -432,12 +432,51 @@ export async function awaitReady(
   }
 }
 
+/** Why a part of a stack did not come up: the guard in force passed, the part exited (with its
+ *  exit code or the signal that ended it), or the start's stop ended the wait. */
+export type NotReadyReason =
+  | { readonly kind: "guard" }
+  | { readonly kind: "exited"; readonly status: number | string }
+  | { readonly kind: "stopped" };
+
+/** A reason's words, which hold no child text: an exit names only its code or signal. */
+export function notReadyWords(reason: NotReadyReason): string {
+  switch (reason.kind) {
+    case "guard":
+      return "was not ready by the guard in force";
+    case "exited":
+      return `exited (${reason.status})`;
+    case "stopped":
+      return "was not ready: its wait was stopped";
+  }
+}
+
+/**
+ * A part of a stack that did not come up ({@link untilServing}). The part, the reason and the last
+ * lines of the part's log are fields of their own, so a caller that prints no child text, such as
+ * actions-result-proof's driver, names the part and the reason without the log; the message holds
+ * all three.
+ */
+export class PartNotReady extends Error {
+  override readonly name = "PartNotReady";
+
+  constructor(
+    readonly part: string,
+    readonly reason: NotReadyReason,
+    readonly logTail: string,
+    options?: ErrorOptions
+  ) {
+    super(`${part} ${notReadyWords(reason)}${logTail === "" ? "" : `: ${logTail}`}`, options);
+  }
+}
+
 /**
  * The probe of a stack's wait (`until`, `@legion/test-fixtures/wait`) for `what` to come up:
- * whether `ready` holds. It throws, which ends the wait at once, once `child` has exited, naming
- * the exit and the last lines of `log`, and once `stopped`, the start's stop, has aborted. `ready`
- * is handed `stopped`, or a signal that never aborts, for a check that waits on a server's answer:
- * a stopped start aborts the check pending then. A check that fails counts as not ready.
+ * whether `ready` holds. It throws a {@link PartNotReady}, which ends the wait at once, once
+ * `child` has exited, with the last lines of `log`, and once `stopped`, the start's stop, has
+ * aborted. `ready` is handed `stopped`, or a signal that never aborts, for a check that waits on a
+ * server's answer: a stopped start aborts the check pending then. A check that fails counts as not
+ * ready.
  */
 function serving(
   what: string,
@@ -449,9 +488,11 @@ function serving(
 ): () => Promise<boolean> {
   const checks = stopped ?? new AbortController().signal;
   return async () => {
-    const ended = exitOf(what, child, log, tailLines);
-    if (ended !== undefined) throw new Error(ended);
-    if (checks.aborted) throw new Error(`${what} was not ready: its wait was stopped`);
+    const status = child.exitCode ?? child.signalCode;
+    if (status !== null) {
+      throw new PartNotReady(what, { kind: "exited", status }, tail(log, tailLines));
+    }
+    if (checks.aborted) throw new PartNotReady(what, { kind: "stopped" }, "");
     return await ready(checks).catch(() => false);
   };
 }
@@ -460,8 +501,8 @@ function serving(
  * Waits through `until` for `what` to come up, so the wait ends at the guard in force, the row's
  * under `bun test` and LEGION_PROOF_DEADLINE_MS outside it, and has no duration of its own:
  * `ready`, `child`'s exit and `stopped` act as in {@link serving}, with 20 lines of `log`. Past the
- * guard it throws `<what> was not ready by the guard in force: <the last 20 lines of log>`, with
- * until's own failure, which names the guard, as its cause.
+ * guard it throws a {@link PartNotReady}, `<what> was not ready by the guard in force: <the last 20
+ * lines of log>`, with until's own failure, which names the guard, as its cause.
  */
 export async function untilServing(
   what: string,
@@ -471,23 +512,32 @@ export async function untilServing(
   ready: (signal: AbortSignal) => Promise<boolean>
 ): Promise<void> {
   const tailLines = 20;
-  const probe = serving(what, child, log, stopped, ready, tailLines);
-  let refused = false;
   try {
-    await until(`${what} to come up`, async () => {
-      try {
-        return await probe();
-      } catch (error) {
-        refused = true;
-        throw error;
-      }
-    });
+    await until(`${what} to come up`, serving(what, child, log, stopped, ready, tailLines));
   } catch (error) {
-    if (refused) throw error;
-    throw new Error(`${what} was not ready by the guard in force: ${tail(log, tailLines)}`, {
-      cause: error,
-    });
+    if (error instanceof PartNotReady) throw error;
+    throw new PartNotReady(what, { kind: "guard" }, tail(log, tailLines), { cause: error });
   }
+}
+
+/** Writes a stack start's failure, `stack` naming the stack, before the start's teardown. */
+export type StartFailureReporter = (stack: string, failure: unknown) => void;
+
+/**
+ * Writes `stack`'s start failure before the start stops what it started: through the caller's
+ * `report`, or else whole to stderr, a part's log tail with it, as the stacks' tests and scripts
+ * print child logs already. The teardown stops each part in a fixed order, each with STOP_GRACE_MS
+ * to end on its signal, which no margin under an outer bound (the row's guard, a runner's
+ * deadline, GitHub's cancel) can be sure to hold, so the failure is written first, where that cut
+ * cannot take its place.
+ */
+export function reportStartFailure(
+  stack: string,
+  failure: unknown,
+  report?: StartFailureReporter
+): void {
+  if (report === undefined) console.error(`the ${stack} did not start:`, failure);
+  else report(stack, failure);
 }
 
 const StatusSchema = z.object({ status: z.string() });

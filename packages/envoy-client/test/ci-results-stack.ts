@@ -20,6 +20,8 @@ import {
   checkoutBinaries,
   ENVOY_MODULE,
   prebuiltStackBin,
+  reportStartFailure,
+  type StartFailureReporter,
   stopProcess,
   untilServing,
 } from "./envoy-stack";
@@ -311,6 +313,9 @@ export interface CIResultsStackOptions {
   /** How long a result grant lasts, in seconds (BROKER_RESULT_GRANT_TEST_SECONDS), in place of
    *  the production lifetime, so a row can watch a grant end. */
   readonly grantSeconds?: number;
+  /** Writes the start's failure before its teardown ({@link reportStartFailure}); left out, the
+   *  failure goes to stderr whole, with a part's log tail. */
+  readonly reportStartFailure?: StartFailureReporter;
 }
 
 /**
@@ -798,11 +803,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       stop,
     };
   } catch (error) {
-    // The stop below takes Dispatch, both brokers, both fronts and the issuer down in that order,
-    // each with STOP_GRACE_MS to end on its signal, which can outlast the margin that a wait given
-    // up at the guard leaves. So the start's own failure is written first, where the outer stop
-    // cannot take its place.
-    console.error("the CI results stack did not start:", error);
+    reportStartFailure("CI results stack", error, options.reportStartFailure);
     await stop();
     throw error;
   }

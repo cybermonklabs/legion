@@ -393,8 +393,9 @@ The JSON receipt records:
 - Selected stored identity columns and the two existing-client read counts.
 - The fixture marker `model_proof: false`, final stage and cleanup outcome.
 
-The driver prints only a short JSON outcome.
-It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs or unfiltered exceptions.
+The driver prints a short JSON outcome on stdout.
+On stderr it prints only these lines: the one line that names the 120 s bound when `LEGION_PROOF_DEADLINE_MS` is unset; one line when the candidate's start fails, before its teardown, which names the stage and, for a part that did not come up, the part and the reason (`actions-result-proof: candidate startup: Dispatch was not ready by the guard in force`); and one line when it fails before it can write a receipt.
+It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs, such as a part's log or `go build` output, or unfiltered exceptions.
 Upload only the requested receipt file, never scratch or an environment dump.
 A failure before the output path and both checkouts are validated writes no receipt.
 The helper stops Dispatch before dropping its database, stops the metadata adapter, and removes its exact scratch tree on success or failure.

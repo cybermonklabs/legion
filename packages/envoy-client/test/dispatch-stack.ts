@@ -10,6 +10,8 @@ import {
   buildGoBinaries,
   checkoutBinaries,
   type PortChosen,
+  reportStartFailure,
+  type StartFailureReporter,
   startOnHeldPort,
   stopProcess,
   untilServing,
@@ -117,6 +119,9 @@ export interface DispatchStackOptions {
   readonly env?: Readonly<Record<string, string>> | undefined;
   /** Called with the port the stack chooses for the server, before the server starts. */
   readonly portChosen?: PortChosen;
+  /** Writes the start's failure before its teardown ({@link reportStartFailure}); left out, the
+   *  failure goes to stderr whole, with a part's log tail. */
+  readonly reportStartFailure?: StartFailureReporter;
 }
 
 /** The test server's DSN, or the error that says the run has none: the CI results stack makes its
@@ -320,10 +325,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       stop,
     };
   } catch (error) {
-    // The stop below sends the server SIGINT with STOP_GRACE_MS to end on it, then drops its
-    // database by force, which can outlast the margin that a wait given up at the guard leaves.
-    // So the start's own failure is written first, where the outer stop cannot take its place.
-    console.error("the Dispatch stack did not start:", error);
+    reportStartFailure("Dispatch stack", error, options.reportStartFailure);
     await stop();
     throw error;
   }
