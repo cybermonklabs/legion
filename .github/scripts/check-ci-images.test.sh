@@ -1517,6 +1517,43 @@ sed -i "s|$NATS_FORK_VERSION\$|$NATS_FORK_VERSION // the fork|" "$root/packages/
 run_check tree "$root"
 check "a replace line that ends in a comment passes" "$(is "$status" 0)"
 
+# A nats-server replace in go.work overrides the three go.mod files' replaces in every workspace
+# build and in Bazel, whose go_deps reads go.work, so the rule refuses one, whatever it names.
+root=$(fixture nats-replace-in-go-work)
+printf 'go 1.25.0\n\nuse ./packages/envoy\n\nreplace github.com/nats-io/nats-server/v2 => github.com/example/nats-server/v2 %s\n' \
+  "$NATS_FORK_OTHER" > "$root/go.work"
+run_check tree "$root"
+check "a nats-server replace in go.work fails" "$(is "$status" 1)"
+check "naming go.work, its line and what it replaces nats-server with" \
+  "$(contains "$out" "go.work:5: the workspace replaces github.com/nats-io/nats-server/v2 with github.com/example/nats-server/v2 $NATS_FORK_OTHER, which overrides the nats-server replace of packages/envoy/go.mod, packages/daemon/go.mod and packages/envoy/infra/go.mod")"
+
+# A go.work that replaces another module, as the repository's own replaces gorilla/websocket, passes.
+root=$(fixture nats-go-work-other-replace)
+printf 'go 1.25.0\n\nuse ./packages/envoy\n\nreplace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4\n' \
+  > "$root/go.work"
+run_check tree "$root"
+check "a go.work that replaces another module passes" "$(is "$status" 0)"
+
+# A second ARG NATS_COMMIT with a value: a stage's own value overrides the one before the first
+# FROM, so the build stage below would fetch another commit than the last line names. The rule
+# refuses a second value rather than guess which one a stage reads. The ARG with no value, which
+# brings the first one into a stage, is no second value.
+root=$(fixture nats-commit-twice)
+cat > "$root/.github/nats-hub/nats-hub.Dockerfile" <<YAML
+ARG NATS_COMMIT=$NATS_FORK_COMMIT
+FROM $REGISTRY@$NATS AS build
+ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123
+RUN echo builds the fork at that commit
+FROM $REGISTRY@$NATS
+ARG NATS_COMMIT=$NATS_FORK_COMMIT
+ARG NATS_COMMIT
+RUN echo the clustered hub server
+YAML
+run_check tree "$root"
+check "a second ARG NATS_COMMIT value fails" "$(is "$status" 1)"
+check "naming the lines that give it a value" \
+  "$(contains "$out" ".github/nats-hub/nats-hub.Dockerfile:3: ARG NATS_COMMIT is given a value on 3 lines (1, 3, 6)")"
+
 root=$(fixture nats-commit-moved-together)
 sed -i "s|ARG NATS_COMMIT=$NATS_FORK_COMMIT|ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123|" \
   "$root/.github/nats-hub/nats-hub.Dockerfile"

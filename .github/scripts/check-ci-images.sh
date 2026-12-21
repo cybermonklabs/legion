@@ -156,6 +156,10 @@
 #      go.mod that replaces no nats-server, and a replace that names no pseudo-version, fail
 #      too, since neither names a commit to hold the ARG to. Go refuses a workspace whose
 #      modules disagree on a replace, and this rule refuses it in the tree too, naming the file.
+#      It refuses a nats-server replace in go.work, which overrides the three go.mod files' in
+#      every workspace build and in Bazel (MODULE.bazel's go_deps reads go.work), and a second
+#      line that gives ARG NATS_COMMIT a value: a stage's own value overrides the one before the
+#      first FROM, so with two the commit a stage fetches need not be the one this rule reads.
 #
 # IN PACKAGE MODE:
 #
@@ -484,8 +488,12 @@ LOADED_CONSTANTS = {
 # go.mod files whose nats-server replace pins the commit the tests link, and the replace line
 # itself, alone or inside a replace block: a module and its version, or a directory, which has
 # none, read with any `//` comment cut off. A pseudo-version ends in the commit's first 12 hex.
+# NATS_COMMIT_VALUE is any ARG line that gives NATS_COMMIT a value, of any form, and go.work the
+# workspace file whose replace overrides the go.mod files'.
 NATS_HUB_DOCKERFILE = Path(".github/nats-hub/nats-hub.Dockerfile")
 NATS_COMMIT_ARG = re.compile(r"^ARG\s+NATS_COMMIT=([0-9a-f]{40})\s*$")
+NATS_COMMIT_VALUE = re.compile(r"^\s*(?i:ARG)\s+(?:\S+\s+)*NATS_COMMIT=")
+NATS_GO_WORK = Path("go.work")
 NATS_GO_MODS = (
     Path("packages/envoy/go.mod"),
     Path("packages/daemon/go.mod"),
@@ -2131,11 +2139,22 @@ if hub_text is None:
         f"of {go_mods_listed} pins. Restore it."
     )
 else:
-    for number, text in enumerate(hub_text.splitlines(), 1):
+    hub_lines = hub_text.splitlines()
+    for number, text in enumerate(hub_lines, 1):
         found = NATS_COMMIT_ARG.match(text)
         if found:
             hub_commit, hub_line = found.group(1), number
-    if not hub_commit:
+    valued = [number for number, text in enumerate(hub_lines, 1) if NATS_COMMIT_VALUE.match(text)]
+    if len(valued) > 1:
+        problems.append(
+            f"{NATS_HUB_DOCKERFILE}:{valued[1]}: ARG NATS_COMMIT is given a value on "
+            f"{len(valued)} lines ({', '.join(map(str, valued))}), and a stage's own value "
+            f"overrides the one before the first FROM, so the commit a stage fetches need not be "
+            f"the one the nats-server replace of {go_mods_listed} pins. Give it one value, before "
+            f"the first FROM, and bring it into a stage with `ARG NATS_COMMIT` alone."
+        )
+        hub_commit = ""  # no single commit to hold to the replaces
+    elif not hub_commit:
         problems.append(
             f"{NATS_HUB_DOCKERFILE}:1: this file declares no ARG NATS_COMMIT=<40 hex characters>, "
             f"the fork commit the image builds, which the nats-server replace of {go_mods_listed} "
@@ -2190,6 +2209,29 @@ if nats_replaces:
             f"({first_module} {first_version}), so the nats-hub image would run another commit "
             f"than the tests link. Move the ARG and the three replaces together."
         )
+
+# A nats-server replace in go.work overrides the go.mod files' wherever the workspace builds.
+if NATS_GO_WORK.is_file():
+    work_text = read_text(NATS_GO_WORK)
+    if work_text is None:
+        problems.append(
+            f"{NATS_GO_WORK}:1: this file is not readable as text, so this rule cannot tell "
+            f"whether it replaces {NATS_SERVER_MODULE}, which would override the replace of "
+            f"{go_mods_listed}."
+        )
+    else:
+        for number, line_text in enumerate(work_text.splitlines(), 1):
+            found = NATS_REPLACE.match(line_text.split("//", 1)[0].strip())
+            if found:
+                target = " ".join(part for part in found.groups() if part)
+                problems.append(
+                    f"{NATS_GO_WORK}:{number}: the workspace replaces {NATS_SERVER_MODULE} with "
+                    f"{target}, which overrides the nats-server replace of {go_mods_listed} in "
+                    f"every workspace build and in Bazel (MODULE.bazel's go_deps reads "
+                    f"{NATS_GO_WORK}), so the tests could link another commit than "
+                    f"{NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT names. Delete it: the three go.mod "
+                    f"files hold the fork's replace."
+                )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The files git tracks (the tracked list above).
