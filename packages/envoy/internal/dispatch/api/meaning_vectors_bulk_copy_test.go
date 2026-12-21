@@ -12,7 +12,8 @@ import (
 // trigger queues: the same issues inserted on two databases, one with the trigger on and one
 // through those steps, leave the same owner repairs. Before its issue exists, one window holds a
 // vector and a model, one a vector and no model, one neither, and the fourth issue has no window,
-// so only the first is queued.
+// so only the first is queued. A fifth issue, inserted before the bulk with a window that holds a
+// vector and a model, is not the bulk's, so it is not queued either.
 func TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues(t *testing.T) {
 	t.Parallel()
 	windows := []cutBulkStatement{
@@ -20,9 +21,13 @@ func TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues(t *testing.T) {
 		{text: `insert into embeddings (kind, id, text_snapshot, content_hash, model, embedding, embedded_at)
 			values ('issue', 'MVQ-1', 'A window', 'v1', 'copy-model', ` + searchResultsVectorSQL("0", "1") + `, now()),
 			       ('issue', 'MVQ-2', 'A window', 'v1', null, ` + searchResultsVectorSQL("0", "2") + `, now()),
-			       ('issue', 'MVQ-3', 'A window', 'v1', null, null, null)`},
+			       ('issue', 'MVQ-3', 'A window', 'v1', null, null, null),
+			       ('issue', 'MVQ-5', 'A window', 'v1', 'copy-model', ` + searchResultsVectorSQL("0", "5") + `, now())`},
+		{text: `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('MVQ-5', 'MVQ', 5, 'Issue 5', 'todo', '{"kind":"user","id":"alice"}', lpad('5', 12, '0'))`},
 		// The embedded window of an issue that does not exist yet queues its owner itself
-		// (meaning_vectors_sync); only what the issues' insert queues is compared.
+		// (meaning_vectors_sync), and so does the fifth issue's insert; only what the bulk's insert
+		// queues is compared.
 		{text: `delete from meaning_vectors_owner_repairs`},
 	}
 	const insert = `insert into issues (key, project_key, number, title, status, created_by, rank)
