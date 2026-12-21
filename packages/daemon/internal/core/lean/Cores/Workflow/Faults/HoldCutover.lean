@@ -118,4 +118,42 @@ theorem stop_unreturned_refuted :
     (next.tasks.getD 0 default).pass = 1 ∧ owesAt (step planted failure).1 fails = false := by
   decide +kernel
 
+private def waitingB : Task := { waiting with id := "b" }
+
+private def backingState : State :=
+  let first := waitingState.agentWaiters.getD 0 default
+  { waitingState with
+    tasks := [waiting, waitingB], childrenWait := default, lastEffect := 9,
+    agentWaiters := [{ first with episode := 5 },
+      { first with task := "b", episode := 9, start := { first.start with task := "b" } }] }
+
+private def actorMove := NewBackward 300
+  { (default : Backward) with task := "a", role := Tester, to := Implementing, returnTo := 1 }
+
+private def actorRetry := NewRetry 300
+  { (default : Retry) with task := "a", role := Tester, fresh := true }
+
+private def supersededWait (task : String) (episode : Int64) (effects : List Effect) : Bool :=
+  effects.any fun f => f.kind == EffectMoot && f.moot.kind == "start" &&
+    f.moot.subject == s!"L-7/{task}/2/tester/agent-wait" &&
+    f.moot.episode == episode && f.moot.by_ == Core.EntrySuperseded
+
+/-- A backward move enters the previous place and can withdraw the selected task's saved
+start. Its kind was absent from the old event list. A fresh retry can replace that same wait. -/
+theorem selected_wait_withdrawal :
+    ((step backingState actorMove).1.tasks.getD 0 default).«at» = 1 ∧
+    supersededWait "a" 5 (step backingState actorMove).2 = true ∧
+    supersededWait "a" 5 (step backingState actorRetry).2 = true ∧
+    supersededWait "b" 9 (step backingState actorMove).2 = false ∧
+    supersededWait "b" 9 (step backingState actorRetry).2 = false := by
+  decide +kernel
+
+/-- Plant a withdrawal of the other task's actual waiter before executing the backward move.
+The selected task's own withdrawal alone would not detect this extra wrong-task effect. -/
+theorem other_wait_withdrawal_refuted :
+    let wrong := mootAgentWait { s := backingState, effects := [], «at» := 300 } 1 Core.EntrySuperseded
+    supersededWait "b" 9 (wrong.effects ++ (step wrong.s actorMove).2) = true ∧
+    supersededWait "b" 9 (step backingState actorMove).2 = false := by
+  decide +kernel
+
 end Workflow.Faults.HoldCutover

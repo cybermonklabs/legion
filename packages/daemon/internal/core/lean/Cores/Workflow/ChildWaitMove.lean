@@ -68,7 +68,8 @@ theorem holdsStart_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
         ((stepAt t t.«at»).1.phase == Merging && !(t.line.any fun step => step.phase == Retro))) &&
         st.s.childrenWait.start == "") = _ from hg,
       show (acceptanceHoldOf st.s (ownTaskPullMerged st.s t)).2.2 = _ from ha,
-      Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run_pure] <;>
+    first | rfl | (split <;> rfl)
 
 theorem tellEnded_eq (st : Stepping) {n : Notice} (hk : n.kind ≠ "") :
     tellEnded st n = (emit st (noticeOf n)).2 := by
@@ -123,7 +124,7 @@ theorem awaitChildren_eq (st : Stepping) (i : Nat) (t : Task) (mb : Bool) (c : H
     List.append_assoc, List.cons_append, List.nil_append]
   split
   · rename_i h
-    simp only [h, ↓reduceIte]
+    try simp only [h, ↓reduceIte]
     by_cases ha : (st.s.runs.any fun run => !run.beforeWait) = true
     · simp only [ha, ↓reduceIte] <;> rfl
     · have hm : st.s.runs.map ({ · with beforeWait := true }) = st.s.runs := by
@@ -132,7 +133,7 @@ theorem awaitChildren_eq (st : Stepping) (i : Nat) (t : Task) (mb : Bool) (c : H
         exact this.symm
       simp only [ha, ↓reduceIte, hm] <;> rfl
   · rename_i h
-    simp only [h, ↓reduceIte] <;> rfl
+    first | rfl | (simp only [h, ↓reduceIte] <;> rfl)
 
 end Workflow
 
@@ -190,7 +191,9 @@ theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
   obtain ⟨_, hts, hat⟩ := waitBase_frame st t n
   refine ⟨?_, rfl, rfl, hat, ?_⟩
   · exact congrArg (fun ts : List Task => ts.set (taskIndex st.s.tasks t.id).1 { t with state := TaskAwaitingChildren }) hts
-  · refine ⟨_, List.mem_append_right _ (List.mem_cons_self _ _), rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · let fs := childWaitEffects (waitBase st t n) t mb c reason n (waitChildren st t) (waitBase st t n).s.lastEffect
+    refine ⟨fs.getD 0 default, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact List.mem_append_right _ List.mem_cons_self
 
 /-- The saved reason and the two new effects all name the move the caller gave. A terminal wait
 can tell the ended step first, but that notice is not the wait notice. -/
@@ -208,13 +211,20 @@ theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
   rw [wait_answer st t mb c reason n h, awaitChildren_eq]
   obtain ⟨hi, _, _⟩ := waitBase_frame st t n
   refine ⟨congrArg (fun issue => childrenWaitReason issue (heldCause n.phase n.role mb n.why) (waitChildren st t)) hi, ?_⟩
-  unfold waitBase
-  split
-  · rw [tellEnded_spec]
-    refine ⟨toldAt n (st.s.lastEffect + 1), _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · refine ⟨[], _, _, ?_, ?_⟩
-    · rw [List.append_nil] <;> rfl
-    · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  let b := waitBase st t n
+  let fs := childWaitEffects b t mb c reason n (waitChildren st t) b.s.lastEffect
+  have he : fs = [fs.getD 0 default, fs.getD 1 default] := rfl
+  have hb : b.effects = st.effects ++
+      (if terminalWaitAt st.s t then toldAt n (st.s.lastEffect + 1) else []) := by
+    by_cases ht : terminalWaitAt st.s t = true
+    · simp [b, waitBase, ht, tellEnded_spec]
+    · simp [b, waitBase, ht]
+  refine ⟨_, fs.getD 0 default, fs.getD 1 default, ?_, rfl, rfl, rfl, rfl, ?_⟩
+  · change b.effects ++ fs = st.effects ++ (if terminalWaitAt st.s t then toldAt n (st.s.lastEffect + 1) else []) ++ _
+    rw [← he, hb]
+  · exact congrArg (fun issue =>
+      awaitingChildrenWords issue { t with state := TaskAwaitingChildren } (heldCause n.phase n.role mb n.why)
+        (waitChildren st t)) hi
 
 /-- There is no retro-held retell. Rechecking a saved child-start wait preserves the original
 move and reason, and emits no new wait notice, even if the caller now gives a different move. -/
