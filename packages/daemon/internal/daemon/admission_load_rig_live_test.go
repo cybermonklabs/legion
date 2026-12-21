@@ -1169,9 +1169,8 @@ func (r *loadRig) seedRecords() {
 		}
 		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
 		// not finish, which the boot launches again: the load completes the planners and approves
-		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
-		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
-		// within 5 minutes on either arm).
+		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
+		// operator-suspended claim, so its stand-in would never register.
 		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
