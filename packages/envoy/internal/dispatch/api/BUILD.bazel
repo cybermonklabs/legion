@@ -1,6 +1,9 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "NO_DATABASE")  # keep
+
+# gazelle:build_tags basebuild
 
 go_library(
     name = "api",
@@ -65,6 +68,7 @@ go_library(
         "comment_queries.go",
         "conditional_reads.go",
         "constraint_routes.go",
+        "context_end_hook.go",
         "coverage.go",
         "covered_repositories.go",
         "credential_requests.go",
@@ -846,6 +850,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -1102,13 +1107,14 @@ go_test(
     # repository's files from their runfiles, so its result is reused until an input changes.
     services = ["postgres"],  # keep
     # Eight shards, each a target CI places in a leg of its own: in #10241's CI run 50191670816
-    # they took 195 to 459 s, each under 600 s, so none is slow. Each reserves 8,000 MB, the whole
-    # of CI's --local_resources=memory=8000, so a leg runs nothing else with a memory reservation
-    # beside a shard: one shard's race binary reached 7,756 MB and its Postgres 476 MB (ci-leg's
-    # machine lines), and which shard holds the test that needs it moves as tests are added, since
-    # a test's shard is its place in the binary's list.
+    # they took 195 to 459 s, each under 600 s, so none is slow. Each reserves 9,600 MB, the whole
+    # of CI's local memory (.bazelrc, build:ci --local_resources=memory=9600), so a leg runs
+    # nothing else with a memory reservation beside a shard: one shard's race binary reached
+    # 7,756 MB and its Postgres 476 MB (ci-leg's machine lines), and which shard holds the test
+    # that needs it moves as tests are added, since a test's shard is its place in the binary's
+    # list.
     shards = 8,  # keep
-    tags = ["resources:memory:8000"],  # keep
+    tags = ["resources:memory:9600"],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
     # packages/contracts' schema in the tree of the declared files (source_tree); and the
     # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
@@ -1121,6 +1127,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/commitid",
         "//packages/envoy/envoybus",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -1504,8 +1511,9 @@ go_test_part(
 )
 
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the module's files (source_tree).
+# Postgres: each builds a counted test binary of this package with the declared go and module proxy
+# (spec_form_terms_counted_test.go) in the tree of the files declared here (source_tree): the
+# sources of the plain test and of every package of this repository it imports (counted_go_srcs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -1514,7 +1522,7 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [":counted_go_srcs"],
     deadline = 480,
     shared = True,
     # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
@@ -1523,6 +1531,15 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# What api_norace_counted_test's `go test -c` of this package compiles: the plain test's sources
+# and those of every package of this repository they import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [":api_norace_test"],
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
@@ -1622,12 +1639,6 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["testdata/asof_corpus_derive.test.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

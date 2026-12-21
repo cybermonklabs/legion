@@ -38,6 +38,22 @@ test("one line, source request, when only the request's id is set - the common h
   expect(lines).toEqual([{ id: "sess-1", status: RUNNING, source: "request" }]);
 });
 
+test("a running session's place names the machine label its launch named, with its pod", () => {
+  const session: CredentialSession = { enrollment: "sess-1", request: null };
+  const pod = runningAgent({ host: "example-pod-a", machine_label: "example-devpods" });
+  const lines = credentialSessionLines(session, [pod], false);
+  expect(lines).toEqual([
+    {
+      id: "sess-1",
+      source: null,
+      status: {
+        kind: "running",
+        place: { dir: "/home/alice/legion", machineId: "example-devpods (example-pod-a)" },
+      },
+    },
+  ]);
+});
+
 test("not running when the agents list answered and the id isn't in it", () => {
   const session: CredentialSession = { enrollment: "sess-gone", request: null };
   const lines = credentialSessionLines(session, [], false);
