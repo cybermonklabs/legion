@@ -1475,6 +1475,18 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if r.dispatch == nil {
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
+	// The daemon makes no plain status write of backlog: a move to backlog stops the issue's tree
+	// (R36 of dispatch://INFRA-3570/spec), and only a person or the project's controller, with its
+	// own credential, makes it. Dispatch refuses the daemon's unmarked backlog write (403
+	// LEGION_STOP_WRITER); the one backlog write the daemon sends is the marked conversion of an
+	// earlier release's owner stop (convertLegacyOwnerStop), which takes no row. A row that would
+	// write backlog anyway — a set-back to a status the record took from Dispatch, an acceptance's
+	// undo that raced a backlog move — finishes here without a Dispatch read or write.
+	if payload.Status == "backlog" {
+		r.log.Info("outbox status write of backlog finished without writing: only a person or the project controller moves an issue to backlog",
+			"row", row.ID, "issue", row.Issue, "kind", payload.Kind, "observed", payload.ObservedStatus)
+		return nil
+	}
 	if r.beforeStatusWrite != nil {
 		r.beforeStatusWrite(row)
 	}
