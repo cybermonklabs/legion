@@ -187,21 +187,29 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 					Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
 					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "c3", Person: tc.person}})
 			})
-			task := r.load(workflow.Event{}).Tasks[0]
-			accepting := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 1)
-			if accepting != task.At+1 {
-				t.Fatalf("the default line %+v holds accepting at place %d, want it right after the review at %d", task.Line, accepting, task.At)
-			}
-			r.carry("into-accepting", func(s *workflow.State) { s.Tasks[0].At = accepting })
-			var moved []string
-			for _, line := range strings.Split(logged.String(), "\n") {
-				if strings.Contains(line, `msg="workflow: phase changed"`) && strings.Contains(line, " to=accepting ") {
-					moved = append(moved, line)
-				}
-			}
+			moved := movesIntoAccepting(t, r, &logged)
 			if len(moved) != 1 || !strings.Contains(moved[0], " trigger="+tc.trigger+" ") {
 				t.Fatalf("the moves into accepting logged %q, want one naming trigger=%s", moved, tc.trigger)
 			}
 		})
 	}
+}
+
+// movesIntoAccepting carries r's task from its review into accepting by a move no carrier enters (writeMove), and
+// answers each line logged for a move into accepting.
+func movesIntoAccepting(t *testing.T, r *rig, logged *bytes.Buffer) []string {
+	t.Helper()
+	task := r.load(workflow.Event{}).Tasks[0]
+	accepting := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 1)
+	if accepting != task.At+1 {
+		t.Fatalf("the default line %+v holds accepting at place %d, want it right after the review at %d", task.Line, accepting, task.At)
+	}
+	r.carry("into-accepting", func(s *workflow.State) { s.Tasks[0].At = accepting })
+	var moved []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, `msg="workflow: phase changed"`) && strings.Contains(line, " to=accepting ") {
+			moved = append(moved, line)
+		}
+	}
+	return moved
 }
