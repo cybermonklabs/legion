@@ -1168,26 +1168,36 @@ The held rows pair where they agree once every timestamp is masked and every gen
 
 - an agent token's `prefix` is read as the slice of the token its `token_hash` names (`famMiscTokenPrefixImage`), so it pairs where the hash binds;
 
-- an `ask.opened` event's `payload.opened_event_id` is read as the row's own id where it is that row's id (`famMiscOpenedEventImage`): `B`'s broker writes the event's own id there (`events/broker.go:323` at `B` `e510ed74`) and each database numbers its events, so the event pairs, and its id binds, through its integer identity, and the rows whose `source_event` names it pair through the holders; an `opened_event_id` naming another event stays as it is;
+- an `ask.opened` event's `payload.opened_event_id` is read as the row's own id where it is that row's id (`famMiscOpenedEventImage`): `B`'s broker writes the event's own id there (`events/broker.go:323` at `B` `e510ed74`) and each database numbers its events, so the event pairs, and its id binds, through its integer identity, and the rows whose `source_event` names it pair through the holders; an `ask.opened` event's `opened_event_id` naming another event stays as it is;
+
+- in any other event, `payload.opened_event_id` holds the id of the ask's `ask.opened` event (`api/events.go:85`, `:657` at `B` `e510ed74`) and binds only through that event's own pair; an event a held row names, by a holder column such as `source_event` or by this member, is held as `named by <table>.<column>` (`famMiscHoldNamedEvents`), so it pairs through its own row and is compared by value like any held row;
 
 - the `at` of an ask's resolution in a `graph_tuples` resolution value (`ResolutionValue`, `asks/settle.go:532` at `B` `e510ed74`, whose `At` `docs/ask_row.go:153` mints) is read as a time its writer minted where the row's `xmin` committed in a recorded writer window of its side and the `at` lies inside that window's time (`famMiscResolutionAtImage`): that member alone is replaced by the writer's name and every other byte of the value is compared; an `at` outside the window, or a time in another member, stays as it is;
 
 - each side's one `backlink_counts.storage`, its database's storage identity (`keptCountStorage`, `refs/kept_counts.go:73` at `B` `e510ed74`, which `store.StorageIdentity` hashes over each counted relation's oid and file node), binds to the other side's once (`famMiscBindKeptCountStorage`); a side holding two values binds none;
+
+- the person's `people` row is read as the recorded sign-ins wrote it (`famMiscSignInImage`): where its `xmin` committed no earlier than the latest sign-in window recorded on its side (each stack's start-up, `famMiscWriterLog.started`), its `refresh_token`, a secret each sign-in mints, is read as one a recorded sign-in minted, and its `signin_epoch` as one per recorded sign-in where it equals their number; every other column, and an epoch of another number, is compared as it stands, and the row classes by the sign-in that wrote it last;
 
 - `request_keys.response` is read through as the effect comparison reads it (`famMiscStoredAnswer`): its JSON value, and its bytes as their string tokens, decoded, with every other byte kept exactly;
 
 - an `issue_facts_computed.computed_build` is written as the Legion facts passes of the one process whose own log records passes inside the family's recorded window holding the row's `computed_at`, that process's `/healthz` commit being the build (`famMiscBindFactsBuild`, `identifierFactsPassBuild`); with no such window or process it stays as it is, named in the log.
 
 A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, records it: its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class with the writer it names, its `xmin` and why it was held (`seed`, `request` or `read <file:line>`).
-Each row takes its class by who wrote it, from its `xmin` and the transaction windows the family records on each database (`famMiscWriterLog`): each case's `B` and `H` builder calls and requests (`famMiscPriorStateClass`, `famMiscPriorRecord`):
+Each row takes its class by who wrote it, from its `xmin` and the transaction windows the family records on each database (`famMiscWriterLog`): each stack's start-up (its sign-in, token mints, seed project and listener sessions) and each project the family creates there, as the set-up of the build that ran it, and each case's `B` and `H` builder calls and requests (`famMiscPriorStateClass`, `famMiscPriorRecord`):
 
-- `b-seeds`: its `xmin` committed in a window of `B`'s, the builder or the request of any case, named, so it is a difference of `B`'s own two builds;
+- `b-seeds`: its `xmin` committed in a window of `B`'s, a set-up step or the builder or the request of any case, named, so it is a difference of `B`'s own two builds;
 
-- `h-writes`: its `xmin` committed in a window of `H`'s, a builder or a request; and a `VisibleProjectsSQL` `sees=` difference whose key is that of a `B-shared` `projects` row this rule places, a project `H`'s side wrote;
+- `h-writes`: its `xmin` committed in a window of `H`'s, a set-up step, a builder or a request; and a `VisibleProjectsSQL` `sees=` difference whose key is that of a `B-shared` `projects` row this rule places, a project `H`'s side wrote;
 
 - `w-seeds`: its `xmin` committed before the first process after `W`'s seeding served the shared database, `H`'s, or `B`'s where `B` started first (`identifierRoleStack.startXact`), a row `W`'s seeding wrote and the copy holds too; a `B-own` row of `W`'s whose `B-shared` row of the same table and key is `h-writes` is `h-writes`, the copy's state of a row `H`'s side changed;
 
 - `unclassed`: a row in no recorded window, named with its table and `xmin`.
+
+Two rows a background pass derives from rows `H` wrote are `h-writes`, named by that rule (`famMiscDeriveCounts`), counted from the full prior snapshot:
+
+- a `search_coverage_counts` class both sides hold, of a kind that counts every row of its table (`notIndexedKinds`' kept kinds, `embedqueue/coverage.go:780-789` at `B` `e510ed74`), whose `items` on `B-shared` exceed `B-own`'s by exactly `B-shared`'s rows of that table in `H` windows less `B-own`'s;
+
+- a `B-shared` `backlink_counts` row of an ask that is a `B-shared` `asks` row in an `H` window, with `count` 0 and no `keys` or `deltas`.
 
 A side no capture read is `unread`.
 The record's class is the first of `unread`, `unclassed`, `b-seeds`, `w-seeds` and `h-writes` its rows hold.

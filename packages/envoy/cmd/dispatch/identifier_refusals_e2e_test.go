@@ -2552,6 +2552,11 @@ type identifierRoleStack struct {
 	// stack's process first migrated or wrote it: a row whose xmin committed before it was written by
 	// what served the database earlier (famMiscPriorStateClass).
 	startXact string
+	// setupXacts and setupTime are the transactions and the time of the stack's own writes once it
+	// serves: its sign-in, which writes the person's people row, its token mints, the seed project
+	// and the listener sessions (famMiscWriterLog.setUp).
+	setupXacts identifierXactWindow
+	setupTime  identifierTimeWindow
 	// compactionNotes are the documents a settle noted on the compaction queue of the stack's
 	// serving process itself (compactionReading).
 	compactionNotes identifierCompactionNotes
@@ -2699,11 +2704,22 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		stack.awaitGitHubStartReading(t)
 	}
 	stack.awaitListenerReadyReport(t)
+	setupBefore, err := identifierReadXact(context.Background(), stack.Pool)
+	if err != nil {
+		t.Fatalf("%s: %v", role, err)
+	}
+	stack.setupTime.Start = time.Now()
 	stack.Creds = stack.signInAndMintTokens(t)
 	identifierInventoryPhase(t, startPhase)
 	stack.ensureSeedProject(t, idRefProjectKey)
 	stack.ensureListenerSession(t, idRefSharedAgentSess)
 	stack.ensureListenerSession(t, idRefBrokerSession)
+	stack.setupTime.End = time.Now()
+	setupAfter, err := identifierReadXact(context.Background(), stack.Pool)
+	if err != nil {
+		t.Fatalf("%s: %v", role, err)
+	}
+	stack.setupXacts = identifierXactWindow{Before: setupBefore, After: setupAfter}
 	if opts.DisableNATS {
 		// Every test-hook entry's builder publishes to idRefBrokerSession (actRowBuildWrite).
 		probes.AgentRelay = stack.watchAgentRelay(t, idRefBrokerSession)
