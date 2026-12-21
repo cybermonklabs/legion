@@ -28,11 +28,10 @@ type s4SeedStep struct {
 	Effects json.RawMessage
 }
 
-// recordedS4Seed reads seed's recorded step and holds Go's Step to its answer: Step's state after the event and its
-// effects, as encoding/json encodes them, are the recorded after and effects, compacted, byte for byte. So a change
-// of Go's answer on the seed fails here, whether or not the copy changes with it; where the change is meant, the
-// fixture's after and effects are rewritten as Step's encodings, its before and event kept.
-func recordedS4Seed(t *testing.T, seed uint64) s4SeedStep {
+// readS4Seed reads seed's recorded step: the state before the event and the event as the TREE lane recorded them, and
+// Go's answer to them as this tree's fixture holds it. A record that holds no task or no event proves nothing, and
+// fails here rather than compare an empty step.
+func readS4Seed(t *testing.T, seed uint64) s4SeedStep {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("testdata/s4_seed_%d.json", seed))
 	if err != nil {
@@ -45,6 +44,17 @@ func recordedS4Seed(t *testing.T, seed uint64) s4SeedStep {
 	if len(recorded.Before.Tasks) == 0 || recorded.Event.Kind == "" {
 		t.Fatalf("seed %d: the recorded step holds no task or no event: this case proves nothing", seed)
 	}
+	return recorded
+}
+
+// recordedS4Seed reads seed's recorded step (readS4Seed) and holds Go's Step to its answer: Step's state after the
+// event and its effects, as encoding/json encodes them, are the recorded after and effects, compacted, byte for byte.
+// So a change of Go's answer on the seed fails here, whether or not the copy changes with it; where the change is
+// meant, the fixture's after and effects are rewritten as Step's encodings, its before and event kept.
+// TestS4SeedsKeepTheirRecordedAnswer is its one caller: it runs in every build, the tagged ones included.
+func recordedS4Seed(t *testing.T, seed uint64) {
+	t.Helper()
+	recorded := readS4Seed(t, seed)
 	after, effects := workflow.Step(recorded.Before, recorded.Event)
 	for _, answer := range []struct {
 		name     string
@@ -68,11 +78,10 @@ func recordedS4Seed(t *testing.T, seed uint64) s4SeedStep {
 				answer.name, at, got[max(at-60, 0):min(at+60, len(got))], want[max(at-60, 0):min(at+60, len(want))])
 		}
 	}
-	return recorded
 }
 
-// TestS4SeedsKeepTheirRecordedAnswer holds Go to each seed's recorded answer in every build: this file has no build tag,
-// so a plain `go test` runs it, where the comparison with the copy needs the tag leancopy and its archive.
+// TestS4SeedsKeepTheirRecordedAnswer holds Go to each seed's recorded answer. This file has no build tag, so it runs in
+// every build, a plain `go test` included, where the comparison with the copy needs the tag leancopy and its archive.
 func TestS4SeedsKeepTheirRecordedAnswer(t *testing.T) {
 	t.Parallel()
 	for _, seed := range s4Seeds {

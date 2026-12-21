@@ -5771,18 +5771,14 @@ func TestStepAgreesWithLean(t *testing.T) {
 	})
 }
 
-// TestS4SeedsAgreeWithLean compares Go and the copy on each seed's recorded step (s4Seeds, s4_seeds_test.go). It reads
-// each record, and holds Go to its recorded answer, before it asks for the copy, so a build with no copy linked still
-// checks Go; TestS4SeedsKeepTheirRecordedAnswer does that in builds without the tag.
+// TestS4SeedsAgreeWithLean compares Go and the copy on each seed's recorded step (s4Seeds, s4_seeds_test.go). That Go
+// still gives each record's answer is TestS4SeedsKeepTheirRecordedAnswer's, which that file runs in every build, this
+// one included.
 func TestS4SeedsAgreeWithLean(t *testing.T) {
 	t.Parallel()
-	recorded := make([]s4SeedStep, len(s4Seeds))
-	for i, seed := range s4Seeds {
-		recorded[i] = recordedS4Seed(t, seed)
-	}
 	requireLean(t)
-	for i, seed := range s4Seeds {
-		recorded := recorded[i]
+	for _, seed := range s4Seeds {
+		recorded := readS4Seed(t, seed)
 		d, err := compareWithLean(leancopy.Copy, goWorkflow, recorded.Before, []workflow.Event{recorded.Event}, nil)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
