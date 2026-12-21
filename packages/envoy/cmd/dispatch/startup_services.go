@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -226,6 +227,10 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	// The broker-token verifier's two gauges (ciphertoken.RegisterGauges), on a Dispatch that takes
+	// broker tokens: the most distinct tokens whose broker answers were live at once, and the
+	// answers the verifier retains at most. A Dispatch with no broker writes no sample of either.
+	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 	built.Metrics = met
 	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
@@ -385,6 +390,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).

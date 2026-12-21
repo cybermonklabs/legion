@@ -23,6 +23,17 @@ Every call a session makes carries a `Proof` header: a JSON Web Signature over t
 and URL, signed with the session's key, used once, and valid only within
 `BROKER_PROOF_SKEW_SECONDS` of the broker's clock. There is no bearer token for a session to leak.
 
+The broker's six internal readers accept per-call proofs, credential-request objects and reread DPoP proofs only as compact JWS.
+One shared parse checks ES256, the caller's protected `typ`, an embedded public P-256 key and a nonempty string `jti`; every reader that can admit a caller then verifies the signature with that key.
+Each caller keeps its audience, time, identity, key-binding and replay checks.
+Request pre-reads spend no replay entry.
+The edge's pre-read of a machine login's `login_hint` uses the compact parse alone: it verifies no signature, so the hint authenticates nobody, and it can only refuse a request.
+The device handler then verifies the request object in full.
+The independent replay stores use the logged Postgres tables `proof_jtis` and `oauth_dpop_proofs`.
+
+The client reads only compact ID tokens as unverified email labels.
+It adds none of the internal-proof requirements to an outside issuer's ID token.
+
 A **launcher** is the program that enrolls sessions: `agent-secrets-helper`, a per-user daemon on
 a machine, for that machine's sessions, the Legion daemon for the pods it runs, or a Kubernetes
 pod for itself. An enrollment has one of two kinds:
@@ -83,6 +94,47 @@ needs no OAuth scope, for every project: each issue, closed and iceboxed ones in
 documents, comments and asks. That includes a project's architecture at
 `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
 No setting holds a read entry to some projects.
+
+Dispatch, the Envoy listener and NATS session admission read a token through introspection.
+Every live answer gives `valid_for`, a whole number of seconds from 0 to 8.
+The holder starts that duration when it sends the introspection, on its own monotonic clock.
+The opener, every single-flight waiter and every cached use share one deadline.
+A proof check or replay-storage wait does not restart it.
+An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
+Missing or invalid validity reports the broker unavailable. Zero is expired, without grace.
+A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
+The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
+NATS still uses those fields to bound its user's protocol expiry.
+The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
+An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+
+The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
+The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
+One call spends the introspection address bucket once.
+One statement reads token state from the primary database, for ordinary and narrowed access tokens.
+The existing hold gate then decides once per distinct person, using the machine operator where scalar introspection does.
+The ordered `results` array contains one `answer` or `error` per input position, duplicates included.
+A token that `BROKER_EXCHANGE_INTROSPECTORS` binds to other callers is `{"active":false}` at its position, as on the scalar route.
+An answer is the full scalar introspection body, including `valid_for`.
+An error contains the scalar refusal's `status`, `code` and safe `message`.
+An uncheckable hold stays `503 HOLD_UNCHECKABLE`, not inactive.
+If the shared database statement fails, the whole call returns `503 DATABASE_UNAVAILABLE` with no partial results.
+The broker never echoes the tokens or tries refresh-token storage.
+This endpoint adds no NATS credential source and changes no consumer renewal path.
+
+The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
+Its distinct-live-token peak counts tokens even when the retained cache is full.
+Dispatch and the listener export that peak and capacity without token labels.
+Capacity must stay at least twice the measured peak.
+
+A revocation that the broker commits stops the shared verifier, a batch renewer and the airlock's next request within 10 seconds of its commit, with no sweep or kick.
+The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
+So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
+An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
+A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the decision that admitted it.
+`TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
+`packages/envoy/internal/ciphertoken/revocation.qnt` states the bound as a Quint model, checked by bounded simulation and not by exhaustive verification.
+Its traces are replayed against the actual verifier, and a mutant that counts from the answer's arrival breaks the bound.
 
 ### A daemon acting for a registered session
 
@@ -662,6 +714,20 @@ per account once it is. A token login whose token verified and that the broker t
 complete (a 5xx, such as while its database is away) spends neither, and one answered
 `503 ISSUER_UNAVAILABLE`, a token it could not check because the discovery document or the key set
 of the token's issuer could not be read, spends no address request, the one bucket it reached.
+
+### The keys that sign the broker's tokens
+
+Every token and code the broker issues (an access token, a refresh token, a device code and the
+user code a person types) is an opaque HMAC under a key of the broker's issuer key ring, never a
+JSON Web Token, and its stored row names the key that signed it. One key of the ring is active and
+signs everything the broker issues now. Every other key that is not retired only verifies: a key
+staged to sign next, and each key a rotation replaced, which still verifies the credentials it
+signed. So a rotation ends no live credential: a token or a pending code the replaced key signed
+works until it expires, or, for a rotated refresh token, until its grace ends, and a revoke ends it
+as before. Only then does the broker retire the key and delete it. The broker publishes no key set
+and its metadata names no `jwks_uri`: a resource server reads each token back at the introspection
+endpoint, as Dispatch does. [Operate](/legion/broker/operate/#rotating-the-token-signing-key) says
+how to stage and activate a key, and what to roll out first.
 
 ## Owner and tier: who may have which secret
 
@@ -1643,12 +1709,13 @@ The broker evaluates every name
   one token for each scope, and each broker pod keeps it: the exact stored value the release reads
   (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
   that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
-  version to that one secret, the account, the repositories and the permissions. Every release of such a scope, a
-  session's or the proxy's, for any grant, still runs every check of its own grant and writes its
-  own `grant.used` row, and is then served the scope's token while at least five minutes of it are
-  left; the release that finds less mints the next one. So the proxy's calls of every grant of one
-  scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
-  validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
+  version to that one secret, the account, the repositories and the permissions. Every release of
+  such a scope that takes its token, the proxy's and a session's whose check must mint, for any
+  grant, still runs every check of its own grant and writes its own `grant.used` row, and is then
+  served the scope's token while at least five minutes of it are left; the release that finds less
+  mints the next one. So the proxy's calls of every grant of one scope carry one token, while each
+  grant revalidates only the answers stored for its own calls (the airlock's conditional cache is
+  keyed by grant). A new value is a new scope, and a reread of the secret drops its tokens. The broker
   revokes no token other grants are served, only a mint a reread dropped while it ran that no
   other release took, and its proxy refuses any call with one to `/installation/token`,
   GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
@@ -1835,16 +1902,19 @@ The broker evaluates every name
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
-  decide. A session has at most one pending request for each secret: an identical request from the
-  same session while one is pending (the same names and the same lifetime, or none) joins it
-  rather than asking twice, and any other request naming one of its secrets, with or without
-  `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
-  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
-  waits: its decision is the command's where this machine's note of it says it asks for the same
-  names and target, made by any session of the same sign-in, and otherwise the command asks once
-  it is decided. The one exception
-  is a pending request whose record is signed for another broker address, another
+  decide. A broker enrollment has at most one pending request for each secret, and every session
+  that signs as one person's sign-in shares that person's one enrollment. A request for the same
+  names, target and lifetime joins the pending request rather than asking twice. A request that
+  overlaps on any name but differs in its names, target or lifetime is refused `REQUEST_PENDING`.
+  The refusal names the pending request, its session id and its reason. `this_session` is true
+  only when the broker knows the session ids match.
+  The diagnostic does not change who may cancel the request. Before asking, the use form
+  (`agent-secrets NAME -- <command>`) checks this machine's notes for pending requests under
+  the same sign-in. If the broker instead refuses the ask with `REQUEST_PENDING`, the use form
+  reads the request named in the refusal. In either case, it sends no new ask while it waits.
+  It uses the decision if the note says the request asks for the same names and target.
+  Otherwise it waits without joining the request and asks again after the decision.
+  The one exception is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
   its names, the broker ends it, cancelled by the broker with a detail that says the broker moved,
@@ -2070,22 +2140,25 @@ Every project's daemon logs in as the same service under an account of its own, 
 pod states another project's claim token is another owner and takes nothing of that claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
-Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
-(`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
-(`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):
-a person reads their request from another box, the next pod of a claim cancels what the pod before
-it asked for, and a second machine of the same fleet, or another role of the same issue, reads
-neither.
-A request of a private Dispatch project, by a secret's project tag, a project a credential it has
-had names, or an issue key its reason names, is read and cancelled, apart from the enrollment it
-hangs off, only by an enrollment whose own credential names that project for a person still on the
-project's list. Every other enrollment, of the same owner or not, is answered `404 NOT_FOUND`, as
-for an id no request has (`hide.go`, `HideRequestFromSession`), so `NOT_YOURS` never says
-that a private project's request exists. A person reads such a request from another box only when
-that box's session named the project, and the next pod of a claim cancels it only when its account
-maps to the project.
-An enrollment that records no owner, every one made before the broker recorded owners, reads and
-cancels its own requests alone.
+Any enrollment of the same owner reads the request (`agent-secrets status`), which names the
+session that made it, its reason, its names and when it was made, and every other one is refused
+`NOT_YOURS` (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and
+`Machine.owner`): a person reads their request from another box, the next pod of a claim reads
+what the pod before it asked for, and a second machine of the same fleet, or another claim of the
+same issue, reads neither.
+Any enrollment of the same owner may also cancel the pending request (`agent-secrets cancel`).
+For example, a later pod of the same claim may cancel while the first pod is still running.
+A request that is no longer pending answers `REQUEST_TERMINAL` to its owner. For diagnostics,
+the broker uses the enrollment's session id, or the id the request body supplied if the
+enrollment has none. The session id does not authorize cancellation.
+A request touches a private Dispatch project if a secret's tag, a credential the request has had,
+or an issue key in its reason names the project. For an enrollment other than the one holding
+the request, the broker checks project visibility before ownership. The caller's credential must
+name that project for a person still on its list; otherwise the broker answers `404 NOT_FOUND`,
+as for an unknown id (`hide.go`, `HideRequestFromSession`). A person may act on such a request from
+another box only when that box's session names the project. The next pod of a claim may act on
+it only when its account maps to the project.
+If the request's enrollment records no owner, only that enrollment may read or cancel it.
 [A person's pod](#a-persons-pod) records its person as its owner, as the person's box does.
 The broker asks each time it compares owners whether the pod still acts for that person: whether
 `BROKER_POD_OPERATORS` still maps its account to them or, for a pod of a role namespace, whether the
@@ -2093,9 +2166,8 @@ namespace's roster group lists them.
 Once it does not, the pod reads and cancels its own requests alone, and the person's sessions read
 and cancel none of them.
 
-Reading and cancelling is all the owner adds for a person and for a machine: their grants still
-follow the session that asked, so a person's other session sees the request but never takes its
-grant, and a session that resumes on another box gets its own grant back even after another
+A person or machine's other session can read and cancel a pending request, but a grant still
+follows the session that asked. A session that resumes on another box gets its own grant back even after another
 session of that person enrolled first.
 A claim is the one owner a grant follows.
 A role's next pod resumes the claim's session, and the carry follows it there.
@@ -2665,7 +2737,45 @@ value they are all served from, so the proxy reads each of their grants' values 
 source's new value reaches every profile's requests. A stored value has no version the broker
 tracks, so each reread of it counts as a new value; a type secret's reread does only when it
 finds a new version of the value, so a reread that finds the same one leaves the proxy spending
-the tokens it minted from it.
+the tokens it minted from it. A pod holds a grant's values only while the grant lasts and
+something uses them: they leave the pod at the grant's end, one hour after a request last used
+them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
+enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
+
+A session's release of a name behind the airlock mints nothing. It takes the slots of the value,
+and the placeholders it hands over, from the name's type and from what the broker reads without a
+credential: a `github-app` or `github-app-kms` profile's installations from the App's installations
+listing (`GET /app/installations`, every page), which each broker process holds for 10 minutes and
+lists again at once when a release needs an account the held listing does not show; a
+`github-installations` secret's installations from its stored tokens; an `azure-login` secret's
+tenant and client ids from its stored value, with no read of the projected token file; a stored
+object's slots from its own fields; and one slot for each other type. The release makes each
+refusal the type's minter makes before it asks for a credential, so a release that a mint would
+refuse is refused, with no placeholder. The proxy mints a grant's values at the grant's first
+call on its pod, and again only for the grant's next value generation there, when the values it
+holds stop being usable; calls that arrive together share that one mint. One provider check needs
+a mint: GitHub says whether an installation reaches a repository only in its answer to a token
+request. So a release of a GitHub profile that names repositories mints that token, unless the
+release's pod already holds a value generation of the grant, and the proxy of that pod takes the
+token as the grant's first value generation there and swaps it into the first calls. A grant
+therefore costs one mint for each pod and value generation, and nothing revokes a token that a
+call spends. The token stays in the memory of that one pod: another pod mints its own at its first
+call. A token that no call spends goes back to GitHub when the grant's values leave the pod. The
+check that `Create` makes of a GitHub profile before it asks a person to approve the request still
+mints the token and revokes it at once, since no grant exists yet to hand it to.
+
+The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
+grants that hold the same installation token: an entry's key holds the grant, the token after the
+swap, the escaped path and the raw query. So a grant's first `GET` of a URL sends no validator that
+an answer to another grant stored, and a `304` replays a stored body only to the grant and the
+token that stored it. No GraphQL answer is stored
+([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
+the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+installation whose token the call carried, as the value generation the proxy selected names it,
+by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
+([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
+credential, placeholder, grant id or URL.
 
 What the airlock does not stop is as much of the design as what it does:
 
@@ -2677,11 +2787,21 @@ What the airlock does not stop is as much of the design as what it does:
 - The placeholder works as the proxy password for its grant's bound hosts until the grant ends,
   from wherever the proxy port is reachable.
 
-- Once the grant ends, every call through the proxy gets `407`, to any host. A call still running
-  at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose answers
-  stream or a long poll, is ended with the grant within 15 seconds rather than running to the
-  idle limit. A call whose service has not answered yet gets the `407` itself. A tunnel to a host
-  no kind of the grant binds carries no value, so the idle limit is the whole of what bounds one.
+- Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
+  its grant for itself, so the next request of a revoked grant is refused at once. A call still
+  running at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose
+  answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
+  the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
+  calls of one grant share one read of the grant every 13 seconds, whatever their number, and each
+  call is checked against that read for its own name and slot. The 15 seconds hold while the read
+  after the revocation, and the end of the call, finish within 2 seconds of that read's start: a
+  slower read ends the call when it finishes, and a read that fails ends no call, so a database
+  failover cuts no call the proxy carries. A call handled for another grant of its session is
+  held to both grants ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
+  A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
+  of what bounds one. The first `407` of a request whose read took the grant's values out of a
+  pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
+  same grant carries none.
 
 - A `407` is the grant's own answer. A read of the grant that failed — the broker's store did
   not answer — is `503` with a fixed sentence that names nothing of that failure, and the call
@@ -3105,6 +3225,7 @@ group's address), the enrollment's type, runtime id and operator, the lifetime (
 that lasts until its session ends), the policy version, the expiry, and, for a machine login, its
 confirmation code. The
 record's id is the SHA-256 of that text, so a record cannot change without changing its id.
+
 Decisions are events on the record (`approved`, `denied`, `expired`, `cancelled`, `revoked`), each
 naming who made it: a person by their login, and the model judge by its actor alone
 ([The model judge](#the-model-judge)).

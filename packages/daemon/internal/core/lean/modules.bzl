@@ -522,6 +522,9 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
+        "Cores.Workflow.Faults.LateCloseCleared",
+        "Cores.Workflow.Faults.LateMergeCleared",
+        "Cores.Workflow.Faults.LateOwnMergeDropped",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
@@ -550,6 +553,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.PullRequestTrustsOwn",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
@@ -608,9 +612,11 @@ MODULES = {
         "Cores.Workflow.MergedRejectionRules",
         "Cores.Workflow.OnMainRejoin",
         "Cores.Workflow.OwnHeadRead",
+        "Cores.Workflow.OwnPullChange",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.PullRequestOwn",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
         "Cores.Workflow.RevokeRules",
@@ -898,6 +904,16 @@ MODULES = {
     "Cores.Workflow.Faults.LackingWaits": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.Faults.LateCloseCleared": [
+        "Cores.Workflow.OwnPullChange",
+        "Cores.Workflow.Progress",
+    ],
+    "Cores.Workflow.Faults.LateMergeCleared": [
+        "Cores.Workflow.Faults.LateCloseCleared",
+    ],
+    "Cores.Workflow.Faults.LateOwnMergeDropped": [
+        "Cores.Workflow.OwnPullChange",
+    ],
     "Cores.Workflow.Faults.LateReportTaken": [
         "Cores.Workflow.AttestRules",
         "Cores.Workflow.Step",
@@ -941,6 +957,7 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackStep",
     ],
     "Cores.Workflow.Faults.MergedStands": [
+        "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.SettleAttest",
@@ -1013,6 +1030,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.Faults.PullRequestTrustsOwn": [
+        "Cores.Workflow.PullRequestOwn",
     ],
     "Cores.Workflow.Faults.QueueReversed": [
         "Cores.Workflow.C5Points",
@@ -1238,6 +1258,9 @@ MODULES = {
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.OwnPullChange": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
@@ -1475,6 +1498,9 @@ MODULES = {
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.PullRequestOwn": [
+        "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",

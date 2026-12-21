@@ -833,6 +833,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
@@ -1958,6 +1959,11 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
+
+// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
+// server for a test builds it: testhooks, the build that holds the test hooks and the
+// DISPATCH_TEST_* settings the tests start servers with.
+const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch

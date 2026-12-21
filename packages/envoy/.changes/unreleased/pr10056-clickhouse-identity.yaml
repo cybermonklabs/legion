@@ -15,8 +15,9 @@ body: |-
   again or restarts, is refused until a JWT the new key signed is in its Secret. To revoke a leaked
   JWT or the old key, take both steps: set the new key and have the deployment's job that mints the
   reader's JWTs write one the new key signed at once and restart the reader; then end the old JWT's
-  live connections, which stay open until that JWT expires (at most 30 days) unless the hub's
-  servers restart in turn or each connection is kicked.
+  live connections, which stay open until their user expires, at most 900 seconds after its
+  decision began and no later than that JWT's expiry, unless the hub's servers restart in turn or
+  each connection is kicked.
   `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads ClickHouse's durables'
   infos and the two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`.
   A listener whose NATS user holds the session consumers' calls creates `clickhouse-notifications`
