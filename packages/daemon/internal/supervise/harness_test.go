@@ -1006,6 +1006,7 @@ type harness struct {
 	logs    *logBuffer
 	records *logRecords
 	deps    Deps
+	tasks   *taskPublisher
 	m       *Machine
 	// pace is the wake pacing the harness's machines are built with (pacedHarness), which a
 	// restart builds afresh, as a restarted daemon builds its pacer anew (restart); nil for a
@@ -1105,6 +1106,7 @@ func newBareHarness(t *testing.T) *harness {
 		specs:   &testSpecs{},
 		logs:    &logBuffer{},
 		records: &logRecords{},
+		tasks:   &taskPublisher{},
 	}
 	h.rt.Now = h.clock.Now
 	h.deps = Deps{
