@@ -1786,6 +1786,11 @@ func wtobV3TestWB43(t *testing.T) {
 	if _, err := wtobWB43Judge(compareWToB, w, missing); err == nil || !strings.Contains(err.Error(), "20065cea41's migration 20261218172426_merge_bot_merges.up.sql is not in B's set less W's") {
 		t.Fatalf("a migration of the entry missing from B's set must fail by name, got %v", err)
 	}
+	const refusals = "20261221010251_merge_bot_merges_refusals.up.sql"
+	noRefusedAt := b.with(refusals, wtobMigrationStatements{Adds: []string{"merge_bot_merges.refused_kind", "merge_bot_merges.failure_posted_at"}})
+	if _, err := wtobWB43Judge(compareWToB, w, noRefusedAt); err == nil || !strings.Contains(err.Error(), "WB-43: 9d2a3f77f6's migration "+refusals+" adds no column merge_bot_merges.refused_at") {
+		t.Fatalf("B's set whose %s lacks merge_bot_merges.refused_at must fail naming 9d2a3f77f6, got %v", refusals, err)
+	}
 	records := wtobWB43Records([]string{"merge_bot_groups", "merge_window_post_attempts", "merge_bot_staging_left"})
 	if len(records) != 2 || records[0].Path != "table:merge_bot_groups" || !strings.HasPrefix(records[0].Source, "WB-43: W's schema lacks the table (67d27b26a9") ||
 		records[1].Path != "table:merge_bot_staging_left" {
