@@ -7332,12 +7332,100 @@ describe("envoy OMP extension", () => {
       "notifications.github.acme.widgets.pr.7.>",
     ]);
     expect(natsState.controls.has("notifications.github.acme.widgets.pr.7.>")).toBe(true);
-    const removed = await unsubscribe.execute("", { topics: ["github.acme.widgets.pr.7.>"] });
+    const removed = await unsubscribe.execute("", {
+      topics: ["notifications.github.acme.widgets.pr.7.>"],
+    });
     expect(removed.details.removed).toEqual([
       "notifications.github.acme.widgets.pr.7",
       "notifications.github.acme.widgets.pr.7.>",
     ]);
   });
+
+  test.each(["succeeds", "fails"])(
+    "a resumed Pi session removes actual short registry keys: first removal %s",
+    async (firstRemoval) => {
+      const sessionID = "ses_short_registry";
+      const inbox = `notifications.agent.${sessionID}`;
+      const short = "github.acme.widgets.pr.7";
+      const full = "notifications.github.acme.widgets.pr.7";
+      const raw = [inbox, short, `${short}.>`];
+      const held = new Set(raw);
+      let refusing = firstRemoval === "fails";
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        if (path === `/v1/interests/${sessionID}`) {
+          return response({
+            session_id: sessionID,
+            machine_id: "test",
+            dir: "/tmp",
+            topics: [...held],
+          });
+        }
+        if (path === "/v1/interests/subscribe") {
+          return Response.json({ error: "registration failed before writing" }, { status: 400 });
+        }
+        if (path === "/v1/interests/unsubscribe") {
+          const body = JSON.parse(init?.body?.toString() ?? "") as { topics: string[] };
+          if (refusing) {
+            return Response.json({ error: "removal failed before writing" }, { status: 400 });
+          }
+          for (const topic of body.topics) held.delete(topic);
+          return response({ removed: body.topics });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const entries: unknown[] = [
+        { type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } },
+      ];
+      const context = sessionContext(sessionID);
+      const resumed = {
+        ...context,
+        sessionManager: {
+          ...context.sessionManager,
+          getBranch: () => [{}],
+          getEntries: () => entries,
+        },
+      };
+      const start = async (process: string) => {
+        // Each process needs a fresh module so it cannot reuse the previous process's state.
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?short-registry-${firstRemoval}-${process}`
+        );
+        const fixture = createPi();
+        await envoyExtension({
+          ...fixture.pi,
+          appendEntry: (customType, data) => {
+            entries.push({ type: "custom", customType, data });
+          },
+        });
+        await fixture.handlers.get("session_start")?.({}, resumed);
+        return fixture;
+      };
+      const first = await start("first");
+      try {
+        expect([...held]).toEqual(raw);
+        expect(await followedTopics(first.tools, resumed)).toEqual([inbox, full, `${full}.>`]);
+        const unsubscribe = first.tools.find((tool) => tool.name === "envoy_unsubscribe");
+        if (unsubscribe === undefined) throw new Error("missing unsubscribe tool");
+        const removed = await unsubscribe.execute("", { topics: [`${refusing ? full : short}.>`] });
+        expect(removed.details.removed).toEqual([full, `${full}.>`]);
+        expect(await followedTopics(first.tools, resumed)).toEqual([inbox]);
+        expect([...held]).toEqual(refusing ? raw : [inbox]);
+        if (refusing) expect(removed.details.registrationError).toContain("removal failed");
+      } finally {
+        await first.handlers.get("session_shutdown")?.({}, resumed);
+      }
+
+      refusing = false;
+      const second = await start("resumed");
+      try {
+        expect(await followedTopics(second.tools, resumed)).toEqual([inbox]);
+        expect([...held]).toEqual([inbox]);
+      } finally {
+        await second.handlers.get("session_shutdown")?.({}, resumed);
+      }
+    }
+  );
 
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
@@ -7521,6 +7609,23 @@ describe("envoy OMP extension", () => {
     expect(followed).not.toContain(storedIssueTopic);
     expect(followed).toContain(storedSlackTopic);
     expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedSlackTopic]));
+  });
+
+  test("Pi resume ignores a short GitHub registry key and saved short lanes", async () => {
+    const raw = "github.acme.widgets.pr.7.>";
+    const full = "notifications.github.acme.widgets.pr.7.>";
+    const resumed = await resumeController(
+      "short-keys-and-lanes",
+      { watched: true, slack: false },
+      [raw],
+      ["agent.ses_omp", "role.release-captain", "team.deploys"]
+    );
+    expect(resumed.registered.at(-1)).not.toContain(full);
+    const followed = await resumed.followed();
+    expect(followed).toContain("notifications.agent.ses_omp");
+    expect(followed).toContain("notifications.team.deploys");
+    expect(followed).not.toContain(full);
+    expect(followed).not.toContain("notifications.role.release-captain");
   });
 
   test("a resumed daemon controller keeps and follows the GitHub and Slack topics it subscribed to itself, and retires a stale one of each", async () => {

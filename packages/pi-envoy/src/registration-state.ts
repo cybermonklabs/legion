@@ -277,7 +277,8 @@ export interface TaskHandle {
   readonly unregisterTopics: (
     sessionID: string,
     topics: readonly string[],
-    warnings: { readonly failed: string; readonly busUnanswered: string }
+    warnings: { readonly failed: string; readonly busUnanswered: string },
+    shortRegistryKeys?: ReadonlyMap<string, string>
   ) => Promise<boolean>;
 
   // — the inbound connection —

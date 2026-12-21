@@ -68,6 +68,7 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   registrationTopics,
+  registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
   warningsForNamedTopics,
@@ -2144,6 +2145,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // Nothing is subscribed per topic: this holds the followed set a registration carries, and
   // the one NATS subscription this process makes is the relay's (`openRelay`).
   const followedTopics: ChannelTopics = createChannelTopics(() => connection)
+  let shortRegistryKeys: ReadonlyMap<string, string> | undefined
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     // Dispatch has already removed them from the entry, but a registration in
@@ -2205,6 +2207,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
+      ...(shortRegistryKeys === undefined ? {} : { shortRegistryKeys }),
       clientInstanceID: options.clientInstanceID,
     })
     await ledger.released(topics)
@@ -2683,6 +2686,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     identity.set(next)
+    shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     directSubject = nextSubject
     closeRelay()
@@ -2704,11 +2708,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   /**
    * Brings the registry entry and the topic set this session registers into line
-   * with each other. The first successful read adopts every topic the entry lists
-   * but a person's unfollow whose release failed, which it releases instead
-   * (`releasedOnResume`, read against the ledger's state: the file's at start, with
-   * every unfollow of this process since). Every later read subtracts every topic
-   * the entry lists that `followedTopics.topics()` no longer names.
+   * with each other. The first successful read adopts registered topics, except where the ledger
+   * records a failed unfollow (`releasedOnResume`). Later reads subtract registered topics the
+   * session no longer follows. Raw short keys are kept only for removals: the listener cannot
+   * deliver them, and a successful registration prunes them.
    *
    * Subtracting is safe only while `followedTopics.topics()` is authoritative for
    * this session, so both windows where it is not are checked after the read,
@@ -2753,9 +2756,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (shuttingDown) return
     const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
     if (shuttingDown) return
+    const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
+    shortRegistryKeys = shortKeys
+    const shortReleases =
+      shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])
     if (!interestsRead) {
-      const entry = expandSubscriptionTopics(registry?.topics ?? [])
-      const released = releasedOnResume(entry, ledger.state(), userTopics)
+      const entry = expandSubscriptionTopics(topics)
+      const released = releasedOnResume([...entry, ...shortReleases], ledger.state(), userTopics)
       for (const topic of entry) {
         if (
           topic === directSubject ||
@@ -2780,14 +2787,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
       return
     }
-    if (registry === undefined) return
     const followed = new Set(followedTopics.topics())
-    const drifted = registry.topics.filter(
+    const drifted = topics.filter(
       (topic) =>
         topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
     )
-    if (drifted.length === 0) return
-    await releaseAtListener(drifted)
+    const released = releasedOnResume(shortReleases, ledger.state(), userTopics)
+    if (drifted.length === 0 && released.length === 0) return
+    await releaseAtListener([...drifted, ...released])
   }
 
   // One tick at a time, and at most one pending behind it. `serialized` already

@@ -1,4 +1,8 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS, dedupeKeyNamesItsEvent } from "@legion/contracts";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  dedupeKeyNamesItsEvent,
+  normalizeSubscriptionTopic,
+} from "@legion/contracts";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import {
@@ -84,9 +88,9 @@ export function releasedOnResume(
   followedNow: Iterable<string> = []
 ): string[] {
   if (state?.unfollowed === undefined) return [];
-  const unfollowed = new Set(state.unfollowed);
-  const followed = new Set([...state.topics, ...followedNow]);
-  return rememberedTopics([...new Set(entry)]).filter(
+  const unfollowed = new Set(state.unfollowed.map(normalizeSubscriptionTopic));
+  const followed = new Set([...state.topics, ...followedNow].map(normalizeSubscriptionTopic));
+  return [...new Set(rememberedTopics(entry))].filter(
     (topic) => unfollowed.has(topic) && !followed.has(topic)
   );
 }
@@ -488,8 +492,8 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     restore(snapshot) {
       epoch += 1;
       ledger.restore(snapshot.ledger);
-      topics = [...new Set(snapshot.state?.topics ?? [])];
-      unfollowed = new Set(snapshot.state?.unfollowed ?? []);
+      topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
+      unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
     },

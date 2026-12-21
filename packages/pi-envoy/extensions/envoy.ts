@@ -163,6 +163,7 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
+  registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
   warningsForNamedTopics,
@@ -3707,6 +3708,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // registration its connection holds exactly its relay subject and its agent-stream control
   // subject.
   const followed = new Set<string>();
+  let shortRegistry: { sessionID: string; keys: ReadonlyMap<string, string> } | undefined;
+  const shortRegistryKeysFor = (id: string) =>
+    shortRegistry?.sessionID === id ? shortRegistry.keys : undefined;
 
   // Follows `topic`; answers each subject it newly followed, so a caller registers only a change
   // and a role's claim knows which of its subjects the session did not follow already
@@ -3887,16 +3891,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       relay: relay?.sessionID === sessionID ? relay.delivery : undefined,
       close: unfollow,
       unregister: async (topics) => {
-        await active?.client.unsubscribe({ sessionID, topics }).then(
-          () => ledger?.released(topics),
-          (error: unknown) =>
-            logger.warn(
-              isBusUnanswered(error)
-                ? busUnansweredRemoval("the topics of a subscription removal")
-                : "envoy: a subscription removal was not taken out of the registry",
-              { topics, error: messageFor(error) }
-            )
-        );
+        await active?.client
+          .unsubscribe({ sessionID, topics, shortRegistryKeys: shortRegistryKeysFor(sessionID) })
+          .then(
+            () => ledger?.released(topics),
+            (error: unknown) =>
+              logger.warn(
+                isBusUnanswered(error)
+                  ? busUnansweredRemoval("the topics of a subscription removal")
+                  : "envoy: a subscription removal was not taken out of the registry",
+                { topics, error: messageFor(error) }
+              )
+          );
       },
       followedChanged: ledgerFollowedChanged,
     });
@@ -5719,26 +5725,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // so the session registers again, which puts back every subject it follows, as
       // `envoy_unsubscribe` does. Each step warns in its own words.
       const keptBase = takesFollowedBase(subjects) && id === sessionID;
-      void active?.client.unsubscribe({ sessionID: id, topics: subjects }).then(
-        () =>
-          keptBase
-            ? registerSession().then(
-                () => undefined,
-                (error: unknown) =>
-                  logger.warn(
-                    "envoy: a followed subject was not registered again; the next heartbeat does it",
-                    { sessionID: id, error: messageFor(error) }
-                  )
-              )
-            : undefined,
-        (error: unknown) =>
-          logger.warn(
-            isBusUnanswered(error)
-              ? busUnansweredRemoval("a role's notice subjects or topics")
-              : "envoy: a role's notice subjects or topics were not taken out of the registry",
-            { topics: subjects, sessionID: id, error: messageFor(error) }
-          )
-      );
+      void active?.client
+        .unsubscribe({
+          sessionID: id,
+          topics: subjects,
+          shortRegistryKeys: shortRegistryKeysFor(id),
+        })
+        .then(
+          () =>
+            keptBase
+              ? registerSession().then(
+                  () => undefined,
+                  (error: unknown) =>
+                    logger.warn(
+                      "envoy: a followed subject was not registered again; the next heartbeat does it",
+                      { sessionID: id, error: messageFor(error) }
+                    )
+                )
+              : undefined,
+          (error: unknown) =>
+            logger.warn(
+              isBusUnanswered(error)
+                ? busUnansweredRemoval("a role's notice subjects or topics")
+                : "envoy: a role's notice subjects or topics were not taken out of the registry",
+              { topics: subjects, sessionID: id, error: messageFor(error) }
+            )
+        );
     },
     roleTopics: roleTopicFollows,
   });
@@ -6236,7 +6248,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registry = await handle.readInterest(sessionID);
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
-    const registered = registry.known ? (registry.row?.topics ?? []) : [];
+    const { topics: registered, shortKeys } = registrySubscriptionTopics(
+      registry.known ? registry.row?.topics : undefined
+    );
+    if (registry.known) {
+      handle.check();
+      shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
+    }
     const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
     const remembered = rememberedTopics(state?.topics);
     const own = new Set(remembered);
@@ -6269,17 +6287,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // this pass too. A release that lands forgets their records; one that fails keeps them, so
     // the next resume releases them, and they are not followed here either way.
     const released = releasedOnResume(
-      registered.filter((topic) => !retired.includes(topic)),
+      [
+        ...registered.filter((topic) => !retired.includes(topic)),
+        ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
+      ],
       state,
       followed
     );
     if (
       released.length > 0 &&
-      (await handle.unregisterTopics(sessionID, released, {
-        failed:
-          "envoy: could not release the topics this session unfollowed; the next resume releases them",
-        busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
-      }))
+      (await handle.unregisterTopics(
+        sessionID,
+        released,
+        {
+          failed:
+            "envoy: could not release the topics this session unfollowed; the next resume releases them",
+          busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
+        },
+        shortKeys
+      ))
     ) {
       await ledger?.released(released);
     }
@@ -8285,7 +8311,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             registryRemoved.length === 0
               ? undefined
               : await client
-                  .unsubscribe({ sessionID, topics: registryRemoved })
+                  .unsubscribe({
+                    sessionID,
+                    topics: registryRemoved,
+                    shortRegistryKeys: shortRegistryKeysFor(sessionID),
+                  })
                   .then(() => ledger?.released(registryRemoved))
                   .then(() => registerSession())
                   .then(() => undefined, messageFor);

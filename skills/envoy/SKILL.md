@@ -70,7 +70,7 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
 
 ## Wait for CI or a merge
 
-- For CI, subscribe to `notifications.github.<owner>.<repo>.pr.<n>.checks` before reading the pull request. Wait for its head SHA. Do not poll or follow `gh`'s `event listen` hint: GitHub can reject the check-suite event with HTTP 422.
+- For CI, subscribe to `notifications.github.<owner>.<repo>.pr.<n>.checks` before reading the pull request. If checks are pending, end your turn and wait for a `checks` event with the head's `sha`. Do not poll GitHub or use `gh event listen` for CI (GitHub can return HTTP 422).
   Envoy waits for recorded checks to finish and for `ENVOY_CI_DEBOUNCE` (normally 5 seconds) without a check event. It needs no workflow-job copies.
   Retries can settle the same SHA again. If no CI starts, no settlement may arrive.
   To learn which checks are required, read GitHub once.

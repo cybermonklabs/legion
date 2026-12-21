@@ -11,6 +11,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
+  normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -21,7 +22,6 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
-import { normalizeSubscriptionTopic } from "./stream-topics";
 import type { TmuxPlace } from "./tmux-place";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
@@ -669,6 +669,8 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** Canonical names and their exact short keys from this session's registry row. */
+  readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
   /**
    * The client instance handing these interests back: the same id its registration carries
    * ({@link SubscribeInput.clientInstanceID}). The listener frees only the role claims that
@@ -1635,12 +1637,23 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
+    const topics = expandSubscriptionTopics(input.topics);
+    let shortKeys: string[] | undefined;
+    if (input.shortRegistryKeys !== undefined) {
+      for (const topic of topics) {
+        const key = input.shortRegistryKeys.get(topic);
+        if (key !== undefined) {
+          shortKeys ??= [];
+          shortKeys.push(key);
+        }
+      }
+    }
     await post(
       call,
       "/v1/interests/unsubscribe",
       {
         session_id: input.sessionID,
-        topics: expandSubscriptionTopics(input.topics),
+        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
         // The process handing the interests back, omitted when the caller names none so an
         // older listener sees an unchanged body. The listener frees the role claims naming
         // this process and no others, and forces none.

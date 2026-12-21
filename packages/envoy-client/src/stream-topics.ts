@@ -2,8 +2,8 @@ import {
   AGENT_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
+  normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
-  SHORT_TOPIC_NAMESPACES,
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import type { Interest } from "./transport";
@@ -30,13 +30,25 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
   "team",
 ] as const;
 
-const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
-
-/** Use the listener's spelling before local follow filtering and warning matching. */
-export function normalizeSubscriptionTopic(topic: string): string {
-  const dot = topic.indexOf(".");
-  const first = dot === -1 ? topic : topic.slice(0, dot);
-  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+/** Raw keys are not follows, but a named removal must still reach the exact key the row holds. */
+export function registrySubscriptionTopics(registered: readonly string[] | undefined): {
+  topics: string[];
+  shortKeys: ReadonlyMap<string, string> | undefined;
+} {
+  const topics: string[] = [];
+  let shortKeys: Map<string, string> | undefined;
+  for (const key of registered ?? []) {
+    if (key.startsWith("notifications.")) {
+      topics.push(key);
+      continue;
+    }
+    const canonical = normalizeSubscriptionTopic(key);
+    if (canonical !== key) {
+      shortKeys ??= new Map();
+      shortKeys.set(canonical, key);
+    }
+  }
+  return { topics, shortKeys };
 }
 
 /**
@@ -230,7 +242,9 @@ export function replayFollowedSubjects(
  * `releasedOnResume`'s rule (`./delivery-ledger`).
  */
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
-  return (topics ?? []).filter(
-    (topic) => !topic.startsWith(AGENT_TOPIC_PREFIX) && !topic.startsWith(ROLE_TOPIC_PREFIX)
-  );
+  return (topics ?? [])
+    .map(normalizeSubscriptionTopic)
+    .filter(
+      (topic) => !topic.startsWith(AGENT_TOPIC_PREFIX) && !topic.startsWith(ROLE_TOPIC_PREFIX)
+    );
 }

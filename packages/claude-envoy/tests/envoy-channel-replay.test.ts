@@ -9,10 +9,15 @@
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
-import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import {
+  createEnvoyClient,
+  type Interest,
+  type SubscribeResult,
+} from "@legion/envoy-client/transport"
 import {
   type ChannelNotification,
   type ChannelSession,
+  executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { type ReplayStateFile, replayStateFile, writeReplayState } from "../src/replay-state"
@@ -110,6 +115,7 @@ interface Registry {
   /** While set, every release fails, as a listener that is down fails it, and the entry keeps
    *  the topics. */
   refusing: boolean
+  refusingRegistration: boolean
 }
 
 /**
@@ -117,8 +123,8 @@ interface Registry {
  * its topics into the entry and never removes one, and every one it accepts is answered with the
  * session's own consumer.
  */
-function registryClient(): Registry {
-  const entries = new Map<string, Set<string>>()
+function registryClient(topics: readonly string[] = []): Registry {
+  const entries = new Map([[SESSION, new Set(topics)]])
   const entry = (sessionID: string): Set<string> => {
     const held = entries.get(sessionID) ?? new Set<string>()
     entries.set(sessionID, held)
@@ -127,6 +133,7 @@ function registryClient(): Registry {
   const registry: Registry = {
     client: recordingClient([], {
       subscribe: async (input): Promise<SubscribeResult> => {
+        if (registry.refusingRegistration) throw new Error("registration failed before writing")
         for (const topic of input.topics) entry(input.sessionID).add(topic)
         return { ...noInterest(input.sessionID), topics: [...entry(input.sessionID)] }
       },
@@ -145,6 +152,7 @@ function registryClient(): Registry {
     topicsOf: (sessionID: string) => [...entry(sessionID)],
     releases: [],
     refusing: false,
+    refusingRegistration: false,
   }
   return registry
 }
@@ -258,41 +266,128 @@ test("a session the listener reaped follows its remembered topics again and regi
   }
 })
 
-test.each(["replay file", "listener registry"])(
-  "a short pull request follow restored from the %s can be removed by name",
-  async (source) => {
+const SHORT_PR = "github.acme.widgets.pr.7"
+const FULL_PR = "notifications.github.acme.widgets.pr.7"
+
+test("a short pull request follow restored from the replay file can be removed by name", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    state: { topics: [DIRECT, `${SHORT_PR}.>`] },
+  })
+  const registry = registryClient()
+  const session = await startOn(directory, registry)
+  try {
+    expect(session.topics()).toEqual([DIRECT, FULL_PR, `${FULL_PR}.>`])
+    expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`] })
+    expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("unsubscribe all does not release the inbox or a role saved under a short name", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    state: { topics: [`agent.${SESSION}`, "role.release-captain", "team.deploys"] },
+  })
+  const registry = registryClient()
+  const session = await startOn(directory, registry)
+  try {
+    expect(await session.unfollow(undefined)).toEqual({ removed: ["notifications.team.deploys"] })
+    expect(session.topics()).toEqual([DIRECT])
+    expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test.each(["succeeds", "fails"])(
+  "unsubscribing an actual short registry key after failed registration: first removal %s",
+  async (firstRemoval) => {
     const directory = scratchState()
-    const registry = registryClient()
-    const short = "github.acme.widgets.pr.7.>"
-    const base = "notifications.github.acme.widgets.pr.7"
-    const wildcard = "notifications.github.acme.widgets.pr.7.>"
-    if (source === "replay file") {
-      await writeReplayState(replayStateFile(directory, SESSION), {
-        ledger: [],
-        state: { topics: [DIRECT, short] },
-      })
-    }
-    const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-        connection: new FakeNats(),
-        client: {
-          ...registry.client,
-          ...(source === "listener registry" && {
-            getInterest: async () => ({ ...noInterest(SESSION), topics: [DIRECT, short] }),
-          }),
-        },
-      }),
-    )
+    await writeReplayState(replayStateFile(directory, SESSION), {
+      ledger: [],
+      state: { topics: [`${SHORT_PR}.>`] },
+    })
+    const keep = "notifications.team.deploys"
+    const rawRow = [DIRECT, keep, SHORT_PR, `${SHORT_PR}.>`]
+    const registry = registryClient(rawRow)
+    registry.refusingRegistration = true
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (url, init) => {
+        const request =
+          url instanceof Request ? new Request(url, init) : new Request(String(url), init)
+        expect(new URL(request.url).pathname).toBe("/v1/interests/unsubscribe")
+        const body = (await request.json()) as { session_id: string; topics: string[] }
+        try {
+          await registry.client.unsubscribe({ sessionID: body.session_id, topics: body.topics })
+          return Response.json({ removed: body.topics })
+        } catch {
+          return Response.json({ error: "the listener is down" }, { status: 400 })
+        }
+      },
+    })
+    const identity = new SessionIdentity(SESSION, "/tmp")
+    const start = () =>
+      startChannelSession(
+        sessionOptions(identity, directory, {
+          connection: new FakeNats(),
+          client: { ...registry.client, unsubscribe: client.unsubscribe },
+        }),
+      )
+    const first = await start()
     try {
-      expect(session.topics()).toEqual(expect.arrayContaining([base, wildcard]))
-      expect(await session.unfollow([wildcard])).toEqual({ removed: [base, wildcard] })
-      expect(session.topics()).toEqual([DIRECT])
-      expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
+      expect(registry.topicsOf(SESSION)).toEqual(rawRow)
+      expect(first.topics()).toEqual([DIRECT, FULL_PR, `${FULL_PR}.>`, keep])
+      registry.refusing = firstRemoval === "fails"
+      const result = await executeEnvoyTool(
+        { identity, client, session: first, clientInstanceID: "x" },
+        "envoy_unsubscribe",
+        { topics: [`${SHORT_PR}.>`] },
+      )
+      expect(result).toMatchObject({ removed: [FULL_PR, `${FULL_PR}.>`], kept: [] })
+      expect(first.topics()).toEqual([DIRECT, keep])
+      if (registry.refusing) {
+        expect(result).toHaveProperty("registrationError")
+        expect(registry.topicsOf(SESSION)).toEqual(rawRow)
+        expect((await stateOf(directory, SESSION)).state?.unfollowed).toEqual([
+          FULL_PR,
+          `${FULL_PR}.>`,
+        ])
+      } else {
+        expect(result).not.toHaveProperty("registrationError")
+        expect(registry.topicsOf(SESSION)).toEqual([DIRECT, keep])
+      }
     } finally {
-      await session.shutdown()
+      await first.shutdown()
+    }
+
+    registry.refusing = false
+    const resumed = await start()
+    try {
+      expect(resumed.topics()).toEqual([DIRECT, keep])
+      expect(registry.topicsOf(SESSION)).toEqual([DIRECT, keep])
+      expect((await stateOf(directory, SESSION)).state?.unfollowed).toBeUndefined()
+    } finally {
+      await resumed.shutdown()
     }
   },
 )
+
+test("a short registry key without a replay-file follow is not adopted", async () => {
+  const registry = registryClient([DIRECT, `${SHORT_PR}.>`])
+  registry.refusingRegistration = true
+  const session = await startOn(scratchState(), registry)
+  try {
+    expect(session.topics()).toEqual([DIRECT])
+    expect(registry.topicsOf(SESSION)).toEqual([DIRECT, `${SHORT_PR}.>`])
+  } finally {
+    await session.shutdown()
+  }
+})
 
 test("a removal the relay delivers after a restart re-registered the topic takes it out of the registry, so a later restart does not follow it", async () => {
   const directory = scratchState()

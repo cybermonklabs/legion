@@ -55,7 +55,8 @@ export function createListenerReads(deps: ListenerReadsDeps): {
   readonly unregisterTopics: (
     sessionID: string,
     topics: readonly string[],
-    warnings: UnregisterWarnings
+    warnings: UnregisterWarnings,
+    shortRegistryKeys?: ReadonlyMap<string, string>
   ) => Promise<boolean>;
 } {
   return {
@@ -95,11 +96,15 @@ export function createListenerReads(deps: ListenerReadsDeps): {
           }
         );
     },
-    unregisterTopics: async (sessionID, topics, warnings) => {
+    unregisterTopics: async (sessionID, topics, warnings, shortRegistryKeys) => {
       deps.guard();
       return deps
         .client()
-        .unsubscribe({ sessionID, topics: [...topics] })
+        .unsubscribe({
+          sessionID,
+          topics,
+          ...(shortRegistryKeys === undefined ? {} : { shortRegistryKeys }),
+        })
         .then(
           () => true,
           (error: unknown) => {

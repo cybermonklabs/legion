@@ -364,3 +364,45 @@ func TestOlderClientEdgeRefusalNamesItsShortTopic(t *testing.T) {
 	const short = "github.acme.priv.>"
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, short), "topic_not_in_project", short)
 }
+
+func TestUnsubscribeRemovesTheExactShortTopicInAnEarlierInterestRow(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_older_interest_remove"
+	const short = "github.acme.widgets.pr.7.>"
+	const full = "notifications.github.acme.widgets.pr.7.>"
+	const keep = "notifications.team.deploys"
+	direct := contracts.LegacyAgentSubject(sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", keep))
+	kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := json.Marshal(store.Interest{
+		SessionID: sessionID,
+		MachineID: "test-machine",
+		UpdatedAt: contracts.NowMillis(),
+		Topics:    []string{direct, keep, short, full},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(sessionID, older); err != nil {
+		t.Fatal(err)
+	}
+	checkRow := func(want []string) {
+		t.Helper()
+		row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(row.Topics, want) {
+			t.Fatalf("stored topics = %q, want %q", row.Topics, want)
+		}
+	}
+	checkRow([]string{direct, keep, short, full})
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+full+`"]}`)
+	checkRow([]string{direct, keep, short})
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+full+`","`+short+`"]}`)
+	checkRow([]string{direct, keep})
+}
