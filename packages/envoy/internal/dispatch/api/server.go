@@ -145,6 +145,10 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks, the command bar's group's deployment
+	// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
+	// operator compares deployments; "" where no model is configured.
+	AnswerModel string
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -485,6 +489,11 @@ type DepsInput struct {
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
 	EnvoyTimeout time.Duration
+	// EnvoyCallDeadline ends every listener call at its moment, or at no moment, in place of the
+	// client's window and EnvoyTimeout (envoy.WithCallDeadline); a call's own context still ends it
+	// first. The zero value keeps the window. Only a test sets it: one that holds a call at its
+	// stand-in listener until a fact it waits on gives its own give-up (testwait.GiveUpAt).
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
 	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:
@@ -496,6 +505,8 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
+	AnswerModel string
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -648,8 +659,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
 		}
+		if !input.EnvoyCallDeadline.IsZero() {
+			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
+		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
+		}
+		if input.TestHooksEnabled {
+			options = append(options, envoy.WithSendRecorder())
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
@@ -689,6 +706,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
+		AnswerModel:              input.AnswerModel,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
@@ -1354,7 +1372,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, route.Handler)
+	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
