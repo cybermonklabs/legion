@@ -23,8 +23,14 @@ const (
 
 	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
 	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
+	modelCallLimit  = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
 	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
+)
+
+var (
+	ErrDecisionCallBudget = errors.New("the run has spent its model calls")
+	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
 )
 
 // Claimed holds the run and the lease that permits its worker to write.
@@ -32,6 +38,7 @@ type Claimed struct {
 	Run
 	Login, Kind string
 	Shape       int
+	CallLimit   int
 	LeaseToken  string
 	LeaseEndsAt time.Time
 	History     []SavedStep
@@ -121,8 +128,8 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			    else budget_used || jsonb_build_object('queued_ms',
 			      greatest(floor(extract(epoch from statement_timestamp() - created_at) * 1000), 0)::bigint) end
 			where id = $1::uuid and (state = 'queued' or `+abandonedUntil+` > statement_timestamp())
-			returning `+runColumns+`, coalesce(r.kind, ''), r.shape, r.lease_token::text, r.lease_ends_at
-		`, c.id, instance, leaseTerm.Seconds()), &claimed.Kind, &claimed.Shape, &claimed.LeaseToken, &claimed.LeaseEndsAt)
+			returning `+runColumns+`, coalesce(r.kind, ''), r.shape, r.lease_token::text, r.lease_ends_at, `+modelCallLimit+`
+		`, c.id, instance, leaseTerm.Seconds()), &claimed.Kind, &claimed.Shape, &claimed.LeaseToken, &claimed.LeaseEndsAt, &claimed.CallLimit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // The work budget ran out since the candidate read.
 		}
@@ -331,6 +338,39 @@ func ReadLease(ctx context.Context, pool *store.Pool, id, token string) (ActiveL
 		  and state = 'working' and lease_ends_at > clock_timestamp()
 	`, id, token).Scan(&lease.Login, &lease.BudgetEnds)
 	return lease, err
+}
+
+// ReserveDecision charges one batch to a live run before Dispatch contacts the provider.
+// The lease's row lock serializes competing batches and Stop.
+func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (int, time.Duration, error) {
+	var spent *int
+	var workLeft int64
+	err := pool.QueryRow(ctx, `
+		with held as materialized (
+			select id, lease_ends_at, `+modelCallLimit+` as call_limit,
+			  coalesce((r.budget_used->>'calls')::int, 0) as calls,
+			  `+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0) as work_left
+			from going_runs r where id = $1::uuid and lease_token = $2::uuid and state = 'working'
+			for no key update
+		), live as materialized (
+			select * from held where lease_ends_at > clock_timestamp()
+		), charged as (
+			update going_runs r set budget_used = jsonb_set(r.budget_used, '{calls}', to_jsonb(live.calls + 1))
+			from live where r.id = live.id and live.calls < live.call_limit and live.work_left > 0
+			returning live.calls + 1 as spent
+		)
+		select spent, work_left from live left join charged on true
+	`, id, token).Scan(&spent, &workLeft)
+	switch {
+	case err != nil:
+		return 0, 0, err
+	case workLeft <= 0:
+		return 0, 0, ErrDecisionTimeBudget
+	case spent == nil:
+		return 0, 0, ErrDecisionCallBudget
+	default:
+		return *spent, time.Duration(workLeft) * time.Millisecond, nil
+	}
 }
 
 // ReleaseInstance releases only this instance's leases. A crash while working on

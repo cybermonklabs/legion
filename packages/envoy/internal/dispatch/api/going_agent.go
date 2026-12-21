@@ -286,7 +286,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	claimed := &agentwire.ClaimedRun{ID: run.ID, Conversation: run.Conversation, Words: run.Words,
 		Kind: run.Kind, Level: run.Level, Mode: run.Mode, Shape: run.Shape, Decider: a.s.deps.Decider != nil,
-		LeaseToken: run.LeaseToken, LeaseEndsAt: run.LeaseEndsAt,
+		LeaseToken: run.LeaseToken, LeaseEndsAt: run.LeaseEndsAt, CallLimit: run.CallLimit,
 		BudgetUsed: agentwire.Budget{Calls: run.Used.Calls, WorkingMS: run.Used.WorkingMS, Tokens: run.Used.Tokens,
 			ModelMS: run.Used.ModelMS, PaceMS: run.Used.PaceMS, ToolMS: run.Used.ToolMS},
 		History: make([]agentwire.SavedStep, 0, len(run.History)), Turns: []agentwire.Turn{}}

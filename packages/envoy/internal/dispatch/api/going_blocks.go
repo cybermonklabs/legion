@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 // blockCall draws the block a run's model asked for (agentwire.KindBlock) from the run's saved
@@ -94,7 +95,7 @@ func (s *server) goingRunResults(ctx context.Context, run string, steps []int) (
 		switch {
 		case saved.Cut:
 			result.NotWhole = fmt.Sprintf("was cut by the server at %d bytes, and what it held past them is not saved; a narrower read, which answers fewer rows, is %s",
-				agentwire.CallBodyLimit, agentwire.NarrowerRead(saved.Tool))
+				agentwire.CallBodyLimit, narrowerGoingRead(saved.Tool))
 		case saved.Shortened:
 			result.NotWhole = "holds only the first bytes of it you were given, which is all the step saved"
 		}
@@ -106,11 +107,25 @@ func (s *server) goingRunResults(ctx context.Context, run string, steps []int) (
 	if wholes > agentwire.CallBodyLimit {
 		narrower := make([]string, len(kept))
 		for i, tool := range kept {
-			narrower[i] = agentwire.NarrowerRead(tool)
+			narrower[i] = narrowerGoingRead(tool)
 		}
 		return nil, goingAgentRefusal(agentwire.CodeBlockRefused,
 			"the whole answers of the steps this block names hold %d bytes, past the %d bytes one block reads, so it reads none of them. Read fewer rows and ask for the block again naming those steps; a narrower read, which answers fewer rows, is %s",
 			wholes, agentwire.CallBodyLimit, strings.Join(narrower, "; or "))
 	}
 	return results, nil
+}
+
+func narrowerGoingRead(tool string) string {
+	for _, spec := range toolspec.DispatchTools {
+		if spec.Name != tool {
+			continue
+		}
+		fields := make([]string, len(spec.Arguments))
+		for i, field := range spec.Arguments {
+			fields[i] = field.Name
+		}
+		return agentwire.NarrowerRead(tool, fields)
+	}
+	return agentwire.NarrowerRead(tool, nil)
 }

@@ -15,9 +15,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -49,9 +56,7 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 	},
 })
 
-// systemOneStandIn is a System One endpoint a decider is pointed at: it answers every call with
-// the three answers and records the bearer each call presented. It calls nothing and holds no
-// credential.
+// systemOneStandIn answers a typed question and records the fake bearer it received.
 type systemOneStandIn struct {
 	url     string
 	mu      sync.Mutex
@@ -71,10 +76,7 @@ func newSystemOneStandIn(t *testing.T) *systemOneStandIn {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"jev-latest","answers":{`+
-			`"action":{"type":"choice","choice":"none","confidence":0.9},`+
-			`"context":{"type":"choice","choice":"none","confidence":0.8},`+
-			`"display":{"type":"choice","choice":"prose","confidence":0.9}},`+
+		_, _ = io.WriteString(w, `{"model":"jev-latest","answers":{"fixture":{"type":"noul","noul":0.9}},`+
 			`"usage":{"input_tokens":100,"output_tokens":10}}`)
 	}))
 	t.Cleanup(server.Close)
@@ -92,10 +94,13 @@ func (s *systemOneStandIn) calls() []string {
 // decide makes one decision through decider with the questions the server asks.
 func decide(t *testing.T, decider *api.Decider) error {
 	t.Helper()
-	questions := going.DecisionQuestions([]going.Action{{Name: "dispatch_claim", Description: "Claim a Dispatch issue, or release it."}})
-	result, err := decider.Decide(t.Context(), questions, going.DecisionState("what is open?", going.PageContext{Path: "/issues/DEMO-12"}))
+	questions := map[string]agentloop.Question{"fixture": {Type: "noul", Instructions: "Does the fixture match?"}}
+	result, err := decider.Decide(t.Context(), questions, json.RawMessage(`{"fixture":"test"}`))
 	if err == nil && result.Fault != "" {
 		t.Fatalf("the decision ended %s: %s", result.Fault, result.Detail)
+	}
+	if err == nil && result.Answers["fixture"].Noul != 0.9 {
+		t.Fatalf("the typed decision returned %+v", result.Answers)
 	}
 	return err
 }
@@ -278,5 +283,59 @@ func TestTheRecordNamesItsChosenModel(t *testing.T) {
 	}
 	if chosen != 1 {
 		t.Fatalf("the record marks %d models chosen, want one", chosen)
+	}
+}
+
+func TestDecisionModelBootServesLeasedSocketClient(t *testing.T) {
+	db := storetest.Open(t)
+	standIn := newSystemOneStandIn(t)
+	token := writeFile(t, "mounted-decision-key", "fixture-bearer")
+	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(decisionEnvironment(map[string]string{
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE": token,
+		"DISPATCH_NATS_DISABLED":             "1",
+	}))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Endpoint validation is exercised above. Redirect this fixture to the local System One fake.
+	boot.Decision.Endpoint = standIn.url
+	const origin = "http://127.0.0.1"
+	app, err := appContextFor(t, boot, routes.AppContextOptions{ServerURL: origin, Store: db, Lifetime: t.Context(),
+		People: peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, background := routes.New(app)
+	t.Cleanup(background.Wait)
+	listener, err := background.ListenAgent("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	post := httptest.NewRequest(http.MethodPost, origin+"/api/v2/going-runs", strings.NewReader(`{"words":"What changed?"}`))
+	post.Header.Set("Content-Type", "application/json")
+	post.Header.Set("X-Dispatch-User", "alice")
+	post.Header.Set("Idempotency-Key", "s6-decision-boot-fixture")
+	reply := httptest.NewRecorder()
+	handler.ServeHTTP(reply, post)
+	var run struct{ ID string }
+	if reply.Code != http.StatusCreated || json.Unmarshal(reply.Body.Bytes(), &run) != nil || run.ID == "" {
+		t.Fatalf("create run = %d %s", reply.Code, reply.Body)
+	}
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "boot-fixture"})
+	if err != nil || claim.Run == nil || claim.Run.ID != run.ID || !claim.Run.Decider {
+		t.Fatalf("claim from the configured server = %+v, %v", claim.Run, err)
+	}
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: claim.Run.LeaseToken,
+		Kind: agentwire.KindDecision, Decision: &agentwire.DecisionRequest{
+			State:     json.RawMessage(`{"fixture":"test"}`),
+			Questions: map[string]agentloop.Question{"fixture": {Type: "noul", Instructions: "Does the fixture match?"}},
+		}})
+	if err != nil || answer.Decision == nil || answer.Decision.Answers["fixture"].Noul != 0.9 {
+		t.Fatalf("decision from the configured server = %+v, %v", answer, err)
+	}
+	if calls := standIn.calls(); len(calls) != 1 || calls[0] != "Bearer fixture-bearer" {
+		t.Fatalf("provider calls did not carry the server's mounted bearer: %d requests", len(calls))
 	}
 }

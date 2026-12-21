@@ -428,6 +428,7 @@ go_test(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",

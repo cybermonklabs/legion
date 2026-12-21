@@ -762,8 +762,8 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 		page.rows = append(page.rows, row)
 	}
 	if object, isObject := body.(map[string]any); isObject {
-		total, hasTotal := wholeNumber(object["total"])
-		offset, hasOffset := wholeNumber(object["offset"])
+		total, hasTotal := nonnegativeJSONInt(object["total"])
+		offset, hasOffset := nonnegativeJSONInt(object["offset"])
 		page.paged, page.total, page.offset = hasTotal && hasOffset, total, offset
 		page.next, _ = object["next_cursor"].(string)
 		page.more, _ = object["has_more"].(bool)
@@ -813,8 +813,8 @@ func isObjectValue(value any) bool {
 	return isObject
 }
 
-// wholeNumber is value as a whole number at or above zero.
-func wholeNumber(value any) (int, bool) {
+// nonnegativeJSONInt reports a whole, nonnegative value from a JSON decoder using UseNumber.
+func nonnegativeJSONInt(value any) (int, bool) {
 	number, isNumber := value.(json.Number)
 	if !isNumber {
 		return 0, false

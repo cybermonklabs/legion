@@ -475,6 +475,7 @@ For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System O
 to the file mounted for Dispatch. Keep this file out of the worker's environment. Dispatch
 reads it on each call, so replacing its contents affects the next call; a missing file does not
 prevent startup. The server checks the run's grant and lease before contacting the provider.
+Each batch of typed questions counts as one model call against the run's budget.
 Stopping a run cancels its pending decision and prevents the worker from saving a late answer.
 
 ## Health check

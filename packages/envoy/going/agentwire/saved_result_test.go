@@ -32,7 +32,10 @@ func TestReadWholeResultKeepsProviderCut(t *testing.T) {
 }
 
 func TestNarrowerReadNamesOnlyKnownArguments(t *testing.T) {
-	if got := NarrowerRead("unknown"); !strings.Contains(got, "fewer rows") {
+	if got := NarrowerRead("unknown", nil); !strings.Contains(got, "fewer rows") {
 		t.Fatalf("narrower read of unknown tool = %q", got)
+	}
+	if got := NarrowerRead("dispatch_issues", []string{"project", "id", "limit"}); got != "dispatch_issues with project, limit" {
+		t.Fatalf("narrower read = %q", got)
 	}
 }

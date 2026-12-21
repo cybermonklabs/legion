@@ -302,12 +302,10 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	if err != nil || block.Status != http.StatusOK || !strings.Contains(string(block.Body), `"count":2`) {
 		t.Fatalf("block = %d %s, %v", block.Status, block.Body, err)
 	}
-	_, err = client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: token,
-		Kind: agentwire.KindGitHub, Repository: "example/unmapped", Path: "pulls/42"})
-	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
-	_, err = client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: token,
-		Kind: agentwire.KindWeb, URL: "https://example.com/no-evidence"})
-	requireAgentCode(t, err, agentwire.CodeAddressUnseen)
+	for _, kind := range []string{agentwire.KindGitHub, agentwire.KindWeb, agentwire.KindPlan, agentwire.KindReview, agentwire.KindLine} {
+		_, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: token, Kind: kind})
+		requireAgentCode(t, err, agentwire.CodeBadRequest)
+	}
 	stopped := startCommandBarRun(t, mux, "bob")
 	other, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s6-frames"})
 	if err != nil || other.Run == nil || other.Run.ID != stopped {
@@ -330,5 +328,64 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	res = dispatchRequest(t, mux, http.MethodGet, commandBarRuns+"/"+id, nil, "alice")
 	if res.Code != http.StatusOK || decodeBody[struct{ State string }](t, res).State != "done" {
 		t.Fatalf("finished run = %d %s", res.Code, res.Body)
+	}
+}
+
+func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
+	t.Parallel()
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var batch struct {
+			Questions map[string]agentloop.Question `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil || len(batch.Questions) != 2 {
+			t.Errorf("provider received %d questions: %v", len(batch.Questions), err)
+		}
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"a":{"type":"noul","noul":0.9},"b":{"type":"noul","noul":0.8}},"usage":{"input_tokens":12,"output_tokens":2}}`))
+	}))
+	t.Cleanup(provider.Close)
+	served.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}}
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	created := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, map[string]string{"words": "What changed?", "level": "fast"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create Fast run = %d %s", created.Code, created.Body)
+	}
+	id := decodeBody[struct{ ID string }](t, created).ID
+	ctx := t.Context()
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s6-budget"})
+	if err != nil || claim.Run == nil || claim.Run.ID != id || claim.Run.CallLimit != 6 || claim.Run.BudgetUsed.Calls != 0 {
+		t.Fatalf("claim = %+v, %v; want a new Fast run with six calls", claim.Run, err)
+	}
+	token := claim.Run.LeaseToken
+	req := agentwire.CallRequest{Run: id, LeaseToken: token, Kind: agentwire.KindDecision,
+		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
+			Questions: map[string]agentloop.Question{"a": {Type: "noul"}, "b": {Type: "noul"}}}}
+	for i := 1; i <= 6; i++ {
+		answer, err := client.Call(ctx, req)
+		if err != nil || answer.Decision == nil || len(answer.Decision.Answers) != 2 || answer.Decision.CallsUsed != i {
+			t.Fatalf("call %d = %+v, %v", i, answer, err)
+		}
+	}
+	_, err = client.Call(ctx, req)
+	requireAgentCode(t, err, agentwire.CodeCallBudget)
+	if got := calls.Load(); got != 6 {
+		t.Fatalf("provider calls = %d, want six", got)
+	}
+	if err := client.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: token, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	var spent int
+	if err := db.Pool.QueryRow(ctx, `select (budget_used->>'calls')::int from going_runs where id = $1`, id).Scan(&spent); err != nil || spent != 6 {
+		t.Fatalf("persisted calls = %d, %v; want six, not double counted at End", spent, err)
 	}
 }

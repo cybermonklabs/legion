@@ -51,10 +51,6 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.routeCall(ctx, request, caller)
 	case agentwire.KindBlock:
 		return a.blockCall(ctx, request)
-	case agentwire.KindGitHub:
-		return a.githubRead(ctx, request, caller)
-	case agentwire.KindWeb:
-		return a.webRead(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}
@@ -90,7 +86,16 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if a.s.deps.Decider == nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "no measured decision model is configured")
 	}
-	running, cancel := context.WithCancel(ctx)
+	spent, remaining, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	switch {
+	case errors.Is(err, goingrun.ErrDecisionCallBudget):
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
+	case errors.Is(err, goingrun.ErrDecisionTimeBudget):
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeTimeBudget, "%v", err)
+	case err != nil:
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	running, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
 	// Register before checking authority: Stop cannot fall between the authorization and the subscription.
 	// A wake may just be a frame or a reconnection. Recheck the actual lease instead of treating it as Stop.
@@ -132,7 +137,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if err != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the decision request could not be completed")
 	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault}}, nil
+	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
 }
 
 // These are the routes the socket can address before the full tool catalogue is installed.
@@ -140,7 +145,7 @@ func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
 	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
 		"/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
-		"/api/v2/projects/{key}/architecture", "/api/v2/projects/{key}/architecture-sources":
+		"/api/v2/projects/{key}/architecture":
 		return true
 	}
 	return false

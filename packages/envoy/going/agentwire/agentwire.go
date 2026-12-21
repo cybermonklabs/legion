@@ -296,6 +296,8 @@ const (
 	// CodeCallPanicked is a call whose route panicked; the server recovered it and serves on.
 	CodeCallPanicked = "CALL_PANICKED"
 	CodeCallFailed   = "CALL_FAILED"
+	CodeCallBudget   = "CALL_BUDGET"
+	CodeTimeBudget   = "TIME_BUDGET"
 	// CodeBlockRefused is a block call whose block the server does not draw: a spec that holds a
 	// number or does not fit going.RunBlock, or saved results that are not whole or hold no rows
 	// its chain reads. The message says why, and what to read or write instead.
@@ -387,11 +389,13 @@ type ClaimedRun struct {
 	Line string `json:"line,omitempty"`
 	// Decider is whether the server names a decision model, so a line call can draw Jev's
 	// answer: with none, the agent makes no line call, and Jev answers nothing.
-	Decider     bool      `json:"decider,omitempty"`
-	Level       string    `json:"level"`
-	Mode        string    `json:"mode"`
-	Shape       int       `json:"shape"`
-	BudgetUsed  Budget    `json:"budget_used"`
+	Decider    bool   `json:"decider,omitempty"`
+	Level      string `json:"level"`
+	Mode       string `json:"mode"`
+	Shape      int    `json:"shape"`
+	BudgetUsed Budget `json:"budget_used"`
+	// CallLimit and BudgetUsed.Calls are the server's limit and spent-call count for the run.
+	CallLimit   int       `json:"call_limit,omitempty"`
 	LeaseToken  string    `json:"lease_token"`
 	LeaseEndsAt time.Time `json:"lease_ends_at"`
 	// History is the run's saved steps in order: the steps of its last WholeTurns model turns
@@ -575,6 +579,8 @@ type DecisionRequest struct {
 type DecisionAnswer struct {
 	Answers map[string]agentloop.Decision `json:"answers,omitempty"`
 	Fault   agentloop.Fault               `json:"fault,omitempty"`
+	// CallsUsed includes this batch and the call usage already stored before it.
+	CallsUsed int `json:"calls_used"`
 }
 
 // CallAnswer is what a call answered: the status, at most CallBodyLimit bytes of the body and
@@ -596,12 +602,14 @@ type CallAnswer struct {
 // Reason, adds what the turn spent to the run's budget, and names what the run's record offers
 // its person next (Offers): OfferContinue for a run a bound of its level stopped.
 type EndRequest struct {
-	Run        string   `json:"run"`
-	LeaseToken string   `json:"lease_token"`
-	State      string   `json:"state"`
-	Reason     string   `json:"reason,omitempty"`
-	Used       Budget   `json:"used"`
-	Offers     []string `json:"offers,omitempty"`
+	Run        string `json:"run"`
+	LeaseToken string `json:"lease_token"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
+	// Used.Calls counts only calls the worker made itself this turn. The server
+	// already reserved decision calls in the stored run budget.
+	Used   Budget   `json:"used"`
+	Offers []string `json:"offers,omitempty"`
 }
 
 // OfferContinue is the offer of a run a bound of its level stopped: a follow-up run of its
