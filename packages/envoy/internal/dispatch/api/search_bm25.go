@@ -1265,13 +1265,19 @@ const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^
 // searchWebsearchText adds write none, and where its tsquery differs from the AND of each of its
 // words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word is
 // a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or
-// an em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
-// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
-// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words, and
-// only the quote tells `"search_items"`, the phrase search items, from `search_items`. Its columns
-// are searchEngine's: the text BM25 ranks by, the conditions, the operator forms the tsquery holds,
-// and the tsquery's nodes (numnode), which runSearch reads for a query of no lexeme rather than
-// parse the query in a statement of its own.
+// an em space is inside a word to it), and between its operator marks ( ) ! & | <, where it splits
+// a word into words side by side that phraseto_tsquery would read as a phrase: `v72(b)` and `f(x)`
+// are plain words, as they are to Postgres, and `f(-x)` still excludes x. websearch_to_tsquery
+// splits a word at a colon too (`foo:bar` is 'foo' & 'bar'), which this check does not follow, so a
+// colon word, a URL with its scheme among them, still reads as an operator, as it did before: a
+// split at the colon must come with a rewrite that quotes a URL as one word on both sides of this
+// comparison, or it would turn a URL into a phrase operator in place of plain words. A word alone
+// that Postgres reads as a phrase of its parts - a hyphenated word, an issue key, a date, a
+// snake_case or dotted name - is the same in both, so `search_items fill` and `INFRA-8556 bm25`
+// are plain words, which match any of their words, and only the quote tells `"search_items"`, the
+// phrase search items, from `search_items`. Its columns are searchEngine's: the text BM25 ranks by,
+// the conditions, the operator forms the tsquery holds, and the tsquery's nodes (numnode), which
+// runSearch reads for a query of no lexeme rather than parse the query in a statement of its own.
 //
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
@@ -1299,7 +1305,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        numnode(q.full)
   from (select w.full, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
-                    from regexp_split_to_table($1, '[ \t\n\r\f\v]+') with ordinality as t(word, at)
+                    from regexp_split_to_table($1, '[ \t\n\r\f\v()!&|<]+') with ordinality as t(word, at)
                     cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
