@@ -472,6 +472,21 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
+**The moved posts' windows and block texts reach their comments after the migrations.**
+Every stored message is a comment with the same id, and the copy migrations and the mirror triggers carry each message-side row to its comment, but for two kinds of row.
+The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMovedEmbeddings`, which the block-index tick runs as an arm of its own: a migration that copied them would take one shared advisory key per owner through `meaning_vectors_sync` until it commits, out of the lock table every session needs.
+Each batch copies at most three `message_block` rows that hold a vector, in (owner, window suffix) order from the cursor in `embeddings_copy`, in a transaction of its own, and fills the twins the parking migration gave the windows pending at the migration.
+A batch only tries, and never waits for, each post's owner lock (`store.TryLockOwners`) and then the post's comment-side and message-side `meaning_vectors_sync` keys (`pg_try_advisory_xact_lock`): a writer that holds either ends the batch, which writes nothing and runs again on the next tick, and a writer that arrives later waits in its key trigger until the batch commits.
+The tick gives the pass 5 s, and a tick that leaves rows is full.
+The pass records its end in `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` then sets `embeddings_copy.done`.
+That record, read with `select done from embeddings_copy`, beside each build's record in `server_build_announcements`, is what the build that deletes the message tables reads to know that release 1 has copied every moved post's windows.
+Once `done` is set, each run of the pass reads that row and sends nothing else.
+SQL cannot split a body as `itemblocks.Split` does, so the copy and the mirror queue each revision they make of a moved post's blocks in `comment_block_texts_owed`, and the tick's texts arm records the texts of those blocks in `comment_block_texts` from the body of that revision: the comment's current body, or a body that `post_body_history` keeps.
+The arm reads the queue only while the catalog holds it, and reads an `undefined_table` error as an empty queue, since the deletion build drops the queue once it is empty.
+It drains at most 200 posts and for at most 2 s a tick, each post in one transaction under its owner lock.
+It deletes the queued rows of a deleted post and records no text for them, and it deletes a revision whose body matches none and logs it at WARN.
+Until the arm drains a revision, the readers fall back to the body.
+
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.

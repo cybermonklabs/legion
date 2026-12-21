@@ -348,6 +348,14 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})
 	}
+	for _, shape := range []struct{ name, site string }{
+		{"moved posts' fixture ask", "store/storetest/message_shapes.go#SeedMessageShapes insert asks"},
+		{"moved posts' fixture cited message", "store/storetest/message_shapes.go#SeedMessageShapes insert messages"},
+		{"moved posts' fixture message", "store/storetest/message_shapes.go#message insert messages"},
+	} {
+		rows = append(rows, ownDismissRow{name: shape.name, site: shape.site, route: "no HTTP route (storetest)",
+			reason: "a test writes the posts a release before this one stored as messages, to carry them; it is no person's write"})
+	}
 	return rows
 }
 

@@ -36,6 +36,7 @@ const (
 	ShapeDirectFollowUp      MessageShape = "a direct message with its answer and its follow-up reply"
 	ShapeRoleTwoSessions     MessageShape = "a direct message to a role whose two attempts reached two sessions in turn"
 	ShapeRoleNoSession       MessageShape = "a direct message to a role that no attempt has brought to a session yet"
+	ShapeUnaddressed         MessageShape = "a direct message whose target names no session or role"
 	ShapeBroadcast           MessageShape = "a broadcast with three copies"
 	ShapeEdited              MessageShape = "an edited message with its history"
 	ShapeDeleted             MessageShape = "a deleted message with its history"
@@ -127,6 +128,10 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 	roleNone := w.message(ShapeRoleNoSession, seededMessage{author: w.person, body: "A message to the role that has reached no session.", target: &toRole})
 	w.attempt(roleNone, nil, toRole, seededAttempt{delivery: "steer", session: "", state: "pending"})
 
+	unaddressedTarget := "seed-target"
+	unaddressed := w.message(ShapeUnaddressed, seededMessage{author: w.person, body: "A message whose target names no session or role.", target: &unaddressedTarget})
+	w.attempt(unaddressed, nil, unaddressedTarget, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
+
 	broadcast := w.id("the broadcast", `
 		insert into broadcasts (author, body, delivery) values ($1::jsonb, 'A broadcast.', 'steer') returning id::text`, w.person)
 	for position, session := range []int{2, 0, 1} {
@@ -188,10 +193,13 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 		        'message:' || $3, 'asks_word_meaning', 'done', '{seed}')`, on.Login, on.IssueKey, answered)
 
 	owed := w.message(ShapeOwedMark, seededMessage{issue: issue, author: w.person, body: "A message every queue owes, citing #b-1."})
-	for _, queue := range []string{"block_grammar_owed", "refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed",
-		"refs_decisions_forms_seed_owed", "refs_result_forms_owed", "refs_store_forms_owed"} {
-		w.exec("the mark of "+queue, `insert into `+queue+` (kind, id) values ('message', $1) on conflict do nothing`, owed)
-	}
+	w.exec("the mark of block_grammar_owed", `insert into block_grammar_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_grammar_owed", `insert into refs_grammar_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_forms_owed", `insert into refs_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_decisions_forms_owed", `insert into refs_decisions_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_decisions_forms_seed_owed", `insert into refs_decisions_forms_seed_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_result_forms_owed", `insert into refs_result_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
+	w.exec("the mark of refs_store_forms_owed", `insert into refs_store_forms_owed (kind, id) values ('message', $1) on conflict do nothing`, owed)
 
 	ask := w.id("the rewritten ask", `
 		insert into asks (issue_key, author, question) values ($1, $2::jsonb, 'Ship it?') returning id::text`, on.IssueKey, w.sessions[0])
@@ -223,7 +231,7 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 
 // citedBlock writes ShapeCitedBlock: an issue message the base indexed, with two blocks, a block
 // a later revision removed, a block's reference to the issue and the block's window, and a
-// comment whose reference cites the first block.
+// second message whose reference cites the first block.
 func (w *shapeWriter) citedBlock(issue *string) {
 	w.t.Helper()
 	body := "The first block cites " + w.on.IssueKey + ".\n\nThe second block."
@@ -245,11 +253,9 @@ func (w *shapeWriter) citedBlock(issue *string) {
 	w.exec("the window's state", `
 		insert into embedding_window_states (kind, owner_key, block_state)
 		values ('message_block', 'message/' || $1, encode(sha256(convert_to($2, 'UTF8')), 'hex'))`, message, body)
-	citer := w.id("the citing comment", `
-		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'That block says it.') returning id::text`,
-		w.on.IssueKey, w.person)
-	w.exec("the citing comment's reference", `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'message_block', 'message/' || $2 || '#b1')`,
+	citer := w.message(ShapeCitedBlock, seededMessage{issue: issue, author: w.person, body: "That block says it."})
+	w.exec("the citing message's reference", `
+		insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'message_block', 'message/' || $2 || '#b1')`,
 		citer, message)
 }
 

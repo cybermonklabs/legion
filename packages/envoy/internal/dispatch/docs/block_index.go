@@ -21,7 +21,7 @@ import (
 
 // blockIndexDocumentBatch is how many owed documents one block-index tick reads,
 // blockIndexItemBatch how many items owed an index with the block grammar and, separately, how
-// many comments, messages and asks owed a block index of their own blocks;
+// many comments and asks owed a block index of their own blocks;
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
@@ -29,9 +29,9 @@ import (
 // BlockIndexReconcileInterval the wait
 // once none is. The owed reads go through partial indexes (document_block_versions_owed,
 // document_block_versions_store_owed, block_grammar_owed_enqueued, comment_block_state_owed,
-// message_block_state_owed, ask_block_state_owed), and the window arm's reads through the
+// ask_block_state_owed), and the window arm's reads through the
 // markers' own (document_block_versions_windows_owed, comment_block_state_windows_owed,
-// message_block_state_windows_owed, ask_block_state_windows_owed), so a tick that finds
+// ask_block_state_windows_owed), so a tick that finds
 // nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
@@ -52,13 +52,12 @@ const BlockIndexLease = "block-index"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
-// ("document", "comment", "message", "ask"), the owner its batch of that kind starts after. A
-// zero value starts every read from the beginning.
+// ("document", "comment", "ask"), the owner its batch of that kind starts after. A zero value
+// starts every read from the beginning.
 //
 // Retire is the same for the retirement arm, keyed by the whole-text kind the arm retires
-// ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
-// to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
-// after.
+// ("document", "comment", "ask") and holding the owner key of a window - the id up to the first
+// #, so an item's carries its "<kind>/" prefix - that kind's next pass starts after.
 type BlockIndexCursors struct {
 	Documents string
 	Windows   map[string]string
@@ -67,9 +66,10 @@ type BlockIndexCursors struct {
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
 type BlockIndexTick struct {
-	// Documents is how many owed documents it indexed, Items how many owed comments, asks and
-	// issue messages it indexed with the block grammar, and ItemBlocks how many owed comments and
-	// messages (direct messages included) it indexed the blocks of.
+	// Documents is how many owed documents it indexed, Items how many owed comments and asks it
+	// indexed with the block grammar, and ItemBlocks how many owed comments and asks it indexed the
+	// blocks of. It lists no message: a stored message is a comment with the same id, whose rows
+	// owe what the message's owe.
 	Documents  int
 	Items      int
 	ItemBlocks int
@@ -82,6 +82,9 @@ type BlockIndexTick struct {
 	// Retired how many whole-text embeddings rows it deleted behind a current window.
 	Windows int
 	Retired int
+	// BlockTexts is how many queued revisions of moved posts the texts arm drained, each
+	// recording the texts of the blocks it changed (drainMovedBlockTexts).
+	BlockTexts int
 	// LiveAhead is how many owed documents it skipped because their live text is ahead of their
 	// latest version and differs from it, whatever their issue's status: owed a settlement that
 	// has not run.
@@ -97,7 +100,7 @@ type BlockIndexTick struct {
 	Marked       int
 	Comments     int
 	AnotherBuild bool
-	// ObjectNodes is how many issues, documents, asks and messages whose row named no node the
+	// ObjectNodes is how many issues, documents, asks and comments whose row named no node the
 	// tick wrote the node of, OrphansGone how many document nodes whose row another build removed
 	// it stated gone, and StaleLensesGone how many nodes of stale lenses - each lens whose recorded
 	// row no longer stands at its document's address, and everything under it - it stated gone,
@@ -137,9 +140,10 @@ type BlockIndexTick struct {
 	// batch was full, and the start again once a batch lists fewer.
 	Cursor BlockIndexCursors
 	// Full reports a batch of documents, of texts, of items, of item blocks or of owners with
-	// no window that was full, a page of events after this build's cursor that was full, or a
-	// retirement pass that deleted a row, so more may be waiting. The retirement term counts
-	// rows deleted rather than a full batch because that
+	// no window that was full, a page of events after this build's cursor that was full, a
+	// retirement pass that deleted a row, a texts arm that left revisions of posts that stand
+	// queued, or a copy of the moved posts' windows that left rows, so more may be waiting. The
+	// retirement term counts rows deleted rather than a full batch because that
 	// arm reads window owners and retires only the few that still hold a whole-text row: a
 	// pass that read its whole slice and deleted twenty rows is not full by any count of its
 	// own, and the walk would then advance one slice every BlockIndexReconcileInterval instead
@@ -208,7 +212,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
-		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
+		tick.Windows > 0 || tick.Retired > 0 || tick.BlockTexts > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
@@ -223,12 +227,13 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// comments= the documents it marked owed and the comments it gave their nodes from those
 		// events, object_nodes=, orphans_gone= and stale_lenses_gone= the rows the object pass gave
 		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
-		// stated gone, and another_build= whether a live server process
+		// stated gone, block_texts= the queued revisions of moved posts whose texts it recorded, and
+		// another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
 		// it owe the object pass (readEventsAfterCursor).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
-			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
+			"retired", tick.Retired, "block_texts", tick.BlockTexts, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
 			"stale_lenses_gone", tick.StaleLensesGone,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
@@ -267,21 +272,26 @@ type liveAheadDocuments map[string]owedDocument
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
 // marks owed every document they name that this build's store has not stated at its version and
 // gives every comment they name whose row names no node its node (readEventsAfterCursor), then,
-// while this build owes it, the object pass: the nodes of the issues, documents, asks and messages
-// whose rows another build wrote with none, and the gone statement of each document node another
-// build left behind no row (writeObjectNodesAnotherBuildWrote), which reads those four tables whole
+// while this build owes it, the object pass: the nodes of the issues, documents and asks whose rows
+// another build wrote with none and of the comments the copy and the mirror wrote with none, and
+// the gone statement of each document node another build left behind no row
+// (writeObjectNodesAnotherBuildWrote), which reads the tables of those kinds whole
 // where every other read of the tick reads only what is owed; then one batch of the documents owed
 // a block index past
 // cursors.Documents (a document id; empty is the start), one batch of the items owed an index
-// with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages
-// and asks owed a block index of their own blocks, oldest owed_at first
+// with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments and asks
+// owed a block index of their own blocks, oldest owed_at first
 // (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
 // oldest first (reindexOwedText), each in its own transaction and each under the item's owner
 // lock, taken before it reads the item, so it waits for a write of that item rather than
-// writing over the one that write planned - a direct message has no owner and needs none - and
+// writing over the one that write planned - a direct post has no owner and needs none - and
 // then one batch of the owners whose embedding windows do not stand for their blocks
-// (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
-// have replaced (retireWholeText). The item blocks run after the block grammar's items, so an
+// (windowDrift), one slice of the window owners whose whole-text embeddings rows the windows
+// have replaced (retireWholeText), one batch of the moved posts' queued block-text revisions
+// (drainMovedBlockTexts) and one run of the copy of the moved posts' windows, which stops at its
+// own time budget (CopyMovedEmbeddings). No arm lists a message: every stored message is a
+// comment with the same id, whose rows owe what the message's owe, and the mirror carries what
+// the comment's drain writes to the message. The item blocks run after the block grammar's items, so an
 // item that batch indexed, blocks included, is no longer owed, and before the windows, so an
 // item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
 // is windowed by this tick rather than the next; the whole grammar's sources run after them, so
@@ -431,9 +441,25 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
+	textsLeft, err := s.drainMovedBlockTexts(ctx, &tick)
+	switch {
+	case ctx.Err() != nil:
+		return tick, ctx.Err()
+	case err != nil:
+		s.log().Error("dispatch: block index could not record the block texts of the moved posts", "error", err)
+	}
+	// A copy that fails is logged and leaves the tick as full as its other arms make it, so a
+	// failing copy is tried again at the tick's own pace rather than at once.
+	windowsCopied, err := CopyMovedEmbeddings(ctx, s.store.Pool)
+	switch {
+	case ctx.Err() != nil:
+		return tick, ctx.Err()
+	case err != nil:
+		s.log().Error("dispatch: block index could not copy the moved posts' windows", "error", err)
+	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull
+		windowsFull || tick.Retired > 0 || eventsFull || textsLeft || (err == nil && !windowsCopied)
 
 	// What is owed after the tick, and how old the oldest document's debt is, in the one
 	// statement: a tick pays one round trip for the whole backlog. The owed documents come
@@ -459,10 +485,9 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		          and not `+refs.DocumentRetired("b.artifact_id")+`),
 		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts+`
 		       ) owed),
-		       (select count(*) from block_grammar_owed),
-		       (select count(*) from refs_grammar_owed),
+		       (select count(*) from block_grammar_owed where kind <> 'message'),
+		       (select count(*) from refs_grammar_owed where kind <> 'message'),
 		       (select count(*) from comment_block_state where owed_at is not null) +
-		       (select count(*) from message_block_state where owed_at is not null) +
 		       (select count(*) from ask_block_state where owed_at is not null)
 	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks); err != nil {
 		return tick, fmt.Errorf("count what is owed a block index: %w", err)
@@ -487,11 +512,13 @@ type windowOwner struct {
 }
 
 // windowItemKinds is the item kinds whose blocks carry embedding windows, in the order the
-// window arm serves them after the documents.
-var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk}
+// window arm serves them after the documents. A message is none of them: every stored message is
+// a comment with the same id, whose windows this arm writes and the mirror carries to the message,
+// and whose state owes the windows the message's owes.
+var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemAsk}
 
-// windowOwners is the owners the window arm serves, in order: the documents, then the comments,
-// the messages and the asks. The documents are held to blockIndexDocumentBatch of the shared
+// windowOwners is the owners the window arm serves, in order: the documents, then the comments
+// and the asks. The documents are held to blockIndexDocumentBatch of the shared
 // batch, the bound the owed-document arm reads under, because a document's windows cost the
 // same read of the document that arm makes; an item's windows are one transaction of its own,
 // so its kind may take the whole batch.
@@ -536,7 +563,7 @@ func (s *Service) windowOwners() []windowOwner {
 // lock (windowDocument, lockArtifactOwner), an item is read as the blocks routes read it and
 // windowed under its own owner's (windowItem, store.LockOwner). Either way the write stamps
 // the state the owner's blocks are in and clears the marker this arm reads in the same
-// statement - an item's in comment_block_state, message_block_state or ask_block_state, a
+// statement - an item's in comment_block_state or ask_block_state, a
 // document's in document_block_versions (refs.WriteItemWindows, refs.WriteDocumentWindows) -
 // so an owner this arm has served is no longer listed.
 // A retired document that holds no block row and no indexed version owes no windows: the arm
@@ -756,7 +783,7 @@ func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID 
 // window that stands for it and the prefix every owner key of that window kind carries before
 // the owner's own id: a document's windows are under its artifact id, so its prefix is empty,
 // and an item's are under "<kind>/<uuid>" (refs.ItemKind.WindowOwnerKey), so its prefix is
-// "comment/", "message/" or "ask/".
+// "comment/" or "ask/".
 type wholeTextOwner struct{ kind, windowKind, ownerPrefix string }
 
 // wholeTextOwners is every kind of row the release before this one's meaning search reads,

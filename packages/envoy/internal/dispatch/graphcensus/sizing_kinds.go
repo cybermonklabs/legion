@@ -128,8 +128,9 @@ const movedParents = "block_parent_moved"
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
-		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
-		count:  `(select count(*) from sized_comments)`,
+		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties, a comment the copy" +
+			" or the mirror carried from a message among them, whose node the census's comment pass states",
+		count: `(select count(*) from sized_comments)`,
 	}, {
 		Name: graphstore.TupleAuthoredBy, MovedBy: movedHere, Tuples: 1,
 		Driver: "comments.created_at, each naming an author the store can key",
@@ -148,9 +149,10 @@ func storeKinds() []StoreKind {
 		count:  `(select coalesce(sum(aliases), 0) from sized_comments)`,
 	}, {
 		Name: "delivery", MovedBy: movedHere, Tuples: 1,
-		Driver: "comment_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its destination",
-		count: `(select count(*) from comment_deliveries where state in ` + model.DeliveryTakenStatesSQL +
-			` and created_at > ` + sizingWindow + `)`,
+		Driver: "comment_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its destination," +
+			" but an attempt of a comment that twins a message, whose delivered_to message_delivery counts",
+		count: `(select count(*) from comment_deliveries d where d.state in ` + model.DeliveryTakenStatesSQL +
+			` and d.created_at > ` + sizingWindow + ` and not exists (select from messages m where m.id = d.comment_id))`,
 	}, {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "events.published_destinations of the comment events written in the window, each a session's or a role's" +
@@ -259,18 +261,19 @@ func storeKinds() []StoreKind {
 		Name: "reply", MovedBy: movedWithInbox, Tuples: 2,
 		Driver: "comments.created_at of a comment naming a reply_to, an ask_id, an answers or a replies_to_block, and" +
 			" messages.created_at of a message naming an in_reply_to or a replies_to_block: its answers or replies_to" +
-			" tuple and its part_of what it answers",
-		count: `((select count(*) from sized_comments where replies) + (select count(*) from sized_messages where replies))`,
+			" tuple and its part_of what it answers; a comment that twins a message is that message's reply",
+		count: `((select count(*) from sized_comments where replies and not twin) + (select count(*) from sized_messages where replies))`,
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
+		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target;" +
+			" a comment that twins a message has its message's target as its mention, which message_pointer counts",
 		// The mentions a comment of the window was written with, joined to that window's comments
 		// alone (sized_comments), plus the ones an edit added inside it, which name their own
 		// moment and need no comment. The two are disjoint - added_at is null for the first and
 		// set for the second - so no mention is counted twice, and no mention of a comment older
 		// than the window is read.
 		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
-			where m.added_at is null)
+			where m.added_at is null and not c.twin)
 			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
@@ -318,8 +321,9 @@ func storeKinds() []StoreKind {
 		Driver: "comment_deliveries.created_at and message_deliveries.created_at, every attempt whatever its state: its" +
 			" node, its visibility and state, at most its attempt, state, envelope_id, error, resolve_error, duplicate," +
 			" claimed_at, accepted_at and accepted_as values once each, its owed_to and the retraction that ends it, and" +
-			" its answered_by",
-		count: `((select count(*) from comment_deliveries where created_at > ` + sizingWindow + `)
+			" its answered_by; an attempt of a comment that twins a message is that message's attempt",
+		count: `((select count(*) from comment_deliveries d where d.created_at > ` + sizingWindow + `
+			  and not exists (select from messages m where m.id = d.comment_id))
 			+ (select count(*) from message_deliveries where created_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "issue", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -590,6 +594,10 @@ func reachesANode(topic string) string {
 // canonical login. The person of the last two is the author actorAuthor reads off the row, where
 // that author is a person, as actorPeople's first arm reads one.
 //
+// A comment twins a message where a message has its id: the copy and the mirror carry every
+// message to such a comment, whose node and facts the comment pass states, so the comment's own
+// terms count it, while the inbox terms count the post once, on its message's side.
+//
 // The people are the ones the census holds to a node (commentWriterPeople), each with the time
 // the first comment naming them was written.
 var sizingWritesWith = `
@@ -598,6 +606,7 @@ var sizingWritesWith = `
 		       case when c.author->>'kind' = 'user' then user_threads_login(c.author->>'id') end as writer,
 		       (c.reply_to is not null or c.ask_id is not null or c.answers is not null
 		        or c.replies_to_block is not null) as replies,
+		       exists (select from messages m where m.id = c.id) as twin,
 		       (` + authoredLink("c.author") + `) is not null as authored,
 		       coalesce(octet_length(anchor.ref_key) <= ` + addressBound + `, false) as anchored,
 		       coalesce(octet_length(owner.ref_key) <= ` + addressBound + `, false) as owned,
@@ -647,7 +656,7 @@ var sizingWritesWith = `
 		where e.type like 'ask.%' and e.created_at > ` + sizingWindow + `
 	),
 	sized_threads as (
-		select c.thread, c.writer from sized_comments c
+		select c.thread, c.writer from sized_comments c where not c.twin
 		union all
 		select r.root, m.writer from message_roots r join sized_messages m on m.id = r.id
 		where r.parent is null or r.depth = 64

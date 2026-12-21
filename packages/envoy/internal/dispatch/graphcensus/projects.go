@@ -16,19 +16,20 @@ import (
 )
 
 // The project of every node, which a read limited to a project depends on. Each object a project
-// owns - an issue, a document, an ask, a message, a comment and a document's block - is a node of
-// the store whose project is a base attribute its own write states (graphstore.Node), and an
-// object no project owns - a conversation's file, an ask or a comment on one, a message on no
-// issue - names the parties it is between instead. This file reads the two against the rows:
-// scopedRows, the one statement of what each row's node must carry; the census's classes over it
-// (ProjectCensus); and the read that answers every row not yet complete (ProjectComplete).
-// projects_backfill.go writes them from the rows written before their kind's writer did.
+// owns - an issue, a document, an ask, a comment and a document's block - is a node of the store
+// whose project is a base attribute its own write states (graphstore.Node), and an object no
+// project owns - a conversation's file, an ask or a comment on one, a post of a direct
+// conversation - names the parties it is between instead. This file reads the two against the
+// rows: scopedRows, the one statement of what each row's node must carry; the census's classes
+// over it (ProjectCensus); and the read that answers every row not yet complete
+// (ProjectComplete). projects_backfill.go writes them from the rows written before their kind's
+// writer did. A message is a comment of the same id, the copy's and the mirror's, whose node the
+// comment pass writes (writeCommentPass), so the census holds the comment.
 
 // projectKinds are the kinds whose nodes carry a project or parties, in the order the census
 // reports them.
 var projectKinds = []string{
-	graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
-	graphstore.KindComment, refs.BlockNodeKind,
+	graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindComment, refs.BlockNodeKind,
 }
 
 // authorParty is, for an actor stored as jsonb at column, the party graphstore.AuthorOf names it
@@ -89,23 +90,17 @@ func sessionParties(session string) string {
 // scopedRows is every row of a project-owned kind whose node the store must hold, as (kind, id,
 // project, parties, row_id, owner_key, removable, past_bound, retired): the address its node is
 // written under, the project or the parties that node must carry, by the rule its writer follows -
-// graphstore.ScopeOf for an ask and a comment, graphstore.ThreadParties for a message on no issue,
-// the document's own for a block - and, for a document, its row's id, its issue, whether a
-// removal can take the row away, which a later row's create then takes the address of again
-// (removableDocument, ownLiveStatement), and whether it is retired (retiredDocument). past_bound
-// marks a row whose address is past the store's bound, which every writer leaves out of the store
-// - a document whose ref_key is, a block whose address is, and a comment one of whose relations
-// names such a document - and which the census counts as a class of its own rather than as a row
-// without a node. Each kind is named by its constant, filled in by scopedRowsSQL, so a renamed
-// kind cannot leave its rows uncounted.
+// graphstore.ScopeOf for an ask, graphstore.CommentScope for a comment, the document's own for a
+// block - and, for a document, its row's id, its issue, whether a removal can take the row away,
+// which a later row's create then takes the address of again (removableDocument,
+// ownLiveStatement), and whether it is retired (retiredDocument). past_bound marks a row whose
+// address is past the store's bound, which every writer leaves out of the store - a document whose
+// ref_key is, a block whose address is, and a comment one of whose relations names such a document
+// - and which the census counts as a class of its own rather than as a row without a node. Each
+// kind is named by its constant, filled in by scopedRowsSQL, so a renamed kind cannot leave its
+// rows uncounted.
 const scopedRows = `
-	with recursive threads (id, root) as (
-		select m.id, m.id from messages m where m.issue_key is null and m.in_reply_to is null
-		union all
-		select m.id, thread.root from messages m join threads thread on m.in_reply_to = thread.id
-		where m.issue_key is null
-	),
-	scoped (kind, id, project, parties, row_id, owner_key, removable, past_bound, retired) as (
+	with scoped (kind, id, project, parties, row_id, owner_key, removable, past_bound, retired) as (
 		select 'KIND_ISSUE', i.key, i.project_key, null::text[], null::text, null::text, false, false, false from issues i
 		union all
 		select 'KIND_ARTIFACT', a.ref_key, a.project_key, ARTIFACT_PARTIES, a.id::text, a.issue_key, REMOVABLE_DOCUMENT,
@@ -117,13 +112,6 @@ const scopedRows = `
 		       false
 		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 		union all
-		select 'KIND_MESSAGE', m.id::text, i.project_key,
-		       case when m.issue_key is null then MESSAGE_PARTIES end, null::text, null::text, false, false, false
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join threads thread on thread.id = m.id
-		left join messages root on root.id = thread.root
-		union all
 		select 'KIND_COMMENT', c.id::text, coalesce(i.project_key, owner.project_key),
 		       case when coalesce(i.project_key, owner.project_key) is null then COMMENT_PARTIES end, null::text, null::text, false,
 		       c.node_kind is null and (coalesce(octet_length(anchor.ref_key) > ADDRESS_BOUND, false)
@@ -133,25 +121,35 @@ const scopedRows = `
 		left join issues i on i.key = c.issue_key
 		left join artifacts anchor on anchor.id = (c.anchor->>'artifact_id')::uuid
 		left join artifacts owner on owner.id = c.artifact_id
+		left join comments head on head.id = c.reply_to
 		union all
 		select 'KIND_BLOCK', d.node_id, a.project_key, BLOCK_PARTIES, null::text, null::text, false,
 		       octet_length(d.node_id) > ADDRESS_BOUND, false
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 	)`
 
+// commentParties is graphstore.CommentScope's parties of the comments row c, read beside its
+// document owner and its thread head (scopedRows): the session of the conversation whose file it
+// is on, else the thread head's author and its owner, the session of its own conversation or the
+// role its carried mark names, else none.
+var commentParties = `case
+		when owner.session_id is not null then ` + sessionParties("owner.session_id") + `
+		when c.direct_session_id is not null
+			then ` + partiesOf(authorParty("coalesce(head.author, c.author)"), `'`+graphstore.KindSession+`:' || c.direct_session_id`) + `
+		when c.carried_role is not null then ` + partiesOf(authorParty("coalesce(head.author, c.author)"), "c.carried_role") + `
+	end`
+
 // scopedRowsSQL is scopedRows with its parts filled in.
 var scopedRowsSQL = strings.NewReplacer(
 	"KIND_ISSUE", graphstore.KindIssue,
 	"KIND_ARTIFACT", graphstore.KindArtifact,
 	"KIND_ASK", graphstore.KindAsk,
-	"KIND_MESSAGE", graphstore.KindMessage,
 	"KIND_COMMENT", graphstore.KindComment,
 	"KIND_BLOCK", refs.BlockNodeKind,
 	"ADDRESS_BOUND", strconv.Itoa(graphstore.MaxAddressBytes),
 	"ARTIFACT_PARTIES", sessionParties("a.session_id"),
 	"ASK_PARTIES", sessionParties("a.session_id"),
-	"MESSAGE_PARTIES", partiesOf(authorParty("root.author"), "root.target"),
-	"COMMENT_PARTIES", sessionParties("owner.session_id"),
+	"COMMENT_PARTIES", commentParties,
 	"BLOCK_PARTIES", sessionParties("a.session_id"),
 	"REMOVABLE_DOCUMENT", removableDocument("a"),
 	"RETIRED_DOCUMENT", retiredDocument("a"),
@@ -202,8 +200,8 @@ const (
 )
 
 // orphanKindList is the kinds the census reads the state and the node side of too, as a SQL list:
-// the kinds the backfill writes a node for from their rows (objectKinds) - an issue, a document,
-// an ask and a message - whose rows only their own creates write and only the removal of an
+// the kinds the backfill writes a node for from their rows (objectKinds) - an issue, a document
+// and an ask - whose rows only their own creates write and only the removal of an
 // untouched document deletes. A node of one of them stands while its row does: a build from
 // document nodes on, this one among them, states the node gone as its removal deletes the row, and
 // a build of the marked delete deleted no such row, since it kept a document's row and marked it.

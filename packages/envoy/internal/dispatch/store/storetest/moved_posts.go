@@ -2,6 +2,11 @@ package storetest
 
 import "fmt"
 
+// MovedPostsBaseMigration is the newest migration of the base this release stands on: a database
+// migrated through it holds the message tables as the base's writers leave them, and every
+// migration of this release sorts above it, so a merge of main or a restamp moves this one constant.
+const MovedPostsBaseMigration = 20261220151619
+
 // MovedPair is one pair of tables, or of rows of one table, that the mirror keeps equal while a
 // build that reads messages and a build that reads comments serve one database: a moved post's
 // message-side rows and their comment-side twins. Only tests read it: the column test, which
@@ -90,15 +95,17 @@ const (
 	) select id from up where parent is null)`
 	// movedOwnerSession is the session that owns m's thread: its head's session target with no
 	// issue, or, for a head to a role with no issue, the first session an attempt of it reached;
-	// none on an issue, and none for a role post no attempt has brought to a session yet.
+	// none on an issue, none for a role post no attempt has brought to a session yet, and none for a
+	// head whose target names neither a session nor a role.
 	movedOwnerSession = `(select case
 		when h.issue_key is not null then null
 		when h.target like 'session:%' then substring(h.target from 9)
-		else (select d.session_id from message_deliveries d where d.message_id = h.id and d.session_id <> '' order by d.attempt limit 1)
+		when h.target like 'role:%' then (select d.session_id from message_deliveries d where d.message_id = h.id and d.session_id <> '' order by d.attempt limit 1)
 	end from messages h where h.id = ` + movedThreadHead + `)`
-	// movedCarriedRole is the role a thread with no issue was sent to, which marks every post of
-	// it carried from a message.
-	movedCarriedRole = `(select case when h.issue_key is null and h.target like 'role:%' then h.target end
+	// movedCarriedRole is the target a thread with no issue was sent to where it names no session -
+	// a role, or a target of another form the base never writes but its check admits - which marks
+	// every post of it carried from a message.
+	movedCarriedRole = `(select case when h.issue_key is null and h.target not like 'session:%' then h.target end
 		from messages h where h.id = ` + movedThreadHead + `)`
 )
 
@@ -155,7 +162,8 @@ var MovedPairs = append([]MovedPair{
 			{"body", "body", Same},
 			{"created_at", "created_at", Same},
 			{"search", "search", Excluded("comments_search writes the comment's own vector, and none for a post with no issue and no document")},
-			{"in_reply_to", "answers", Same},
+			{"in_reply_to", "answers", Derived("the parent, which a moved reply that names none takes as its thread's head",
+				`c.answers is not distinct from m.in_reply_to or (c.answers is null and m.in_reply_to is not distinct from c.reply_to)`)},
 			{"in_reply_to", "reply_to", Derived("the head of the thread", `c.reply_to is not distinct from nullif(`+movedThreadHead+`, m.id)`)},
 			{"target", "direct_session_id", Derived("the session that owns the thread", `c.direct_session_id is not distinct from `+movedOwnerSession)},
 			{"target", "carried_role", Derived("the role the thread was sent to", `c.carried_role is not distinct from `+movedCarriedRole)},
@@ -186,9 +194,10 @@ var MovedPairs = append([]MovedPair{
 		MessageTable: "messages", CommentTable: "comment_mentions",
 		MessageKey: []string{"id", "target"}, CommentKey: []string{"comment_id", "target"},
 		Rows: MovedRows{
-			What:    "a carried message's target, with an attempt, as the mention of its comment",
+			What:    "a carried message's target, with an attempt, as the mention of its comment; a moved reply's other mentions have no message side",
 			Message: "target is not null and exists (select from message_deliveries d where d.message_id = messages.id)",
-			Comment: "comment_id in (select messages.id from messages)",
+			Comment: `comment_id in (select m.id from messages m where m.target = comment_mentions.target
+				and exists (select from message_deliveries d where d.message_id = m.id))`,
 		},
 		Columns: []MovedColumn{
 			{"", "delivery", Derived("the mode of the message's first attempt",
@@ -275,9 +284,9 @@ var MovedPairs = append([]MovedPair{
 		MessageKey: []string{"message_id", "block_id", "to_kind", "to_id", "kind"},
 		CommentKey: []string{"comment_id", "block_id", "to_kind", "to_id", "kind"},
 		Rows: MovedRows{
-			What:    "a moved post's block references",
-			Message: "true",
-			Comment: "comment_id in (select messages.id from messages)",
+			What:    "a moved post's block references; a post with no issue holds them on the comment side alone",
+			Message: "message_id in (select messages.id from messages where messages.issue_key is not null)",
+			Comment: "comment_id in (select messages.id from messages where messages.issue_key is not null)",
 		},
 		Columns: []MovedColumn{
 			movedNode("from_node", "from_node"),
@@ -432,9 +441,9 @@ var MovedPairs = append([]MovedPair{
 		MessageTable: "refs", CommentTable: "refs",
 		MessageKey: []string{"from_id", "to_kind", "to_id"}, CommentKey: []string{"from_id", "to_kind", "to_id"},
 		Rows: MovedRows{
-			What:    "a moved post's own references, a message row and its comment row",
-			Message: "from_kind = 'message'",
-			Comment: "from_kind = 'comment' and from_id in (select messages.id::text from messages)",
+			What:    "a moved post's own references, a message row and its comment row; a post with no issue holds them on the comment side alone",
+			Message: "from_kind = 'message' and from_id in (select messages.id::text from messages where messages.issue_key is not null)",
+			Comment: "from_kind = 'comment' and from_id in (select messages.id::text from messages where messages.issue_key is not null)",
 		},
 		Columns: []MovedColumn{
 			movedKind("from_kind", "message", "comment"),

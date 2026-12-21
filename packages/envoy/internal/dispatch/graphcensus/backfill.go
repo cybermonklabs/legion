@@ -702,11 +702,11 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 // rows. Where that guess is under one batch, a walk's plan reads every row still naming no node
 // through a bitmap and sorts them, once per batch, rather than reading one batch in order from the
 // cursor through the index that keeps it (document_blocks_naming_no_node,
-// block_refs_naming_no_node, comments_pkey): measured on a seeded copy of the schema the deploy
-// leaves, every comment batch read all 28,338 comments naming no node, and every block batch of a
-// tenth of that copy's blocks read all 27,405 of them. The statement samples each table's pages
-// as any analysis does, whatever the table's size, takes SHARE UPDATE EXCLUSIVE, which no read or
-// write waits on, and writes only the statistics catalog.
+// block_refs_naming_no_node, comments_naming_no_node): measured on a seeded copy of the schema the
+// deploy leaves, every comment batch read all 28,338 comments naming no node, and every block batch
+// of a tenth of that copy's blocks read all 27,405 of them. The statement samples each table's
+// pages as any analysis does, whatever the table's size, takes SHARE UPDATE EXCLUSIVE, which no
+// read or write waits on, and writes only the statistics catalog.
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
 
 // analyzeWalkedColumns runs walkedColumnsAnalysis.
@@ -722,18 +722,20 @@ type BackfillIndex struct {
 	Version int
 }
 
-// BackfillIndexes are the indexes the backfill's reads stand on (migrations 20261119020700 to
-// 20261119021000): the two its batches probe events through for each row's event
-// (BlockRowsStatement, CommentRowsStatement), and the two its walks read one batch through in
-// their order (BlockRowsStatement, BlockRefRowsStatement). Without any one of them, each batch of
-// that read reads a whole table, and the run takes time growing with the square of the data: on a
-// seeded database of 270,539 blocks and 28,338 comments the block and comment passes took 31
-// minutes without them.
+// BackfillIndexes are the indexes the backfill's reads stand on: the three its batches probe events
+// through for each row's event (BlockRowsStatement, and CommentRowsStatement, which reads a moved
+// post's message event through the index the past-time reads made, 20261120140004), and the three
+// its walks read one batch through in their order (BlockRowsStatement, BlockRefRowsStatement,
+// CommentRowsStatement). Without any one of them, each batch of that read reads a whole table, and
+// the run takes time growing with the square of the data: on a seeded database of 270,539 blocks
+// and 28,338 comments the block and comment passes took 31 minutes without the first four.
 var BackfillIndexes = []BackfillIndex{
 	{Name: "events_artifact_version_number", Version: 20261119020700},
 	{Name: "events_comment_created_id", Version: 20261119020800},
 	{Name: "document_blocks_naming_no_node", Version: 20261119020900},
 	{Name: "block_refs_naming_no_node", Version: 20261119021000},
+	{Name: "events_message_state", Version: 20261120140004},
+	{Name: "comments_naming_no_node", Version: 20261221081000},
 }
 
 const backfillIndexesNotUsable = `

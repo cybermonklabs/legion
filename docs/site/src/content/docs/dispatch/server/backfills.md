@@ -165,6 +165,15 @@ So a build of rule 1 that drains a document a build of rule 2 marked, during a r
 The tick's `owed_documents` and the sizing's backlog count only the documents the build lists (`TestABuildsBacklogCountsOnlyTheDocumentsItLists`).
 Migration `20261120122600`'s column defaults are constants kept in the catalog, so it rewrites no row, and every row that stands reads rule 1.
 
+Release 1, which makes every stored message a comment with the same id, gives the block-index tick two arms for the moved posts, which the migrations' copy and mirror cannot fill.
+The first copies each moved post's windows, the `message_block` rows of `embeddings`, to its comment as `comment_block` rows (`docs.CopyMovedEmbeddings`), at most three rows in a transaction and for at most 5 s a tick, from the cursor in `embeddings_copy`.
+A batch only tries each post's owner lock and its `meaning_vectors_sync` keys, and ends at once where a writer holds one, so no writer waits on the copy for longer than one batch.
+Once the pass has passed the last row, it records `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` sets `embeddings_copy.done`; from then on each tick reads that row alone.
+The second records the block texts of each revision the copy and the mirror queue in `comment_block_texts_owed` (`drainMovedBlockTexts`), splitting that revision's body as the comment's own index does, at most 200 posts and for at most 2 s a tick, and reads a queue that is gone as empty.
+A tick that leaves rows of either is full, so the next tick comes 2 s later.
+Neither the tick's drains nor its window arm list a `message` row: the comment twin owes what the message owes, and the mirror carries each settle to the message side.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
+
 A row the release before this one deleted is nothing the run reads.
 That release, indexing a version of a document the store has stated, deletes the `document_blocks` row of each block the version drops and the `block_refs` row of each link a block stops holding, and it states no node `gone` and retracts no tuple.
 No row is left to read, and a node stated `gone` because its row is missing would be a repair.

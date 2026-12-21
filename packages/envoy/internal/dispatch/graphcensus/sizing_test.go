@@ -795,6 +795,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Database: database, Drive: backfill(backfillBlockRefs),
 		Counts: map[StoredKind][]string{{refs.BlockNodeKind, "mentions"}: {"block_ref"}},
 	}, {
+		// The comment pass states the comment and the two the mirror carried from the message and
+		// its session's reply, each with its author, the session's node among them.
 		Name: commentBatchDrive, Sites: []string{"refs/comment_nodes.go#Queue"},
 		Database: database, Drive: backfill(backfillComments),
 		Counts: map[StoredKind][]string{
@@ -807,6 +809,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.TupleRecordedAs}:      {"author_alias"},
+			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
 		Name: roleBatchDrive, Sites: []string{"graphcensus/backfill_roles.go#writeRoleBatch"},
@@ -826,8 +830,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		// The backfill's pass over the issues, documents, asks and messages the build before the
-		// store wrote: each one's node and its visibility, state and project, as its create states
+		// The backfill's pass over the issues, documents and asks the build before the store
+		// wrote: each one's node and its visibility, state and project, as its create states
 		// them. The seeded history's are all in project CORE, so none states parties.
 		Name: objectBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeObjectBatch"},
 		Database: database, Drive: passes(backfillObjectNodes),
@@ -841,9 +845,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindAsk, graphstore.AttributeVisibility}:      {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeState}:           {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeProject}:         {graphstore.KindAsk},
-			{graphstore.KindMessage, graphstore.AttributeVisibility}:  {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeState}:       {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeProject}:     {graphstore.KindMessage},
 		},
 	}, {
 		// The backfill's fill of the project of a node an earlier build stored with none: the
@@ -1182,7 +1183,9 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 	}
 	want := map[string]sizedTerm{
-		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
+		// The comment, and the message and its session's reply, which the mirror carries to two
+		// comments the comment pass states, each with its author.
+		"comment": {tuples: 3, writes: 3}, "authored_by": {tuples: 1, writes: 3}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
 		// sizer, and the copy the fallback pass published to ses_copy.

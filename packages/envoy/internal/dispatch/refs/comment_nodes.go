@@ -31,11 +31,45 @@ const CommentStoreJoins = `
 var CommentInTheStore = `(anchor.ref_key is null or octet_length(anchor.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `)
 		  and (owner.ref_key is null or octet_length(owner.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `)`
 
+// CommentScopeJoins follows `from comments c` and CommentStoreJoins: the comment's issue, and the
+// head of its thread, which a reply's reply_to names, whose author CommentScopeColumns reads.
+const CommentScopeJoins = `
+		left join issues issue on issue.key = c.issue_key
+		left join comments head on head.id = c.reply_to`
+
+// CommentScopeColumns are what graphstore.CommentScope reads a comment's scope from, over c with
+// CommentStoreJoins and CommentScopeJoins: the project of its issue or its document, the session of
+// the conversation whose file it is on, the session of its own conversation, the role a carried
+// post's mark names, and its thread head's author, its own on a head. CommentScopeRow scans them.
+const CommentScopeColumns = `coalesce(issue.project_key, owner.project_key, ''), coalesce(owner.session_id, ''),
+		       coalesce(c.direct_session_id, ''), coalesce(c.carried_role, ''), coalesce(head.author, c.author)`
+
+// CommentScopeRow is one comment's CommentScopeColumns as a read scans them (Targets).
+type CommentScopeRow struct {
+	project, fileSession, directSession, carriedRole string
+	head                                             []byte
+}
+
+// Targets are the scan targets of CommentScopeColumns, in their order.
+func (r *CommentScopeRow) Targets() []any {
+	return []any{&r.project, &r.fileSession, &r.directSession, &r.carriedRole, &r.head}
+}
+
+// Scope is the project or the parties of the comment's node (graphstore.CommentScope).
+func (r CommentScopeRow) Scope() (string, []string, error) {
+	var head model.Actor
+	if err := json.Unmarshal(r.head, &head); err != nil {
+		return "", nil, fmt.Errorf("read the author of a comment's thread head: %w", err)
+	}
+	project, parties := graphstore.CommentScope(r.project, r.fileSession, r.directSession, r.carriedRole, head)
+	return project, parties, nil
+}
+
 // commentRow is one comments row the comment write reads (CommentsNamingNoNode): its id, its
 // author as the row stored it, when it was written, the addresses of the artifact it is anchored
 // to and the artifact that owns it, the event that stored it, and the project its issue or its
-// document belongs to or the parties of the conversation that holds it (graphstore.SessionScope),
-// which its node carries.
+// document belongs to or the parties of the conversation that holds it (CommentScopeRow), which
+// its node carries.
 type commentRow struct {
 	id        string
 	author    model.Actor
@@ -61,10 +95,9 @@ func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, ca
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.author, c.created_at,
 		       coalesce(anchor.ref_key, ''), coalesce(owner.ref_key, ''), named.cause,
-		       coalesce(issue.project_key, owner.project_key, ''), coalesce(owner.session_id, '')
+		       `+CommentScopeColumns+`
 		from unnest($1::uuid[], $2::bigint[]) as named (id, cause)
-		join comments c on c.id = named.id`+CommentStoreJoins+`
-		left join issues issue on issue.key = c.issue_key
+		join comments c on c.id = named.id`+CommentStoreJoins+CommentScopeJoins+`
 		where c.node_kind is null and `+CommentInTheStore+`
 		order by c.id
 	`, ids, causes)
@@ -80,8 +113,11 @@ func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, ca
 
 // LockCommentOwners takes the owner lock of every comment of ids (store.LockOwners): its issue's,
 // or the document's that owns a comment on a document no issue owns, the lock every writer of a
-// comments row takes before it reads what it writes. A comment's owner never moves, so the owners
-// are read plainly first and the rows a writer goes on to write are read again under the locks.
+// comments row takes before it reads what it writes. A comment's issue and document never move,
+// so the owners are read plainly first and the rows a writer goes on to write are read again under
+// the locks. A comment on neither, a post of a direct conversation or a carried post to a role,
+// has no owner lock (store.OwnerOf), and the session that owns it can move once, so its own row is
+// locked for no key update, after the owner locks, as each write of such a post locks it.
 // A comment no row holds names no owner.
 func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
 	if len(ids) == 0 {
@@ -108,7 +144,17 @@ func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
 	}
-	return store.LockOwners(ctx, tx, owners...)
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		select 1 from comments
+		where id = any($1::uuid[]) and issue_key is null and artifact_id is null
+		order by id for no key update
+	`, ids); err != nil {
+		return fmt.Errorf("lock the rows of the comments of %d that no owner holds: %w", len(ids), err)
+	}
+	return nil
 }
 
 // scanCommentRows reads every row of rows, a read of commentRow's columns in its order, and
@@ -119,14 +165,17 @@ func scanCommentRows(rows pgx.Rows) ([]commentRow, error) {
 	for rows.Next() {
 		var row commentRow
 		var author []byte
-		var session string
-		if err := rows.Scan(&row.id, &author, &row.createdAt, &row.anchor, &row.owner, &row.event, &row.project, &session); err != nil {
+		var scope CommentScopeRow
+		if err := rows.Scan(append([]any{&row.id, &author, &row.createdAt, &row.anchor, &row.owner, &row.event}, scope.Targets()...)...); err != nil {
 			return nil, fmt.Errorf("read a comment naming no node: %w", err)
 		}
 		if err := json.Unmarshal(author, &row.author); err != nil {
 			return nil, fmt.Errorf("read the author of comment %s: %w", row.id, err)
 		}
-		row.project, row.parties = graphstore.SessionScope(row.project, session)
+		var err error
+		if row.project, row.parties, err = scope.Scope(); err != nil {
+			return nil, fmt.Errorf("read the scope of comment %s: %w", row.id, err)
+		}
 		batch = append(batch, row)
 	}
 	return batch, rows.Err()

@@ -56,6 +56,10 @@ var ProjectedColumns = map[string]map[string]string{
 		// the backfill takes as the cause of every tuple it states for the comment
 		// (graphcensus's readCommentRows).
 		"issue_key": "the comment's tuples, as the event that is their cause",
+		// The session that owns a post on no issue and no document is one of the parties of its
+		// node, and the one that moves: the mirror's trigger sets it once, for a carried post to a
+		// role, when an attempt reaches a session (graphstore.CommentScope).
+		"direct_session_id": "the comment's node, as one of its parties",
 	},
 	"document_blocks": {
 		"node_kind":    "the row's node",

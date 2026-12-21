@@ -9,30 +9,33 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedPostsBaseMigration is the newest migration of the base this release stands on: a database
-// migrated through it holds the message tables as the base's writers leave them, and every
-// migration of this release sorts above it.
-const movedPostsBaseMigration = 20261220151619
-
 // movedPairsCopiedLater are the pairs the migrations do not carry: the moved posts' windows are
-// carried by the background vector copy, so their pair is compared once that copy runs here.
+// carried by the background vector copy (docs.CopyMovedEmbeddings), so their pair is compared once
+// that copy has run here to its end.
 var movedPairsCopiedLater = []string{"embeddings"}
+
+// movedCopyRuns bounds the runs of the vector copy the carry test makes before it gives up: each
+// run copies for its time budget, and the seeded shapes hold a few dozen windows at most.
+const movedCopyRuns = 100
 
 // TestEachMessageShapeIsCarriedIntoItsComment writes one post of each shape a base build stores as
 // a message (storetest.SeedMessageShapes) into a database migrated through the base's newest
 // migration, applies this release's migrations as the next boot does, and compares each pair of
 // storetest.MovedPairs row by row and column by column by its rule, naming the shape, the table
-// and the column of each difference, and each comment-side table or column the catalog lacks.
-// Production change that fails it: a migration of this release that leaves a moved post, or a row
-// that names one, without its comment-side twin, or writes a twin whose column breaks its rule.
+// and the column of each difference, and each comment-side table or column the catalog lacks; the
+// moved posts' windows it compares once the vector copy has run until embeddings_copy.done.
+// Production change that fails it: a migration of this release, or the vector copy, that leaves a
+// moved post, or a row that names one, without its comment-side twin, or writes a twin whose
+// column breaks its rule.
 func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := store.OpenMigratedTestStoreForTest(t, movedPostsBaseMigration)
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
@@ -53,10 +56,28 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	}
 
 	catalog := readMovedCatalog(t, database)
+	var later []storetest.MovedPair
 	for _, pair := range storetest.MovedPairs {
 		if slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
+			later = append(later, pair)
 			continue
 		}
+		compareMovedPair(t, ctx, database, catalog, pair, shapes)
+	}
+
+	for runs := 1; ; runs++ {
+		done, err := docs.CopyMovedEmbeddings(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("copy the moved posts' windows: %v", err)
+		}
+		if done {
+			break
+		}
+		if runs == movedCopyRuns {
+			t.Fatalf("the copy of the moved posts' windows is not done after %d runs", movedCopyRuns)
+		}
+	}
+	for _, pair := range later {
 		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 }

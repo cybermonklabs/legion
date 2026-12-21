@@ -172,11 +172,16 @@ func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 	requireStoreCensusZero(t, database, "after the queued message was answered")
 }
 
-// requireStoreCensusZero takes the store census over database as `envoy-dispatch census --store`
-// takes it and fails unless it read no difference in either direction over any kind. It reports
-// every kind it read, so a failure says which side of which kind drifted.
+// requireStoreCensusZero runs the graph census's object pass to the end, as each block-index tick
+// runs it on a server, so a comment the mirror carried from a message gets its node as it does on
+// a real database. It then takes the store census over database as `envoy-dispatch census
+// --store` takes it and fails unless it read no difference in either direction over any kind. It
+// reports every kind it read, so a failure says which side of which kind drifted.
 func requireStoreCensusZero(t *testing.T, database *store.Store, what string) {
 	t.Helper()
+	if _, err := graphcensus.WriteOwedObjectNodes(context.Background(), database, 0); err != nil {
+		t.Fatalf("run the object pass %s: %v", what, err)
+	}
 	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)

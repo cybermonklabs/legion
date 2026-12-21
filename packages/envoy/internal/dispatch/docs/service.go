@@ -426,6 +426,14 @@ type Service struct {
 	// the first retry wait, bounds other than the server's, and hooks that park a batch or watch
 	// its transactions (taskProgressTest). Nil outside tests.
 	taskProgressTest *taskProgressTest
+	// afterTextsQueueCheck runs in the block-index tick's texts arm once it has read whether the
+	// catalog holds comment_block_texts_owed and before it reads the queue
+	// (drainMovedBlockTexts). Nil outside tests; tests use it to drop the queue in that window, as
+	// the build that deletes the message tables does once the queue is empty.
+	afterTextsQueueCheck func()
+	// movedTextsPosts, where a test sets it, is the most moved posts one tick's texts arm drains
+	// in place of movedTextsBatch, so a test reaches a full tick with a few posts.
+	movedTextsPosts int
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
 	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
 	// tests; tests use it to find the room ahead of the store's head in that window.

@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -10,22 +11,50 @@ import (
 )
 
 // backfillComments writes a node and the facts its row is the projection of for every comment
-// written before the store existed: the artifact it is anchored to and the artifact that owns it
-// where it has them (graphstore.CommentFacts, as api's commentStored states them), the base
-// attributes graphstore.Write states for every node it makes - its visibility and its state, and
-// its project or its parties where it belongs to one - and who wrote it, as
-// graphstore.QueueAuthored states that (graphstore.AuthorFacts). A comment of a conversation
-// between a party graphstore.PartiesValue refuses is skipped (partiesRefused).
+// that names none (writeCommentRows): one written before the store existed, and one the copy or
+// the mirror carried from a message. It answers how many such comments remain.
 func backfillComments(ctx context.Context, database *store.Store) (KindBackfill, error) {
-	done := KindBackfill{Kind: graphstore.KindComment}
-	after := "00000000-0000-0000-0000-000000000000"
+	done, _, err := writeCommentRows(ctx, database, nil)
+	if err != nil {
+		return done, err
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from comments c`+refs.CommentStoreJoins+`
+		where c.node_kind is null and `+refs.CommentInTheStore+`
+	`).Scan(&done.Remaining); err != nil {
+		return done, fmt.Errorf("count the comments still naming no node: %w", err)
+	}
+	done.Complete = done.Remaining == 0
+	return done, nil
+}
+
+// writeCommentRows writes a node and the facts its row is the projection of for every comment
+// naming no node, walking them one batch at a time from the start of their key: the artifact it is
+// anchored to and the artifact that owns it where it has them (graphstore.CommentFacts, as api's
+// commentStored states them), the base attributes graphstore.Write states for every node it makes -
+// its visibility and its state, and its project or its parties where it belongs to one
+// (graphstore.CommentScope) - and who wrote it, as graphstore.QueueAuthored states that
+// (graphstore.AuthorFacts). A comment of a conversation between a party graphstore.PartiesValue
+// refuses is skipped (partiesRefused), counted in Skipped, before any transaction opens.
+//
+// Each batch that gives a comment its node spends one of budget's batches, nil being no bound; once
+// budget is spent the walk reads whether a comment a pass can write is left (more) and writes
+// nothing more. A comment the walk writes leaves the rows it reads, so the next walk, which starts
+// at the start of the key again, reads on past it.
+func writeCommentRows(ctx context.Context, database *store.Store, budget *int) (done KindBackfill, more bool, err error) {
+	done = KindBackfill{Kind: graphstore.KindComment}
+	after := zeroUUID
 	for {
+		if budget != nil && *budget == 0 {
+			left, err := writableCommentLeft(ctx, database, after)
+			return done, left, err
+		}
 		ids, causes, refused, err := readCommentRows(ctx, database, after)
 		if err != nil {
-			return done, err
+			return done, false, err
 		}
 		if len(ids) == 0 {
-			break
+			return done, false, nil
 		}
 		after = ids[len(ids)-1]
 		writable := make([]string, 0, len(ids))
@@ -40,24 +69,38 @@ func backfillComments(ctx context.Context, database *store.Store) (KindBackfill,
 		if len(writable) > 0 {
 			rows, nodes, tuples, err := writeCommentBatch(ctx, database, writable, writableCauses)
 			if err != nil {
-				return done, err
+				return done, false, err
 			}
 			done.Rows += rows
 			done.Nodes += nodes
 			done.Tuples += tuples
+			if budget != nil && rows > 0 {
+				*budget--
+			}
 		}
 		if len(ids) < backfillBatch {
-			break
+			return done, false, nil
 		}
 	}
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from comments c`+refs.CommentStoreJoins+`
-		where c.node_kind is null and `+refs.CommentInTheStore+`
-	`).Scan(&done.Remaining); err != nil {
-		return done, fmt.Errorf("count the comments still naming no node: %w", err)
+}
+
+// writableCommentLeft answers whether a comment naming no node after the id after is one a pass
+// can write, one whose parties the store takes, reading one batch at a time until it finds one or
+// none is left.
+func writableCommentLeft(ctx context.Context, database *store.Store, after string) (bool, error) {
+	for {
+		ids, _, refused, err := readCommentRows(ctx, database, after)
+		if err != nil || len(ids) == 0 {
+			return false, err
+		}
+		if slices.Contains(refused, false) {
+			return true, nil
+		}
+		if len(ids) < backfillBatch {
+			return false, nil
+		}
+		after = ids[len(ids)-1]
 	}
-	done.Complete = done.Remaining == 0
-	return done, nil
 }
 
 func readCommentRows(ctx context.Context, database *store.Store, after string) (ids []string, causes []int64, refused []bool, err error) {
@@ -67,27 +110,36 @@ func readCommentRows(ctx context.Context, database *store.Store, after string) (
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, session string
+		var id string
 		var cause int64
-		if err := rows.Scan(&id, &cause, &project, &session); err != nil {
+		var scope refs.CommentScopeRow
+		if err := rows.Scan(append([]any{&id, &cause}, scope.Targets()...)...); err != nil {
 			return nil, nil, nil, fmt.Errorf("read a comment naming no node: %w", err)
 		}
-		_, parties := graphstore.SessionScope(project, session)
+		_, parties, err := scope.Scope()
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read the scope of comment %s: %w", id, err)
+		}
 		ids, causes, refused = append(ids, id), append(causes, cause), append(refused, partiesRefused(parties))
 	}
 	return ids, causes, refused, rows.Err()
 }
 
 // CommentRowsStatement is readCommentRows' selection: at most $2 of the comments naming no node
-// whose relations fit the store's bound, past the comment $1, in id order, each with the first
-// comment.created event that names it, or $3, the store's sentinel, where none does, and the
-// project and the session its node would be scoped to.
+// whose relations fit the store's bound, past the comment $1, in id order, each with the event
+// that stored it, or $3, the store's sentinel, where none did, and what its node's scope is read
+// from (refs.CommentScopeColumns). The comments naming no node are what comments_naming_no_node
+// (migration 20261221081000) holds, in this order, so a walk reads one batch of that index from the
+// cursor on, and a walk with nothing to write reads an empty index.
 //
-// The event is read once per comment, and each such read probes events_comment_created_id
-// (migration 20261119020800) by the comment, whose expression it compares as that index writes it,
-// and whose predicate its own type clause proves: with no index to serve it, each one read the
-// whole of events, so a run took time growing with the square of the data
-// (TestTheBackfillsEventReadsProbeTheirIndexes).
+// The event that stored a comment is the first comment.created that names it, and for a moved post,
+// a comment the copy or the mirror carried from a message, the first message.created or, for a
+// reply, message.answered that names the message, whose id the comment keeps: such a comment has
+// no comment.created. Each is read once per comment, and each read probes an index of its own by
+// the comment, whose expression it compares as that index writes it, and whose predicate its own
+// type clause proves: events_comment_created_id (migration 20261119020800) and events_message_state
+// (migration 20261120140004). With no index to serve it, each one read the whole of events, so a run
+// took time growing with the square of the data (TestTheBackfillsEventReadsProbeTheirIndexes).
 var CommentRowsStatement = `
 		select c.id::text,
 		       coalesce((
@@ -97,10 +149,14 @@ var CommentRowsStatement = `
 			  and e.type = 'comment.created'
 			  and e.payload->>'id' = c.id::text
 			order by e.id limit 1
-		       ), $3),
-		       coalesce(issue.project_key, owner.project_key, ''), coalesce(owner.session_id, '')
-		from comments c` + refs.CommentStoreJoins + `
-		left join issues issue on issue.key = c.issue_key
+		       ), case when c.moved then (
+			select e.id from events e
+			where e.type in ('message.created', 'message.answered')
+			  and e.payload->>'id' = c.id::text
+			order by e.id limit 1
+		       ) end, $3),
+		       ` + refs.CommentScopeColumns + `
+		from comments c` + refs.CommentStoreJoins + refs.CommentScopeJoins + `
 		where c.node_kind is null and c.id > $1::uuid and ` + refs.CommentInTheStore + `
 		order by c.id
 		limit $2

@@ -198,8 +198,9 @@ func enqueueWindow(t *testing.T, q querier, kind, ownerKey, suffix, text string,
 }
 
 // seedEveryKind writes the items of seedItems and the one window each of their indexers would
-// write for them, and returns how many embeddings rows that leaves: the issue's and one window
-// for each item.
+// write for them, and returns how many embeddings rows that leaves: the issue's, one window for
+// each item, and, where the triggers fire, the comment_block twin the mirror gives the message's
+// window, since every stored message is a comment with the same id.
 func seedEveryKind(t *testing.T, q querier, project string) int {
 	t.Helper()
 	items := seedItems(t, q, project)
@@ -210,7 +211,12 @@ func seedEveryKind(t *testing.T, q querier, project string) int {
 	enqueueWindow(t, q, "ask_part", "ask/"+items.answered, "b1",
 		"Which region?\n\nWhich region?\n\nus\n\neu\n\neu — eu, for latency", "b1", "b2", "b3", "b4")
 	enqueueWindow(t, q, "message_block", "message/"+items.message, "b1", "Ünïcödé title — 日本語 ✓ 🚀\n\nMessage — ✉", "b1")
-	return 6
+	var twins int
+	if err := q.QueryRow(context.Background(), `select count(*) from embeddings where kind = 'comment_block' and id = $1`,
+		"comment/"+items.message+"#b1").Scan(&twins); err != nil {
+		t.Fatalf("count the twin of the message's window: %v", err)
+	}
+	return 6 + twins
 }
 
 // seedWindowsAgain rewrites every window the database holds with the text and the covers it

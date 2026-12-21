@@ -122,15 +122,15 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another, the
-// broker's hold store's five writers share a third and the relay's two claim statements share a
-// fourth - and each says why. Everything else on the list holds the item's owner, which is what
-// makes the advisory lock at refs.LockItemOwner enough: those that take it in a transaction they
-// open are rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go),
-// and those that write inside a transaction their caller opened rest on the lock that caller
-// took, which no test here or there drives; the gap map (itemRowLockNoRow,
-// item_writer_census_test.go) names each with why, and
+// Twenty-two entries take no owner lock - ten exceptions, since cmd/dispatch-seed's three loaders
+// share one, the moved posts' fixture's three writers share another, the migration runners' four
+// writers of their version tables share a third, the broker's hold store's five writers share a
+// fourth and the relay's two claim statements share a fifth - and each says why. Everything else
+// on the list holds the item's owner, which is what makes the advisory lock at
+// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
+// table, which proves it by holding it (item_row_owner_lock_test.go), and those that write inside
+// a transaction their caller opened rest on the lock that caller took, which no test here or there
+// drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any
 // of them still takes or holds it is read off no entry here.
 //
@@ -294,6 +294,11 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/storetest/message_shapes.go": {
+		"SeedMessageShapes": shapeFixtureException,
+		"citedBlock":        shapeFixtureException,
+		"message":           shapeFixtureException,
+	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
 		"writeFixes": versionTableException,
@@ -316,6 +321,15 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+// shapeFixtureException is why the moved posts' fixture (storetest.SeedMessageShapes) is on the
+// census with no lock. It writes one message of each shape a release before this one stored, as
+// that release's writers left them, into a test's own database before the test starts any writer
+// there, so while it writes there is no other writer for a lock to serialise it against.
+const shapeFixtureException = "none, and none to take: storetest.SeedMessageShapes is a test " +
+	"fixture that writes the moved posts' shapes into a test's own database before the test " +
+	"starts any writer there, so while it writes there is no other writer for a lock to " +
+	"serialise it against"
 
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table

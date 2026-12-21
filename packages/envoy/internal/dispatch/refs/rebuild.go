@@ -621,9 +621,14 @@ func (owed Owed) reindexable() bool {
 // at all. The two orders are the same - a uuid's canonical text is its bytes in lowercase hex,
 // hyphens at fixed positions - so the rows come back as they always did
 // (TestTheDrainSortsEachQueueByItsTablesID).
+//
+// Neither lists a `message` row: every stored message is a comment with the same id, and its
+// `comment` row owes the same, which the mirror carries both ways, so this build's drain of the
+// comment settles the message's row too.
 func (queue OwedQueue) listQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
+		where o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -631,7 +636,7 @@ func (queue OwedQueue) listQuery() string {
 func (queue OwedQueue) listAfterQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid)
+		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }

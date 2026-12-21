@@ -19,12 +19,13 @@ import (
 // TestTheBackfillGivesEveryRowItsNodeAndProject is the backfill of the project of every node,
 // which walks only the rows its marker does not mark. A database holds the rows a build
 // before the node writers wrote: an issue, its document, a project's document, a conversation's
-// file, an ask, a message on the issue, a direct message and its session's reply, with no node;
-// and a comment whose node the comment writer stored with no project. Before the run the census
-// names every one of them and ProjectComplete answers each; after it, every node is written in
-// its row's project or between its thread's parties, dated at its row's own created_at, the census
-// reads zero in every class and kind, and a second run writes nothing. Deleting one node is the
-// control: the census and ProjectComplete name exactly that row again.
+// file and an ask, with no node; the comments the copy carries from a message on the issue, a
+// direct message and its session's reply, with no node; and a comment whose node the comment writer
+// stored with no project. Before the run the census names every one of them and ProjectComplete
+// answers each; after it, every node is written in its row's project or between its conversation's
+// parties, dated at its row's own created_at, the census reads zero in every class and kind, and a
+// second run writes nothing. Deleting one node is the control: the census and ProjectComplete name
+// exactly that row again.
 func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -37,9 +38,8 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	for _, want := range []string{
 		"issue BACK-1: missing" + backfillCure, "artifact BACK-1/notes-md: missing" + backfillCure,
 		"artifact BACK/runbook-md: missing" + backfillCure,
-		"artifact agent/" + seeded.session + "/photo-png: missing" + backfillCure, "ask " + seeded.ask + ": missing" + backfillCure,
-		"message " + seeded.issueMessage + ": missing" + backfillCure, "message " + seeded.direct + ": missing" + backfillCure,
-		"message " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
+		"comment " + seeded.issueMessage + ": missing" + backfillCure, "comment " + seeded.direct + ": missing" + backfillCure,
+		"comment " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
 	} {
 		if !slices.Contains(before, want) {
 			t.Errorf("before the run ProjectComplete answers %v, which lacks %q", before, want)
@@ -63,9 +63,9 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		{graphstore.KindArtifact, "BACK/runbook-md", "BACK", nil, seeded.at},
 		{graphstore.KindArtifact, "agent/" + seeded.session + "/photo-png", "", []string{"session:" + seeded.session}, seeded.at},
 		{graphstore.KindAsk, seeded.ask, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.issueMessage, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.direct, "", direct, seeded.at},
-		{graphstore.KindMessage, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
+		{graphstore.KindComment, seeded.issueMessage, "BACK", nil, seeded.at},
+		{graphstore.KindComment, seeded.direct, "", direct, seeded.at},
+		{graphstore.KindComment, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
 		{graphstore.KindComment, seeded.comment, "BACK", nil, seeded.at},
 	} {
 		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
@@ -176,7 +176,8 @@ type seededRows struct {
 	comment                          string
 }
 
-// seedRowsWithoutNodes writes, by SQL alone, the rows a build before the node writers wrote, and a
+// seedRowsWithoutNodes writes, by SQL alone, the rows a build before the node writers wrote, the
+// comments the copy carries from messages, with no node and under the mirroring guard, and a
 // comment whose node a build before a node named its project stored with none.
 func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Store) seededRows {
 	t.Helper()
@@ -209,22 +210,16 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 		t.Fatalf("seed the ask: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, created_at)
-		values ($1, 'BACK-1', $2, 'On the issue.', $3)
-	`, seeded.issueMessage, alice, seeded.at); err != nil {
-		t.Fatalf("seed the issue message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, created_at)
-		values ($1, null, $2, 'Directly.', 'session:' || $3, $4)
-	`, seeded.direct, alice, seeded.session, seeded.at); err != nil {
-		t.Fatalf("seed the direct message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
-		values ($1, null, jsonb_build_object('kind', 'session', 'id', $2::text), 'Answered.', 'session:' || $2, $3, $4)
-	`, seeded.reply, seeded.session, seeded.direct, seeded.at.Add(time.Minute)); err != nil {
-		t.Fatalf("seed the session's reply: %v", err)
+		select set_config('dispatch.mirroring', 'on', true);
+		insert into comments (id, issue_key, author, body, created_at, moved)
+		values ('`+seeded.issueMessage+`', 'BACK-1', '`+alice+`', 'On the issue.', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, created_at, moved)
+		values ('`+seeded.direct+`', '`+alice+`', 'Directly.', '`+seeded.session+`', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at, moved)
+		values ('`+seeded.reply+`', jsonb_build_object('kind', 'session', 'id', '`+seeded.session+`'), 'Answered.',
+		        '`+seeded.session+`', '`+seeded.direct+`', '`+seeded.direct+`', '2026-11-01 12:01:00+00', true);
+	`); err != nil {
+		t.Fatalf("seed the comments the copy carried from the messages: %v", err)
 	}
 	// The comment writer of the build before stored the node with no project, then the row that
 	// names it.

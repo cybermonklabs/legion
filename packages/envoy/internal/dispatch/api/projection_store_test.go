@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -38,6 +39,62 @@ import (
 // written by the same transaction, before the row. They are the tables
 // censustest.ProjectedColumns lists, in order, so a table added there is one this test holds.
 var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+
+// movedPostsCommitBeforeTheirNodes is why the copy and the mirror write a comments row outside the
+// store: a moved post's row commits before its node, which release 1's comment pass
+// (graphcensus.WriteOwedObjectNodes) states for each node the copy and the triggers leave.
+const movedPostsCommitBeforeTheirNodes = "a moved post's row commits before its node, which the graph census's comment pass states for each node the copy and the mirror leave"
+
+// projectionWritingMigrations are the migrations that write a projected table outside the store,
+// by file name, each with its reason: the copy of the messages to comments and the migration that
+// creates the mirror's functions, which the trigger migrations run. They stay exempt for good,
+// since a migration file stays after the deletion of the mirror. Each must write a projected
+// table, so an entry that exempts nothing fails.
+var projectionWritingMigrations = map[string]string{
+	"20261221060000_mirror_functions.up.sql": movedPostsCommitBeforeTheirNodes,
+	"20261221070000_comments_copy.up.sql":    movedPostsCommitBeforeTheirNodes,
+}
+
+// projectionWritingFunction is a stored function exempt from requireNoStoredFunctionWritesAProjection
+// by its name and its body: the body the migration that creates it gives it, so a later create or
+// replace under the same name writes a body the exemption does not hold, and fails the check.
+type projectionWritingFunction struct {
+	name, migration, reason string
+}
+
+// projectionWritingFunctions are the mirror's functions whose bodies write a projected table, each
+// exempt until the deletion of the mirror drops it. Each must stand in the schema with the body its
+// migration creates and write a projected table, so an entry that exempts nothing fails.
+var projectionWritingFunctions = []projectionWritingFunction{
+	{name: "mirror_message_to_comment", migration: "20261221060000_mirror_functions.up.sql", reason: movedPostsCommitBeforeTheirNodes},
+	{name: "mirror_move_owner", migration: "20261221060000_mirror_functions.up.sql", reason: movedPostsCommitBeforeTheirNodes},
+}
+
+// createdFunctionBody is the body migration creates function name with: the text between the
+// dollar quotes that follow its `create [or replace] function name(`, which is what pg_proc.prosrc
+// holds of a function whose body is not stored parsed.
+func createdFunctionBody(t *testing.T, migration, name string) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("../store/migrations", migration))
+	if err != nil {
+		t.Fatalf("read migration %s: %v", migration, err)
+	}
+	at := regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?function\s+(?:public\.)?` + regexp.QuoteMeta(name) + `\s*\(`).FindIndex(text)
+	if at == nil {
+		t.Fatalf("migration %s creates no function %s", migration, name)
+	}
+	rest := string(text[at[1]:])
+	open := regexp.MustCompile(`\$[A-Za-z_]*\$`).FindStringIndex(rest)
+	if open == nil {
+		t.Fatalf("migration %s gives function %s no dollar-quoted body", migration, name)
+	}
+	tag := rest[open[0]:open[1]]
+	body, _, closed := strings.Cut(rest[open[1]:], tag)
+	if !closed {
+		t.Fatalf("migration %s leaves the body of function %s open", migration, name)
+	}
+	return body
+}
 
 // TestNoProjectionRowIsWrittenWithoutTheStore holds every writer of a projected table to the
 // one rule the projections rest on: a row of one of them is written only by a transaction that
@@ -102,8 +159,9 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 
 // requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
 // or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
-// no such column was ever written outside a writer. An update of another column, which restates
-// nothing the store holds, is listed.
+// no such column was ever written outside a writer, but the migrations projectionWritingMigrations
+// exempts, each of which must write one. An update of another column, which restates nothing the
+// store holds, is listed.
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
@@ -111,6 +169,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		t.Fatalf("read the migrations: %v", err)
 	}
 	read := 0
+	exempted := map[string]bool{}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
@@ -120,18 +179,29 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 			t.Fatalf("read migration %s: %v", entry.Name(), err)
 		}
 		read++
+		reason, exempt := projectionWritingMigrations[entry.Name()]
 		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {
-			if !clause.Held {
+			switch {
+			case !clause.Held:
 				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.Text)
-				continue
+			case exempt:
+				exempted[entry.Name()] = true
+				t.Logf("migration %s writes %s, exempt: %s: %s", entry.Name(), clause.Table, reason, clause.Text)
+			default:
+				t.Errorf("migration %s writes %s: %s", entry.Name(), clause.Table, clause.Text)
 			}
-			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.Table, clause.Text)
 		}
 	}
 	if read == 0 {
 		t.Fatal("no migration was read, so nothing was checked")
 	}
-	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", read)
+	for _, name := range slices.Sorted(maps.Keys(projectionWritingMigrations)) {
+		if !exempted[name] {
+			t.Errorf("projectionWritingMigrations exempts %s, which writes no projected table", name)
+		}
+	}
+	t.Logf("%d migrations read, none but the %d exempt making or unmaking a row of a projected table or setting a column a tuple projects",
+		read, len(projectionWritingMigrations))
 }
 
 // --- the fixture the Postgres halves run on ---------------------------------------------
@@ -222,19 +292,25 @@ func newProjectionRun(t *testing.T) *projectionRun {
 
 // requireNoStoredFunctionWritesAProjection reads the catalogue: no function of the schema and
 // no trigger makes or unmakes a row of a projected table or sets a column a tuple projects, so a
-// write hidden in plpgsql is found where the Go sources cannot show it. Each scan gathers every
-// such write it finds and fails on a set that is not empty, naming each row of it: a scan that
-// only logs its rows cannot fail.
+// write hidden in plpgsql is found where the Go sources cannot show it, but a function
+// projectionWritingFunctions exempts while it holds the body its migration creates, and a trigger
+// that runs one. Each scan gathers every such write it finds and fails on a set that is not empty,
+// naming each row of it: a scan that only logs its rows cannot fail. Each exempt function must
+// stand with its body and write a projected table, so an exemption that exempts nothing fails.
 func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
+	exempt := map[string]exemptFunction{}
+	for _, function := range projectionWritingFunctions {
+		exempt[function.name] = exemptFunction{body: createdFunctionBody(t, function.migration, function.name), reason: function.reason}
+	}
 	// prolang is the oid of a pg_language row, so the language is named through pg_language.
 	// An internal function's body is the name of a C entry point, not statements, so it is left
 	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
 	// language has, so comparing prolang with it left nothing out. A function whose body is
 	// stored parsed (begin atomic, or return) has an empty prosrc, and its statements are what
 	// pg_get_function_sqlbody prints, so each scan reads both.
-	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
+	functions, read, exempted := catalogueProjectionWrites(t, ctx, run, exempt, `
+		select p.proname, p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = current_schema()
@@ -246,14 +322,19 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	if len(functions) != 0 {
 		t.Errorf("stored functions write a projected table:\n  %s", strings.Join(functions, "\n  "))
 	}
+	for _, function := range projectionWritingFunctions {
+		if !exempted[function.name] {
+			t.Errorf("projectionWritingFunctions exempts %s, which writes no projected table with the body %s creates", function.name, function.migration)
+		}
+	}
 	// Every trigger of the schema, on whichever table, with the body it runs: a trigger on any
 	// table can write a projected table, and a deferred constraint trigger writes it at COMMIT,
 	// where no writer can be named.
-	triggers, fired := catalogueProjectionWrites(t, ctx, run, `
+	triggers, fired, _ := catalogueProjectionWrites(t, ctx, run, exempt, `
 		select c.relname || '.' || t.tgname
 				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
 				|| ' -> ' || p.proname,
-			p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
+			p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_trigger t
 		join pg_class c on c.oid = t.tgrelid
 		join pg_namespace n on n.oid = c.relnamespace
@@ -269,11 +350,16 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	t.Logf("%d stored functions and %d triggers of the schema read", read, fired)
 }
 
-// catalogueProjectionWrites runs a catalogue query answering a name and the body it runs, and
-// answers every write of a projected table those bodies hold that the store writer's path must
-// hold (projectionClauses), each named by its row, with how many rows it read. An update of a
-// column no tuple projects is listed.
-func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectionRun, query string) ([]string, int) {
+// exemptFunction is what the catalogue scans hold an exempt function to: the body its migration
+// creates, and the reason it is exempt.
+type exemptFunction struct{ body, reason string }
+
+// catalogueProjectionWrites runs a catalogue query answering a name, a function's name and the
+// body it runs, and answers every write of a projected table those bodies hold that the store
+// writer's path must hold (projectionClauses), each named by its row, with how many rows it read,
+// but the writes of a function exempt names whose body is the one exempt holds for it, which it
+// logs and answers in exempted. An update of a column no tuple projects is listed.
+func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectionRun, exempt map[string]exemptFunction, query string) ([]string, int, map[string]bool) {
 	t.Helper()
 	rows, err := run.database.Pool.Query(ctx, query)
 	if err != nil {
@@ -281,25 +367,33 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 	}
 	defer rows.Close()
 	var writes []string
+	exempted := map[string]bool{}
 	read := 0
 	for rows.Next() {
-		var name, body string
-		if err := rows.Scan(&name, &body); err != nil {
+		var name, function, body string
+		if err := rows.Scan(&name, &function, &body); err != nil {
 			t.Fatalf("read a row of the catalogue: %v", err)
 		}
 		read++
+		created, listed := exempt[function]
 		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(body)) {
-			if !clause.Held {
+			switch {
+			case !clause.Held:
 				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.Text)
-				continue
+			case listed && body == created.body:
+				exempted[function] = true
+				t.Logf("%s writes %s, exempt: %s: %s", name, clause.Table, created.reason, clause.Text)
+			case listed:
+				writes = append(writes, fmt.Sprintf("%s writes %s, with a body other than the one its exemption holds: %s", name, clause.Table, clause.Text))
+			default:
+				writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.Table, clause.Text))
 			}
-			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.Table, clause.Text))
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the catalogue: %v", err)
 	}
-	return writes, read
+	return writes, read, exempted
 }
 
 // deferredCountersOfAProjection is the deferred work a projected table may carry: work that

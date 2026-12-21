@@ -472,7 +472,7 @@ func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence bloc
 	return nil
 }
 
-// objectPassBatches bounds the batches one tick's object pass writes across the four kinds, so a
+// objectPassBatches bounds the batches one tick's object pass writes across its three kinds, so a
 // first deploy's whole backlog never holds the block-index lease in one tick: a pass that stops
 // with rows left leaves its debt and makes the tick full, and the next one runs blockIndexStep
 // later. At the backfill's batch size of 200 it writes the nodes of up to 800 rows a tick. Rows no
@@ -492,8 +492,8 @@ const orphanedNodesSwept = 20
 // long has passed since the process's last pass finished (Service.objectPassFinished). A
 // conversation's file that a build before this one uploads appends no event, so no event a tick
 // reads names it: while that build serves, every tick owes the pass, and once none does, the file
-// waits for its node this long and one tick at most. A pass with nothing to write reads the four
-// tables whole, 97 to 190 ms at production's row counts, so each process spends that once in this
+// waits for its node this long and one tick at most. A pass with nothing to write reads the
+// three tables whole, 97 to 190 ms at production's row counts, so each process spends that once in this
 // interval while this build serves alone, and on every tick while another build serves.
 const objectPassInterval = 10 * time.Minute
 
@@ -508,17 +508,19 @@ type objectPassDebt struct {
 }
 
 // writeObjectNodesAnotherBuildWrote is the block-index tick's second step: while this build owes
-// the object pass (readEventsAfterCursor's debt), it writes the node of every issue, document, ask
-// and message whose row names none, through the backfill's object pass (graphcensus's
+// the object pass (readEventsAfterCursor's debt), it writes the node of every issue, document and
+// ask whose row names none, and of every comment the copy and the mirror wrote with none, through
+// the backfill's object pass (graphcensus's
 // WriteOwedObjectNodes), states gone the node of every document a build before this one removed
 // (graphcensus's OrphanedDocumentNodes and StateOrphanedGone), and then states every stale lens
 // gone with everything under it (graphcensus's StateStaleLensesGone). It counts each in tick, and
 // answers whether it stopped with work left.
 //
-// The release before this one writes those four kinds' rows with no node, as it writes a
+// The release before this one writes the rows of those kinds with no node, as it writes a
 // version's block rows with none, and nothing else would give them one until someone ran the
 // backfill again: an issue it creates, its spec, a document it uploads, a conversation's file,
-// whose upload appends no event, an ask and a message. And its removal of a document states
+// whose upload appends no event, an ask, and a message, whose comment the mirror writes with no
+// node. And its removal of a document states
 // nothing, so the node this build wrote for it stands live behind no row. So the pass reads rows,
 // not events, on the ticks that owe it (readEventsAfterCursor): every tick while another build
 // serves and the first after one did, one whose events name such a row or such a node, each

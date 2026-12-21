@@ -64,6 +64,9 @@ var AskOpeningWriterCensus = map[string]string{
 	"openAsk":         "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	// The moved posts' fixture writes the ask of an Ask Rewrite side question into a test's own
+	// database, which no person's approval reads.
+	"SeedMessageShapes": "internal/dispatch/store/storetest/message_shapes.go",
 }
 
 // AskOpeningChangeCensus is every function that builds a change of an ask's answer state that can
