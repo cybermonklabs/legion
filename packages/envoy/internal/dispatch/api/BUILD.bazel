@@ -1004,6 +1004,13 @@ CORPUS_MEASUREMENTS = [
     "TestWriteTheListCorpusForABrowser",
 ]
 
+# The append-cost measurement (priority_members_append_cost_test.go, //go:build !race), which skips
+# unless a person sets DISPATCH_APPEND_COST to 1: api_norace_test runs it, and its database-skip
+# count holds the skip to its EXPECTED_SKIPS line (packages/envoy/scripts/database-skips.sh). The
+# race binary does not compile it, so api_test's -test.skip names it only to keep that line out of
+# its shards' counts, which hold every line of a test the binary does not declare.
+APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
+
 # The environment of api_test and of every part that runs one of its binaries: each test that
 # holds an inner carries the inner's env (bazel/test-inventory.sh), so a part that adds a variable
 # adds it to this.
@@ -1023,10 +1030,11 @@ go_test(
     # Every test of the package but the tests that need no database, the dispatch command's test,
     # the access-plan check and the corpus measurements, each a part of its own below, dealt over
     # the shards by rules_go's test main (shards): a test added later lands in a shard with no
-    # edit, and api_test_shards_test holds each test to exactly one shard.
+    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
+    # is here.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1407,30 +1415,29 @@ go_test_part(
     tags = ["resources:memory:4000"],
 )
 
-# The package's plain binary, compiled and linked once: this part runs it with five of the seven
-# tests the race build cannot run (shared_inner), and each plain part below runs it with its own
-# (shared). The five, at full size and on the service's Postgres, all in //go:build !race files:
-# the read route's 1 MB bound, a ratio of the judging thread's CPU time and of the process's heap
-# allocation (spec_form_bound_plain_test.go); the two tests of the priorities read across the fill
-# of the fields priority_members stores (priority_read_fields_fill_test.go); the test of what that
-# fill costs an append (priority_members_append_cost_test.go, which skips unless
-# DISPATCH_APPEND_COST is 1); and the edits route's answer to an edit past the decode cap of
-# 1 << 20 items (edit_decode_cap_plain_test.go). The other two, which read raceEnabled, run in
-# api_norace_counted_test.
+# The package's plain binary, compiled and linked once: this part runs it with three tests the
+# race build cannot run (shared_inner), and each plain part below runs it with its own (shared).
+# The three, at full size and on the service's Postgres, all in //go:build !race files: the read
+# route's 1 MB bound, a ratio of the judging thread's CPU time and of the process's heap allocation
+# (spec_form_bound_plain_test.go); the edits route's answer to an edit past the decode cap of
+# 1 << 20 items (edit_decode_cap_plain_test.go); and the test of what the fill of the fields
+# priority_members stores costs an append (priority_members_append_cost_test.go, which skips
+# unless DISPATCH_APPEND_COST is 1, APPEND_COST). The two tests of the priorities read across that
+# fill run in api_pg_stat_test, and the two that read raceEnabled in api_norace_counted_test. After
+# its tests pass, the database-skip count over this run's log, as api_test's: a test that skipped
+# for a missing database fails it.
 # keep
 go_test_part(
     name = "api_norace_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored([
-            "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+        anchored(APPEND_COST + [
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
-            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
-            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
         ]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 480,
     shared_inner = True,
     tags = _API_PART_TAGS,
@@ -1457,10 +1464,20 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The priorities read's bounds on the plain binary (shared), on the Postgres of their own that
+# The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
+# priority_read_corpus_test.go) on the plain binary (shared), on the Postgres of their own that
 # preloads pg_stat_statements (bazel/postgres:server_pg_stat, whose URL its service gives as
-# DISPATCH_PG_STAT_DATABASE_URL). The target's env names that variable as its server's
-# (storetest's DatabaseURLFromEnv).
+# DISPATCH_PG_STAT_DATABASE_URL): the priorities read's bounds, its plans and its comparison with
+# the merge base, and its two tests across the fill of the fields priority_members stores
+# (priority_read_fields_fill_test.go). The target's env names that variable as its server's
+# (storetest's DatabaseURLFromEnv). A run of the binary builds the corpus once, and each of these
+# tests reads a clone of it, so they share a part. Where api_norace_test held the two tests of the
+# fill, it built the corpus too: 124 of its 150 s in build Job
+# dt-20261219t102903-2cae97f4-labels-base10241-cf0a, and 315 of its 359 s in a replay of the
+# targets of CI run 50472619607's test-arm64 (10), whose api_norace_test passed its 480 s. The
+# append-cost test reads the corpus only when DISPATCH_APPEND_COST is 1, and stays in
+# api_norace_test. After its tests pass, the database-skip count over this run's log: storetest
+# skips all six when no variable names their server, and that fails it.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -1469,11 +1486,14 @@ go_test_part(
         "-test.run",
         anchored([
             "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
+            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
+            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 480,
     env = dict(
         _API_ENV,
