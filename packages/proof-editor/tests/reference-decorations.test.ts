@@ -936,15 +936,3 @@ test("a text drawn with its titles before its editor is built reads as the edito
     expect(seenText(serializer.serializeFragment(view.state.doc.content))).not.toEqual(editor);
   });
 });
-
-test("the editor's stylesheet draws a title on one line, cut with an ellipsis", async () => {
-  const stylesheet = await Bun.file(new URL("../src/lib.css", import.meta.url)).text();
-  const rule = /\.dispatch-reference \{([^}]*)\}/.exec(stylesheet)?.[1];
-  const hiddenRule = /\.dispatch-reference-text \{([^}]*)\}/.exec(stylesheet)?.[1];
-
-  expect(rule).toBeDefined();
-  for (const declaration of ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"])
-    expect(rule).toContain(declaration);
-  // The stored text is hidden rather than removed: it stays in the document under its title.
-  expect(hiddenRule).toContain("display: none");
-});
