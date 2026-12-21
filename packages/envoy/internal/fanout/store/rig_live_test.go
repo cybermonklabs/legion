@@ -69,15 +69,18 @@ func startWorld(t *testing.T, durables ...string) *world {
 }
 
 // startWorldOf is startWorld with fan-out's streams shortened or opened as options ask; their
-// reader durables are readerPartitions'.
+// reader durables are readerPartitions'. The lead checker watches both pass subjects from the start
+// (fanouttest.WatchLead).
 func startWorldOf(t *testing.T, options fanouttest.Options, durables ...string) *world {
 	t.Helper()
 	options.Partitions = readerPartitions
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions})
 	ops := rig.ConnectOperators(t, 0)
+	stores := fanouttest.Stores(t, ops, options)
+	fanouttest.WatchLead(t, ops)
 	return &world{
 		rig:    rig,
-		stores: fanouttest.Stores(t, ops, options),
+		stores: stores,
 		ops:    ops,
 		writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
 	}

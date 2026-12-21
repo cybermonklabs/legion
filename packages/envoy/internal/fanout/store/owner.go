@@ -529,14 +529,16 @@ func (r *recent) add(now time.Time, span time.Duration, n int) {
 // where its cleanup has not deleted it (CleanUpFence); records every new sequence in the owner key;
 // and then deletes the mailbox-fence version it replaced, attempt after attempt until it is gone
 // (deleteOwed), so the fence holds one version before the next refresh. The same call repairs a
-// fence whose versions are gone, or whose current version is a former owner's late install. A store
-// its stream refuses for room waits and is made again (installLocked), and the owner goes on writing
-// under the versions it holds meanwhile. Any other write it cannot make stops the owner
-// (ErrFenceWriteFailed); a fence that holds a higher term's version, or an owner key that moved,
-// stops it superseded; and ENVOY_MAILBOXES under another identity than the owner's
-// (Owner.mailboxes), which a delete of a mailbox-fence version reads first, stops it restored
-// (ErrRestored). While the replica's clock skew holds its writes (ClockSkew.Held) it writes nothing
-// and stops nothing, and answers the hold.
+// copy or mailbox fence whose versions are gone, or whose current version is a former owner's late
+// install; partition 0's control fence it refreshes only while it holds the owner's own version,
+// and stops the owner restored (ErrRestored) where it does not, as after a restore of ENVOY_CONTROL
+// from before that version, writing no fence. A store its stream refuses for room waits and is
+// made again (installLocked), and the owner goes on writing under the versions it holds meanwhile.
+// Any other write it cannot make stops the owner (ErrFenceWriteFailed); a fence that holds a
+// higher term's version, or an owner key that moved, stops it superseded; and ENVOY_MAILBOXES
+// under another identity than the owner's (Owner.mailboxes), which a delete of a mailbox-fence
+// version reads first, stops it restored (ErrRestored). While the replica's clock skew holds its
+// writes (ClockSkew.Held) it writes nothing and stops nothing, and answers the hold.
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.cleanupMu.Lock()
 	defer o.cleanupMu.Unlock()
@@ -559,6 +561,15 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 	}
 	if err := o.writeRecordLocked(ctx, o.record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
+	}
+	if f := o.controlFenceLocked(); f.Subject != "" {
+		current, err := currentVersion(ctx, o.h.client, f)
+		if err != nil {
+			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("read %s before its refresh: %w", f.Subject, err))
+		}
+		if current == nil || current.seq != f.Seq || current.fence.Term != o.term || current.fence.Holder != o.cfg.Holder {
+			return o.stopLocked(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
+		}
 	}
 	record := o.record
 	var deletes deleteBudget

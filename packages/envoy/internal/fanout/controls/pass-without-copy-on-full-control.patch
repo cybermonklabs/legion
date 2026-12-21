@@ -2,9 +2,10 @@ Control pass-without-copy-on-full-control of fanout-v-engine: a pass copy ENVOY_
 skipped, and the pass is stored in ENVOY_NOTIFICATIONS without it.
 It must fail the full-control row, TestAFullControlStoreHoldsThePassUntilRoomReturns:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestAFullControlStoreHoldsThePassUntilRoomReturns)$' ./internal/fanout/store/
+
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -145,13 +145,10 @@
+@@ -172,13 +172,10 @@
  		case errors.Is(err, ErrWriteUnavailable):
  			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
  		case refusedForRoom(err):
@@ -21,4 +22,4 @@ It must fail the full-control row, TestAFullControlStoreHoldsThePassUntilRoomRet
 +			return nil
  		case errors.As(err, &refusal):
  			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
- 		default:
+ 		case ctx.Err() != nil:

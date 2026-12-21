@@ -1,6 +1,6 @@
 Control copy-after-notifications-restore of fanout-v-engine: the takeover writes the copy ENVOY_CONTROL holds
-into the restored ENVOY_NOTIFICATIONS.
-It must fail the ENVOY_NOTIFICATIONS restore row's read that no copy is written, TestARestoreOfNotificationsWaitsForTheFirstNewPass:
+into the restored ENVOY_NOTIFICATIONS as a repair copy.
+It must fail the ENVOY_NOTIFICATIONS restore row's read that no repair copy is written into ENVOY_NOTIFICATIONS, TestARestoreOfNotificationsWaitsForTheFirstNewPass:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsWaitsForTheFirstNewPass$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/lead.go

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -90,6 +91,12 @@ type AuthorityConfig struct {
 	// subject and the validation record's sequence. It may block until the test releases it; an
 	// error it answers discards the pass.
 	AfterValidation func(ctx context.Context, subject string, validation uint64) error
+	// Discarded counts each pass the writer discards before its copy is stored in ENVOY_CONTROL,
+	// its owner running: the replica's envoy_fanout_passes_discarded_total. A run of discards
+	// longer than ENVOY_NOTIFICATIONS' age past ENVOY_CONTROL's, followed by a fill and a takeover,
+	// leaves a copy beside an empty pass subject, which stops that takeover at damage; the count
+	// warns of such a run long before. nil counts nothing.
+	Discarded *metrics.Counter
 }
 
 // AuthorityWriter is partition 0's authority writer. Each pass reads every project of its list,
@@ -334,14 +341,30 @@ func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
 func (a *AuthorityWriter) Forget() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.forgetLocked()
+}
+
+// forgetLocked is Forget under a.mu.
+func (a *AuthorityWriter) forgetLocked() {
 	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
 	a.controlTip, a.controlTipped = 0, false
 }
 
+// cutLocked ends the pass at err, a write of the pass whose outcome is unknown because the pass's
+// own context ended while it waited for the answer, as an arm's drain ends its run. That is no
+// lost answer, so the owner goes on and its drain commits; the next owner proves each chain and
+// repairs a lead of one, and so does this writer's next pass, which takes its lead over and proves
+// its standing again (forgetLocked), so it never chains past a write that may have landed.
+func (a *AuthorityWriter) cutLocked(err error) error {
+	a.forgetLocked()
+	a.led = false
+	return err
+}
+
 // Run runs a pass at once and each PassEvery after, on the owner's clock, until ctx ends or the
 // owner stops, and returns why. Each next pass is armed once the one before is done
-// (clock.Ticker). A pass that is discarded is reported and run again at the next tick.
+// (clock.Ticker). A pass that is discarded is reported (Pass) and run again at the next tick.
 func (a *AuthorityWriter) Run(ctx context.Context) error {
 	passes := clock.NewTicker(a.owner.clock, a.passEvery, true)
 	defer passes.Stop()
@@ -360,8 +383,6 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				a.owner.log.Warn("partition 0's authority pass was discarded; the next pass stores what it still owes",
-					"term", a.owner.term, "error", err)
 			}
 			passes.Next()
 		}
@@ -373,12 +394,23 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 // newest message, the pass's names, before it reads every project; it stores the key records it
 // owes and the index where it owes one, and then the pass, first as its copy in ENVOY_CONTROL and
 // then in ENVOY_NOTIFICATIONS (storePass). A write refused before the copy is stored discards the
-// pass and is its error; a refusal by either fence, a refusal of the pass after its copy and a write
-// of the pass whose outcome is unknown stop the owner. A stopped owner stores nothing and answers
-// its stop.
+// pass and is its error, which Discarded counts and an error line reports; a refusal by either
+// fence, a refusal of the pass after its copy and a write of the pass whose outcome is unknown
+// stop the owner. A stopped owner stores nothing and answers its stop.
 func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	err := a.passLocked(ctx)
+	if err != nil && a.owner.Err() == nil && ctx.Err() == nil {
+		a.cfg.Discarded.Inc()
+		a.owner.log.Error("partition 0's authority pass was discarded before its copy; the next pass stores what it still owes, and a run of discards longer than ENVOY_NOTIFICATIONS' age past ENVOY_CONTROL's, followed by a fill and a takeover, stops that takeover at damage",
+			"term", a.owner.term, "error", err)
+	}
+	return err
+}
+
+// passLocked is Pass under a.mu.
+func (a *AuthorityWriter) passLocked(ctx context.Context) error {
 	if err := a.owner.Err(); err != nil {
 		return err
 	}
@@ -920,6 +952,7 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 // owner (ErrUnanswered), and so does one answered as a wrong last sequence while the copy fence
 // holds the owner's version: it may have stored, and the replica that takes the partition over
 // proves each chain from its tips before it writes, so no pass write is read back or sent again.
+// One whose answer the pass's own context ended the wait for cuts the pass instead (cutLocked).
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
 	fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, subject, body, true)
 	if !sent {
@@ -936,6 +969,8 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
+	case ctx.Err() != nil:
+		return 0, a.cutLocked(fmt.Errorf("the record on %s under the copy fence at %d, whose answer the pass's context ended the wait for: %w", subject, fence.Seq, err))
 	}
 	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
 }
