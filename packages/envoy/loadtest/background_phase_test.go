@@ -267,6 +267,9 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	if err := runBackground([]string{"-pg-file", c.pgFile, "-phase", backgroundPhaseHeld, "-embed-pending", "2000", "-out", filepath.Join(c.dir, "x.json")}); err == nil {
 		t.Error("-embed-pending was taken at a phase other than step 0")
 	}
+	if err := runBackground([]string{"-pg-file", c.pgFile, "-phase", backgroundPhaseBefore, "-embed-pending", "1000", "-embed-wait", "1ms", "-out", filepath.Join(c.dir, "x.json")}); err == nil || !strings.Contains(err.Error(), "is not above -embed-floor 1000") {
+		t.Errorf("-embed-pending at its floor gave %v, want a refusal naming the floor", err)
+	}
 }
 
 func TestStepOneTakesItsDispatchAndTokenByFile(t *testing.T) {

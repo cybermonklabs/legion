@@ -86,6 +86,57 @@ func TestEachStandInCountsWhatItServed(t *testing.T) {
 	}
 }
 
+// TestAStandInCountsAnAnswerBeforeItsClientHasIt: an answer is counted when its status is sent,
+// so a client that has read an answer reads counts that hold it, even while the handler still runs
+// past its last byte; an answer whose handler writes nothing is counted when the handler returns.
+func TestAStandInCountsAnAnswerBeforeItsClientHasIt(t *testing.T) {
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/empty" {
+			return
+		}
+		_, _ = w.Write([]byte("an answer"))
+		w.(http.Flusher).Flush()
+		<-release
+	})
+	server := httptest.NewServer(countStandIn(handler, log.New(io.Discard, "", 0), func(*http.Request) string { return "k" }, "k"))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	served := func() standInServed {
+		t.Helper()
+		response, err := http.Get(server.URL + standInServedRoute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		var out map[string]standInServed
+		if err := json.NewDecoder(response.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out["k"]
+	}
+	response, err := http.Get(server.URL + "/answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body := make([]byte, len("an answer"))
+	if _, err := io.ReadFull(response.Body, body); err != nil || string(body) != "an answer" {
+		t.Fatalf("read %q, %v; want the answer", body, err)
+	}
+	if got := served(); got != (standInServed{Alive: true, Answered: 1}) {
+		t.Errorf("after the client read the answer, the stand-in answers %+v, want the answer counted", got)
+	}
+	empty, err := http.Get(server.URL + "/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = empty.Body.Close()
+	if got := served(); got != (standInServed{Alive: true, Answered: 2}) {
+		t.Errorf("after an empty answer, the stand-in answers %+v, want two answers", got)
+	}
+}
+
 // TestAStandInRefusesATimeOfNothing: a fallback of no time is refused by every stand-in that runs
 // on the copy, and so is a sample whose p50 is no time; a sample of answers under a millisecond
 // keeps their times, so a positive time never reads as 0.

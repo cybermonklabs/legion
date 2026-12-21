@@ -381,7 +381,7 @@
 #       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N and a copy
 #       of --layout split)
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
-#       it: step 0 waits for the embedding queue to come down to N pending rows (at least 1000) and
+#       it: step 0 waits for the embedding queue to come down to N pending rows (above 1000) and
 #       reads each loop's count B (loadgen background -phase before); step 1 drains each loop the
 #       phase feeds by the server's own path, each within its bound, 15 minutes in all (-phase
 #       drain); step 2 scales dispatch-worker to 0 and reads R (-phase held); step 3 replays the
@@ -7833,8 +7833,9 @@ replay_mix_check_opts() {
     valid duration "${OPT[phase-duration]}" || die "$cmd: --phase-duration '${OPT[phase-duration]}' is not a whole number of s, m or h"
     [ -n "${OPT[embed-pending]:-}" ] ||
       die "$cmd: --background-multiple needs --embed-pending <n>: the pending rows step 0 brings the embedding queue down to before it reads each loop's count B"
-    [[ ${OPT[embed-pending]} =~ ^[1-9][0-9]{3,8}$ ]] ||
-      die "$cmd: --embed-pending '${OPT[embed-pending]}' is not a whole number of at least 1000: the raise of the embedding queue needs a standing backlog of 1,000 rows or more"
+    if ! [[ ${OPT[embed-pending]} =~ ^[1-9][0-9]{3,8}$ ]] || ((OPT[embed-pending] <= 1000)); then
+      die "$cmd: --embed-pending '${OPT[embed-pending]}' is not a whole number above 1000: the raise of the embedding queue needs a standing backlog of 1,000 rows or more, and step 0 reads the queue between that floor and this target"
+    fi
   else
     for f in phase-duration embed-pending background-base; do
       [ -z "${OPT[$f]:-}" ] || die "$cmd: --$f belongs to --background-multiple: the pre-window phase reads it"

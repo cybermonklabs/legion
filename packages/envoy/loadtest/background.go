@@ -385,7 +385,7 @@ func runBackground(args []string) error {
 	multiple := fs.Float64("multiple", 1, "the run's multiple M, at least 1; -phase start raises each re-mark loop by M × max(B, R) − R, and every phase records it")
 	beforePath := fs.String("before", "", "with -phase start: the -phase before file, which holds each loop's count B")
 	heldPath := fs.String("held", "", "with -phase start: the -phase held file, which holds each loop's count R")
-	embedPending := fs.Int64("embed-pending", 0, "with -phase before: first wait until the embedding queue holds at most this many pending rows, the stated backlog B is read at")
+	embedPending := fs.Int64("embed-pending", 0, "with -phase before: first wait until the embedding queue holds at most this many pending rows, above -embed-floor, the stated backlog B is read at")
 	embedFloor := fs.Int64("embed-floor", 1000, "with -embed-pending: the fewest pending rows the queue may hold when B is read; fewer stops the count, naming the embedding queue")
 	embedWait := fs.Duration("embed-wait", 30*time.Minute, "with -embed-pending: the most it waits for the queue to come down to its target")
 	dispatchURL := fs.String("url", "", "with -phase drain: the copy's Dispatch, through which each document the compaction sweep owes is read")
@@ -429,8 +429,8 @@ func runBackground(args []string) error {
 		return errors.New("-multiple above 1 at -phase start needs -before and -held: each re-mark loop is raised by M × max(B, R) − R, from its count B before the pre-window phase and R after its step 2")
 	case *embedPending != 0 && *phase != backgroundPhaseBefore:
 		return fmt.Errorf("-embed-pending belongs to -phase %s, the pre-window phase's step 0", backgroundPhaseBefore)
-	case *embedPending < 0 || (*embedPending > 0 && *embedPending < *embedFloor):
-		return fmt.Errorf("-embed-pending %d is below -embed-floor %d: the queue's target must be at least its floor", *embedPending, *embedFloor)
+	case *embedPending < 0 || (*embedPending > 0 && *embedPending <= *embedFloor):
+		return fmt.Errorf("-embed-pending %d is not above -embed-floor %d: step 0 reads B with the queue between its floor and its target, and a draining queue passes a target at its floor between two reads", *embedPending, *embedFloor)
 	case (*dispatchURL != "" || token != "") && *phase != backgroundPhaseDrain:
 		return fmt.Errorf("-url and -token-file belong to -phase %s, which reads each owed document through Dispatch", backgroundPhaseDrain)
 	case *phase == backgroundPhaseDrain && (*dispatchURL == "" || token == ""):

@@ -10259,7 +10259,8 @@ for bad in "--phase-duration 5m|--phase-duration belongs to --background-multipl
   "--background-multiple 10|--background-multiple needs --phase-duration" \
   "--background-multiple 10 --phase-duration 5m|--background-multiple needs --embed-pending" \
   "--background-multiple 10 --phase-duration 5x --embed-pending 1500|--phase-duration '5x' is not a whole number of s, m or h" \
-  "--background-multiple 10 --phase-duration 5m --embed-pending 999|--embed-pending '999' is not a whole number of at least 1000" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 999|--embed-pending '999' is not a whole number above 1000" \
+  "--background-multiple 10 --phase-duration 5m --embed-pending 1000|--embed-pending '1000' is not a whole number above 1000" \
   "--background-multiple 1 --phase-duration 5m --embed-pending 1500 --background-base $bgbase|--background-base belongs to a multiple above 1" \
   "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $tmp/no-such-base.json|--background-base '$tmp/no-such-base.json' is not a file" \
   "--background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base $rates|is not the start counts of a run at multiple 1" \
