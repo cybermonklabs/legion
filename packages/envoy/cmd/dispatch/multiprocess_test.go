@@ -7345,9 +7345,9 @@ type listenerSession struct {
 
 // listenerSendRecord is one send the fake listener answered: the key and the session it was sent
 // under, its urgency, whether the listener answered it as a repeat of a send it had already
-// answered, how many registry reads of that session the listener had answered by then, in every
-// phase of a take-over, and, for a delivery the row watches (watchAccepts), what that delivery's
-// attempts held at the accept.
+// answered, how many registry reads of that session the listener had counted by then once a
+// delivery to it was stored (countReadsOnceStored), and, for a delivery the row watches
+// (watchAccepts), what that delivery's attempts held at the accept.
 type listenerSendRecord struct {
 	Key, Recipient, Urgency string
 	Duplicate               bool
@@ -7446,11 +7446,13 @@ type fakeListener struct {
 	// holds no session, in that order.
 	takeOverFrom   time.Time
 	takeOverPhases [4]time.Duration
-	// registryReads counts, by session id, every registry read the listener took, whatever it
-	// answered; takeOverReads counts those a take-over answered other than as the session's
-	// record.
-	registryReads map[string]int
-	takeOverReads map[string]int
+	// readsOnceStored counts, by session id, the registry reads that arrived once a message or a
+	// comment mention to that session was stored in storedIn (countReadsOnceStored), whatever the
+	// listener answered; takeOverReads counts the reads a take-over answered other than as the
+	// session's record.
+	storedIn        *store.Store
+	readsOnceStored map[string]int
+	takeOverReads   map[string]int
 	// gatedSends counts, by idempotency key, the sends a take-over answered 503 "service
 	// starting".
 	gatedSends map[string]int
@@ -7473,7 +7475,7 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 	t.Helper()
 	f := &fakeListener{
 		sessions: sessions, holds: map[listenerRoute]*listenerHold{},
-		registryReads: map[string]int{}, takeOverReads: map[string]int{}, gatedSends: map[string]int{},
+		readsOnceStored: map[string]int{}, takeOverReads: map[string]int{}, gatedSends: map[string]int{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
@@ -7558,9 +7560,7 @@ func (f *fakeListener) sendsUnder(key string) []listenerSendRecord {
 // watchAccepts has the listener read, at each accept of a send under one of the deliveries' keys
 // and before it records the accept, what that delivery's attempts hold in database (atAccept). A
 // sender writes its attempt sent only after the listener's answer, so an attempt already sent then
-// is a breach, which the listener records for the test goroutine to fail on
-// (requireDeliveredOnce): the handler's goroutine cannot fail the test. A row arms it before any
-// send under the keys can be accepted.
+// is a breach (recordBreach). A row arms it before any send under the keys can be accepted.
 func (f *fakeListener) watchAccepts(database *store.Store, deliveries ...deliveryUnderTest) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -7609,20 +7609,56 @@ func (f *fakeListener) atAccept(key string) attemptsAtAccept {
 			delivery.what, read.States, key)
 	}
 	if breach != "" {
-		f.mu.Lock()
-		if f.breach == "" {
-			f.breach = breach
-		}
-		f.mu.Unlock()
+		f.recordBreach(breach)
 	}
 	return read
 }
 
-// breached is the first breach an accept recorded (atAccept), "" while there is none.
+// recordBreach keeps breach as the listener's first, for the test goroutine to fail on
+// (requireDeliveredOnce): the handler's goroutine cannot fail the test.
+func (f *fakeListener) recordBreach(breach string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.breach == "" {
+		f.breach = breach
+	}
+}
+
+// breached is the first breach the listener recorded (recordBreach), "" while there is none.
 func (f *fakeListener) breached() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.breach
+}
+
+// countReadsOnceStored has the listener count, from now on, each registry read of a session that
+// arrives once a message or a comment mention to that session is stored in database
+// (readsOnceStored): it asks database at each read. A row arms it before it sends anything. A
+// comment resolves its mentions, and waits for each read's answer, before its transaction stores
+// them, so that read is not counted; a message is stored before its sender resolves it. A read
+// whose question fails is a breach.
+func (f *fakeListener) countReadsOnceStored(database *store.Store) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.storedIn = database
+}
+
+// storedFor reports whether a message or a comment mention to sessionID is stored in the database
+// countReadsOnceStored names, false where none is named; a failed read records a breach.
+func (f *fakeListener) storedFor(sessionID string) bool {
+	f.mu.Lock()
+	database := f.storedIn
+	f.mu.Unlock()
+	if database == nil {
+		return false
+	}
+	var stored bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from messages where target = $1) or exists (select 1 from comment_deliveries where target = $1)
+	`, "session:"+sessionID).Scan(&stored); err != nil {
+		f.recordBreach(fmt.Sprintf("the listener could not read whether a delivery to %s is stored as it took a registry read: %v", sessionID, err))
+	}
+	return stored
 }
 
 // listenerTakeOverPhase is what a take-over has the fake listener do with a request right now.
@@ -7751,8 +7787,11 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 	phase := f.takeOverPhase()
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		stored := f.storedFor(sessionID)
 		f.mu.Lock()
-		f.registryReads[sessionID]++
+		if stored {
+			f.readsOnceStored[sessionID]++
+		}
 		if phase != takeOverOver && phase != takeOverHandingOver {
 			f.takeOverReads[sessionID]++
 		}
@@ -7834,7 +7873,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.answered = append(f.answered, listenerSendRecord{
 			Key: send.IdempotencyKey, Recipient: send.TargetSession, Urgency: send.Urgency, Duplicate: duplicate,
-			ReadsOfItsSession: f.registryReads[send.TargetSession], Attempts: attempts,
+			ReadsOfItsSession: f.readsOnceStored[send.TargetSession], Attempts: attempts,
 		})
 		envelope := fmt.Sprintf("envelope-%d", len(f.answered))
 		f.mu.Unlock()
@@ -7948,11 +7987,11 @@ func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 // and one send the listener answered as new. A delivery that reads sent has settled only once the
 // listener holds a send it accepted under the key: a sender writes sent only after the listener's
 // answer, so a sent attempt with none was written before its send, and the wait goes on past it
-// to the check of the sends. A breach the listener recorded at an accept (watchAccepts) fails the
-// row at the next poll, before any other check, with the processes' output. A delivery still
-// unsettled at the deadline is reported, and so is every one after it, with the processes' output
-// once. Each delivery that settled sent is logged with the time it took against within, so a
-// passing run shows how much of its wait the row left.
+// to the check of the sends. A breach the listener recorded (recordBreach: at an accept, or at a
+// registry read whose question failed) fails the row at the next poll, before any other check,
+// with the processes' output. A delivery still unsettled at the deadline is reported, and so is
+// every one after it, with the processes' output once. Each delivery that settled sent is logged
+// with the time it took against within, so a passing run shows how much of its wait the row left.
 func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	began := time.Now()
@@ -8303,16 +8342,17 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 
 // requireAcceptedWithin requires the send the listener accepted under each delivery's key to come
 // from a try its sender planned within the given span of its first try, on Dispatch's own schedule
-// (api.TakeoverTryOffsets), and after at least one wait. Every try reads its session's registry
-// entry once before it sends: the first in the resolution its sender's pacing starts beside, each
-// later one in the renew that follows a wait. So the reads of the delivery's session the listener
-// had answered as it accepted the send, less one, are the waits its sender made before that try,
-// and the schedule's offset after that many waits is the moment the try was planned at. Each
-// delivery has a session of its own (mentionSession), so those reads are its sender's alone. Where
-// the try's claim and the accept fell on Postgres's clock, from firstTries, is logged beside it,
-// and decides nothing: a try starts no earlier than it was planned, and later by however long the
-// tries before it took. A delivery the listener holds other than one accept for is left to the
-// check of the sends (requireDeliveredOnce).
+// (api.TakeoverTryOffsets), and after at least one wait. Once its delivery is stored, a sender
+// reads its session's registry entry once before its first send (the message's resolution, the
+// mention sender's own, after the comment's resolution that came before the store) and once in the
+// renew that follows each wait. So the reads of the delivery's session the listener counted from
+// the store on (countReadsOnceStored) as it accepted the send, less one, are the waits its sender
+// made before that try, and the schedule's offset after that many waits is the moment the try was
+// planned at. Each delivery has a session of its own (mentionSession), so those reads are its
+// sender's alone. Where the try's claim and the accept fell on Postgres's clock, from firstTries,
+// is logged beside it, and decides nothing: a try starts no earlier than it was planned, and later
+// by however long the tries before it took. A delivery the listener holds other than one accept
+// for is left to the check of the sends (requireDeliveredOnce).
 func requireAcceptedWithin(t *testing.T, listener *fakeListener, firstTries time.Time, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	planned := api.TakeoverTryOffsets()
@@ -8388,13 +8428,15 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
 		// lands at most two seconds and a try after that: the try a sender plans 7.75 s after its
 		// first, where the gate opened by about 6 s, against the row's 10 s. The row reads that on
-		// Dispatch's own schedule from the reads of each delivery's session up to the accept
-		// (requireAcceptedWithin): the direct message goes to resumeSession and the mention to
-		// mentionSession, so each session's reads are one sender's. The row reads Postgres's clock
-		// before it makes either request, which the claims the listener reads at the accepts are
-		// logged against. The sent write that follows the listener's answer is held to the order of
-		// events (requireDeliveredOnce), under a give-up that decides no pass (takeOverSettleGiveUp).
+		// Dispatch's own schedule from the reads of each delivery's session from its store up to
+		// the accept (requireAcceptedWithin): the direct message goes to resumeSession and the
+		// mention to mentionSession, so each session's reads are one sender's. The row reads
+		// Postgres's clock before it makes either request, which the claims the listener reads at
+		// the accepts are logged against. The sent write that follows the listener's answer is held
+		// to the order of events (requireDeliveredOnce), under a give-up that decides no pass
+		// (takeOverSettleGiveUp).
 		listener.holdStartingGate()
+		listener.countReadsOnceStored(pair.database)
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		var firstTries time.Time
 		if err := pair.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&firstTries); err != nil {
