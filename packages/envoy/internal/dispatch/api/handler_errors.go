@@ -394,7 +394,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if documentError && documentCode == apicode.DocSchema {
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
-			writeError(w, r, apicode.DocSchema, outside.Error())
+			writeError(w, r, apicode.DocNewerContent, outside.Error())
 			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
