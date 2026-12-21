@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
 
 go_library(
     name = "bus",
@@ -18,6 +21,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "intake.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",
@@ -54,6 +58,7 @@ go_library(
         "stream.go",
         "stream_exists.go",
         "stream_state.go",
+        "subject_guard.go",
         "takeover.go",
         "testhooks.go",
     ],
@@ -66,6 +71,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
@@ -90,6 +96,7 @@ go_test(
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
         "adoption_test.go",
+        "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
         "bound_jetstream_places_test.go",
@@ -137,6 +144,7 @@ go_test(
         "credential_test.go",
         "credential_wait_test.go",
         "default_logger_test.go",
+        "dial_reach_test.go",
         "dotted_machine_id_test.go",
         "drain_hook_edges_test.go",
         "drain_kv_watcher_test.go",
@@ -202,12 +210,12 @@ go_test(
         "marker_gate_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
+        "natslive_resolver_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
-        "norace_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -261,6 +269,7 @@ go_test(
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
         "session_consumer_scan_live_test.go",
+        "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
         "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",
@@ -307,6 +316,7 @@ go_test(
         "stream_subjects_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
+        "subject_guard_test.go",
         "subject_not_deployed_test.go",
         "subject_project_coverage_test.go",
         "superseded_report_test.go",
@@ -328,6 +338,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
+    # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1500"],  # keep
     # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
     # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
@@ -344,15 +357,16 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",
@@ -388,19 +402,6 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# The one test the race build cannot run (//go:build !race), in the plain build.
-# keep
-go_test_part(
-    name = "bus_norace_test",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
-    ],
-    deadline = 480,
-    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

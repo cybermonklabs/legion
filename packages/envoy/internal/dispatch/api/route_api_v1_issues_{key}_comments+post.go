@@ -30,6 +30,7 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).createComment,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: scopeProject,
+	Delegation: delegationIssueComment,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentInput{}, Advice: writeAdvice{},
 	},

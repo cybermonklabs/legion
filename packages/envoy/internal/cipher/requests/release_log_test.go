@@ -95,9 +95,10 @@ func loggedCommandOf(t *testing.T, m *Machine, grantID string) []string {
 }
 
 // TestAReleaseLogsTheGrantsReasonAndItsCommand: a session's release records, in its grant.used
-// row and in one log record, the reason its request gave and the command the session said the
-// release starts. The proxy's release of the same grant records the reason too, and marks itself
-// as the airlock's in place of a command, since it starts none.
+// row and in one log record, the reason its request gave, the command the session said the
+// release starts and the committed policy revision it was released under. The proxy's release of
+// the same grant records the reason and the revision too, and marks itself as the airlock's in
+// place of a command, since it starts none.
 func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -105,6 +106,7 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	const reason = "publish the docs site"
 	requestID, grantID := grantOf(t, m, enr, key, reason, "AUTO_TOKEN", "SECOND_TOKEN")
+	revision := headOf(t, m).RevisionString()
 
 	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"sh", "-c", "true"}}); err != nil {
 		t.Fatalf("Values: %v", err)
@@ -114,16 +116,16 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 	}
 
 	want := []map[string]any{
-		{"names": []any{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []any{"sh", "-c", "true"}},
-		{"names": []any{"AUTO_TOKEN"}, "airlock": true, "reason": reason},
+		{"names": []any{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []any{"sh", "-c", "true"}, "policy_revision": revision},
+		{"names": []any{"AUTO_TOKEN"}, "airlock": true, "reason": reason, "policy_revision": revision},
 	}
 	if details := grantUsedDetails(t, m, grantID); !reflect.DeepEqual(details, want) {
 		t.Errorf("grant.used details = %v; want %v: each release records its grant's reason, and the session's the command it starts", details, want)
 	}
 	ids := map[string]any{"grant": grantID, "request": requestID, "enrollment": enr}
 	wantRecords := []map[string]any{
-		with(ids, map[string]any{"names": []string{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []string{"sh", "-c", "true"}}),
-		with(ids, map[string]any{"names": []string{"AUTO_TOKEN"}, "reason": reason, "airlock": true}),
+		with(ids, map[string]any{"names": []string{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []string{"sh", "-c", "true"}, "policy_revision": revision}),
+		with(ids, map[string]any{"names": []string{"AUTO_TOKEN"}, "reason": reason, "airlock": true, "policy_revision": revision}),
 	}
 	if records := releasedRecords(t, capture); !reflect.DeepEqual(records, wantRecords) {
 		t.Errorf("the release records are\n%v\nwant\n%v", records, wantRecords)
@@ -134,9 +136,10 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 // live grant of gets that grant back (reuseLiveGrant), and the reason its own call gave goes into
 // no request row. Its release records that reason as call_reason, beside the reason of the request
 // the grant came of, in the row and the record, when the two differ, and records nothing more when
-// they are the same or the session sent none, as a client from before the field does. The broker
-// holds the call's reason to a request's own rules (record.Sanitize), dropping the runes no reason
-// may carry and cutting it to record.MaxReasonRunes, since nothing refused it before the release.
+// they are the same or the session sent none, as a client from before the field does; each records
+// the committed policy revision it was released under. The broker holds the call's reason to a
+// request's own rules (record.Sanitize), dropping the runes no reason may carry and cutting it to
+// record.MaxReasonRunes, since nothing refused it before the release.
 func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -146,7 +149,8 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 	if _, reused := grantOf(t, m, enr, key, again, "AUTO_TOKEN"); reused != grantID {
 		t.Fatalf("the second ask got grant %s, want the live grant %s back", reused, grantID)
 	}
-	ids := map[string]any{"grant": grantID, "request": requestID, "enrollment": enr}
+	revision := headOf(t, m).RevisionString()
+	ids := map[string]any{"grant": grantID, "request": requestID, "enrollment": enr, "policy_revision": revision}
 	for _, row := range []struct {
 		name       string
 		call       ReleaseCall
@@ -162,7 +166,7 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 			if _, err := m.Values(t.Context(), grantID, enr, row.call); err != nil {
 				t.Fatalf("Values: %v", err)
 			}
-			wantDetail := map[string]any{"names": []any{"AUTO_TOKEN"}, "reason": reason, "command": asJSON(row.command)}
+			wantDetail := map[string]any{"names": []any{"AUTO_TOKEN"}, "reason": reason, "command": asJSON(row.command), "policy_revision": revision}
 			wantRecord := with(ids, map[string]any{"names": []string{"AUTO_TOKEN"}, "reason": reason, "command": row.command})
 			if row.callReason != "" {
 				wantDetail["call_reason"], wantRecord["call_reason"] = row.callReason, row.callReason

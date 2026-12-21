@@ -692,7 +692,7 @@ func TestRefusals(t *testing.T) {
 	readOnly.answer.Person, readOnly.answer.Service = "", "example-reader"
 	readOnly.answer.ProjectScope, readOnly.answer.Scope = ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	// The broker's introspection answers a live token whose person Dispatch holds Held, with no
-	// error (oauth.Provider.Introspect); one whose not-held answer has a deadline names it in
+	// error (oauth.Provider.IntrospectAs); one whose not-held answer has a deadline names it in
 	// NotHeldUntil; and a gate that cannot tell is *oauth.HoldUncheckableError, with no answer.
 	held := newSession(t, "ses_held", 15*time.Minute)
 	held.answer.Held = true
