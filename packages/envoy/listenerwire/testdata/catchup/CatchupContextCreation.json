@@ -59,26 +59,58 @@
     }
   ],
   "builders": [
-    {"fn": "CatchupGenerationKey", "args": ["n7Kd2pQwZr9xLmTa"], "want": "g.n7Kd2pQwZr9xLmTa"},
-    {"fn": "CatchupGenerationKey", "args": ["context.records-1_a"], "want": "g.context.records-1_a"},
-    {"fn": "CatchupGenerationKey", "args": ["ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"], "want": "g.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"},
-    {"fn": "CatchupGenerationKey", "args": [""], "want": null},
-    {"fn": "CatchupGenerationKey", "args": [".x"], "want": null},
-    {"fn": "CatchupGenerationKey", "args": ["x."], "want": null},
-    {"fn": "CatchupGenerationKey", "args": ["a..b"], "want": null},
-    {"fn": "CatchupGenerationKey", "args": ["context records"], "want": null},
-    {"fn": "CatchupGenerationKey", "args": ["a*"], "want": null},
-    {"fn": "CatchupGenerationKey", "args": ["sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["g.n7Kd2pQwZr9xLmTa"], "want": "n7Kd2pQwZr9xLmTa"},
-    {"fn": "ParseCatchupGenerationKey", "args": ["g.context.records-1_a"], "want": "context.records-1_a"},
-    {"fn": "ParseCatchupGenerationKey", "args": ["g."], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["g..x"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["g.x."], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["g"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["G.n7Kd2pQwZr9xLmTa"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["h.sync"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["h.ses_a.bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a"], "want": null},
-    {"fn": "ParseCatchupGenerationKey", "args": ["bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a.topic.4e2d"], "want": null}
+    { "fn": "CatchupGenerationKey", "args": ["n7Kd2pQwZr9xLmTa"], "want": "g.n7Kd2pQwZr9xLmTa" },
+    {
+      "fn": "CatchupGenerationKey",
+      "args": ["context.records-1_a"],
+      "want": "g.context.records-1_a"
+    },
+    {
+      "fn": "CatchupGenerationKey",
+      "args": ["ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"],
+      "want": "g.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    },
+    { "fn": "CatchupGenerationKey", "args": [""], "want": null },
+    { "fn": "CatchupGenerationKey", "args": [".x"], "want": null },
+    { "fn": "CatchupGenerationKey", "args": ["x."], "want": null },
+    { "fn": "CatchupGenerationKey", "args": ["a..b"], "want": null },
+    { "fn": "CatchupGenerationKey", "args": ["context records"], "want": null },
+    { "fn": "CatchupGenerationKey", "args": ["a*"], "want": null },
+    {
+      "fn": "CatchupGenerationKey",
+      "args": ["sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"],
+      "want": null
+    },
+    {
+      "fn": "ParseCatchupGenerationKey",
+      "args": ["g.n7Kd2pQwZr9xLmTa"],
+      "want": "n7Kd2pQwZr9xLmTa"
+    },
+    {
+      "fn": "ParseCatchupGenerationKey",
+      "args": ["g.context.records-1_a"],
+      "want": "context.records-1_a"
+    },
+    { "fn": "ParseCatchupGenerationKey", "args": ["g."], "want": null },
+    { "fn": "ParseCatchupGenerationKey", "args": ["g..x"], "want": null },
+    { "fn": "ParseCatchupGenerationKey", "args": ["g.x."], "want": null },
+    { "fn": "ParseCatchupGenerationKey", "args": ["g"], "want": null },
+    { "fn": "ParseCatchupGenerationKey", "args": ["G.n7Kd2pQwZr9xLmTa"], "want": null },
+    { "fn": "ParseCatchupGenerationKey", "args": ["h.sync"], "want": null },
+    {
+      "fn": "ParseCatchupGenerationKey",
+      "args": ["h.ses_a.bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a"],
+      "want": null
+    },
+    {
+      "fn": "ParseCatchupGenerationKey",
+      "args": ["bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a"],
+      "want": null
+    },
+    {
+      "fn": "ParseCatchupGenerationKey",
+      "args": ["bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a.topic.4e2d"],
+      "want": null
+    }
   ]
 }
