@@ -169,7 +169,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
+    st := (clearRound st ti).2
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
@@ -340,7 +340,7 @@ def settleRoundMovedBack (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_
     if reviewRerun t then
       st := clearReruns st ti
     return returnWorkMovedBack st ti 0 carried r.body ended worked
@@ -350,13 +350,13 @@ def settleRoundMovedBack (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
+      return roundOpens st ti by_
     return moveOnMovedBack st ti carried ended worked
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+      return roundOpens (tellStuckMergeState st t row r by_) ti by_
+    return roundOpens (stuckRound st t row r by_) ti by_
+  return roundOpens st ti by_
 
 def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -579,7 +579,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
           st := clearReruns st ti
         st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
+    st := (clearRound st ti).2
     st := settleRoundMovedBack st ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
