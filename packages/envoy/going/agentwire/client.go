@@ -8,13 +8,8 @@ import (
 	"net"
 )
 
-// Client makes the calls of agent/v1 at the server's socket, under the secret the server gave the
-// agent. The agent process and the server's tests use the same client. Each call dials a
-// connection of its own and closes it once answered, or once its context ends: a claim or a renew
-// that waits holds only its own connection, and the server reads the closed connection as the
-// agent no longer waiting.
+// Client calls agent/v1 on the Dispatch server's Unix socket.
 type Client struct {
-	// Path is the server's Unix socket.
 	Path string
 	// Secret is what the server wrote to the agent's standard input, SecretSize bytes.
 	Secret []byte
@@ -42,7 +37,6 @@ func (c Client) Renew(ctx context.Context, request RenewRequest) (RenewAnswer, e
 	return answer, err
 }
 
-// Step saves one step of a run.
 func (c Client) Step(ctx context.Context, request StepRequest) (StepAnswer, error) {
 	var answer StepAnswer
 	err := c.do(ctx, CallStep, request, &answer)
@@ -56,22 +50,17 @@ func (c Client) Frames(ctx context.Context, request FramesRequest) (FramesAnswer
 	return answer, err
 }
 
-// Call makes one call of a run.
 func (c Client) Call(ctx context.Context, request CallRequest) (CallAnswer, error) {
 	var answer CallAnswer
 	err := c.do(ctx, CallCall, request, &answer)
 	return answer, err
 }
 
-// End ends a run's turn.
 func (c Client) End(ctx context.Context, request EndRequest) error {
 	var answer EndAnswer
 	return c.do(ctx, CallEnd, request, &answer)
 }
 
-// do makes one call: it writes the request frame within the call's request limit and reads the
-// answer frame within its answer limit, decoding the answer's body into answer. A refusal of the
-// server's is an *Error.
 func (c Client) do(ctx context.Context, call string, request, answer any) error {
 	body, err := json.Marshal(request)
 	if err != nil {

@@ -2,7 +2,6 @@ package agentwire
 
 import "runtime/metrics"
 
-// The runtime/metrics samples RuntimeHealth reads, in Health's order.
 var healthSamples = [...]string{
 	"/sched/goroutines:goroutines",
 	"/gc/heap/live:bytes",
