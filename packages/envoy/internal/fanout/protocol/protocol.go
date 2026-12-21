@@ -239,6 +239,10 @@ type Pending struct {
 type Read struct {
 	// Sources are the stored messages read, in stored order.
 	Sources []Source
+	// RaceWrites are the validation records among Sources whose claim the read's check failed, each
+	// by its sequence with the sequence of its subject's last real message before it, 0 for none: a
+	// walk back along the chain goes on there, not at the message the record expects.
+	RaceWrites map[uint64]uint64
 	// FirstSeq is the source stream's first sequence, which a backfill under floor_unknown starts
 	// before.
 	FirstSeq uint64

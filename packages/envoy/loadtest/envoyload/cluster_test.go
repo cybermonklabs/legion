@@ -319,7 +319,7 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 		t.Errorf("a run of 2.15.3 beside production's 2.15.4 answers %v, want a refusal naming both", err)
 	}
 	submitted := production.ReadAt.Add(time.Second)
-	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true,
+	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady,
 		Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)),
 			ReadyAt: new(submitted.Add(2 * time.Minute)), Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-timing-c4d", MachineType: "c4d-highmem-96-lssd"}}}
 	if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(admission)); err != nil {

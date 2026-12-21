@@ -1,0 +1,21 @@
+Control race-branch-without-count of fanout-v-eligibility: where a scan finds a message before a
+validation record that expects 0, the check takes the last one it found as the race write's
+predecessor with no count of the subject, so a scan that passed over the current owner's record Y
+between an older W and the record walks on from W and hides Y.
+It must fail TestARaceWriteWhoseScanPassesOverTheCurrentOwnersRecordReachesIt:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARaceWriteWhoseScanPassesOverTheCurrentOwnersRecordReachesIt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -129,6 +129,11 @@
+ 		if err != nil {
+ 			return 0, "", fmt.Errorf("store: read the front of %s's scan for the validation record at %d: %w", subject, x, err)
+ 		}
++		// Control race-branch-without-count: a message the scan found before the record makes it a
++		// race write over that message, whether or not the count shows the scan complete.
++		if at, found := slices.BinarySearch(scanned, x); found && at > 0 {
++			return scanned[at-1], status.ID, nil
++		}
+ 		count, held = status.Subjects[subject], uint64(len(scanned)-front)
+ 		if count != held {
+ 			continue

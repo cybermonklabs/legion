@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The native load run's launcher keeps how its Job waited for a node in the admission record, which
+  the run's record holds: how the launch ended (Ready, evicted by Kueue, which now ends it, or timed
+  out), each state of the Kueue Workload's conditions with Kueue's requeues and evictions, each
+  event of the Job's pods, its Workload and itself, the compute class's status, and when the pod's
+  node was created.
+time: 2026-12-21T07:12:07Z
+custom:
+    Issue: INFRA-8633

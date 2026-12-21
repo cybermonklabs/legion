@@ -156,7 +156,7 @@ type githubDecision struct {
 // leaves the backfill held.
 func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 	h := p.held
-	c, err := readChains(read.Sources)
+	c, err := readChains(read.Sources, read.RaceWrites)
 	if err != nil {
 		return Result{}, err
 	}

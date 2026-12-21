@@ -6,15 +6,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // productionTestKubectl answers the issue pod's reads of production: the hub's NATS pods and the
-// listener's in namespace envoy, each on its node, and each node's zone, with the timing class and
-// the machine type machines names for it, c4d-highmem-96-lssd where it names none.
+// listener's in namespace envoy, each on its node, and each node's zone, with the timing class, the
+// machine type machines names for it, c4d-highmem-96-lssd where it names none, and the creation
+// time created names for it, none where it names none.
 type productionTestKubectl struct {
 	natsImage string
 	zones     map[string]string
 	machines  map[string]string
+	created   map[string]time.Time
 	reads     [][]string
 }
 
@@ -41,7 +44,11 @@ func (k *productionTestKubectl) run(_ context.Context, _ []byte, args ...string)
 		if !ok {
 			machine = "c4d-highmem-96-lssd"
 		}
-		return fmt.Appendf(nil, `{"metadata":{"labels":{"topology.kubernetes.io/zone":%q,"cloud.google.com/compute-class":"build-timing-c4d","node.kubernetes.io/instance-type":%q}}}`, zone, machine), nil
+		var created string
+		if at, ok := k.created[args[2]]; ok {
+			created = fmt.Sprintf(`"creationTimestamp":%q,`, at.Format(time.RFC3339))
+		}
+		return fmt.Appendf(nil, `{"metadata":{%s"labels":{"topology.kubernetes.io/zone":%q,"cloud.google.com/compute-class":"build-timing-c4d","node.kubernetes.io/instance-type":%q}}}`, created, zone, machine), nil
 	}
 	return nil, fmt.Errorf("kubectl %v: not a read of production", args)
 }

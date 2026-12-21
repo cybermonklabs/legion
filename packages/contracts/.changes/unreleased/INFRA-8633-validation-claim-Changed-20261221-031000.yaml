@@ -8,9 +8,10 @@ body: |-
   a STREAM.INFO reading after the scan gives the subject's count and the stream's last sequence L,
   the scan goes on through L, and the count equals the scanned messages at or below L still stored,
   counted from the oldest one a read by sequence still finds on a stream that denies deletes and
-  per-message TTLs, or by a second read by sequence of each. Another difference reads again; two
-  shortfalls in a row under an unchanged L and a read that cannot be made answer unavailable. A
-  record whose scan finds a message in between is a race write that proves nothing.
+  per-message TTLs, or by a second read by sequence of each. Any shortfall reads again, whatever L
+  does; three in a row and a read that cannot be made answer unavailable. A record whose complete
+  scan finds a message in between is a race write that proves nothing, and a reader goes on from
+  the last message before it that the complete scan read.
   `decodeCatchupChained` points to that rule.
 time: 2026-12-21T03:10:00Z
 custom:

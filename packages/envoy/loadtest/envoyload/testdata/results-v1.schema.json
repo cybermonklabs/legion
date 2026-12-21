@@ -924,7 +924,7 @@
       "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }]
     },
     "native_jobs": {
-      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its proxy and directly (reach); and the launcher's record of the Job's admission and Ready times with its node's class and machine type (admission, null where the cluster folder holds none). The record holds each part read before a failure.",
+      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its proxy and directly (reach); and the launcher's record of the Job's admission and Ready times with its node's class, machine type and creation time, how the launch ended, its Workload's conditions and requeues, its events and its compute class's status (admission, null where the cluster folder holds none). The record holds each part read before a failure.",
       "type": "object",
       "required": ["production_route_rtt", "routes", "pod", "production", "gate_only", "reach", "admission"],
       "properties": {
@@ -1042,6 +1042,7 @@
           "oneOf": [
             { "type": "null" },
             {
+              "$comment": "end, compute_class and each Job's node_created_at, workload and events are not required, since an earlier record holds no such keys.",
               "type": "object",
               "required": ["submitted_at", "bound_s", "read_at", "within_bound", "jobs"],
               "properties": {
@@ -1049,6 +1050,33 @@
                 "bound_s": { "type": "number", "minimum": 0 },
                 "read_at": { "$ref": "#/$defs/time" },
                 "within_bound": { "type": "boolean" },
+                "end": { "enum": ["ready", "evicted", "timed_out"] },
+                "compute_class": {
+                  "$comment": "The compute class the Job's pod selects as read at the launch's end, null where the pod selects none or the read failed: its conditions, and each priority's, where GKE says why it scales up no machine of that priority, such as an active capacity cooldown.",
+                  "oneOf": [
+                    { "type": "null" },
+                    {
+                      "type": "object",
+                      "required": ["name", "read_at", "conditions", "priorities"],
+                      "properties": {
+                        "name": { "type": "string", "minLength": 1 },
+                        "read_at": { "$ref": "#/$defs/time" },
+                        "conditions": { "type": "array", "items": { "$ref": "#/$defs/launch_condition" } },
+                        "priorities": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["identifier", "conditions"],
+                            "properties": {
+                              "identifier": { "type": "string" },
+                              "conditions": { "type": "array", "items": { "$ref": "#/$defs/launch_condition" } }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
                 "jobs": {
                   "type": "array",
                   "items": {
@@ -1064,7 +1092,52 @@
                       "node": { "type": "string" },
                       "zone": { "type": "string" },
                       "compute_class": { "type": "string" },
-                      "machine_type": { "type": "string" }
+                      "machine_type": { "type": "string" },
+                      "node_created_at": { "$ref": "#/$defs/nullable_time" },
+                      "workload": {
+                        "$comment": "The Job's Kueue Workload as the launcher read it on the manager at each poll, null where no read found one: the worker MultiKueue placed it on, each state of its conditions a read answered, in the order first read, and its requeue state and evictions as the last read answered them.",
+                        "oneOf": [
+                          { "type": "null" },
+                          {
+                            "type": "object",
+                            "required": ["name", "cluster", "conditions", "requeue", "evictions"],
+                            "properties": {
+                              "name": { "type": "string", "minLength": 1 },
+                              "cluster": { "type": "string" },
+                              "conditions": { "type": "array", "items": { "$ref": "#/$defs/launch_condition" } },
+                              "requeue": {
+                                "oneOf": [
+                                  { "type": "null" },
+                                  {
+                                    "type": "object",
+                                    "required": ["count", "requeue_at"],
+                                    "properties": {
+                                      "count": { "type": "integer", "minimum": 0 },
+                                      "requeue_at": { "$ref": "#/$defs/nullable_time" }
+                                    }
+                                  }
+                                ]
+                              },
+                              "evictions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": ["reason", "underlying_cause", "count"],
+                                  "properties": {
+                                    "reason": { "type": "string" },
+                                    "underlying_cause": { "type": "string" },
+                                    "count": { "type": "integer", "minimum": 0 }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "events": {
+                        "$comment": "Each event of the Job's pods, its Workload and the Job itself as the issue pod's kubectl answered them at the launch's end, which routes no read of events and so answers them from the cluster the issue pod runs in; null where not read.",
+                        "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/launch_event" } }]
+                      }
                     }
                   }
                 }
@@ -1072,6 +1145,33 @@
             }
           ]
         }
+      }
+    },
+    "launch_condition": {
+      "$comment": "One Kubernetes condition as the launcher read it, with its last transition (at).",
+      "type": "object",
+      "required": ["type", "status", "reason", "message", "at"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1 },
+        "status": { "type": "string" },
+        "reason": { "type": "string" },
+        "message": { "type": "string" },
+        "at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "launch_event": {
+      "$comment": "One Kubernetes event as kubectl answered it: the object it is of (kind/name), its type, reason, message and the component that reported it (source), and how many times it happened from its first time to its last, each time null where the event names none.",
+      "type": "object",
+      "required": ["object", "type", "reason", "message", "source", "count", "first_at", "last_at"],
+      "properties": {
+        "object": { "type": "string", "minLength": 1 },
+        "type": { "type": "string" },
+        "reason": { "type": "string" },
+        "message": { "type": "string" },
+        "source": { "type": "string" },
+        "count": { "type": "integer", "minimum": 1 },
+        "first_at": { "$ref": "#/$defs/nullable_time" },
+        "last_at": { "$ref": "#/$defs/nullable_time" }
       }
     },
     "production_pod": {

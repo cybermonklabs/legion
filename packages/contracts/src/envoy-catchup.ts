@@ -509,12 +509,14 @@ export const CATCHUP_REPLAY_HEADER = "Envoy-Replay" as const;
  * those in one of two ways: from the oldest scanned message that a read by sequence at the leader
  * still finds, only where that reading shows the stream denying deletes and per-message TTLs, so
  * that a message leaves the subject only from its front; or by a second read by sequence of each
- * scanned message. Any other difference reads again; two shortfalls in a row under an unchanged L,
- * and a read that cannot be made, answer unavailable. A claim's result stands for the stream's
- * identity and X. A reader or a walk that reaches a validation record whose claim holds reads the
- * message at Q in its place, none where Q is 0 (`decodeCatchupChained`); one whose scan finds a
- * message between Q and X is a race write, which proves nothing, and the reader or walk goes on
- * from the subject's last message before X.
+ * scanned message. Any shortfall reads again, whatever L does, since a message stored between the
+ * reading's sample of L and its count of the subject counts without lying at or below L; three
+ * shortfalls in a row, and a read that cannot be made, answer unavailable. A claim's result stands
+ * for the stream's identity and X. A reader or a walk that reaches a validation record whose claim
+ * holds reads the message at Q in its place, none where Q is 0 (`decodeCatchupChained`); one whose
+ * complete scan finds a message between Q and X is a race write, which proves nothing, and the
+ * reader or walk goes on from the subject's last message before X that the complete scan read, so
+ * that branch too reads again on a shortfall and answers unavailable after three in a row.
  * At the largest Q, one below the largest sequence, its header line is 50 bytes.
  */
 export const CATCHUP_AUTHORITY_VALIDATION_HEADER = "Envoy-Authority-Validation" as const;

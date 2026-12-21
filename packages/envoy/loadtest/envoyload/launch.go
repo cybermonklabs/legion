@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,24 +35,31 @@ type LaunchOptions struct {
 	Poll     time.Duration
 }
 
-// launchJob is the Job of the manifest as the launcher submits and reads it; podErr is the last
-// failed read of its pods, "" once one reads.
+// launchJob is the Job of the manifest as the launcher submits and reads it: class is the compute
+// class its pod template selects, "" for none; evicted is the Evicted condition of the last read
+// of its Workload where Kueue had evicted it and not admitted it again, nil otherwise; pods names
+// each pod a read answered, in the order first read; podErr and workloadErr are the last failed
+// read of its pods and, once it is admitted, of its Workload, "" once one reads.
 type launchJob struct {
-	doc       []byte
-	name, uid string
-	admission JobAdmission
-	podErr    string
+	doc                 []byte
+	name, uid, class    string
+	admission           JobAdmission
+	evicted             *LaunchCondition
+	pods                []string
+	podErr, workloadErr string
 }
 
 // LaunchJobs reads production's spread and the NATS version its hub serves, and refuses,
 // submitting nothing, a run whose NATS version is not production's; it writes that reading under
 // the run's cluster folder (productionObject), where the driver's gate reads it, and only then
-// submits the run's Job. It then reads the Job's admission on the manager and its first pod's Ready
-// time and node on the worker until the pod is Ready or the bound has passed, and the node's zone,
-// compute class and machine type, and writes what it read under the cluster folder
-// (admissionObject), where the driver reads it into the run's record before its end. It fails,
-// naming the Job, where it was not admitted or not Ready within the bound, names a node it could
-// not read, and names the node and its machine type where that is not C4D (timingMachineErr).
+// submits the run's Job. It then reads the Job's Workload on the manager and its pods on the
+// worker until the pod is Ready, Kueue has evicted the Workload or the bound has passed, and then
+// the node's zone, compute class, machine type and creation, the events of the Job's pods, its
+// Workload and itself, and the compute class's status; it writes what it read under the cluster
+// folder (admissionObject), where the driver reads it into the run's record before its end. It
+// fails, naming the Job, where it was not admitted or not Ready within the bound, names the
+// Workload and Kueue's reason where Kueue evicted it, names each read that failed, and names the
+// node and its machine type where that is not C4D (timingMachineErr).
 func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 	job, bucket, folder, run, version, err := launchManifest(o.Manifest)
 	if err != nil {
@@ -96,7 +105,7 @@ func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 		if err := launchRead(ctx, o.Kubectl, job); err != nil {
 			return record, err
 		}
-		if (job.admission.AdmittedAt != nil && job.admission.ReadyAt != nil) || !time.Now().Before(deadline) {
+		if (job.admission.AdmittedAt != nil && job.admission.ReadyAt != nil) || job.evicted != nil || !time.Now().Before(deadline) {
 			break
 		}
 		if err := workloadSleep(ctx, min(poll, time.Until(deadline)+time.Millisecond)); err != nil {
@@ -105,19 +114,37 @@ func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 	}
 	var errs []error
 	if job.admission.Node != "" {
-		labels, err := nodeLabels(ctx, o.Kubectl, job.admission.Node)
-		job.admission.Zone, job.admission.ComputeClass, job.admission.MachineType = labels[zoneLabel], labels[computeClassLabel], labels[machineTypeLabel]
+		node, err := readNode(ctx, o.Kubectl, job.admission.Node)
+		job.admission.Zone, job.admission.ComputeClass, job.admission.MachineType = node.Labels[zoneLabel], node.Labels[computeClassLabel], node.Labels[machineTypeLabel]
+		if !node.CreatedAt.IsZero() {
+			job.admission.NodeCreatedAt = new(node.CreatedAt.UTC())
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("envoy-job launch: %s's node: %w", job.name, err))
 		} else if err := job.admission.timingMachineErr(); err != nil {
 			errs = append(errs, fmt.Errorf("envoy-job launch: %w", err))
 		}
 	}
+	errs = append(errs, job.readEvents(ctx, o.Kubectl))
+	if job.class != "" {
+		class, err := readComputeClass(ctx, o.Kubectl, job.class)
+		record.ComputeClass = class
+		errs = append(errs, err)
+	}
 	a := job.admission
 	record.ReadAt, record.Jobs = time.Now().UTC(), []JobAdmission{a}
 	record.WithinBound = a.AdmittedAt != nil && a.ReadyAt != nil && !a.ReadyAt.After(deadline)
+	switch {
+	case a.AdmittedAt != nil && a.ReadyAt != nil:
+		record.End = launchReady
+	case job.evicted != nil:
+		record.End = launchEvicted
+		errs = append(errs, fmt.Errorf("envoy-job launch: Kueue evicted %s's Workload %s at %s (%s: %s)", a.Name, a.Workload.Name, job.evicted.At.Format(time.RFC3339), job.evicted.Reason, job.evicted.Message))
+	default:
+		record.End = launchTimedOut
+	}
 	if !record.WithinBound {
-		errs = append(errs, fmt.Errorf("envoy-job launch: within %s of the submission %s (admitted %s, Ready %s%s)", o.Bound, a.Name, launchTime(a.AdmittedAt), launchTime(a.ReadyAt), job.podErr))
+		errs = append(errs, fmt.Errorf("envoy-job launch: within %s of the submission %s (admitted %s, Ready %s%s%s)", o.Bound, a.Name, launchTime(a.AdmittedAt), launchTime(a.ReadyAt), job.podErr, job.workloadErr))
 	}
 	if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(record)); err != nil {
 		errs = append(errs, fmt.Errorf("envoy-job launch: write the admission record: %w", err))
@@ -132,16 +159,35 @@ func launchTime(t *time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-// launchRead reads job's Workload's admission and, once it is admitted, its pods' first Ready time,
-// each once it is set. A Job is on a worker only once admitted, and the issue pod's kubectl reads
-// its pods there; a pod read that fails is tried again at the next poll, and the Job's line names
-// its last error where the bound passes with no Ready pod.
-func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), job *launchJob) error {
-	type condition struct {
-		Type               string    `json:"type"`
-		Status             string    `json:"status"`
-		LastTransitionTime time.Time `json:"lastTransitionTime"`
+// kubeCondition is a Kubernetes condition as the API answers it.
+type kubeCondition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason"`
+	Message            string    `json:"message"`
+	LastTransitionTime time.Time `json:"lastTransitionTime"`
+}
+
+func (c kubeCondition) record() LaunchCondition {
+	return LaunchCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message, At: c.LastTransitionTime.UTC()}
+}
+
+func launchConditions(conditions []kubeCondition) []LaunchCondition {
+	out := make([]LaunchCondition, 0, len(conditions))
+	for _, c := range conditions {
+		out = append(out, c.record())
 	}
+	return out
+}
+
+// launchRead reads job's Workload, keeping each state of its conditions and its last requeue
+// state and evictions, and its admission, once it is set; and, once it is admitted and while it is
+// neither Ready nor evicted, its pods: their first Ready time, and the node of the Ready pod or,
+// where none is Ready, of a pod the scheduler placed. A Job is on a worker only once admitted, and
+// the issue pod's kubectl reads its pods there; a pod read that fails, and a read of an admitted
+// Job's Workload that fails, is tried again at the next poll, and the Job's line names its last
+// error where the bound passes with no Ready pod.
+func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), job *launchJob) error {
 	var list struct {
 		Items []struct {
 			Metadata struct {
@@ -151,7 +197,19 @@ func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...st
 				NodeName string `json:"nodeName"`
 			} `json:"spec"`
 			Status struct {
-				Conditions []condition `json:"conditions"`
+				Conditions   []kubeCondition `json:"conditions"`
+				ClusterName  string          `json:"clusterName"`
+				RequeueState *struct {
+					Count     int        `json:"count"`
+					RequeueAt *time.Time `json:"requeueAt"`
+				} `json:"requeueState"`
+				SchedulingStats struct {
+					Evictions []struct {
+						Reason          string `json:"reason"`
+						UnderlyingCause string `json:"underlyingCause"`
+						Count           int    `json:"count"`
+					} `json:"evictions"`
+				} `json:"schedulingStats"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -168,30 +226,179 @@ func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...st
 		}
 		return name, node, earliest
 	}
-	if job.admission.AdmittedAt == nil {
-		out, err := kubectl(ctx, nil, "-n", "builds", "get", "workloads.kueue.x-k8s.io", "-l", "kueue.x-k8s.io/job-uid="+job.uid, "-o", "json")
-		if err != nil {
-			return fmt.Errorf("envoy-job launch: read %s's Workload: %w", job.name, err)
-		}
+	out, err := kubectl(ctx, nil, "-n", "builds", "get", "workloads.kueue.x-k8s.io", "-l", "kueue.x-k8s.io/job-uid="+job.uid, "-o", "json")
+	switch {
+	case err != nil && job.admission.AdmittedAt == nil:
+		return fmt.Errorf("envoy-job launch: read %s's Workload: %w", job.name, err)
+	case err != nil:
+		job.workloadErr = fmt.Sprintf("; its Workload: %v", err)
+	default:
 		if err := json.Unmarshal(out, &list); err != nil {
 			return fmt.Errorf("envoy-job launch: %s's Workloads: %w", job.name, err)
 		}
-		_, _, job.admission.AdmittedAt = first("Admitted")
+		job.workloadErr = ""
+		if job.admission.AdmittedAt == nil {
+			_, _, job.admission.AdmittedAt = first("Admitted")
+		}
+		job.evicted = nil
+		if len(list.Items) > 0 {
+			item := list.Items[0]
+			w := job.admission.Workload
+			if w == nil {
+				w = &LaunchWorkload{Conditions: []LaunchCondition{}}
+				job.admission.Workload = w
+			}
+			w.Name, w.Cluster = item.Metadata.Name, cmp.Or(item.Status.ClusterName, w.Cluster)
+			var admitted bool
+			var evicted *LaunchCondition
+			for _, c := range item.Status.Conditions {
+				state := c.record()
+				if !slices.Contains(w.Conditions, state) {
+					w.Conditions = append(w.Conditions, state)
+				}
+				switch {
+				case c.Type == "Admitted" && c.Status == "True":
+					admitted = true
+				case c.Type == "Evicted" && c.Status == "True":
+					evicted = &state
+				}
+			}
+			if !admitted {
+				job.evicted = evicted
+			}
+			w.Requeue = nil
+			if r := item.Status.RequeueState; r != nil {
+				w.Requeue = &WorkloadRequeue{Count: r.Count}
+				if r.RequeueAt != nil {
+					w.Requeue.RequeueAt = new(r.RequeueAt.UTC())
+				}
+			}
+			w.Evictions = []WorkloadEviction{}
+			for _, e := range item.Status.SchedulingStats.Evictions {
+				w.Evictions = append(w.Evictions, WorkloadEviction{Reason: e.Reason, UnderlyingCause: e.UnderlyingCause, Count: e.Count})
+			}
+		}
 	}
-	if job.admission.AdmittedAt != nil && job.admission.ReadyAt == nil {
-		list.Items = nil
-		out, err := kubectl(ctx, nil, "-n", "builds", "get", "pods", "-l", "batch.kubernetes.io/job-name="+job.name, "-o", "json")
-		if err != nil {
-			job.podErr = fmt.Sprintf("; its pods: %v", err)
-			return nil
+	if job.admission.AdmittedAt == nil || job.admission.ReadyAt != nil || job.evicted != nil {
+		return nil
+	}
+	list.Items = nil
+	out, err = kubectl(ctx, nil, "-n", "builds", "get", "pods", "-l", "batch.kubernetes.io/job-name="+job.name, "-o", "json")
+	if err != nil {
+		job.podErr = fmt.Sprintf("; its pods: %v", err)
+		return nil
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return fmt.Errorf("envoy-job launch: %s's pods: %w", job.name, err)
+	}
+	job.podErr = ""
+	for _, item := range list.Items {
+		if !slices.Contains(job.pods, item.Metadata.Name) {
+			job.pods = append(job.pods, item.Metadata.Name)
 		}
-		if err := json.Unmarshal(out, &list); err != nil {
-			return fmt.Errorf("envoy-job launch: %s's pods: %w", job.name, err)
+		if item.Spec.NodeName != "" {
+			job.admission.Pod, job.admission.Node = item.Metadata.Name, item.Spec.NodeName
 		}
-		job.podErr = ""
-		job.admission.Pod, job.admission.Node, job.admission.ReadyAt = first("Ready")
+	}
+	if pod, node, ready := first("Ready"); ready != nil {
+		job.admission.Pod, job.admission.Node, job.admission.ReadyAt = pod, node, ready
 	}
 	return nil
+}
+
+// readEvents reads each event of the Job's pods, its Workload and the Job itself into its
+// admission, in that order, each object's as kubectl answers them. The issue pod's kubectl routes
+// no read of events, so it answers them from the cluster the pod runs in, the worker of a run
+// pinned there. It names each object whose events it could not read.
+func (job *launchJob) readEvents(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error)) error {
+	objects := slices.Clone(job.pods)
+	if w := job.admission.Workload; w != nil {
+		objects = append(objects, w.Name)
+	}
+	objects = append(objects, job.name)
+	var list struct {
+		Items []struct {
+			InvolvedObject struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"involvedObject"`
+			Type    string `json:"type"`
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+			Source  struct {
+				Component string `json:"component"`
+			} `json:"source"`
+			ReportingComponent string     `json:"reportingComponent"`
+			Count              int        `json:"count"`
+			FirstTimestamp     *time.Time `json:"firstTimestamp"`
+			LastTimestamp      *time.Time `json:"lastTimestamp"`
+			EventTime          *time.Time `json:"eventTime"`
+			Series             *struct {
+				Count            int        `json:"count"`
+				LastObservedTime *time.Time `json:"lastObservedTime"`
+			} `json:"series"`
+		} `json:"items"`
+	}
+	// utc is the first of times that is set.
+	utc := func(times ...*time.Time) *time.Time {
+		for _, t := range times {
+			if t != nil && !t.IsZero() {
+				return new(t.UTC())
+			}
+		}
+		return nil
+	}
+	events := []LaunchEvent{}
+	var errs []error
+	for _, object := range objects {
+		list.Items = nil
+		out, err := kubectl(ctx, nil, "-n", "builds", "get", "events", "--field-selector", "involvedObject.name="+object, "-o", "json")
+		if err == nil {
+			err = json.Unmarshal(out, &list)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("envoy-job launch: the events of %s: %w", object, err))
+			continue
+		}
+		for _, e := range list.Items {
+			event := LaunchEvent{Object: e.InvolvedObject.Kind + "/" + e.InvolvedObject.Name, Type: e.Type, Reason: e.Reason, Message: e.Message,
+				Source: cmp.Or(e.Source.Component, e.ReportingComponent), Count: e.Count, FirstAt: utc(e.FirstTimestamp, e.EventTime), LastAt: utc(e.LastTimestamp, e.EventTime)}
+			// A series event names its first time in eventTime alone, and its count and last time in
+			// its series.
+			if s := e.Series; s != nil {
+				event.Count, event.LastAt = s.Count, utc(s.LastObservedTime, e.LastTimestamp, e.EventTime)
+			}
+			event.Count = max(event.Count, 1)
+			events = append(events, event)
+		}
+	}
+	job.admission.Events = events
+	return errors.Join(errs...)
+}
+
+// readComputeClass reads the compute class name, its conditions and each priority's.
+func readComputeClass(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), name string) (*LaunchComputeClass, error) {
+	out, err := kubectl(ctx, nil, "get", "computeclass", name, "-o", "json")
+	if err != nil {
+		return nil, fmt.Errorf("envoy-job launch: read the compute class %s: %w", name, err)
+	}
+	var class struct {
+		Status struct {
+			Conditions       []kubeCondition `json:"conditions"`
+			PriorityStatuses []struct {
+				Identifier string          `json:"identifier"`
+				Conditions []kubeCondition `json:"conditions"`
+			} `json:"priorityStatuses"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(out, &class); err != nil {
+		return nil, fmt.Errorf("envoy-job launch: the compute class %s: %w", name, err)
+	}
+	c := &LaunchComputeClass{Name: name, ReadAt: time.Now().UTC(), Conditions: launchConditions(class.Status.Conditions), Priorities: []ComputeClassPriority{}}
+	for _, p := range class.Status.PriorityStatuses {
+		c.Priorities = append(c.Priorities, ComputeClassPriority{Identifier: p.Identifier, Conditions: launchConditions(p.Conditions)})
+	}
+	return c, nil
 }
 
 // launchManifest reads a rendered manifest's one Job, the driver's, and the run's bucket, results
@@ -219,7 +426,8 @@ func launchManifest(manifest []byte) (job *launchJob, bucket, folder, run, versi
 		Spec struct {
 			Template struct {
 				Spec struct {
-					Containers []struct {
+					NodeSelector map[string]string `yaml:"nodeSelector"`
+					Containers   []struct {
 						Name string `yaml:"name"`
 						Env  []struct {
 							Name  string `yaml:"name"`
@@ -263,7 +471,7 @@ func launchManifest(manifest []byte) (job *launchJob, bucket, folder, run, versi
 	if err != nil {
 		return refuse("%w", err)
 	}
-	return &launchJob{doc: doc}, bucket, folder, run, version, nil
+	return &launchJob{doc: doc, class: parsed.Spec.Template.Spec.NodeSelector[computeClassLabel]}, bucket, folder, run, version, nil
 }
 
 // launchUsage is `loadgen envoy-job launch`'s usage.
@@ -288,8 +496,8 @@ func runKubectl(ctx context.Context, stdin []byte, args ...string) ([]byte, erro
 // runLaunchCommand is `loadgen envoy-job launch`: it checks the rendered Job of -manifest against
 // production and submits it through the issue pod's plain kubectl, which routes it and its
 // Workload to the manager and its pods to its worker, and records production's reading and the
-// Job's admission, Ready time and node under the run's cluster folder with the metadata server's
-// credential.
+// Job's admission, Ready time, node and wait for it under the run's cluster folder with the
+// metadata server's credential.
 func runLaunchCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-job launch", flag.ContinueOnError)
 	manifest := fs.String("manifest", "", "the rendered Job of one run (envoy-job render -out)")
@@ -313,8 +521,12 @@ func runLaunchCommand(args []string) error {
 		Bound: *bound,
 	})
 	for _, job := range record.Jobs {
-		fmt.Printf("%s %s created %s admitted %s Ready %s on %s in %s, class %s, machine type %s\n", job.Role, job.Name, launchTime(job.CreatedAt),
-			launchTime(job.AdmittedAt), launchTime(job.ReadyAt), job.Node, job.Zone, job.ComputeClass, job.MachineType)
+		var created string
+		if job.NodeCreatedAt != nil {
+			created = ", created " + launchTime(job.NodeCreatedAt)
+		}
+		fmt.Printf("%s %s created %s admitted %s Ready %s on %s in %s, class %s, machine type %s%s; the launch ended %s with %d events\n", job.Role, job.Name,
+			launchTime(job.CreatedAt), launchTime(job.AdmittedAt), launchTime(job.ReadyAt), job.Node, job.Zone, job.ComputeClass, job.MachineType, created, record.End, len(job.Events))
 	}
 	return err
 }

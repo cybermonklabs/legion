@@ -16,8 +16,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1167,5 +1169,485 @@ func TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord(t *
 	}
 	if len(onPass) != 2 || !onPass[0].validation || onPass[1].pass == nil || onPass[1].names != onPass[0].msg.Sequence {
 		t.Fatalf("the pass subject holds %+v, want one validation record and then the pass record naming it", onPass)
+	}
+}
+
+// expecting is a validation record on subject that expects q. The test stores it as the writer
+// with the validation header alone, so it lands wherever the test puts it: one that expects 0
+// over a record, as a deposed owner stores one over a record its server's check could not read,
+// which a store that carried the expectation over a record the leader reads would be refused.
+func expecting(subject string, q uint64) *natsgo.Msg {
+	return &natsgo.Msg{Subject: subject, Header: natsgo.Header{listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(q)}}}
+}
+
+// scansOf records each scan of subject a validation record's check makes through proxy: a
+// next_by_subj read from sequence 0.
+func scansOf(proxy *testnats.Proxy, subject string) *testnats.RecordedAnswers {
+	return proxy.RecordAnswers(fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(0, subject))
+}
+
+// readingsOf records each STREAM.INFO of ENVOY_NOTIFICATIONS filtered to subject that goes through
+// proxy: a validation record's check reads the stream's settings, and a scan's count, from one.
+func readingsOf(proxy *testnats.Proxy, subject string) *testnats.RecordedAnswers {
+	return proxy.RecordAnswers(fanouttest.StreamInfo(bus.Stream), filterOf(subject))
+}
+
+// unreadableNext has proxy answer every next_by_subj read of subject no message until released, as
+// a leader answers one that meets a record it cannot load.
+func unreadableNext(t *testing.T, proxy *testnats.Proxy, subject string) *testnats.ReplacedAnswers {
+	return proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), `"next_by_subj":"`+subject+`"`, testnats.UntilReleased)
+}
+
+// passRecord stores, as the writer, an authority index that lists no key and then a pass record
+// naming names, the message before it on the pass subject, and that index, as partition 0's
+// authority writer stores a pass, and returns the pass record's sequence.
+func (w *world) passRecord(t *testing.T, names uint64) uint64 {
+	t.Helper()
+	index := w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityIndexSubject, Data: mustCatchup(t, listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}})})
+	return w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityPassSubject, Data: mustCatchup(t, listenerwire.CatchupPassRecord{
+		PredecessorSeq: names, AuthorityIndexSeq: index, Projects: []listenerwire.CatchupPassProject{read(project)},
+	})})
+}
+
+// passPending is a pass the core holds a source at after for (protocol.PendingPass), waiting for
+// no key, under notifications, ENVOY_NOTIFICATIONS' identity.
+func passPending(notifications string, after uint64) protocol.Pending {
+	return protocol.Pending{Kind: protocol.PendingPass, Source: protocol.Position{StreamID: notifications, Seq: after}, After: after}
+}
+
+// replica is one replica's owners of partitions, as holder, which share the replica's checks of
+// validation records (store.Config.ValidationClaims), each on a connection of its own as fan-out's
+// storage user, so the proxy of each, which proxies holds in the same order, shows its own reads.
+func (w *world) replica(t *testing.T, holder string, partitions ...uint32) ([]*store.Owner, []*testnats.Proxy) {
+	t.Helper()
+	claims := &store.ValidationClaims{}
+	owners, proxies := make([]*store.Owner, len(partitions)), make([]*testnats.Proxy, len(partitions))
+	for i, partition := range partitions {
+		cfg := config(partition, holder)
+		cfg.ValidationClaims = claims
+		owners[i], _, proxies[i] = w.acquire(t, i, cfg)
+	}
+	return owners, proxies
+}
+
+// requireRaceWrite fails the test unless err is nil and got, a read of a pass, takes exactly the
+// validation record at race as a race write, whose subject's last real message before it is at
+// before.
+func requireRaceWrite(t *testing.T, what string, got protocol.Read, err error, race, before uint64) {
+	t.Helper()
+	if want := map[uint64]uint64{race: before}; err != nil || !maps.Equal(got.RaceWrites, want) {
+		t.Fatalf("%s = race writes %v, %v; want %v: the validation record at %d stored over the message at %d", what, got.RaceWrites, err, want, race, before)
+	}
+}
+
+// A validation record whose expected predecessor is not the message before it is a race write.
+// Owner A's term stores acme/pub's record S, which its index names; then a validation record that
+// expects 0 lands on acme.pub above S, as a deposed owner's does under the server's fault. B takes
+// partition 0, and P01's read fails, so B's standing is what its proof reaches. While the rig's
+// proxy answers every read of acme.pub's next message no message, JetStream's 10037, the check of
+// that record is never complete and B's pass answers store.ErrClaimUnavailable, storing nothing
+// past its own validation record there. Once the reads are answered, the proof walks past the race
+// write to S: B's pass stores acme/pub's set again and its index lists acme.pub. Its one scan is of
+// acme.pub, for the record that expects 0; its validation record on the pass subject expects A's
+// last pass record, which stands as stored on this stream, which denies deletes and per-message
+// TTLs: one reading of the stream filtered to the pass subject, and no scan of it.
+func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	a, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	pass(t, authorityWriter(t, a, cipher, store.AuthorityConfig{}, "P01"))
+	pub := native.AuthorityRecordPrefix + "acme.pub"
+	race := w.publishMsg(t, expecting(pub, 0))
+
+	b, _, proxy := w.acquire(t, 1, config(0, holderB))
+	cipher.dispatch.fail("P01")
+	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{}, "P01")
+	unanswered := unreadableNext(t, proxy, pub)
+	after := w.lastSeq(t)
+	err := writerB.Pass(ctx)
+	unanswered.Release()
+	if !errors.Is(err, store.ErrClaimUnavailable) || b.Err() != nil {
+		t.Fatalf("B's pass while acme.pub's scans answer no message = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, b.Err())
+	}
+	if records := w.authorityRecords(t, after); len(records) != 1 || !records[0].validation || records[0].msg.Subject != pub || records[0].names != race {
+		t.Fatalf("B's unavailable pass stored %+v, want only its validation record on acme.pub, naming the race write at %d", records, race)
+	}
+
+	pubScans, passScans := scansOf(proxy, pub), scansOf(proxy, native.AuthorityPassSubject)
+	passReadings := readingsOf(proxy, native.AuthorityPassSubject)
+	after = w.lastSeq(t)
+	pass(t, writerB)
+	requirePass(t, "B's pass over the race write", w.authorityRecords(t, after), b.CopyFence(),
+		[]change{{"acme.pub", []string{"P01"}}}, []listenerwire.CatchupPassProject{failed("P01")})
+	if n := len(pubScans.Answers()); n != 1 {
+		t.Errorf("B's pass scanned acme.pub %d times, want once, for the race write", n)
+	}
+	if n := len(passScans.Answers()); n != 0 {
+		t.Errorf("B's pass scanned the pass subject %d times, want none: its validation record there expects A's last pass record", n)
+	}
+	if n := len(passReadings.Answers()); n != 1 {
+		t.Errorf("B's pass read the stream filtered to the pass subject %d times, want once, for its validation record there", n)
+	}
+}
+
+// The writer's validation record on the empty pass subject, which expects 0, lands; the stream's
+// acknowledgement names a validation record that expects 0 stored after it, as the writer of a
+// race write stored over a message its server's check could not read hears its own. The scan of
+// the pass subject finds the writer's real record before it, so the writer takes the record it
+// was told of as a race write: it stores no record naming it, reads the subject's last message
+// again and stores a second validation record expecting that race write, which its pass record
+// names.
+func TestAValidationRecordExpectingNothingOverAnotherMessageIsARaceWriteItsWriterValidatesAgain(t *testing.T) {
+	w := startWorld(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	var raced atomic.Uint64
+	acks := proxy.RewriteAnswers(native.AuthorityPassSubject, listenerwire.CatchupAuthorityValidationHeader, func(answer testnats.Answer) testnats.Answer {
+		if raced.Load() != 0 {
+			return answer
+		}
+		var ack map[string]json.RawMessage
+		if err := json.Unmarshal(answer.Data, &ack); err != nil {
+			t.Errorf("decode the validation record's acknowledgement %q: %v", answer.Data, err)
+			return answer
+		}
+		stored, err := w.writer.PublishMsg(testnats.Context(t), expecting(native.AuthorityPassSubject, 0))
+		if err != nil {
+			t.Errorf("store a validation record expecting nothing on the pass subject: %v", err)
+			return answer
+		}
+		ack["seq"] = json.RawMessage(strconv.FormatUint(stored.Sequence, 10))
+		data, err := json.Marshal(ack)
+		if err != nil {
+			t.Errorf("encode the acknowledgement: %v", err)
+			return answer
+		}
+		raced.Store(stored.Sequence)
+		return testnats.Answer{Header: answer.Header, Data: data}
+	})
+	scans := scansOf(proxy, native.AuthorityPassSubject)
+	after := w.lastSeq(t)
+	pass(t, a)
+	acks.Release()
+	race := raced.Load()
+	var onPass []authorityRecord
+	for _, rec := range w.authorityRecords(t, after) {
+		if rec.msg.Subject == native.AuthorityPassSubject {
+			onPass = append(onPass, rec)
+		}
+	}
+	if len(onPass) != 4 || !onPass[0].validation || onPass[0].names != 0 || onPass[1].msg.Sequence != race ||
+		!onPass[2].validation || onPass[2].names != race || onPass[3].pass == nil || onPass[3].names != onPass[2].msg.Sequence {
+		t.Fatalf("the pass subject holds %+v; want the writer's validation record expecting nothing, the race write at %d, "+
+			"a second validation record expecting it, and the pass record naming that one", onPass, race)
+	}
+	if n := len(scans.Answers()); n == 0 {
+		t.Errorf("the writer never scanned the pass subject for its record expecting nothing")
+	}
+}
+
+// The writer's first validation record on acme.pub expects 0, and every read of acme.pub's next
+// message answers no message, as a leader that meets a record it cannot load does: the check's
+// scan is not complete three times in a row and answers store.ErrClaimUnavailable, counted once on
+// the unreadable series of ENVOY_NOTIFICATIONS under writer fanout. The pass stores nothing past
+// that validation record, the owner goes on, and once the reads are answered the next pass stores.
+func TestAValidationRecordExpectingNothingWhoseScanFallsShortStoresNothingOverIt(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	cfg, registry := guarded(0, holderA)
+	conn, _, proxy := w.fanout(t, 0)
+	owner, err := store.Acquire(ctx, conn, cfg)
+	if err != nil {
+		t.Fatalf("acquire partition 0: %v", err)
+	}
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	pub := native.AuthorityRecordPrefix + "acme.pub"
+	unanswered := unreadableNext(t, proxy, pub)
+	after := w.lastSeq(t)
+	err = a.Pass(ctx)
+	unanswered.Release()
+	if !errors.Is(err, store.ErrClaimUnavailable) || owner.Err() != nil {
+		t.Fatalf("a pass whose record expecting nothing cannot be checked = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, owner.Err())
+	}
+	if records := w.authorityRecords(t, after); len(records) != 1 || !records[0].validation || records[0].msg.Subject != pub || records[0].names != 0 {
+		t.Fatalf("the unavailable pass stored %+v, want only its validation record on acme.pub, expecting nothing", records)
+	}
+	if count, _ := guardSeries(t, registry, bus.Stream); count != 1 {
+		t.Fatalf("the unreadable series of %s under writer %s is %d, want 1", bus.Stream, guardWriter, count)
+	}
+	pass(t, a)
+}
+
+// A scan lets messages age out at its front. On a stream whose age is 8 s, the pass subject holds
+// W, a pass record, and, half an age later, a validation record X that expects 0, stored over W,
+// and a pass record naming X; the core holds a source at W for a pass. The rig's proxy holds the
+// reading after the read's scan of the pass subject until W has aged out: that reading no longer
+// counts W, and the read by sequence that finds the front answers no message for W, so the front
+// is X and the scan is complete as it stands. The read takes X as a race write over W, from that
+// one scan; a scan that counted W against the reading would fall short and read again.
+func TestAScanWhoseFrontAgesOutCompletes(t *testing.T) {
+	const age = 8 * time.Second
+	w := startWorldOf(t, fanouttest.Options{NotificationsAge: age})
+	ctx := testnats.Context(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	front := w.passRecord(t, 0)
+	stored, err := w.ops.Leader(bus.Stream).MessageAt(ctx, bus.Stream, front)
+	if err != nil {
+		t.Fatalf("read W at %d: %v", front, err)
+	}
+	// X lands half an age after W, so it is still stored, with the pass record that names it, for
+	// half an age once W has aged out.
+	time.Sleep(time.Until(stored.Time.Add(age / 2)))
+	race := w.publishMsg(t, expecting(native.AuthorityPassSubject, 0))
+	w.passRecord(t, race)
+	pending := passPending(w.streamID(t, bus.Stream), front)
+	scans := scansOf(proxy, native.AuthorityPassSubject)
+	reading := proxy.Withhold(fanouttest.StreamInfo(bus.Stream), filterOf(native.AuthorityPassSubject))
+	type answer struct {
+		read protocol.Read
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		got, err := owner.ReadPass(ctx, pending)
+		done <- answer{got, err}
+	}()
+	testwait.Receive(t, "the reading after the scan of the pass subject", reading.Held())
+	testwait.Until(t, "W to age out", func() (string, bool) {
+		_, err := w.ops.Leader(bus.Stream).MessageAt(ctx, bus.Stream, front)
+		return fmt.Sprint(err), errors.Is(err, bus.ErrNoMessage)
+	})
+	reading.Release()
+	got := testwait.Receive(t, "the read of the pass", done)
+	requireRaceWrite(t, "the read of the pass whose scan's front aged out", got.read, got.err, race, front)
+	if n := len(scans.Answers()); n != 1 {
+		t.Fatalf("the read scanned the pass subject %d times, want once", n)
+	}
+}
+
+// A scan that skips a message above its front is not complete. The pass subject holds F and Y,
+// pass records, then a validation record X that expects 0, stored over Y, and a pass record naming
+// X; the core holds a source between Y and X for a pass. The rig's proxy answers the scan's read of
+// the next message after F with X once, as a leader whose load of Y failed passes over it: that
+// scan reads F, X and the pass record, one short of the reading's count from its front F, so the
+// read scans again, finds Y, and takes X as a race write over Y. A read that took the first scan
+// would go on from F and hide Y.
+func TestAScanThatSkipsAMessageAboveTheFrontIsIncomplete(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	front := w.passRecord(t, 0)
+	skipped := w.passRecord(t, front)
+	after := w.source(t, 1)
+	race := w.publishMsg(t, expecting(native.AuthorityPassSubject, 0))
+	w.passRecord(t, race)
+	pastY, err := w.ops.Conn(bus.Stream).RequestWithContext(ctx, fanouttest.MessageGet(bus.Stream), []byte(fanouttest.NextRead(skipped+1, native.AuthorityPassSubject)))
+	if err != nil {
+		t.Fatalf("read the pass subject's next message after Y: %v", err)
+	}
+	var skips atomic.Int32
+	skip := proxy.RewriteAnswers(fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(front+1, native.AuthorityPassSubject), func(answer testnats.Answer) testnats.Answer {
+		if skips.Add(1) > 1 {
+			return answer
+		}
+		return testnats.Answer{Data: pastY.Data}
+	})
+	defer skip.Release()
+	scans := scansOf(proxy, native.AuthorityPassSubject)
+	got, err := owner.ReadPass(ctx, passPending(w.streamID(t, bus.Stream), after))
+	requireRaceWrite(t, "the read of the pass whose first scan skipped Y", got, err, race, skipped)
+	if n := len(scans.Answers()); n != 2 {
+		t.Fatalf("the read scanned the pass subject %d times, want twice: the scan that skipped Y and the one that read it", n)
+	}
+}
+
+// A no-message answer to the read by sequence that finds a scan's front may be a load error, not
+// an age-out. The pass subject holds Y, a pass record, then a validation record X that expects 0,
+// stored over Y, and a pass record naming X; the core holds a source between Y and X for a pass.
+// The rig's proxy answers the first read of Y by sequence no message, JetStream's 10037, as a
+// leader whose load of Y failed does: the front moves past Y, one short of the reading's count, so
+// the read scans again, finds the front at Y, and takes X as a race write over Y.
+func TestAFrontReadThatMeetsALoadErrorReadsAgain(t *testing.T) {
+	w := startWorld(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	front := w.passRecord(t, 0)
+	after := w.source(t, 1)
+	race := w.publishMsg(t, expecting(native.AuthorityPassSubject, 0))
+	w.passRecord(t, race)
+	loadError := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(front), 1)
+	scans := scansOf(proxy, native.AuthorityPassSubject)
+	got, err := owner.ReadPass(testnats.Context(t), passPending(w.streamID(t, bus.Stream), after))
+	fanouttest.RequireReplaced(t, "the no-message answer to the read of the front", loadError)
+	requireRaceWrite(t, "the read of the pass whose front read met a load error", got, err, race, front)
+	if n := len(scans.Answers()); n != 2 {
+		t.Fatalf("the read scanned the pass subject %d times, want twice: the scan whose front read failed and the one after it", n)
+	}
+}
+
+// claimRead is a read of a pass whose walk meets one validation record on the pass subject, with
+// the scans of the pass subject and the readings of the stream filtered to it that the read made.
+type claimRead struct {
+	read            protocol.Read
+	err             error
+	scans, readings int
+}
+
+// readOverValidation is, on a world whose streams options set, partition 0's owner's read of a
+// pass the core holds a source for, stored before a validation record on the pass subject and the
+// pass record naming it. The record expects the pass record stored before the source where
+// expectsMessage, and otherwise 0, as the pass subject's first message.
+func readOverValidation(t *testing.T, options fanouttest.Options, expectsMessage bool) claimRead {
+	t.Helper()
+	w := startWorldOf(t, options)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	var expected uint64
+	if expectsMessage {
+		expected = w.passRecord(t, 0)
+	}
+	after := w.source(t, 1)
+	validation := w.publishMsg(t, expecting(native.AuthorityPassSubject, expected))
+	w.passRecord(t, validation)
+	scans, readings := scansOf(proxy, native.AuthorityPassSubject), readingsOf(proxy, native.AuthorityPassSubject)
+	got, err := owner.ReadPass(testnats.Context(t), passPending(w.streamID(t, bus.Stream), after))
+	return claimRead{read: got, err: err, scans: len(scans.Answers()), readings: len(readings.Answers())}
+}
+
+// A scan's front proves a subject whole only where a message leaves it by age alone: on a stream
+// that allows deletes, a read whose walk meets a validation record that expects 0 answers
+// store.ErrClaimUnavailable, though the record is its subject's first message.
+func TestAReadingWhoseSettingsAllowDeletesAnswersUnavailable(t *testing.T) {
+	if got := readOverValidation(t, fanouttest.Options{NotificationsAllowDeletes: true}, false); !errors.Is(got.err, store.ErrClaimUnavailable) {
+		t.Fatalf("a read over a validation record expecting nothing on a stream that allows deletes = %v, want store.ErrClaimUnavailable", got.err)
+	}
+}
+
+// As TestAReadingWhoseSettingsAllowDeletesAnswersUnavailable, on a stream that allows a per-message
+// TTL (Nats-TTL).
+func TestAReadingWhoseSettingsAllowPerMessageTTLsAnswersUnavailable(t *testing.T) {
+	if got := readOverValidation(t, fanouttest.Options{NotificationsAllowMsgTTL: true}, false); !errors.Is(got.err, store.ErrClaimUnavailable) {
+		t.Fatalf("a read over a validation record expecting nothing on a stream that allows per-message TTLs = %v, want store.ErrClaimUnavailable", got.err)
+	}
+}
+
+// On a stream that denies deletes and per-message TTLs, a validation record that expects a message
+// stands as stored: the read takes its claim from one reading of the stream filtered to its
+// subject, and scans nothing.
+func TestAValidationRecordExpectingANonZeroSequenceMakesNoScan(t *testing.T) {
+	if got := readOverValidation(t, fanouttest.Options{}, true); got.err != nil || len(got.read.RaceWrites) != 0 || got.scans != 0 || got.readings != 1 {
+		t.Fatalf("a read over a validation record expecting a message = race writes %v, %v after %d scans and %d readings; want its claim taken, after no scan and one reading",
+			got.read.RaceWrites, got.err, got.scans, got.readings)
+	}
+}
+
+// Where a message can leave a subject other than by age, the server can take an older message for
+// the subject's last with no error, so a validation record that expects a message does not stand as
+// stored: on a stream that allows deletes, a read whose walk meets one reads the stream filtered to
+// its subject and answers store.ErrClaimUnavailable.
+func TestARecordExpectingANonZeroSequenceOnAStreamThatAllowsDeletesIsChecked(t *testing.T) {
+	if got := readOverValidation(t, fanouttest.Options{NotificationsAllowDeletes: true}, true); !errors.Is(got.err, store.ErrClaimUnavailable) || got.readings != 1 {
+		t.Fatalf("a read over a validation record expecting a message on a stream that allows deletes = %v after %d readings, want store.ErrClaimUnavailable after one",
+			got.err, got.readings)
+	}
+}
+
+// A replica checks each validation record once: its owners share their checks
+// (store.Config.ValidationClaims). The pass subject holds Y, a pass record, then a validation
+// record X that expects 0, stored over Y, and a pass record naming X. Partition 1's owner's read
+// of a pass the core holds a source between Y and X for scans the pass subject once and takes X as
+// a race write over Y; partition 0's owner's read of the same pass, in the same replica, takes the
+// same with no scan.
+func TestASecondReadOfAValidationRecordMakesNoSecondScan(t *testing.T) {
+	w := startWorld(t)
+	partitions := []uint32{1, 0}
+	owners, proxies := w.replica(t, holderA, partitions...)
+	front := w.passRecord(t, 0)
+	after := w.source(t, 1)
+	race := w.publishMsg(t, expecting(native.AuthorityPassSubject, 0))
+	w.passRecord(t, race)
+	pending := passPending(w.streamID(t, bus.Stream), after)
+	scans := []*testnats.RecordedAnswers{scansOf(proxies[0], native.AuthorityPassSubject), scansOf(proxies[1], native.AuthorityPassSubject)}
+	for i, owner := range owners {
+		got, err := owner.ReadPass(testnats.Context(t), pending)
+		requireRaceWrite(t, fmt.Sprintf("partition %d's read of the pass", partitions[i]), got, err, race, front)
+		if n := len(scans[i].Answers()); n != 1-i {
+			t.Fatalf("partition %d's read scanned the pass subject %d times, want %d", partitions[i], n, 1-i)
+		}
+	}
+}
+
+// A check is kept under the stream identity it read. The pass subject holds a validation record X
+// that expects 0, its first message, and a pass record naming X: the owner's first read of a pass
+// the core holds a source before X for scans the pass subject, and its second makes no scan.
+// ENVOY_NOTIFICATIONS is then made again under a new identity (bus.StreamIDMetadataKey), holding
+// the same messages at the same sequences: the next read scans X again, and the one after it makes
+// no scan.
+func TestANewStreamIdentityScansTheValidationRecordAgain(t *testing.T) {
+	w := startWorld(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	scans := scansOf(proxy, native.AuthorityPassSubject)
+	after := w.lastSeq(t)
+	layout := func() uint64 {
+		validation := w.publishMsg(t, expecting(native.AuthorityPassSubject, 0))
+		w.passRecord(t, validation)
+		return validation
+	}
+	reads := func(identity string, want int) {
+		t.Helper()
+		for range 2 {
+			got, err := owner.ReadPass(testnats.Context(t), passPending(identity, after))
+			if err != nil || len(got.RaceWrites) != 0 {
+				t.Fatalf("a read of the pass under %s = race writes %v, %v; want the claim held", identity, got.RaceWrites, err)
+			}
+			if n := len(scans.Answers()); n != want {
+				t.Fatalf("after a read of the pass under %s, the owner scanned the pass subject %d times, want %d", identity, n, want)
+			}
+		}
+	}
+	x := layout()
+	reads(w.streamID(t, bus.Stream), 1)
+	w.recreateAs(t, bus.Stream, "notifications-made-again")
+	for w.lastSeq(t) < after {
+		w.source(t, 1)
+	}
+	if again := layout(); again != x {
+		t.Fatalf("the validation record of the stream made again is at %d, want %d", again, x)
+	}
+	reads(w.streamID(t, bus.Stream), 2)
+}
+
+// A read that needs a validation record's claim while the replica's check of it is under way
+// answers store.ErrClaimUnavailable and makes no scan of its own. The pass subject holds a
+// validation record that expects 0, its first message, and a pass record naming it. The rig's
+// proxy holds the first read of the scan that partition 1's owner's read of a pass makes; partition
+// 0's owner's read of the same pass, in the same replica, answers unavailable, and once the held
+// read goes on, partition 1's read takes the claim.
+func TestAReadThatNeedsAClaimWhoseScanIsRunningAnswersUnavailable(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	owners, proxies := w.replica(t, holderA, 1, 0)
+	after := w.lastSeq(t)
+	validation := w.publishMsg(t, expecting(native.AuthorityPassSubject, 0))
+	w.passRecord(t, validation)
+	pending := passPending(w.streamID(t, bus.Stream), after)
+	scan := proxies[0].Withhold(fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(0, native.AuthorityPassSubject))
+	done := make(chan error, 1)
+	go func() {
+		_, err := owners[0].ReadPass(ctx, pending)
+		done <- err
+	}()
+	testwait.Receive(t, "partition 1's scan of the pass subject", scan.Held())
+	scans := scansOf(proxies[1], native.AuthorityPassSubject)
+	if _, err := owners[1].ReadPass(ctx, pending); !errors.Is(err, store.ErrClaimUnavailable) || len(scans.Answers()) != 0 {
+		t.Fatalf("partition 0's read while partition 1's check is under way = %v after %d scans, want store.ErrClaimUnavailable after none", err, len(scans.Answers()))
+	}
+	scan.Release()
+	if err := testwait.Receive(t, "partition 1's read of the pass", done); err != nil {
+		t.Fatalf("partition 1's read of the pass once its scan went on: %v", err)
 	}
 }

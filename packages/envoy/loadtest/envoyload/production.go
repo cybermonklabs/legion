@@ -87,14 +87,14 @@ func ReadProductionSpread(ctx context.Context, kubectl func(context.Context, []b
 				return nil, fmt.Errorf("production: pod %s runs on no node", pod.Pod)
 			}
 			if _, ok := zones[pod.Node]; !ok {
-				labels, err := nodeLabels(ctx, kubectl, pod.Node)
+				n, err := readNode(ctx, kubectl, pod.Node)
 				if err != nil {
 					return nil, err
 				}
-				if labels[zoneLabel] == "" {
+				if n.Labels[zoneLabel] == "" {
 					return nil, fmt.Errorf("production: node %s has no %s label", pod.Node, zoneLabel)
 				}
-				zones[pod.Node] = labels[zoneLabel]
+				zones[pod.Node] = n.Labels[zoneLabel]
 			}
 			pod.Zone = zones[pod.Node]
 			if nats {
@@ -125,21 +125,28 @@ func ReadProductionSpread(ctx context.Context, kubectl func(context.Context, []b
 	return spread, nil
 }
 
-// nodeLabels is node's labels, read through kubectl.
-func nodeLabels(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), node string) (map[string]string, error) {
+// kubeNode is a node as read: its labels and when it was created, zero where it names no time.
+type kubeNode struct {
+	Labels    map[string]string
+	CreatedAt time.Time
+}
+
+// readNode reads node through kubectl.
+func readNode(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), node string) (kubeNode, error) {
 	out, err := kubectl(ctx, nil, "get", "node", node, "-o", "json")
 	if err != nil {
-		return nil, fmt.Errorf("read node %s: %w", node, err)
+		return kubeNode{}, fmt.Errorf("read node %s: %w", node, err)
 	}
 	var n struct {
 		Metadata struct {
-			Labels map[string]string `json:"labels"`
+			Labels            map[string]string `json:"labels"`
+			CreationTimestamp time.Time         `json:"creationTimestamp"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(out, &n); err != nil {
-		return nil, fmt.Errorf("node %s: %w", node, err)
+		return kubeNode{}, fmt.Errorf("node %s: %w", node, err)
 	}
-	return n.Metadata.Labels, nil
+	return kubeNode{Labels: n.Metadata.Labels, CreatedAt: n.Metadata.CreationTimestamp}, nil
 }
 
 // imageVersion is the release version an image reference's tag names, as nats:2.15.4-alpine names

@@ -10,6 +10,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"testing"
@@ -64,11 +65,19 @@ const readerPartitions = 2
 // operator and the writer.
 func startWorld(t *testing.T, durables ...string) *world {
 	t.Helper()
+	return startWorldOf(t, fanouttest.Options{}, durables...)
+}
+
+// startWorldOf is startWorld with fan-out's streams shortened or opened as options ask; their
+// reader durables are readerPartitions'.
+func startWorldOf(t *testing.T, options fanouttest.Options, durables ...string) *world {
+	t.Helper()
+	options.Partitions = readerPartitions
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions})
 	ops := rig.ConnectOperators(t, 0)
 	return &world{
 		rig:    rig,
-		stores: fanouttest.Stores(t, ops, fanouttest.Options{Partitions: readerPartitions}),
+		stores: fanouttest.Stores(t, ops, options),
 		ops:    ops,
 		writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
 	}
@@ -495,10 +504,7 @@ func (w *world) deleteVersions(t *testing.T, stream, subject string) {
 // the stream held, so its sequences start again at 1.
 func (w *world) recreate(t *testing.T, stream string) {
 	t.Helper()
-	i := slices.IndexFunc(w.stores, func(s topology.Store) bool { return s.Name() == stream })
-	if i < 0 {
-		t.Fatalf("no store row names %s", stream)
-	}
+	i := w.storeOf(t, stream)
 	if err := w.ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s: %v", stream, err)
 	}
@@ -510,6 +516,28 @@ func (w *world) recreate(t *testing.T, stream string) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.AwaitStreamCopies(t, legacy, stream, w.stores[i].Config().Replicas)
+}
+
+// recreateAs is recreate with identity as the stream's identity in its metadata
+// (bus.StreamIDMetadataKey), as a stream made again from nothing carries one of its own.
+func (w *world) recreateAs(t *testing.T, stream, identity string) {
+	t.Helper()
+	i := w.storeOf(t, stream)
+	config := *w.stores[i].Stream
+	config.Metadata = maps.Clone(config.Metadata)
+	config.Metadata[bus.StreamIDMetadataKey] = identity
+	w.stores[i].Stream = &config
+	w.recreate(t, stream)
+}
+
+// storeOf is the index of stream's row among the world's stores.
+func (w *world) storeOf(t *testing.T, stream string) int {
+	t.Helper()
+	i := slices.IndexFunc(w.stores, func(s topology.Store) bool { return s.Name() == stream })
+	if i < 0 {
+		t.Fatalf("no store row names %s", stream)
+	}
+	return i
 }
 
 // stateValue is a context state as a state batch stores it, of a registration whose cut is cut.
