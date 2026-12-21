@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   The descriptions of `GET /api/v1/whoami` and `GET /api/v2/me`, and the scope notes of `src/dispatch-api-user.ts`
-  and `src/dispatch-api-constants.ts`, say that the broker token of the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names,
-  such as a project's controller pod, answers `["issue-create"]`, in place of a marked controller account's token.
+  and `src/dispatch-api-constants.ts`, say that a pod named in `BROKER_EXCHANGE_ISSUE_CREATE_PODS`,
+  such as a project's controller, gets `["issue-create"]` only when it proves the key on its live registration.
 time: 2026-12-18T06:58:20Z
 custom:
   Issue: pr10353
