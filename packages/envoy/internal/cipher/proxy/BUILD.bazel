@@ -81,6 +81,7 @@ go_test(
         "github_events_test.go",
         "github_graphql_cost_test.go",
         "github_owner_test.go",
+        "github_repository_id_test.go",
         "github_token_secret_test.go",
         "github_variables_test.go",
         "grant_read_bound_test.go",
