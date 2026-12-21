@@ -32,8 +32,8 @@ func (c Config) Enabled() bool { return c.URL != "" }
 // The log lines of a run: the store at the embedded set's newest version; the boot snapshot of
 // each project's visibility stored; a run whose migrations did not all apply, and one whose
 // migrations applied and whose snapshot did not, each of which says Dispatch serves on.
-// DISPATCH_CLICKHOUSE_URL's description quotes FailedLine, which cmd/dispatch's settings test holds
-// it to, and Dispatch's boot test reads SnapshotLine.
+// DISPATCH_CLICKHOUSE_URL's description (cmd/dispatch/settings_clickhouse.go) quotes FailedLine
+// word for word, and Dispatch's boot test reads SnapshotLine.
 const (
 	currentLine        = "dispatch: the ClickHouse event store is at its newest migration"
 	SnapshotLine       = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
