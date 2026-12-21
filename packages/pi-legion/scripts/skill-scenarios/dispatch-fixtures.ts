@@ -105,16 +105,6 @@ export function undeclaredDocumentTextParser(directory: string): DispatchBlocks 
   });
 }
 
-/** The captured-ask tests' oracle of this checkout in its `nodes` form (ask-oracle.ts): the build
- *  repository_parsers made where the run names it, else one built in `directory` from this
- *  repository's packages/envoy. */
-export function repositoryAskOracleNodes(directory: string): string {
-  return (
-    prebuiltRepository()?.askOracleNodes ??
-    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
-  );
-}
-
 /** The real commit and kept-build key of a parser checkout. Tracked changes, including staged
  * ones, and untracked source files distinguish dirty trees without a disposable build directory. */
 export function parserCheckoutKey(module: string, sources: readonly string[]) {
