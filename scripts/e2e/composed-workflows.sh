@@ -256,7 +256,7 @@ if [[ -n "$holds_case" ]]; then
     for revision in "${holds_revisions[@]}"; do
       if ! git -C "$root" cat-file -e "$revision^{commit}" 2>/dev/null || [[ "$(git -C "$root" rev-parse --is-shallow-repository)" == true ]]; then
         history=$scratch/history
-        git -C "$history" init -q
+        git init -q "$history"
         git -C "$history" remote add origin https://github.com/cybermonklabs/legion.git
         git -C "$history" fetch --no-tags --filter=blob:none origin "${holds_revisions[@]}"
         break
