@@ -1098,11 +1098,7 @@ async function holdsMenuCopy(
  *  (`Drawn.alone`, and the reader's own checks); the label and the copy control stand where they
  *  stood before the press; and the reference in the words is the header's own, as text a reader
  *  selects. */
-async function holdsFailedCopy(
-  header: Locator,
-  drawn: Drawn,
-  what: string
-): Promise<void> {
+async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
   await header.locator(HEAD_MORE).click();
@@ -1123,9 +1119,9 @@ async function holdsFailedCopy(
     const prior = beforeCopy[index]?.copy;
     const at = index === 0 ? "its host width" : `${widths[index - 1]} px`;
     if (prior === undefined) throw new Error(`${what}: no initial copy box at ${at}`);
-    expect.soft(failure.top, `${what} at ${at}: failure lies below copy`).toBeGreaterThanOrEqual(
-      button.bottom - 1
-    );
+    expect
+      .soft(failure.top, `${what} at ${at}: failure lies below copy`)
+      .toBeGreaterThanOrEqual(button.bottom - 1);
     expect
       .soft(failure.bottom, `${what} at ${at}: failure fits below`)
       .toBeLessThanOrEqual(menu.bottom + 1);
@@ -1252,15 +1248,17 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   for (const [index, { copy: to, head }] of afterCopy.entries()) {
     const from = beforeCopy[index];
     if (from === undefined) throw new Error(`${what}: no initial copy box`);
-    expect.soft(
-      Math.max(
-        Math.abs(to.left - head.left - (from.copy.left - from.head.left)),
-        Math.abs(to.top - head.top - (from.copy.top - from.head.top)),
-        Math.abs(to.width - from.copy.width),
-        Math.abs(to.height - from.copy.height)
-      ),
-      `${what}: the copy button stays in place`
-    ).toBeLessThanOrEqual(1);
+    expect
+      .soft(
+        Math.max(
+          Math.abs(to.left - head.left - (from.copy.left - from.head.left)),
+          Math.abs(to.top - head.top - (from.copy.top - from.head.top)),
+          Math.abs(to.width - from.copy.width),
+          Math.abs(to.height - from.copy.height)
+        ),
+        `${what}: the copy button stays in place`
+      )
+      .toBeLessThanOrEqual(1);
   }
   await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
   expect

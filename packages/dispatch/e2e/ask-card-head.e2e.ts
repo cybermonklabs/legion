@@ -140,11 +140,17 @@ for (const surface of [
         // The Dashboard's aggregate may reach the shared thread cache before the margin asks.
         // Permit fewer members than the control, but no extra member or duplicate for either ID.
         expect(new Set(reads.batched).size, route).toBe(reads.batched.length);
-        expect(reads.batched.filter((id) => !marginMembers.includes(id)), route).toEqual([]);
+        expect(
+          reads.batched.filter((id) => !marginMembers.includes(id)),
+          route
+        ).toEqual([]);
       } else {
         expect(reads.batched, route).toEqual([]);
       }
-      expect(reads.lists.filter((shape) => shape === "1"), route).toEqual(["1"]);
+      expect(
+        reads.lists.filter((shape) => shape === "1"),
+        route
+      ).toEqual(["1"]);
       if (dashboard) expect(reads.lists, route).toContain("bare");
     }
   });

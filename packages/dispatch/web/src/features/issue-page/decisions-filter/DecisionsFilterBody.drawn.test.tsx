@@ -359,7 +359,10 @@ function renderBody(
   // The reads the page's tree is built from, under the keys it reads them by.
   if (made !== null) client.setQueryData(["decisions", KEY], decisionsRead(made), answered);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, answered);
-  client.setQueryData(["asks", KEY, "thread"], (asks ?? []).filter((ask) => "thread" in ask));
+  client.setQueryData(
+    ["asks", KEY, "thread"],
+    (asks ?? []).filter((ask) => "thread" in ask)
+  );
   client.setQueryData(["comments", KEY], comments, answered);
   // The spec's blocks, the one document of the issue its decisions stand in: none, so a Change is
   // placed by its quote alone, and no case makes a request for them.
