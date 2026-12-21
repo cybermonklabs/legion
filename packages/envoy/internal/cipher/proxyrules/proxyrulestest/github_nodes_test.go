@@ -9,6 +9,7 @@ package proxyrulestest
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -174,6 +175,30 @@ func TestTheGitHubStandAnswersTheRateLimitToALiveToken(t *testing.T) {
 	}
 	if status, body := standCall(t, service, http.MethodGet, "/rate_limit", "", "ghs_minted_by_nobody"); status != http.StatusUnauthorized {
 		t.Errorf("the rate limit under a credential the stand never minted answered %d %s; want 401", status, body)
+	}
+}
+
+// TestTheGitHubStandFindsALegacyParentWithADecimalPrefix checks the placed issue, not
+// just whether the stand can decode the string.
+func TestTheGitHubStandFindsALegacyParentWithADecimalPrefix(t *testing.T) {
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(nodeStandOptions())
+	service.AnswerWith(stand.Answer)
+	stand.PlaceObject("I", 9, 1415231272)
+	for _, row := range []struct{ decoded, want string }{
+		{"05:Issue9", `"nameWithOwner":"beta/b"`},
+		{"0d5:Issue9", `"nameWithOwner":"beta/b"`},
+		{"  +0D5:Issue0d9", `"nameWithOwner":"beta/b"`},
+		{"0x5:Issue9", `"nodes":[null]`},
+		{"0o5:Issue9", `"nodes":[null]`},
+		{"05:Issue0b1", `"nodes":[null]`},
+		{"05:Issue0d_9", `"nodes":[null]`},
+	} {
+		id := base64.StdEncoding.EncodeToString([]byte(row.decoded))
+		query := graphQLBody(`query($ids:[ID!]!){nodes(ids:$ids){__typename ... on Issue{repository{nameWithOwner}}}}`, `{"ids":["`+id+`"]}`)
+		if status, body := standCall(t, service, http.MethodPost, "/graphql", query, stand.InstallationToken("beta")); status != http.StatusOK || !strings.Contains(body, row.want) {
+			t.Errorf("%q: answered %d %s; want 200 holding %s", row.decoded, status, body, row.want)
+		}
 	}
 }
 

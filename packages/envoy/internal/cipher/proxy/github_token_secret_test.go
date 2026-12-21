@@ -241,7 +241,10 @@ func TestAStoredTokenCarriesMarkdownThatIsNotALegacyID(t *testing.T) {
 		{"issue title in a document literal", graphQL(`mutation($r:ID!){createIssue(input:{repositoryId:$r,title:"Make Oil changes"}){issue{url}}}`,
 			`{"r":"`+repository+`"}`)},
 	}
-	for _, decoded := range []string{"99:Issue9", "06:Issue9", "05:issue9", "02:I!9", "02:Issue9"} {
+	for _, decoded := range []string{
+		"99:Issue9", "06:Issue9", "05:issue9", "02:I!9", "02:Issue9",
+		"0x5:Issue9", "0o5:Issue9", "05:Issue0b1", "0d_5:Issue9", "05:Issue0d_9",
+	} {
 		text := base64.StdEncoding.EncodeToString([]byte(decoded))
 		rows = append(rows, struct{ name, request string }{decoded, graphQL(`mutation($r:ID!,$title:String!){createIssue(input:{repositoryId:$r,title:$title}){issue{url}}}`,
 			`{"r":"`+repository+`","title":"`+text+`"}`)})
@@ -339,6 +342,7 @@ func TestEarlierLegacyIDForms(t *testing.T) {
 		"05:Issue9", "5:Issue9", "+05:Issue9", " 05:Issue9", "0_5:Issue9", "+5:Issue9", "5 :Issue9",
 		"05:Issue9x", "05:Issue9 ", "05:Issue 9", "05:Issue+9", "05:Issue9_8", "05:Issue9.0",
 		"05:Issue9;x", "05:Issue9xyz", "05:Issue\t9", "4:User1 ", "04:User1x",
+		"0d5:Issue9", "0D5:Issue9", "+0d5:Issue9", "05:Issue0d9", "04:User0D1",
 		// A GraphQL type can also contain digits; a digit in its name is not free text.
 		"09:ProjectV29",
 	} {
@@ -347,7 +351,7 @@ func TestEarlierLegacyIDForms(t *testing.T) {
 			t.Errorf("decoded spelling %q should still be treated as an unread legacy id", decoded)
 		}
 	}
-	for _, decoded := range []string{"10:Repository303", "010:Repository303x", "010:Repository +3_0_3"} {
+	for _, decoded := range []string{"10:Repository303", "010:Repository303x", "010:Repository +3_0_3", "0d10:Repository303"} {
 		id := base64.StdEncoding.EncodeToString([]byte(decoded))
 		if repo, ok := repositoryIDOfNodeID(id); !ok || repo != 303 {
 			t.Errorf("decoded spelling %q should still name repository 303", decoded)
@@ -630,6 +634,8 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{whole, "an issue of upstream/u under a parent of beta/b by its legacy id", http.MethodPost, "/graphql", graphQL(create, underID("MDU6SXNzdWU5")), "does not read"},
 		{whole, "an issue of upstream/u under a parent of beta/b by a legacy id written with dots", http.MethodPost, "/graphql", graphQL(create, underID("MDU6.SXNz.dWU5")), "does not read"},
 		{whole, "an issue of upstream/u under a parent by a legacy id with no padding", http.MethodPost, "/graphql", graphQL(create, underID("MDU6SXNzdWUxOQ")), "does not read"},
+		{whole, "an issue of upstream/u under a parent of beta/b by a decimal-prefixed legacy id", http.MethodPost, "/graphql",
+			graphQL(create, underID(base64.StdEncoding.EncodeToString([]byte("0d5:Issue9")))), "does not read"},
 		{one, "a fork of upstream/u into its token owner's own account, which it does not serve whole", http.MethodPost, "/repos/upstream/u/forks", `{}`, "upstream"},
 		{one, "a fork of upstream/u of no body", http.MethodPost, "/repos/upstream/u/forks", "", "upstream"},
 		{one, "a repository generated from upstream/u under its token owner's own account", http.MethodPost, "/repos/upstream/u/generate", `{"name":"x"}`, "upstream"},
