@@ -986,6 +986,10 @@ and an entry makes no task done (`entry_state`). -/
 theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsDone a x) (hti : ti < x.s.tasks.length) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
     DoneBefore a.s ti ((moveOn x ti c n w).s.tasks.getD ti default) := by
+  cases hg : x.group
+  case some g =>
+    rw [moveOn_group x ti c n w hg]
+    exact hd
   have hk : KeepsDone a (moveOn x ti c n w) := KeepsDone.moveOn h hd
   have hsh : shape ((moveOn x ti c n w).s.tasks.getD ti default) = shape (x.s.tasks.getD ti default) :=
     (hk.task ti).1.trans (h.task ti).1.symm
@@ -1013,7 +1017,7 @@ theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n 
     split
     · exact hemit _ _
     · rfl
-  have e := moveOn_through (c := c) (n := n) (w := w) hheld
+  have e := moveOn_through (c := c) (n := n) (w := w) hheld hg
   dsimp only at e
   rw [e] at hdone
   generalize (passAttested x ti).2 = B at hst hlen hp hdone
