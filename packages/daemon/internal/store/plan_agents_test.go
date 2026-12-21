@@ -270,6 +270,9 @@ func TestARetainedNameCannotTakeABuiltinRolesClaimOrSlot(t *testing.T) {
 				if err := records.PutPlan(ctx, tx, version, tasks, next); err != nil {
 					return err
 				}
+				if err := records.PutPlanRoles(ctx, tx, key, 1, version.Version, nil); err != nil {
+					return err
+				}
 				claims, err := records.IssueClaims(ctx, tx, "legion", key)
 				if err != nil {
 					return err

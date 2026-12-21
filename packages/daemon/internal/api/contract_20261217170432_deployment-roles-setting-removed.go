@@ -6,10 +6,9 @@ package api
 // loader refuses a legion.yaml that still sets `roles`, naming what replaced it. The key was
 // absent already for every deployment that defined no role of its own, so a reader of any
 // contract reads its absence as it always has, and no band restores it. The same release tells
-// an owner's launch Legion's five roles of a step and each role its repository's role files
-// define in its addressing (daemon.DeploymentRolesFragment), and no role of the deployment, and
-// every launch's role identities (runtime.RoleIdentitiesVariable) name Legion's six alone. No pod
-// made by an earlier daemon breaks under this one, so DaemonAPIFloor does not move.
+// an owner's launch Legion's five step roles and each role its repository's role files define.
+// A launch's role identities (runtime.RoleIdentitiesVariable) name Legion's six roles plus the
+// launched role if it is not one of those six. The daemon's API floor does not change.
 //
 // The answers that named a role of the deployment change their words, and none changes its code
 // or status. `POST /legion/v1/operator/claims` refuses every role but Legion's six with `role "X"

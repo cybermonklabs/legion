@@ -164,11 +164,13 @@ export function checkLabelPlan(
     });
     if (result.exitCode !== 0) {
       const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
-      const roles = printed.split("\n").find((line) => line.includes('unknown field "rolesDir"'));
+      const rolesDir = printed
+        .split("\n")
+        .find((line) => line.includes('unknown field "rolesDir"'));
       throw new Error(
-        roles === undefined
+        rolesDir === undefined
           ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
-          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
+          : `label-texts.sh plan-check refuses the request field rolesDir: ${rolesDir.trim()}`
       );
     }
     return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };

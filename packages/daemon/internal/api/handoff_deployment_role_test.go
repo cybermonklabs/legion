@@ -64,6 +64,7 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 	}
 }
 
+// A plan role completes its step without a handoff report, even when its type is testing.
 func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
 	one := 1

@@ -268,7 +268,7 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 // to. A checkout whose daemon tells another, or none, is composed with that checkout's own copy of
 // this program.
 func deploymentRolesLine() string {
-	return "The roles of this deployment, each with the type of its step: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
+	return "Legion's built-in step roles and their types: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
 }
 
 // rigProductionCheck is the production check of the rig's deployment, which sets no

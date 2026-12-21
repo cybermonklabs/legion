@@ -46,7 +46,7 @@ export const LABEL_FEATURES_FIXTURE = {
         evidence: "not probed: the label's plan-check refuses a task's owner",
       },
     },
-    roles: { present: false, launchable: false, evidence: "planted daemon: no deployment roles" },
+    roles: { present: false, launchable: false, evidence: "planted daemon: no repository roles" },
     attestation: {
       present: false,
       rule: "planted plan-check: 200 implementer alone",

@@ -299,6 +299,15 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 // fuzzer is the role these tests' repository defines in its file .legion/roles/fuzzer.md.
 var fuzzer = plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}
 
+func TestFilePinnedKeepsOnlyRepositoryRoles(t *testing.T) {
+	storedCritic := plan.PlanRole{Name: "critic", Type: plan.TypeTesting, Prompt: "Stored critic"}
+	recorded := []plan.PlanRole{storedCritic, fuzzer}
+	blocks := []plan.PlanRole{{Name: "critic", Type: plan.TypeTesting, Prompt: "Block critic"}}
+	if got, want := filePinned(recorded, blocks), map[string]plan.PlanRole{"fuzzer": fuzzer}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("filePinned = %+v, want %+v", got, want)
+	}
+}
+
 // repositoryRolesRead is one read register_plan made of the roles an issue's repository defines
 // (Options.RepositoryRoles): the issue and the names it asked for.
 type repositoryRolesRead struct {

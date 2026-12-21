@@ -1719,9 +1719,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 
 ## The model route
 
-Legion names no provider, and a model only where your settings or an issue's plan name one for a
-role (`models`, the `model` of a `plan_role` block): how an agent reaches a
-model is yours. The repository's
+You configure how agents reach their model provider.
+A plan block or repository role file may select one of the models listed in `legion.yaml`.
+The repository's
 `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
@@ -1781,7 +1781,7 @@ idle release, when the issue's next pod mounts the file; the controller's pod al
 it, at the restart where the controller runs and otherwise at its next launch (the
 `role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
 A role that names no model runs on the `default` line.
-A role whose plan's role block names a `model` runs on that model, in place of the `default` line.
+A role whose plan block or repository file names a `model` uses that model instead of the `default` line.
 
 ## Check and start the daemon
 

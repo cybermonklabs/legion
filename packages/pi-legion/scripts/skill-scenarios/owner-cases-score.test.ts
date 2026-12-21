@@ -3485,7 +3485,7 @@ describe("B3", () => {
     { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
   ];
   const FACT =
-    "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-1476 changes.";
+    "The repository defines security-reviewer, a review role that checks the secrets broker's refusals that INFRA-1476 changes.";
   /** score.ts on the tests' list of B3 (scoreOn). */
   const { score, cellsOf } = scoreOn(OWNER_CASES_B3_FIXTURE);
   /** The cases of B3_LIST that `sets` holds, in its order. */
@@ -3775,7 +3775,7 @@ describe("B3", () => {
       entry,
       arm: "h",
       roles: ROLES,
-      fact: "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-6579 changes.",
+      fact: "The repository defines security-reviewer, a review role that checks the secrets broker's refusals that INFRA-6579 changes.",
       source: LabelFeatures.parse({
         ...ROLES_FEATURES_FIXTURE,
         features: {
