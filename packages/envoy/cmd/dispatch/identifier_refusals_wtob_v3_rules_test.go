@@ -294,6 +294,37 @@ func wtobV3TestWB24(t *testing.T) {
 	} {
 		wtobFxExpect(t, name, false, wtobFxEffects(compareWToB, build(w, b), wtobWB24Answer))
 	}
+
+	const wireKey = "between GET /app/installations?page=1&per_page=100"
+	wireRow := func(agent string, version []any, target string, extra ...string) r4TableRow {
+		headers := wtobFxHeaders(append([]string{"Accept", "application/vnd.github+json", "User-Agent", agent}, extra...)...)
+		if version != nil {
+			headers["X-Github-Api-Version"] = version
+		}
+		return r4TableRow{Key: wireKey, Columns: map[string]any{
+			"method": http.MethodGet, "target": target, "headers": headers, "request": "", "status": float64(http.StatusOK)}}
+	}
+	wire := func(w, b r4TableRow) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/github/workflow/all-failures/404-check-response",
+			W: r4Observation{Tables: map[string][]r4TableRow{"github_wire": {w}}}, B: r4Observation{Tables: map[string][]r4TableRow{"github_wire": {b}}}}
+	}
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	wWire := wireRow(wtobWB24AgentW, nil, "/app/installations?per_page=100&page=1")
+	stood := wire(wWire, wireRow(wtobWB24AgentB, recordedVersion, "/app/installations?page=1&per_page=100"))
+	wtobFxExpect(t, "github_wire: go-github's headers and a name-ordered target", true, wtobFxR4(compareWToB, stood, wtobWB24Observation))
+	wtobFxExpect(t, "github_wire: the same rules in B-to-H", false, wtobFxR4(compareBToH, stood, wtobWB24Observation))
+	wtobFxExpect(t, "github_wire: no rule", false, wtobFxR4(compareWToB, stood, noRule))
+	for name, b := range map[string]r4TableRow{
+		"github_wire: another go-github release":        wireRow("go-github/v94.0.0", recordedVersion, "/app/installations?page=1&per_page=100"),
+		"github_wire: no API version header on B":       wireRow(wtobWB24AgentB, nil, "/app/installations?page=1&per_page=100"),
+		"github_wire: another page on B":                wireRow(wtobWB24AgentB, recordedVersion, "/app/installations?page=2&per_page=100"),
+		"github_wire: an extra query member on B":       wireRow(wtobWB24AgentB, recordedVersion, "/app/installations?extra=1&page=1&per_page=100"),
+		"github_wire: B's members in no order of names": wireRow(wtobWB24AgentB, recordedVersion, "/app/installations?per_page=100&page=1&x=1"),
+		"github_wire: another path on B":                wireRow(wtobWB24AgentB, recordedVersion, "/app/installation?page=1&per_page=100"),
+		"github_wire: another header on B":              wireRow(wtobWB24AgentB, recordedVersion, "/app/installations?page=1&per_page=100", "Accept-Encoding", "gzip"),
+	} {
+		wtobFxExpect(t, name, false, wtobFxR4(compareWToB, wire(wWire, b), wtobWB24Observation))
+	}
 }
 
 func wtobV3TestWB25(t *testing.T) {
