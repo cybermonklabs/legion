@@ -26,7 +26,7 @@ const childStatusController = "ses-child-project-controller"
 
 func childStatusRig(t *testing.T) *legionStatusRig {
 	t.Helper()
-	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true, settle: time.Hour})
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, settle: time.Hour})
 	requireTaken(t, "bind the status controller without granting P0", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
 	requireTaken(t, "require proven sessions", rig.asPerson(t, http.MethodPut,
@@ -355,7 +355,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 
 func TestXidWindowControllerClosesALegionChild(t *testing.T) {
 	tracer := xidwindowtest.NewXidTracer()
-	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true, tracer: tracer})
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, tracer: tracer})
 	requireTaken(t, "bind the status controller with P0 off", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
