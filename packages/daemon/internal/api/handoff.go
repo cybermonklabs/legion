@@ -571,33 +571,19 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// A late completion of a run whose step a plan version took off its task's line (runLeftLine),
-	// of a phase other than the one the task stands in, reaches the workflow core on that task's own
-	// run (workflow's ownRunOn), whose claim is the completion's own, so the core's worker check
-	// passes it and its left-phase rule takes it on that run's row. Two refusals read here, after the
-	// completion's key and the finished-task refusal (so a retry of an accepted completion is still
-	// answered as received, and a finished task's completion in its own words) and before GitHub, the
-	// Dispatch record and the fact, so either records and writes nothing and leaves the key unspent:
-	//   - Where the entry the claim serves differs from the role's entry now (completing,
-	//     record.EntriesDiffer) and the role runs no step at the phase the task stands in
-	//     (record.Issue.RunsAt): the completion is of a phase the role no longer works, refused in
-	//     the released daemon's words (legion-v30.25.4's intake.EntryFence, whose condition this is).
-	//   - Where the role's newest run, among the runs of the tasks the plan still holds
-	//     (newerRunElsewhere), is another task's under another claim, whatever entry the claim serves:
-	//     a completion of a step another claim works (intake.StepWorkerFence), the answer the core
-	//     gives where it reads the role's newest run (#11248's).
-	// A completion of the phase the task stands in is the core's rule 9a's (HANDOFF_NOT_CURRENT_STEP),
-	// and a completion of a run whose step still stands keeps every rule the workflow core owns.
-	if works && position.runLeftLine(role) && position.completion != stands {
+	// A late completion by a role other than the architect, of a run whose step a plan version took
+	// off its task's line (runLeftLine), of a phase other than the one the task stands in, where the
+	// entry the claim serves differs from the role's entry now (completing, record.EntriesDiffer) and
+	// the role runs no step at the phase the task stands in (record.Issue.RunsAt), is refused
+	// HANDOFF_NOT_CURRENT_PHASE in the released daemon's words (legion-v30.25.4's intake.EntryFence).
+	// The architect's completion instead reaches the core's ACCEPTANCE_IS_SIGN_OFF refusal. This
+	// check follows the completion's key and the finished-task refusal, but precedes GitHub, the
+	// Dispatch record and the fact, so it writes nothing and leaves the key unspent. The core owns
+	// the worker check (HANDOFF_NOT_THE_STEPS_WORKER).
+	if works && role != claim.RoleArchitect && position.runLeftLine(role) && position.completion != stands {
 		if record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
 			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
 			return
-		}
-		if newer, ok := position.newerRunElsewhere(role); ok {
-			if refusal := intake.StepWorkerFence(grant.Issue, role, grant.Claim, newer.Claim); refusal != nil {
-				s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-				return
-			}
 		}
 	}
 	var proof *intake.AttestationRead
@@ -1608,8 +1594,10 @@ func notRunningPhaseCompletion(role claim.Role, p phase.Phase, issue string) str
 // (record.PlaceRoleAt, the role a run of that place stores: the architect for an owner's
 // acceptance), or a merge of a task that no longer merges. The workflow core reads a run of a place
 // its task's line no longer holds at place 0 (corerun/workflowcore's line.place, runOf), and one of a
-// place the line still holds, now another role's step, at that place, on role's row there. A run of
-// a task with no plan rows, of a retro, or of a step still role's, has not left the line.
+// place the line still holds, now another role's step, at that place. It reads the completion on
+// that run's row only where the task gives role no place (the core's rolePlace 0); where the task
+// gives role a place, it reads that place. A run of a task with no plan rows, of a retro, or of a
+// step still role's, has not left the line.
 func (p completionPosition) runLeftLine(role claim.Role) bool {
 	if !p.ran || p.task == "" || p.plan == nil {
 		return false
@@ -1621,27 +1609,6 @@ func (p completionPosition) runLeftLine(role claim.Role) bool {
 		return !p.merges
 	}
 	return false
-}
-
-// newerRunElsewhere is role's newest run, of the highest entry (record.RoleEntryRun), among the
-// issue's entry runs of its generation whose task the plan still holds, the runs the workflow core
-// loads; true where that run is of a task other than the completion's. A run of a task a plan
-// version deleted is never it.
-func (p completionPosition) newerRunElsewhere(role claim.Role) (record.Run, bool) {
-	var held []record.Run
-	for _, run := range p.entries {
-		if run.Ref.Generation() != p.issue.Generation {
-			continue
-		}
-		if _, ok := p.plan.TaskOf(run.Ref.Place().Task); ok {
-			held = append(held, run)
-		}
-	}
-	newest, found := record.RoleEntryRun(held, p.issue.Key, role)
-	if !found || newest.Ref.Place().Task == p.task {
-		return record.Run{}, false
-	}
-	return newest, true
 }
 
 // agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal
