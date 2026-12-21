@@ -16,14 +16,15 @@ import (
 
 // C reviews A; C's reviewer completed with a verdict, and C's own pull request merged as the
 // issue's work. A's is open. A maintainer requests changes on C's own pull request. The spec's work
-// on main: a fail given after the task's own pull request merged to main returns nothing, and the
-// step's agent is told once that the work is on main (the core's branch, core/workflow's
-// rejectedAttestation and rejectionTell). So A is not returned and no fail of it is written, C
+// on main: a request for changes of a task whose own work is on main returns nothing, and the step's
+// agent is told once that the work is on main (the core's branch, core/workflow's
+// rejectedAttestation and tellRequestOnMain). So A is not returned and no fail of it is written, C
 // neither waits for an attestation nor moves, its reviewer's row keeps its completion and verdict
 // and holds the request for changes, and C's reviewer is told once, under the core's told record,
-// that the failure of its pull request at the decision's head is main's. A second request for
-// changes tells nothing more. With C's own pull request open, the control, A goes back to its
-// implementation, C waits for its attestation, and nothing is told.
+// that C's own work is on main and the request of its pull request at the decision's head decides
+// nothing: the verdict of its completion does (LEGION's ruling of 2026-12-20 12:06Z). A second
+// request for changes tells nothing more. With C's own pull request open, the control, A goes back
+// to its implementation, C waits for its attestation, and nothing is told.
 //
 // The faults it catches are the rejoin, which sends A back and moves C to its join; the plain wait,
 // which leaves C waiting for an attestation at the passed head "" that nothing will end; and a tell
@@ -90,9 +91,9 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 					"verdict pass kept, and the request for changes", row.CompletedAt, row.Verdict, joinWaitDecision(row), stepClock)
 			}
 			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head head-c") || !strings.Contains(told[0], "Nothing was sent back") ||
-				!strings.Contains(told[0], "Complete this step with its failure, naming those tasks: Legion records a defect") {
-				t.Fatalf("C's reviewer was told %q; want once that the failure of task c's pull request at head head-c is main's, nothing sent back, "+
-					"in the core's words: complete the step with its failure, which records a defect (R7)", told)
+				!strings.Contains(told[0], "Task c's own work is already on main, and a request for changes on GitHub does not decide this step: the verdict of its completion does") {
+				t.Fatalf("C's reviewer was told %q; want once that C's own work is on main and the request of task c's pull request at head head-c "+
+					"decides nothing, nothing sent back, in the core's words: the verdict of its completion decides", told)
 			}
 			prefix := fmt.Sprintf("%s:%d:c:", f.issue.Key, f.issue.Generation)
 			if keys := processedKeys(t, f, "attestation-failure-on-main", prefix); len(keys) != 1 ||
@@ -115,9 +116,10 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 // the linked pull request. The spec's work on main: the fail returns nothing, whatever pull request
 // the review rejected, as the core refuses a rejection of a task on main before it reads anything
 // (core/workflow's rejectedAttestation). So C stays at its reviewer, no pass counted, and its reviewer
-// is told once that the failure is main's, of the linked pull request at the head the review read.
-// With C's own pull request open, the control, the rejection of the linked pull request is of other
-// work and sends C back to its implementer, its pass counted, and nothing is told.
+// is told once that its own work is on main and the request decides nothing, of the linked pull
+// request at the head the review read. With C's own pull request open, the control, the rejection
+// of the linked pull request is of other work and sends C back to its implementer, its pass
+// counted, and nothing is told.
 //
 // The fault it catches is the rejection of a linked pull request applied to an implementing task
 // whatever its own pull request, which sends merged work back.
@@ -163,7 +165,7 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 					c.Counts.Pass, before.Counts.Pass)
 			}
 			if len(told) != 1 || !strings.Contains(told[0], linkedPR+" at head head-6990") || !strings.Contains(told[0], "Nothing was sent back") {
-				t.Fatalf("C's reviewer was told %q; want once that the failure of %s at head head-6990 is main's, nothing sent back", told, linkedPR)
+				t.Fatalf("C's reviewer was told %q; want once that the request of %s at head head-6990 decides nothing, nothing sent back", told, linkedPR)
 			}
 		})
 	}
@@ -173,8 +175,8 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 // request merged returns nothing too: the spec's work on main holds for any fail given after the
 // task's own pull request merged, and the core refuses it on any plan (core/workflow's settleRound
 // and rejectedAttestation). So the issue stays in reviewing, no move back is counted, and the
-// reviewer is told once that the failure is main's. With the own pull request open, the control,
-// the request sends the work back to implementing and tells nothing.
+// reviewer is told once that the work is on main and the request decides nothing. With the own pull
+// request open, the control, the request sends the work back to implementing and tells nothing.
 //
 // The fault it catches is the own-merge refusal read only on a plan that attests.
 func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAttest(t *testing.T) {
@@ -196,7 +198,7 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 			reviewerRequestsChanges(t, pool, engine, "1", headOne)
 			var told []string
 			for _, message := range attestationMessages(t, pool, "LEGION-208") {
-				if strings.Contains(message.Body, "the failure is main's") {
+				if requestOnMainTold(message.Body) {
 					told = append(told, message.Body)
 				}
 			}
@@ -211,7 +213,7 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 ||
 				!strings.Contains(told[0], "pull request at head "+headOne) || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("its own pull request merged, after the request for changes the issue is in %s, moves back %v, told %q; "+
-					"want it in reviewing, no move back, the reviewer told once that the failure at head %s is main's", got, moves, told, headOne)
+					"want it in reviewing, no move back, the reviewer told once that the request at head %s decides nothing", got, moves, told, headOne)
 			}
 		})
 	}
@@ -223,9 +225,9 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 // task's own read (scopePullRequestRow) answers none, and the round takes #42 as its own
 // (roundPullsAt). settleReview's guard and rejectedAttestation read that one pull request, so with
 // #42 merged the issue stays in reviewing, no implementer pass is counted, and the reviewer is told
-// once that the failure is main's. The controls: the run naming #42, merged, which ends the same;
-// and the run naming none with #42 open, where the work goes back to implementing and nothing is
-// told.
+// once that the work is on main and the request decides nothing. The controls: the run naming #42,
+// merged, which ends the same; and the run naming none with #42 open, where the work goes back to
+// implementing and nothing is told.
 //
 // The fault it catches is a check that reads a second row the guard does not: the run's, which
 // names none, so the merged work goes back (the deep reviewer's probe, Job daemon-go-h5pcm).
@@ -279,7 +281,7 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 				CommitID: headOne, HeadSHA: headOne, Author: "maintainer", AuthorCanWrite: true, Body: "The widget fails."})
 			var told []string
 			for _, message := range attestationMessages(t, pool, "LEGION-208") {
-				if strings.Contains(message.Body, "the failure is main's") {
+				if requestOnMainTold(message.Body) {
 					told = append(told, message.Body)
 				}
 			}
@@ -293,23 +295,30 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 			}
 			if got != phase.Reviewing || pass != 0 || len(told) != 1 || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("after the request for changes on merged #42 the issue is in %s with %d implementer passes, told %q; "+
-					"want reviewing, none, the reviewer told once that the failure is main's (Work on main)", got, pass, told)
+					"want reviewing, none, the reviewer told once that the request decides nothing (Work on main)", got, pass, told)
 			}
 		})
 	}
 }
 
-// ownOnMainTells is the bodies of the prompts to C's reviewer (agent rev-c) that say the failure is
-// main's.
+// ownOnMainTells is the bodies of the prompts to C's reviewer (agent rev-c) that say C's own work is
+// on main and the request for changes decides nothing (requestOnMainTold).
 func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
 	t.Helper()
 	var bodies []string
 	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "the failure is main's") {
+		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && requestOnMainTold(message.Body) {
 			bodies = append(bodies, message.Body)
 		}
 	}
 	return bodies
+}
+
+// requestOnMainTold is whether body is the tell of a request for changes of a task whose own work
+// is on main: the core's words, which the engine sends too (ownRequestOnMainWords), that the request
+// decides nothing and the verdict of the step's completion does.
+func requestOnMainTold(body string) bool {
+	return strings.Contains(body, "own work is already on main, and a request for changes on GitHub does not decide this step")
 }
 
 // failsOf counts the fails of task by attester the record holds on the fixture's issue.

@@ -1687,12 +1687,12 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 }
 
 // C tests and reviews A together, a joined step, and A's own pull request merged. A maintainer
-// requests changes on C's review: the failure names only merged work, so it is main's on the
+// requests changes on C's review: the request fails only merged work, so it returns nothing on the
 // joined path too. A is not returned, C neither waits for an attestation nor is joined again, and
-// C's reviewer is told once that the failure is main's.
+// C's reviewer is told once that the work is already on main.
 //
 // The faults it catches are a joined report of the rejection that skips merged A and then joins C
-// again at once, and no word to the reviewer that the failure is main's.
+// again at once, and no word to the reviewer that the work is on main.
 func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

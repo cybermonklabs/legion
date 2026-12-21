@@ -150,8 +150,9 @@ func TestAnInputWhosePassedHeadTheBaseHoldsIsDoneForTheMergesGate(t *testing.T) 
 // outside Legion's merge, so it is already on main (R7). A maintainer requests changes on C's own
 // pull request. A rejection of a task whose own work is on main returns nothing (#11144, the core's
 // rejectedAttestation, which reads onMain both ways), so C keeps its place and its pass and waits
-// for nothing, and C's reviewer is told once, in the core's words (failureOnMainWords), to complete
-// the step with its failure, which records a defect of the task (R7).
+// for nothing, and C's reviewer is told once, in the core's words (ownRequestOnMainWords), that the
+// request decides nothing and the verdict of its completion does (LEGION's ruling of 2026-12-20
+// 12:06Z).
 //
 // The control has no answer of the read of the base: C's work is not on main, so the rejection
 // sends C back to its implementer, one pass counted, and tells nothing.
@@ -199,9 +200,9 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothing(t *testing.T
 					c.Counts.Pass, before.Counts.Pass)
 			}
 			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head "+pr.HeadSHA) ||
-				!strings.Contains(told[0], "Complete this step with its failure, naming those tasks: Legion records a defect") {
-				t.Fatalf("C's reviewer was told %q; want once, in the core's words, that the failure of task c's pull request at head %s "+
-					"is main's and the step completes with its failure", told, pr.HeadSHA)
+				!strings.Contains(told[0], "the verdict of its completion does") {
+				t.Fatalf("C's reviewer was told %q; want once, in the core's words, that the request of task c's pull request at head %s "+
+					"decides nothing and the verdict of its completion does", told, pr.HeadSHA)
 			}
 		})
 	}
@@ -212,8 +213,8 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothing(t *testing.T
 // App requests changes on its round. The rejection returns nothing, as it does for a task whose own
 // pull request merged on any plan (#11144, the core's settleRound and rejectedAttestation, which
 // read onMain both ways): the issue stays in reviewing, no move back is counted, and the reviewer
-// is told once that the failure is main's. The control has no answer of the read of the base: the
-// request sends the work back to implementing and tells nothing.
+// is told once that the request decides nothing. The control has no answer of the read of the
+// base: the request sends the work back to implementing and tells nothing.
 //
 // The fault it catches is settleReview's guard reading the own merge alone on a plan that does not
 // attest, which sends work a person merged outside Legion's merge back.
@@ -247,7 +248,7 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothingOnAPlanThatDo
 			reviewerRequestsChanges(t, pool, engine, "1", headOne)
 			var told []string
 			for _, message := range attestationMessages(t, pool, "LEGION-208") {
-				if strings.Contains(message.Body, "the failure is main's") {
+				if requestOnMainTold(message.Body) {
 					told = append(told, message.Body)
 				}
 			}
@@ -261,7 +262,7 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothingOnAPlanThatDo
 			}
 			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 || !strings.Contains(told[0], "pull request at head "+headOne) {
 				t.Fatalf("with the passed head on the base, after the request for changes the issue is in %s, moves back %v, told %q; "+
-					"want it in reviewing, no move back, the reviewer told once that the failure at head %s is main's", got, moves, told, headOne)
+					"want it in reviewing, no move back, the reviewer told once that the request at head %s decides nothing", got, moves, told, headOne)
 			}
 		})
 	}

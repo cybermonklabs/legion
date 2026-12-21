@@ -531,9 +531,10 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 // applied, on a plan that attests or for a task whose own work is on main. own is the round's own
 // pull request; rejected the pull request the issue links that the review rejected, nil for the
 // task's own. A task whose own work is on main returns nothing, whatever the review rejected: the
-// failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that implements is
-// failed by its own review, and a rejection of a linked pull request is of other work: both are
-// applied. A task that implements nothing fails its inputs; where each is on main, main's.
+// request decides nothing, the verdict of the reviewer's completion does, and its reviewer is told
+// once (tellOwnWorkOnMain). A task that implements is failed by its own review, and a rejection of a
+// linked pull request is of other work: both are applied. A task that implements nothing fails its
+// inputs; where each is on main, main's.
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
@@ -638,9 +639,7 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	}
 	var body string
 	if len(failed) == 1 && failed[0] == s.walk.Task {
-		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step. Task %s's own work is already on main, "+
-			"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. "+
-			"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, s.walk.Task, s.walk.Task)
+		body = ownRequestOnMainWords(pull, head, s.walk.Task)
 	} else {
 		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
 			"Complete this step with your verdict: a pass records nothing, and a fail records a defect of the issue for each task it fails, which the issue's next change carries; "+
@@ -650,14 +649,25 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
-// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own work is on main, once that
-// the rejection of its round is main's failure, as the core tells it (core/workflow's
-// tellRejection, rejectionTell and tellReviewerOnce): its told record of kind
-// attestation-failure-on-main is keyed on the issue, its generation, the task, its reviewer run's
-// entry, its join attempt, the rejected pull request and the head of the decision that rejected it
-// (core/workflow's rejectedPull), and its words are the core's failureOnMainWords, the failure
-// naming the task: the reviewer completes the step with its failure, which stands and records a
-// defect of the task (R7).
+// ownRequestOnMainWords is what the reviewer of task is told once of a request for changes on GitHub
+// of task's own work on main, of pull at head: the request decides nothing, and the verdict of the
+// step's completion does (INFRA-3570 spec v135, "A review round"; LEGION's ruling of 2026-12-20
+// 12:06Z). They are the workflow core's ownRequestOnMainWords (core/workflow/words_attest.go), so
+// whichever of the core and the engine tells first, under their one told key, the reviewer reads the
+// same words.
+func ownRequestOnMainWords(pull, head, task string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step. Task %s's own work is already on main, "+
+		"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. "+
+		"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, task, task)
+}
+
+// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own work is on main, once of the
+// request for changes of its round, as the core tells it (core/workflow's tellRequestOnMain and
+// tellReviewerOnce): its told record of kind attestation-failure-on-main is keyed on the issue, its
+// generation, the task, its reviewer run's entry, its join attempt, the rejected pull request and
+// the head of the decision that rejected it (core/workflow's rejectedPull), and its words are the
+// core's ownRequestOnMainWords: the request decides nothing, and the verdict of the reviewer's
+// completion does, a pass recording nothing and a fail a defect of the task (R7).
 func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) error {
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
@@ -682,10 +692,7 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil || !fresh {
 		return err
 	}
-	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.",
-		pull, head, s.walk.Task, []string{s.walk.Task})
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
+	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: ownRequestOnMainWords(pull, head, s.walk.Task)})
 }
 
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
