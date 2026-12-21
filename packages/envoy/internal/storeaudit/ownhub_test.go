@@ -566,17 +566,20 @@ func judgeMarks(t *testing.T, at string, list storesites.List, release storesite
 			}
 		}
 	}
-	serving, before := map[string]bool{}, map[string]bool{}
+	serving := map[string]bool{}
+	before := map[string]string{}
 	for _, record := range res.records {
-		i := w.startOf(time.Unix(0, record.Time))
+		sent := time.Unix(0, record.Time)
+		i := w.startOf(sent)
 		served, ok := w.servedAt(res, i)
 		if record.Store == "" || i < 0 || !ok {
 			continue
 		}
-		if time.Unix(0, record.Time).Before(served) {
-			before[record.Store] = true
-		} else {
+		if !sent.Before(served) {
 			serving[record.Store] = true
+		} else if _, seen := before[record.Store]; !seen {
+			before[record.Store] = fmt.Sprintf("%s%s on %s at start %d, %s after its start and %s before its serving point, from %s",
+				record.Method, record.Verb, record.Store, i+1, sent.Sub(w.starts[i].began).Round(time.Millisecond), served.Sub(sent).Round(time.Millisecond), callers(record))
 		}
 	}
 	for _, store := range slices.Sorted(maps.Keys(serving)) {
@@ -589,7 +592,18 @@ func judgeMarks(t *testing.T, at string, list storesites.List, release storesite
 	}
 	for _, store := range slices.Sorted(maps.Keys(before)) {
 		if len(opens[store]) > 0 && !slices.ContainsFunc(opens[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
-			t.Errorf("%s requested %s before its serving point, and the register marks each open site of it on that store after-readiness", at, store)
+			t.Errorf("%s requested %s before its serving point, and the register marks each open site of it on that store after-readiness: the first such request, %s", at, store, before[store])
 		}
 	}
+}
+
+// callers are the module's functions on a record's stack, outward from the callee.
+func callers(r siteRecord) string {
+	var functions []string
+	for _, frame := range r.Frames {
+		if strings.HasPrefix(frame.Function, modulePath+"/") || strings.HasPrefix(frame.Function, "main.") {
+			functions = append(functions, strings.TrimPrefix(frame.Function, modulePath+"/"))
+		}
+	}
+	return strings.Join(functions, " < ")
 }
