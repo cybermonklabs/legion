@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    The worker image's and CI's jj is now `v0.46.0-sami.20261221-031841` (built from `sjawhar/jj`
+    commit `f20a44a0026e`), in place of `v0.46.0-sami.20261209-063922`. A colocated `jj workspace add`,
+    and `jj git colocation enable` in a child workspace, no longer force `worktree.useRelativePaths=true`
+    on git: git 2.48 and later answer that option by setting `extensions.relativeWorktrees` in the
+    repository's shared config, and git 2.47 and older, the worker image's among them, then cannot open
+    that repository or any of its worktrees. The worktree's paths now follow git's own
+    `worktree.useRelativePaths`, which defaults to absolute paths. The release keeps every fix of the
+    previous pin. Its other changes add library APIs (merge contributions, exact index queries) and
+    move the git backend's object encoding into a codec that writes the same objects.
+time: 2026-12-21T03:47:41.860205795Z
+custom:
+    Issue: INFRA-9191

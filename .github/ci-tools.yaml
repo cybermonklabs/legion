@@ -294,34 +294,34 @@ tools:
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261209-063922
-    digest: c014ba367efa7c7af98ae9237dcd653a8ca7c71f45855bc27894659ac278ce1c
-    digest_of: the jj binary itself, the 26414784-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261221-031841
+    digest: 01a85d8b2aa69e8acf54d9050aa1993c6b3ebcff9751671fce03c9a3a3fe4986
+    digest_of: the jj binary itself, the 26435968-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
-    primary_digest: 2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-031841/jj-v0.46.0-sami.20261221-031841-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: 583c171c1d21f0e27919c32323e50f175ad8e8a99ea9157583b552a195c1cf49
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-031841-x86_64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-031841/jj-v0.46.0-sami.20261221-031841-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
   # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
   # release's own asset digest for that tarball, which this one was read out of.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261209-063922
-    digest: 3b3a645726f1dcc2129a922c3f462f104b54403cc07dc89719d501dd98b9e03c
-    digest_of: the jj binary itself, the 22513376-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261221-031841
+    digest: f76584dc7eb559c42b5f1cbad8759473b8dfe93e7fb04231de5e645542ceef18
+    digest_of: the jj binary itself, the 22530912-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
-    primary_digest: 39cf7c142b0f2590dd301090bb1d78615956319740c4c6aa95927529c11f0486
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-031841/jj-v0.46.0-sami.20261221-031841-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: 145548ab5a9275e30db7e0150b06f383f2f3360834dc2e9796935bec8391f095
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-031841-aarch64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-031841/jj-v0.46.0-sami.20261221-031841-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # watchman, which the worker image ships as jj's filesystem monitor, pinned by
