@@ -1706,7 +1706,8 @@ def selfFailBesideRequest : State :=
       task := "t", place := 2, role := Reviewer, claim := "LEG-9/reviewer", entry := 1, given := true }],
     openRuns := [{ (default : OpenRun) with
       task := "t", place := 2, role := Reviewer, claim := "LEG-9/reviewer", entry := 1, generation := 2 }],
-    rows := [{ reportedRow with task := "t", place := 2, commit := "t1", completed := 100,
+    rows := [{ reportedRow with
+      task := "t", place := 2, commit := "t1", completed := 100,
       decision := { (default : ReviewDecision) with
         state := DecisionChangesRequested, head := "t1", body := "t is wrong", person := true } }],
     evidence := [{ failOfA with task := "t", attester := "t", position := 2, sourceHead := "t1", readHead := "t1" }] }
