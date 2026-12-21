@@ -283,9 +283,16 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	}
 }
 
-// INFRA-5471, case 2, the control: the same tree promoted before its gate opens. The promotion
-// brings the members back as it always has, and the registration after it starts none of them
-// again. It passes before and after the change.
+func expectReopenedDesignStart(t *testing.T, before map[string]any) {
+	t.Helper()
+	if starts, ok := before[rmReopened].([]memberStart); !ok || len(starts) != 0 {
+		t.Fatalf("starts of reopened member before gate approval = %+v, want none", before[rmReopened])
+	}
+	before[rmReopened] = []memberStart{{role: claim.RoleArchitect, withTask: true}}
+}
+
+// Opening the gate after promotion does not start any mid-phase member again. The reopened
+// member is still admitted, so this pass can start its architect to finish its new design.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -296,10 +303,11 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 
 	before := membersStarted(t, pool)
+	expectReopenedDesignStart(t, before)
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the registration = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
+		t.Fatalf("the members after registration = %#v, want %#v: only the reopened member's design starts", got, before)
 	}
 }
 
@@ -516,10 +524,11 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
 			}
 
+			expectReopenedDesignStart(t, before)
 			openRootGate(t, pool)
 			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
+				t.Fatalf("the members after the gate opened = %#v, want %#v: no repeated mid-phase starts, only the reopened member's design start", got, before)
 			}
 			if got := issue(t, pool, rmRoot); got.MembersOwed {
 				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)

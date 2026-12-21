@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -100,6 +102,38 @@ func TestOnlyAnOwnersDesignCompletionStartsWork(t *testing.T) {
 	}
 }
 
+func TestAnOrdinaryHandoffRefusesFalseDesignCompletion(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const ordinary = `,"summary":"planned","report":"{\"note\":\"planned\"}"`
+	for _, tc := range []struct {
+		name, marker    string
+		status, records int
+	}{
+		{name: "omitted", status: http.StatusOK, records: 1},
+		{name: "null", marker: `,"designComplete":null`, status: http.StatusOK, records: 1},
+		{name: "false", marker: `,"designComplete":false`, status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := newEntryHarness(t)
+			seedIssueAt(t, h, key, phase.Planning)
+			planner := newLiveClaim(t, h, key, claim.RolePlanner)
+
+			// A Go request literal with false omits the marker when marshaled.
+			response := h.completeRaw(planner.grant(t), ordinary+tc.marker)
+			if response.Code != tc.status {
+				t.Errorf("handoff = %d: %s; want %d", response.Code, response.Body, tc.status)
+			}
+			if got := recordedCompletions(t, h, claim.RolePlanner); got != tc.records {
+				t.Errorf("recorded phase completions = %d, want %d", got, tc.records)
+			}
+			if got := len(h.handoffs.written); got != tc.records {
+				t.Errorf("Dispatch handoff records = %d, want %d", got, tc.records)
+			}
+		})
+	}
+}
+
 func TestAnEarlierArchitectRunCannotCompleteTheCurrentDesign(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -110,10 +144,57 @@ func TestAnEarlierArchitectRunCannotCompleteTheCurrentDesign(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := h.complete(HandoffCompleteRequest{
-		GrantID: owner.grant(t), DesignComplete: true, Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
+		GrantID: owner.grant(t), DesignComplete: new(true), Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
 	})
 	refused(t, response, http.StatusConflict, "DESIGN_COMPLETION_STALE")
 	if started := readIssue(t, h, key).WorkStart; started != nil {
 		t.Fatalf("earlier architect recorded current work start: %+v", started)
+	}
+}
+
+func TestADesignCompletionRetryKeepsItsKeyAcrossArchitectSessions(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const report = `{"summary":"Use the issue plan."}`
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
+	seedIssueAt(t, h, key, phase.Admitted)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	complete := func(report string) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": owner.grant(t), "designComplete": true, "summary": "Design is complete", "report": report,
+		}, nil)
+	}
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from processed_events
+			where source = 'api' and event_id like 'legion-handoff-%'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := complete(report); got.Code != http.StatusOK {
+		t.Fatalf("first completion = HTTP %d %s, want HTTP 200", got.Code, got.Body)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("receipt events after the first completion = %d, want one", got)
+	}
+	machine, _ := h.supervisor.Machine(owner.token)
+	if err := machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: owner.token}); err != nil {
+		t.Fatalf("end the first architect session's turn: %v", err)
+	}
+	boot := h.abandon(owner.token, owner.session)
+	owner.session = "ses_replacement_architect"
+	registration := h.registered(boot, owner.session)
+	owner.secret = registration.Secret
+	h.readyAt(owner.token, owner.session, registration)
+
+	if got := complete(report); got.Code != http.StatusOK {
+		t.Errorf("same report from a new session = HTTP %d %s, want an accepted retry", got.Code, got.Body)
+	}
+	refused(t, complete(`{"summary":"Changed."}`), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	if got := count(); got != 1 {
+		t.Fatalf("receipt events after the retries = %d, want the original event only", got)
 	}
 }

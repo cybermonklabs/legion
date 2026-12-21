@@ -372,8 +372,14 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 		t.Fatalf("the re-admission's architect task of %s = %q, want the shape of a tree that ran at an earlier generation, labelled %q",
 			root, start.Task, workflow.ArchitectReadmittedLabel)
 	}
-	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectDecompositionLabel, "while nothing in it runs",
-		"Nothing else starts this tree, and no message is coming."} {
+	const freshOnly = "Do not wait for a message to start the design."
+	fresh := workflow.ArchitectStartTask(workflow.ArchitectStart{
+		Root: record.Issue{Key: root, Tree: root, Phase: phase.Admitted, Generation: 1},
+	})
+	if !strings.Contains(fresh, freshOnly) {
+		t.Fatalf("the fresh architect task = %q, want it to contain the control text %q", fresh, freshOnly)
+	}
+	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectDecompositionLabel, "while nothing in it runs", freshOnly} {
 		if strings.Contains(start.Task, untrue) {
 			t.Fatalf("the re-admission's architect task of %s = %q; it holds %q, which is false of a tree whose child in planning "+
 				"this promotion starts again", root, start.Task, untrue)

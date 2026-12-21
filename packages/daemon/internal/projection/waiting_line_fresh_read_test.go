@@ -25,6 +25,10 @@ func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testin
 	approved := 1
 	p0Root := lineIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A")
 	p0Root.Priority = record.P0
+	readyRoot := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
+	readyRoot.WorkStart = &record.WorkStartMark{At: opened}
+	readyChild := lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N")
+	readyChild.WorkStart = &record.WorkStartMark{At: opened}
 	decision := func() *record.RankDecision {
 		return &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
@@ -38,11 +42,7 @@ func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testin
 	}
 	store := func(rank record.RankState) projectionStore {
 		return projectionStore{
-			issues: []record.Issue{
-				lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
-				lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
-				p0Root,
-			},
+			issues:     []record.Issue{readyRoot, readyChild, p0Root},
 			lifecycles: []string{"LEGION-10"},
 			gates: map[string]map[record.DesignStep]record.DesignGate{
 				"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1,

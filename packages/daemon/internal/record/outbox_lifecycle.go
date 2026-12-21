@@ -367,14 +367,13 @@ type BranchFrom struct {
 // from the merge its next change starts from (Issue.NextChangeStart) where that generation is a
 // next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
 // generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
-// another repository. The engine builds the row of every first phase here (workflow's
-// gateOpened), and admission builds its two rows here too: the row of the root a promotion opens a
+// another repository. The engine builds the row for a child's design preparation and for first
+// phase promotion (workflow's gateOpened). Admission builds the row of the root a promotion opens a
 // tree for (admit's promoteHolds, LineQueuedRoot) and the row of each member past admitted that a
 // re-admitted tree's first run brings back (admit's startMidPhaseMembers). Either can stand on a
 // next change: a root on the next change a request started waits in the line as a queued root
 // until that promotion (QueuedRoot, ran), and a member keeps its own generation. Such a change
-// queues two rows with the same From, the promotion's before its first phase's for a root, the
-// first phase's before the return's for a member, and the later row finds the branch where the
+// can queue repeated rows with the same From, and the later row finds the branch where the
 // earlier one left it (the daemon's startBranchAtBase): at the base, which it leaves as it stands,
 // or left as someone's work, which the earlier row already told the owning architect of.
 func IssueBranchOf(issue Issue) IssueBranch {

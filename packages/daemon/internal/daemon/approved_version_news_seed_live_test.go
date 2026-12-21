@@ -268,12 +268,12 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 // queued root starts it (workflow.Engine.StartArchitect), on the root recorded at admitted, where
 // that promotion finds it: the derivation gives a root at admitted a first task, raised as the
 // architect's entry. The root is then recorded again in the phase it stands in, as the transitions
-// after that promotion leave it. A child's own architect is started as the child's first phase
-// start starts it (workflow.Engine.StartFirstPhase), on the child recorded at admitted, where the
-// waiting line finds it once the tree's gate is open: that start queues the child's plain architect
-// start, which hands the role no entry and no task, beside the rows of the child's move into
-// planning. The child is then recorded again in the phase it stands in. Each is recorded there with
-// its task where that phase stands (recordTaskAt). A member's phase worker is started as the
+// after that promotion leave it. For a child this fixture calls first-phase promotion directly
+// (workflow.Engine.StartFirstPhase), without a design report, on the child recorded at admitted.
+// That queues the child's plain architect start, which hands the role no entry and no task,
+// beside the rows of the child's move into planning. The child is then recorded again in the
+// phase it stands in. Each is recorded there with its task where that phase stands (recordTaskAt).
+// A member's phase worker is started as the
 // promotion of a mid-phase member starts it (workflow.Engine.StartPromotedWorker), which raises
 // that role's entry on the phase the member stands in, with the phase's resume task as the
 // entry's work. Each start queues its role's start

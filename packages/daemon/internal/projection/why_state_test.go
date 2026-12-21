@@ -175,6 +175,13 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
 		},
 	}
+	// The two roots whose first phase waits on their children reported their designs, so the
+	// children, and no missing report, hold them.
+	for i := range store.issues {
+		if key := store.issues[i].Key; key == "LEGION-300" || key == "LEGION-600" {
+			store.issues[i].WorkStart = &record.WorkStartMark{At: opened}
+		}
+	}
 	// The claim of one role of one issue, which this fixture builds seven of.
 	token := func(issue string, role claim.Role) claim.Token {
 		t.Helper()
@@ -215,7 +222,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
 	}, stranded...)
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Stranded: stranded, Now: projectedAt})
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec},
+		Claims: claims, Stranded: stranded, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}

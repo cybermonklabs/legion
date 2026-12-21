@@ -21,6 +21,7 @@ type Store interface {
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	WorkStartOf(ctx context.Context, tx pgx.Tx, key string) (*WorkStart, error)
 	RecordWorkStart(ctx context.Context, tx pgx.Tx, key string, generation uint64, start WorkStart) error
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
@@ -803,6 +804,7 @@ type Store interface {
 	// passes a forget that asks what every start, catch-up and delivery asks, through
 	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
 	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
+	ClearGenerationKeepingWorkStart(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
 	// ClearTreeGeneration empties them for every issue of tree, and runs forget over every
 	// decision the tree keeps and every changes request the outbox holds on its issues first, as
 	// ClearGeneration does, answering the issues whose gates it emptied in the same way

@@ -909,14 +909,14 @@ func blockedOn(state api.State, issue string) ([]string, bool) {
 	return nil, false
 }
 
-// childStartedOwnership is how every child-status notice of a child's start ends, after its
-// reason: the child's own architect starts with it and owns it while that architect holds its
+// childStartedOwnership is how every child-status notice of a child's first phase ends, after its
+// reason: the child's own architect started before it and owns it while that architect holds its
 // role, so the architect it tells hears only what goes above that architect
 // (workflow.ChildStartedNotice).
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
+const childStartedOwnership = ". Legion queues its own architect after release, before its first phase. " +
+	"That architect owns it while it holds its role: its decomposition, its children and its acceptance. " +
+	"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
+	"and its other notices while its architect does not hold its role, which the daemon's holdsRole decides"
 
 // childStatusNotices is the reason of every child-status notice the daemon has queued on issue for
 // the architect above it, oldest first, read off the daemon's own outbox, where a notice stands

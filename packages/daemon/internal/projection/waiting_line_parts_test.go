@@ -71,6 +71,9 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 			},
 		}},
 	}
+	for i := range store.issues[:2] {
+		store.issues[i].WorkStart = &record.WorkStartMark{At: opened}
+	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

@@ -185,11 +185,11 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 		{
-			name:           "a design gate with no moment",
+			name:           "a completed design with no moment",
 			entry:          lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"),
 			partLength:     7,
 			returnedLength: 7,
-			want: "Its design gate opened. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
+			want: "Its tree's design is ready. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 	} {

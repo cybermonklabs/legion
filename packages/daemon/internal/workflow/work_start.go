@@ -10,7 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// A design task still needs the outbox's child architect first-start fence.
+const DesignReportInstructionLabel = "Design report:"
 
 func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.DesignCompleted) (intake.Result, error) {
 	refuse := func(status int, code, message string) (intake.Result, error) {
@@ -30,8 +34,13 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 	if fact.Start.Claim != owner {
 		return refuse(403, "DESIGN_OWNER_REQUIRED", "only this issue's architect can complete its design")
 	}
-	if previous := issue.WorkStart; previous != nil {
-		if previous.Claim == owner && previous.Session == fact.Start.Session && previous.Summary == fact.Start.Summary && previous.Report == fact.Start.Report {
+	if issue.WorkStart != nil {
+		previous, err := e.store.WorkStartOf(ctx, tx, issue.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if previous != nil && previous.Claim == owner && previous.Generation == fact.Generation &&
+			previous.Summary == fact.Start.Summary && previous.Report == fact.Start.Report {
 			return intake.Result{}, nil
 		}
 		return refuse(409, "HANDOFF_RETRY_CHANGED", "this issue's work already started with a different design report")
@@ -56,15 +65,41 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 }
 
 func (e *Engine) PrepareChildDesign(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	_, err := e.prepareChildDesign(ctx, tx, issue)
+	return err
+}
+
+func (e *Engine) prepareChildDesign(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	token, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil {
-		return err
+		return ownerLeft, err
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
-	if err != nil || run.Claim != nil || queuedStart(run) {
-		return err
+	if err != nil {
+		return ownerLeft, err
 	}
-	return e.queueIssueBranchAndArchitect(ctx, tx, issue, true)
+	if queuedStart(run) {
+		return ownerStartQueued, nil
+	}
+	if childArchitectLive(issue, run.Claim) {
+		return ownerElsewhere, nil
+	}
+	if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, true); err != nil {
+		return ownerLeft, err
+	}
+	return ownerRestarted, nil
+}
+
+func childArchitectLive(issue record.Issue, c *record.RoleClaim) bool {
+	if c == nil || c.Tree != issue.Tree {
+		return false
+	}
+	switch c.State {
+	case "", supervise.StateFailed, supervise.StateSuspended, supervise.StateRetired:
+		return false
+	}
+	generation := issue.ArchitectGeneration()
+	return c.ServingGeneration == generation || (supervise.HoldsWork(c.Pending) && c.Pending.Generation == generation)
 }
 
 func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, prepareDesign bool) error {
@@ -76,7 +111,7 @@ func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, is
 		return err
 	}
 	if prepareDesign {
-		start.Task = fmt.Sprintf("Own the design of %s. Report the completed design with handoff_complete and design_complete: true.", issue.Key)
+		start.Task = fmt.Sprintf("%s Own the design of %s. Report the completed design with handoff_complete and design_complete: true.", DesignReportInstructionLabel, issue.Key)
 	}
 	return e.enqueue(ctx, tx, issue.Key, start)
 }

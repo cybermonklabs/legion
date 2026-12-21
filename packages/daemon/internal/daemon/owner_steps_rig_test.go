@@ -267,7 +267,7 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 func reportOwnerDesign(t *testing.T, d *daemon, grant string) {
 	t.Helper()
 	status, body := d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: grant, DesignComplete: true, Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
+		GrantID: grant, DesignComplete: new(true), Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("report owner design: %d %s, want 200", status, body)

@@ -169,13 +169,12 @@ func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 // in its order: every issue that no longer needs its slot gives it back (releaseSlots, judged by
 // record.NeedsSlot); blockers.JudgeLine then judges what each started issue waits on, and every
 // one that waits gives its row back too (releaseSlotsForWaits, record.Store.ReleaseSlotForWait);
-// and the line judged again after both releases (record.Waiting) says which issues' first phase
-// starts, which Engine.StartFirstPhase starts — a root a shorter step list left at admitted
-// among them. It leaves out what the cap decides: it promotes every candidate it reaches,
-// grants no slot, starts no root's architect (a child's own architect is started by
-// Engine.StartFirstPhase, so the pass queues that start) and resumes no returning issue, so an
-// issue that gave its row back for a wait stands in the line (record.LineWaitingOnIssue) and is
-// started by nothing here. It leaves out these steps of the real pass too: ReconcileAwaiting (run
+// and the line judged again after both releases (record.Waiting) supplies the entries whose first
+// phase the fixture promotes directly (Engine.StartFirstPhase). It leaves out what the cap decides:
+// it grants no slots, prepares no child's design, starts no root's architect and resumes no
+// returning issue, so an issue that gave its row back for a wait stands in the line
+// (record.LineWaitingOnIssue) and is started by nothing here. It leaves out these steps of the real
+// pass too: ReconcileAwaiting (run
 // first there), adoptQueuedRoots, finishFencedStarts, releaseUnslotted, tellChildrenFirst, the
 // second loop of releaseSlots (which clears record.Issue.ReleasedForWaitAt) and the re-read
 // rounds, so it cannot prove what any of them does. internal/admit's own tests run the real pass

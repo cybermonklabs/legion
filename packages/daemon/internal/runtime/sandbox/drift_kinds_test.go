@@ -474,7 +474,7 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 // under a floor at the first floor, which a pod with no record counts as made at, it gives neither
 // the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
 // which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheOneCallCompletion.)
+// TestTheShippedFloorSupportsTheOwnerWorkStart.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})

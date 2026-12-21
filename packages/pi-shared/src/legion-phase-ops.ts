@@ -874,7 +874,6 @@ export async function executePhaseOp(
     "op" in input &&
     input.op === "handoff_complete" &&
     claim.role === "architect" &&
-    claim.issue === claim.tree &&
     !("design_complete" in input && input.design_complete !== undefined) &&
     !(
       "plan_rating" in input &&

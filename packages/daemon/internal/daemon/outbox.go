@@ -5641,63 +5641,21 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
-// childArchitectFirstStart says whether payload is the start of issue's own architect that a
-// child's first phase start queues (workflow's childArchitectStart, from gateOpened): the
-// architect's role, on an issue that is not its tree's root, naming no phase and queued for more
-// than news. Its task is empty, or the request's (workflow's requestedTask) where the issue stands
-// on its next change (record.OnNextChange): childArchitectStart gives the start that task while
-// the open next change carries a request for new work, as it does when a request starts a child's
-// next change in a running tree. That task is known by the label the request's instruction holds
-// (workflow.RequestInstructionLabel), not by its whole text: such a start can wait under a parked
-// tree across a release of the daemon, and a release that edits the instruction must still know
-// it. A start with any other task is no such start. Other rows of that shape — a failed
-// architect's revive (workflow's reviveArchitect), a released one's resume (releaseResume) — start
-// a claim that exists, so supervise asks this only of a start that found none, which is the one
-// that creates the claim.
+// childArchitectFirstStart identifies the queued start that can create a child's architect
+// before its first worker. Match instruction labels rather than the whole text: an outbox row
+// can survive a release that changes the text. An empty task also identifies a start that has
+// no instruction to send. News alone may reach an existing claim but must never create one.
 //
-// A start queued for news alone (record.SuperviseRequest.News) has the same shape, since the
-// reconcile queues an architect's with no phase (the daemon's settleNews), and it is no first
-// start. It carries news to a claim that already holds its role, and creates none: one that
-// reaches no claim finishes (newsOnlyRefusal). The news stays owed on the record, and the
-// reconcile the entry sweep queues (queueOwedDesignNews) tells it once a claim holds the role, since
-// the start that creates or revives a child's architect (workflow's childArchitectStart) carries no
-// news. Read as a first start it would wait on its backoff while the tree lingers, its root waits
-// in the line, or the child's branch row is queued, where it should finish.
-//
-// The first start waits on the row's backoff, where every other start of a member of a tree that
-// lingers finishes without acting, for as long as the tree lingers (record.Issue.Lingers) or its
-// root waits in the line for the tree to be opened again (record.QueuedRoot), and then for as long
-// as a branch row of the child is still queued, which the re-admission queues newer than this start
-// (startRoot). Finishing it would leave the child with no architect of its own for the rest of its
-// run, because nothing queues the start again: a re-admission brings back a member's own architect
-// only where it holds a claim (admit's startMidPhaseMembers), and the child's later phase starts
-// revive only a claim that failed (workflow's reviveArchitect). The child's notices would go to the
-// architect above it (record.OwningArchitect) to its close, which R2 of dispatch://INFRA-3915 keeps
-// only for a child started before that change (plan D9), and this child's first phase start did
-// queue the start.
-//
-// The linger is read as Lingers reads it, a deadline armed, and not as one still running at the
-// moment (record.Lingering), since a tree can run again after its deadline: a root past it is
-// re-admitted all the same (record.Issue.Readmittable reads Lingers), even before the expiry
-// applies, which itself waits for any open production check of the tree (workflow's
-// lingerExpired); and a parked root whose expiry closed the tree hands over only its merging
-// members, so its later re-admission resumes every other member where it stood. The root waiting
-// in the line is read beside it because a re-admission clears the linger at once (admit's
-// readmit) while the tree is opened only by the promotion that gives the root its slot.
-//
-// So the row ends in one of three ways: the tree runs again and the child's branch row finishes,
-// and the start creates and spawns the claim as every first start of a child's architect does; the
-// child is handed over, adopted into a live tree or taken as a root of its own, each of which moves
-// it to a later generation, and supervise's generation fence finishes the start; or the child
-// leaves the workflow, and the fence on its own status finishes it. Its one cost is a parked tree
-// that is never re-admitted: the row retries at the backoff's 64-second cap for as long as it
-// stands, two reads each try (the child and its root), and only a child whose tree left the
-// workflow between its first phase start and that start's run ever has such a row.
+// Keep this start queued through a linger or a re-admission: the re-admission resumes architects
+// with claims, but this start has not created one yet. Wait for the child's branch row too, since
+// re-admission can queue it behind the waiting start. The generation and status fences still
+// finish the row if the child was moved or left the workflow.
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	return payload.Task == "" || record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
+	return payload.Task == "" || strings.Contains(payload.Task, workflow.DesignReportInstructionLabel) ||
+		record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 
 // stopElsewhere suspends, as the daemon and keeping its session, every claim of issue that still
@@ -5950,12 +5908,10 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 // (record.QueuedRoot, under the design-gate steps the project gates); then the branch of issue,
 // while a branch row of it is still in the outbox (record.Store.BranchQueued). The ordering rule
 // holds a start behind an older branch row of its issue alone (record's outboxInOrder), and a
-// re-admission queues the child's branch row again, newer than this start, which may have waited
-// out the whole linger: so the wait on the row keeps the order the child's first phase start
-// queued the two in (workflow's gateOpened), and no role of the issue starts before its branch
-// exists. It is all read in one read-only repeatable-read transaction, so the rule judges one state
-// of the root, its gate and the outbox, once per try and for that start alone: the gate is not read
-// of a root that lingers, nor the branch row of a tree that does not run.
+// re-admission can queue a newer branch row than the waiting architect start. Checking for that
+// row keeps the architect from launching before its issue branch exists. The root, gate and
+// branch row are read in one repeatable-read snapshot. A lingering root needs no gate read, and
+// a tree that does not run needs no branch read.
 func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
@@ -7304,16 +7260,9 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	return news, false, nil
 }
 
-// designGateHoldsStart is the fence of a start the design gate holds (R4 of dispatch://INFRA-6065):
-// nil for every other start, and for one the gate lets act. Those starts are a merger's start,
-// which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
-// approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRun, the run of the start's claim the executor read), which the waiting line gives only while the
-// gate is open (record.Waiting), and which waits here while the record reads it closed
-// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
-// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
-// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
-// in progress only the merge waits on a closed gate, so no other start reads the gate here.
+// designGateHoldsStart rechecks the first worker's prerequisites at delivery, since a gate can
+// close again after admission queued the start. Of work already under way, only a merger checks
+// the gate; a news-only resume reads the record without checking Dispatch again.
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRun record.Run) error {
 	switch {
 	case payload.Role == claim.RoleMerger && payload.News:
@@ -7325,15 +7274,26 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	if !firstPhaseStart(payload, roleRun) {
 		return nil
 	}
-	if len(r.gatedSteps) == 0 {
-		if issue.WorkStart == nil {
-			return wait.Errorf("the first phase of %s waits for its architect's design report", issue.Key)
-		}
+	if issue.WorkStart == nil {
+		return wait.Errorf("the first phase of %s waits for its architect's design report", issue.Key)
+	}
+	if len(r.gatedSteps) == 0 && claim.IsTreeRoot(issue.Key, issue.Tree) && (record.TreeGate{}).DesignDone(issue) {
 		return nil
 	}
 	snapshot, err := r.readGateSnapshot(ctx, issue, true)
 	if err != nil {
 		return err
+	}
+	if len(r.gatedSteps) == 0 {
+		gate := record.TreeGate{Rows: snapshot.gates}
+		var root record.Issue
+		if snapshot.root != nil {
+			root = *snapshot.root
+		}
+		if !gate.DesignDone(root) {
+			return wait.Errorf("the first phase of %s waits for the design report of %s", issue.Key, issue.Tree)
+		}
+		return nil
 	}
 	if snapshot.closed {
 		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)

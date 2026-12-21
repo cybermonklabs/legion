@@ -146,7 +146,8 @@ as the root's architect owns the root: it files the child's own children under t
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
 gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
 question only you can answer goes up to the root's architect, which asks it on the root.
-The child's own architect reports its completed design before its first worker starts.
+Each issue's first worker waits for its architect's completed design report and for any
+required approval of the tree's design.
 
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its
@@ -180,8 +181,7 @@ A default-tip run names that actual commit, not a different final PR head requir
 Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
 The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
 and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
-`verifying` included ([the close](#the-close)). A child's own architect starts with the child's
-first phase, so a child it files stops the child's phase in this way.
+`verifying` included ([the close](#the-close)).
 
 ## Phase workers
 

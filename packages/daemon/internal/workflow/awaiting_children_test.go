@@ -221,9 +221,9 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	} {
 		key, child, number := fmt.Sprintf("LEGION-%d", 500+i), fmt.Sprintf("LEGION-%d", 800+i), 500+i
 		t.Run(tc.name, func(t *testing.T) {
-			// The gate's opening settles the run's plan before its move (gateOpened's
-			// planFirstStep): a run whose owner gave none holds the default plan, its task waiting
-			// at no act, which the move out of admitted starts.
+			// The direct transition bypasses plan selection at design completion or first-phase
+			// promotion: seed the default plan a run whose owner gave none holds, with its task
+			// waiting at no act, which the move out of admitted starts.
 			var ownPlan func()
 			if tc.from == phase.Admitted {
 				ownPlan = func() { seedDefaultPlan(t, pool, key, 1) }

@@ -292,7 +292,8 @@ type RoleClaim struct {
 	// entry was first queued, as R7 says (dispatch://INFRA-2614), and the third (admit's
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
-	Handshake supervise.EntryHandshake
+	Handshake         supervise.EntryHandshake
+	ServingGeneration uint64
 	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
 	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
 	// phase and the production check look a turn with no task of its own behind it still works,
@@ -337,8 +338,8 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 // tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is
 // the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
 // recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
-// tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
-// (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
+// tree it read, ArchitectOfTreeIn) and the giver of a stored plan when design completion or
+// first-phase promotion selects it (PlansOfEarlierOwners). So an
 // architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
 // longer, whatever tree its claim was registered in. A claim that ends in no architect role is
 // none; a member whose key yields no claim token holds no claim, so it matches nothing. The tree

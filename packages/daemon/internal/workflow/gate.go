@@ -44,12 +44,11 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // it carries. On a step no person approves (gatesStep) it is approved at once, whatever the gate
 // held before; a criteria row a deployment that gates spec and not criteria takes is written
 // closed, like a gated step's, and holds the tree from then on. Once every step the tree is gated
-// on is open the registration advances the admitted tree. What register_gate read of Dispatch's
+// on is open the registration removes the approval hold. What register_gate read of Dispatch's
 // approval travels with the registration, so a person's review given before the architect
 // registered is applied here: an approval of the latest version (ApprovedVersion) records the gate
-// open, and the root starts the first step of its plan (gateOpened; planning on today's default
-// steps), keeping its slot unless it waits on another issue (blockers.waitsOf), since the gate has
-// now opened; a changes request on it (ChangesRequestedVersion) records it closed with the
+// open, and admission can start the first step only with a design report, a slot and no other hold;
+// a changes request on it (ChangesRequestedVersion) records it closed with the
 // architect told, unless the gate already records that same review as told, and the root keeps its
 // slot at admitted to revise. The architect is told the version the gate opened at, which an
 // approval carried to a later version makes the later one, and is not told it again when the gate
@@ -1447,11 +1446,10 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		return err
 	}
 	// What the tree does next is the whole issue's question, not this row's, and nothing here
-	// asks it: every step the deployment gates must be open before a member starts
-	// (classify.DesignGatesOpen), and the members an opening releases take their first phase from
-	// admission's own pass over this same fact, each at the slot that phase needs (the waiting
-	// line, where record.Waiting classes such a member LineFirstPhase and StartFirstPhase runs
-	// it).
+	// asks it: every required approval step must be open, and admission's own pass over this fact
+	// starts each eligible member's first phase after its own design report, at the slot that
+	// phase needs (the waiting line, where record.Waiting classes such a member LineFirstPhase
+	// and StartFirstPhase runs it).
 	if tell {
 		if err := e.tellChangesOnce(ctx, tx, gate.Step, fact, true); err != nil {
 			return err

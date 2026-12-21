@@ -219,6 +219,14 @@ func (s projectRecords) Issue(ctx context.Context, tx pgx.Tx, key string) (*reco
 	return issue, nil
 }
 
+func (s projectRecords) WorkStartOf(ctx context.Context, tx pgx.Tx, key string) (*record.WorkStart, error) {
+	issue, err := s.Issue(ctx, tx, key)
+	if err != nil || issue == nil || issue.WorkStart == nil {
+		return nil, err
+	}
+	return s.Store.WorkStartOf(ctx, tx, key)
+}
+
 func (s projectRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
 	all, err := s.Store.Issues(ctx, tx)
 	if err != nil {
@@ -471,6 +479,13 @@ func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue re
 		return nil, nil
 	}
 	return s.Store.ClearGeneration(ctx, tx, issue, forget)
+}
+
+func (s projectRecords) ClearGenerationKeepingWorkStart(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
+	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
+		return nil, nil
+	}
+	return s.Store.ClearGenerationKeepingWorkStart(ctx, tx, issue, forget)
 }
 
 // ClearTreeGeneration is ClearGeneration for every issue of tree, each of which is of tree's

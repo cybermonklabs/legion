@@ -178,7 +178,8 @@ var retroAfterCloseDoors = []struct {
 // phase, which the admission's own start of it (workflow.Engine.StartFirstPhase) began, and its
 // close owed that run its retro. The todo takes either door (retroAfterCloseDoors), a row each:
 // "never merged" re-admits the root (readmit), and "merged" starts its next change
-// (continueChange). Either leaves the root at admitted at generation 2 with its linger cleared.
+// (continueChange). Both clear the linger, but the next change keeps its design and can start
+// planning in the same pass.
 //
 // The retro is its tree's last, and a retro's wake has brought the root architect back, so its end
 // would stop that architect and queue its stop for the hour after, were the tree still read as
@@ -203,13 +204,22 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			}
 			seedWokenArchitect(t, pool, root)
 			door.before(t, pool, root)
+			previous := issue(t, pool, root).WorkStart
 
 			before := len(stepWrites(t, pool, root))
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 				Title: root, Rank: "A", HandedOver: true}, engine)
-			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
+			got := issue(t, pool, root)
+			if got.Generation != 2 || got.Lingers() {
+				t.Fatalf("%s after a person's todo = generation %d, lingering %t; want generation 2 with its linger cleared", root, got.Generation, got.Lingers())
+			}
+			if door.cause == record.RetroEndNextChange {
+				if got.Phase != phase.Planning || got.NextChange != 2 || previous == nil || got.WorkStart == nil || *got.WorkStart != *previous {
+					t.Fatalf("%s after a person's todo = phase %s, next change %d, receipt %+v; want planning on next change 2 with the original receipt %+v", root, got.Phase, got.NextChange, got.WorkStart, previous)
+				}
+			} else if got.Phase != phase.Admitted || got.NextChange != 0 || got.WorkStart != nil {
+				t.Fatalf("%s after a person's todo = phase %s, next change %d, receipt %+v; want admission for a fresh design without a receipt", root, got.Phase, got.NextChange, got.WorkStart)
 			}
 
 			var ends, rated []record.StepRecord

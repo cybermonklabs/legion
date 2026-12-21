@@ -20,12 +20,11 @@ import (
 // out sorted, so one pass reads the same set in the same order whatever order the records arrived
 // in.
 //
-// The open gate is what puts the start of the wait where the spec puts it: at the gate's
-// opening, before the architect's design-approved turn releases the wave. Before that opening a
-// root's architect is still writing the spec and its own first phase is nothing the line would
-// offer a slot to, so a root there waits for nothing and is told nothing; from the opening the
-// root and every released member of its tree are issues whose first phase the line does offer a
-// slot to, and each of them waits for whatever Dispatch still shows hanging under it.
+// The tree's design readiness is what puts the start of the wait before the first worker.
+// Before then no member's first phase can start, so a root there waits for no child and is told
+// nothing. Once the tree's design is ready, the root and every released member wait on whatever
+// Dispatch still shows hanging under them. A child that still needs its own design report
+// counts too: otherwise the parent's first worker can take the slot that child will need.
 func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -41,7 +40,7 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
 			continue
 		}
-		if !gates[issue.Tree].Open() {
+		if !gates[issue.Tree].DesignDone(root) {
 			continue
 		}
 		keys = append(keys, issue.Key)

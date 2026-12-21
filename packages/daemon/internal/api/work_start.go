@@ -36,7 +36,7 @@ func (s *server) completeDesign(w http.ResponseWriter, r *http.Request, grant cr
 	}
 	start := record.WorkStart{At: at, Generation: issue.Generation, Claim: grant.Claim, Session: architect.Session, Summary: req.Summary, Report: req.Report}
 	fact := intake.DesignCompleted{Issue: issue.Key, Generation: issue.Generation, Start: start}
-	key := handoffRecordKey(fmt.Sprintf("design:%s:%d:%s:%q:%q:%q", issue.Key, issue.Generation, grant.Claim, architect.Session, req.Summary, req.Report))
+	key := handoffRecordKey(fmt.Sprintf("design:%s:%d:%s:%q:%q", issue.Key, issue.Generation, grant.Claim, req.Summary, req.Report))
 	if s.factTaken(w, r, key, fact) {
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	}

@@ -2698,11 +2698,9 @@ test("a completion once the issue moved on posts the report it gives of the phas
     ["implementing", "reviewing", "reviewer", "LEGION-208", REPORT, reported],
     ["accepting", "reviewing", "reviewer", "LEGION-208", REPORT, reported],
     ["reviewing", "testing", "tester", "LEGION-208", REPORT, reported],
-    // At merging the implementer's run is its retro, which writes no record; a sub-architect's run
-    // is its acceptance, which writes none either, so it posts @- in another role's file-backed
-    // phase as well.
+    // At merging the implementer's run is its retro, which writes no record, so it posts @- in
+    // another role's file-backed phase as well.
     ["merging", "retro", "implementer", "LEGION-208", undefined, { commit: STANDING }],
-    ["implementing", "accepting", "architect", "LEGION-209", undefined, { commit: STANDING }],
   ] as const) {
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },

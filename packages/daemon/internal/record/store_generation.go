@@ -39,11 +39,19 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 // generation it leaves is issue.Generation, so issue is the record before any write of its next
 // generation.
 func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
+	return s.clearIssueGeneration(ctx, tx, issue, forget, true)
+}
+
+func (s *Postgres) ClearGenerationKeepingWorkStart(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
+	return s.clearIssueGeneration(ctx, tx, issue, forget, false)
+}
+
+func (s *Postgres) clearIssueGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget, clearWorkStart bool) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, clearWorkStart, describe)
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
@@ -63,7 +71,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
+	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, true, describe)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +250,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // then on. The one-time rename pass moves it to a configured rename's new name with the issue's
 // other rows, and where it merges the moved row into one the new name already holds, that row
 // names the moved row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) ([]string, error) {
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, clearWorkStart bool, describe string) ([]string, error) {
 	where := by.relatedRows()
 	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
 		return nil, err
@@ -273,6 +281,14 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	// the clear confirms nothing for the next run: the news stays owed to that run, which its own
 	// start tells.
 	statements := append(runStatements(where, where), "delete from design_news_told where "+where)
+	if clearWorkStart {
+		receipts := "update issues set work_start = null where " + string(by) + " = $1 and work_start is not null"
+		if by == clearedTree {
+			// A member still on its next change works from the same design after the tree returns.
+			receipts += " and (key = $1 or next_change is distinct from generation)"
+		}
+		statements = append(statements, receipts)
+	}
 	if err := runClearStatements(ctx, tx, statements, key, describe); err != nil {
 		return nil, err
 	}

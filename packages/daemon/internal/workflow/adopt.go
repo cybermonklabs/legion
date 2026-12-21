@@ -434,7 +434,12 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
-	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
+	clear := e.store.ClearGeneration
+	if member.Status != "todo" {
+		// A parked member's eventual todo can take it into a next change instead of fresh design.
+		clear = e.store.ClearGenerationKeepingWorkStart
+	}
+	if err := e.clearGeneration(ctx, tx, member, e.now(), clear); err != nil {
 		return err
 	}
 	if member.Status == "todo" {

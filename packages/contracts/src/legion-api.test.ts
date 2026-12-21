@@ -1632,8 +1632,8 @@ test("a move back may go to step and name the place it returns to", () => {
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
 // `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
 // `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
-test("the held words are the daemon's, with awaiting_children before design_gate", () => {
+// waits in verifying, after `task_stopped`. `design_report` follows `awaiting_children`.
+test("the held words follow the daemon's precedence", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
     "tree_parked",
@@ -1641,6 +1641,7 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "ancestry",
     "root_awaiting_person",
     "awaiting_children",
+    "design_report",
     "design_gate",
     "dispatch_blocker",
     "children_first",
@@ -2280,9 +2281,10 @@ test("a state with a stopped task and a parent held for its children parses", ()
 // Contract 219 gives each of those two holds its own word in `admission.held`:
 // `children_before_retro`, a parent held before its retro, whose `heldBy` names each issue beneath
 // it still in the workflow and not in `verifying`, and `task_stopped`, a stopped task that keeps no
-// slot, with no `heldBy`. A state whose held rows carry them parses, each row kept as served; a
-// word outside `LEGION_HELD_REASONS` is refused.
-test("a state whose held rows name a parent held before its retro and a stopped task parses", () => {
+// slot, with no `heldBy`. `design_report` names the architect's own issue in `heldBy`. A state
+// whose held rows carry them parses, each row kept as served; a word outside
+// `LEGION_HELD_REASONS` is refused.
+test("a state parses recognized held words and rejects an unknown one", () => {
   const state = fixture("state.json") as {
     admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };
   };
@@ -2292,9 +2294,10 @@ test("a state whose held rows name a parent held before its retro and a stopped 
   const rows = [
     { issue: "LEGION-230", reason: "children_before_retro", heldBy: ["LEGION-231"] },
     { issue: "LEGION-232", reason: "task_stopped" },
+    { issue: "LEGION-234", reason: "design_report", heldBy: ["LEGION-234"] },
   ] satisfies HeldRows;
   state.admission.held.push(...rows);
-  expect(LegionStateResponse.parse(state).admission?.held?.slice(-2)).toEqual(rows);
+  expect(LegionStateResponse.parse(state).admission?.held?.slice(-rows.length)).toEqual(rows);
   state.admission.held.push({ issue: "LEGION-233", reason: "stopped" });
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
