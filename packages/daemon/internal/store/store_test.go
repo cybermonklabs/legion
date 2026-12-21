@@ -887,10 +887,10 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 	}
 }
 
-// startFreshVersion is the version of 20261218021809_start_fresh, which adds plan_tasks.start_fresh:
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
 // record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
 // it first (applyVersion).
-const startFreshVersion = 20261218021809
+const startFreshVersion = 20261221062728
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

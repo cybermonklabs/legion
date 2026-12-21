@@ -1,4 +1,4 @@
--- 20261218021809_start_fresh.up.sql — a held start keeps that a retry asked for a fresh session.
+-- 20261221062728_start_fresh.up.sql — a held start keeps that a retry asked for a fresh session.
 --
 -- A retry of a start held for a busy agent keeps that start held, and where the retry asks for a
 -- fresh session (`legion claims retry --fresh-session`) the core holds it again fresh: the start
@@ -26,6 +26,6 @@
 -- begin;
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'worker-restarts-stopped';
 -- alter table if exists plan_tasks drop column if exists start_fresh;
--- delete from schema_version where version = 20261218021809;
+-- delete from schema_version where version = 20261221062728;
 -- commit;
 alter table plan_tasks add column start_fresh boolean not null default false;
