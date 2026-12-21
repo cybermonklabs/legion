@@ -142,7 +142,11 @@ interface FakeCheckSuite {
  *  of `numbers`: its id, number and API URL, and its base and head branches with their
  *  repositories' names and API URLs. `base` is the base repository's full name, `own` where
  *  unset; a parent repository's pull request listed on a fork's suite names the parent here. */
-function listedPulls(own: string, numbers: readonly number[] | undefined, base: string | undefined) {
+function listedPulls(
+  own: string,
+  numbers: readonly number[] | undefined,
+  base: string | undefined
+) {
   const baseName = base ?? own;
   return (numbers ?? []).map((number) => ({
     base: {

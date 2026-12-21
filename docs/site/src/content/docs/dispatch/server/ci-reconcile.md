@@ -61,34 +61,38 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The pass logs each successful clear at INFO, `ci reconcile reactivated a stopped head`, with `repository`, `pr`, `sha`, `generation`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.
 
 - **A head stamped from its read.**
-  Beside a listener that marks records, a whole GitHub read can stamp the head even if its record
-  has no webhook mark. The read must have no pending commit status or verify stop. After the writes,
-  the record on the bucket leader must wait on no end and hold no verify stop.
-  Every returned run and suite must name this pull request in its base repository, or the whole
-  read must be empty. If a run or suite lists no pull request, the listener uses the corresponding
-  suite's `refs/pull/<number>/head` ref instead. A list naming only other pull requests does not qualify.
-  A head with no record gets a deadline of the bucket's maximum age, or seven days for a bucket with
-  no maximum age. The pass marks affected issues before it stores this deadline.
-  The `ci reconcile stamped a head from its read` log names the deadline and `answer`
-  (`names_pull_request` or `empty`). A restart keeps the stamp and does not cause another GitHub read.
+  Beside a listener that marks records, a whole GitHub read can stamp the head even if its record has no webhook mark.
+  The read must have no pending commit status or verify stop.
+  After the writes, the record on the bucket leader must wait on no end and hold no verify stop.
+  Every returned run and suite must name this pull request in its base repository, or the whole read must be empty.
+  If a run or suite lists no pull request, the listener uses the corresponding suite's `refs/pull/<number>/head` ref instead.
+  A list naming only other pull requests does not qualify.
+  A head with no record gets a deadline of the bucket's maximum age, or seven days for a bucket with no maximum age.
+  The pass marks affected issues before it stores this deadline.
+  The `ci reconcile stamped a head from its read` log names the deadline and `answer` (`names_pull_request` or `empty`).
+  A restart keeps the stamp and does not cause another GitHub read.
 
 - **A head the pass reads again.**
-  A head with no webhook mark is stamped only if its record overflowed and holds no active verify
-  stop, the pass gives the head up, or the answer meets the conditions above. Otherwise it waits.
-  The listener's webhook writes set the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`), and Dispatch's reads keep both and never move them, so the pass cannot tell such a record from one only Dispatch's reads change; the listener asks no read of it either (read requests, below).
+  A head with no webhook mark is stamped only if its record overflowed and holds no active verify stop, the pass gives the head up, or the answer meets the conditions above.
+  Otherwise it waits.
+  The listener's webhook writes set the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`), and Dispatch's reads keep both and never move them, so the pass cannot tell such a record from one only Dispatch's reads change;
+  the listener asks no read of it either (read requests, below).
   When the pass reads such a head again depends on the listener it runs beside (next item).
   Beside a listener that marks records, the pass reads such a head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), for as long as its pull request is open at that commit, so a rerun, a reopen, a `workflow_run` chain or a late App's check reaches the record at the next read.
-  A nonempty answer with no check run follows the same wait if it has an unmatched suite or only
-  commit statuses. A wholly empty answer is stamped. On a fork whose later checks send no usable
-  webhook, those checks may not appear until this stamp expires.
+  A nonempty answer with no check run follows the same wait if it has an unmatched suite or only commit statuses.
+  A wholly empty answer is stamped.
+  On a fork whose later checks send no usable webhook, those checks may not appear until this stamp expires.
   So is a head whose records still fold to a run in progress in a record no webhook marked after its read, until a read writes that run's end, or writes the run into a marked record, which the listener's read requests then cover.
-  Each waiting head costs a read at 10, 30, 70, 150, 310 and 630 minutes after its first, then one
-  each 6 hours. A stamped head with no record costs one read at its deadline instead.
-  A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`); one whose read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped, marked given up (`pull_request_heads.ci_gave_up_sha`) and named at WARN, `ci reconcile gave up a head: no later read of it mends its failure`: no pass takes it up again at that commit, beside either listener, and where it is still its open pull request's head the issues that hold the pull request are marked (A head whose record expired, below).
+  Each waiting head costs a read at 10, 30, 70, 150, 310 and 630 minutes after its first, then one each 6 hours.
+  A stamped head with no record costs one read at its deadline instead.
+  A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`);
+  one whose read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped, marked given up (`pull_request_heads.ci_gave_up_sha`) and named at WARN, `ci reconcile gave up a head: no later read of it mends its failure`:
+  no pass takes it up again at that commit, beside either listener, and where it is still its open pull request's head the issues that hold the pull request are marked (A head whose record expired, below).
   A head whose run write did not land gets no stamp and no other write, no suite and no status, and is read again after that same wait.
   A head the pass waits on is left out of its read of the heads, so it holds no place of the 500.
   Beside a listener that marks records the pass names each head it leaves to wait at INFO, `ci reconcile reads a head again later: its record carries nothing on by itself`, with `retry_in`.
-  The waits are the process's own memory and each process the lease hands the pass to keeps its own; a restart forgets them, and the next pass reads each such head again in its startup order.
+  The waits are the process's own memory and each process the lease hands the pass to keeps its own;
+  a restart forgets them, and the next pass reads each such head again in its startup order.
 
 - **What a new process starts with.**
   Before taking up its first batch of heads, the process reads their records from KV alone (`readStart` in [`cireconcile/start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go)).
