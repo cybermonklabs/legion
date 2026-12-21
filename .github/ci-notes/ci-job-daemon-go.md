@@ -132,7 +132,7 @@ each built its own before (`daemon_test`'s `shared_inner` keeps the args off tha
 Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
 shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
 and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
-`daemon_test` is `exclusive`, so Bazel runs those shards one after another. One sharded target
+`daemon_test` is `exclusive-if-local`, so Bazel runs those shards one after another. One sharded target
 would run the whole package's race tests on one runner, about 2,000 s.
 
 Two rules hold the groups:

@@ -45,6 +45,18 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      test of the browser class tagged requires-docker, ci-step or not, since only a test-arm64 or
      test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
      container image with no dockerd, and its job has no canary step.
+     Each class runs on one architecture, arm64 on arm64 and x86_64 and browser on x86_64, on
+     GitHub's runners and on an operator's executors alike (bazel/remote/README.md). A test's
+     property set is the test.-prefixed keys of its exec_properties without the prefix, with its
+     class's architecture as `arch`. bazel/remote/property-sets.json, a sorted JSON array of
+     such objects, lists each (architecture, set) pair, and an operator serves each pair it lists
+     with one executor pool. A test the route selects, a ci-step one included, and a test a pull
+     request leaves out for the group to run, whose pair the list does not hold, refuses the
+     selection. On the group route, which reads all of //..., every test of //... is held to the
+     list, and a listed pair that no test of //... asks for refuses it too.
+     A test whose exec_properties hold a key without the test. prefix, which every action of the
+     target would take, its builds included, or test.arch or test.OSFamily, which its platform
+     sets, refuses the selection on every route.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4); pull_request leaves out each
      reached test whose effective timeout is long or eternal, and each tagged external: its
@@ -65,7 +77,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
-     cache check, an external test or a reached exclusive or resource-tagged test (cpu:,
+     cache check, an external test or a reached exclusive-if-local or resource-tagged test (cpu:,
      resources:cpu:, resources:memory:) its full estimate, and other reached tests a quarter of
      it. A change to a CI runtime-option writer or identity producer prices every
      selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
@@ -73,9 +85,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      count the full uncached work. Each class takes enough legs for its
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
-     that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     serial (external or resource-tagged) work, then the rest, and keeps two reached tests whose
-     resources:memory reservations together exceed the leg's memory budget (.bazelrc's
+     that budget goes first on a leg alone; otherwise LPT places exclusive-if-local work first, then
+     other serial (external or resource-tagged) work, then the rest, and keeps two reached tests
+     whose resources:memory reservations together exceed the leg's memory budget (.bazelrc's
      build:ci --local_resources=memory) on different legs, adding a leg where that is needed and
      the job's cap allows. The listener image's readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
@@ -194,18 +206,19 @@ BUILD_MAX_LEGS = 6
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag, or with a
-# RESOURCE_TAG_PREFIXES tag, keeps its whole cost; ordinary running work shares the runner.
+# The hosted test runners have four CPUs. A test with the exclusive-if-local or external tag, or
+# with a RESOURCE_TAG_PREFIXES tag, keeps its whole cost; ordinary running work shares the runner.
 # INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser shards;
 # the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
-EXCLUSIVE_TAG = "exclusive"
+EXCLUSIVE_TAG = "exclusive-if-local"
 # The tags through which a test reserves CPUs or memory from Bazel's local resources. The packing
 # counts any value: this repository sets them only to reserve more than a test's default. Such a
 # test holds what several ordinary tests would, so its leg runs fewer tests beside it: in rerun
 # 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
-# Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
+# Bazel still runs it beside other tests (it is not exclusive-if-local), but the packing counts it
+# whole.
 RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")
 # The memory a test leg's Bazel hands its local actions at once: `--local_resources=memory=<MB>` (or
 # the deprecated `--local_ram_resources=<MB>`) as `bazel test --config=ci` reads it from .bazelrc
@@ -298,6 +311,14 @@ LEG_TAIL_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).
 DATA_DEPTH = 4
+# The (architecture, set) pairs an operator's executor pools serve (bazel/remote/README.md).
+PROPERTY_SETS = Path("bazel/remote/property-sets.json")
+# The prefix of a test's exec_properties that the test action alone takes, which names a set.
+TEST_PROPERTY = "test."
+# The architecture each class runs on.
+CLASS_ARCH = {"arm64": "arm64", "x86_64": "x86_64", "browser": "x86_64"}
+# The properties each execution platform of bazel/remote/BUILD.bazel sets, which no test sets.
+PLATFORM_PROPERTIES = ("OSFamily", "arch")
 
 
 class Refusal(Exception):
@@ -399,13 +420,14 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit, and
-    size and timeout, each None where the rule sets none (--noxml:default_values prints no attribute
-    its BUILD file leaves at its default, so an absent one is the default).
-    A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
-    //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
-    srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
-    A failed query, a partial result among them, refuses (QueryFailed, query_failure)."""
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit,
+    exec_properties, and size and timeout, each None where the rule sets none
+    (--noxml:default_values prints no attribute its BUILD file leaves at its default, so an absent
+    one is the default). A filegroup's data holds its srcs too: they reach a test's runfiles as its
+    data does, and //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone.
+    Another rule's srcs are its own sources (a test's script, a binary's code), which data_reach
+    does not follow. A failed query, a partial result among them, refuses (QueryFailed,
+    query_failure)."""
     result = run_query(expression)
     if result.returncode != 0:
         raise query_failure(result, expression)
@@ -421,9 +443,16 @@ def query_xml(expression):
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         strings = {item.get("name"): item.get("value") for item in element.findall("string")}
+        # A string_dict prints as <dict name=...><pair><string value=key/><string value=value/></pair>.
+        exec_properties = {}
+        for item in element.findall("dict"):
+            if item.get("name") == "exec_properties":
+                for pair in item.findall("pair"):
+                    key, value = (string.get("value") for string in pair.findall("string"))
+                    exec_properties[key] = value
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env_inherit": env_inherit, "size": strings.get("size"),
-                                      "timeout": strings.get("timeout")}
+                                      "env_inherit": env_inherit, "exec_properties": exec_properties,
+                                      "size": strings.get("size"), "timeout": strings.get("timeout")}
     return rules
 
 
@@ -651,6 +680,52 @@ def class_of(tags):
     if "browser" in tags:
         return "browser"
     return "x86_64" if "x86_64" in tags else "arm64"
+
+
+def set_text(pair):
+    """A pair as its list writes it: a JSON object, keys sorted."""
+    return json.dumps(dict(pair), sort_keys=True)
+
+
+def property_set(label, rule, klass):
+    """The (architecture, set) pair a test asks for, as sorted (key, value) items: the test.-prefixed
+    keys of its exec_properties without the prefix, and its class's architecture as arch. A key
+    without the prefix, or one its platform sets, refuses."""
+    properties = {}
+    for key, value in rule.get("exec_properties", {}).items():
+        if not key.startswith(TEST_PROPERTY):
+            raise Refusal(f"{label} sets the execution property {key!r} without the {TEST_PROPERTY} prefix, which "
+                          f"every action of the target would take, its builds included: write "
+                          f"{TEST_PROPERTY}{key}")
+        name = key[len(TEST_PROPERTY):]
+        if name in PLATFORM_PROPERTIES:
+            raise Refusal(f"{label} sets {key!r}, a property its platform sets (bazel/remote/BUILD.bazel): take it "
+                          f"off; its class gives its architecture")
+        properties[name] = value
+    return tuple(sorted({**properties, "arch": CLASS_ARCH[klass]}.items()))
+
+
+def read_property_sets(path=PROPERTY_SETS):
+    """The pairs the list holds, each as property_set gives a test's. The list is a JSON array of
+    objects of strings, each with the arch of a class and no test.-prefixed key, sorted by their
+    sorted items, each pair once, so one line of it names one pool."""
+    try:
+        listed = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise Refusal(f"cannot read the property sets from {path}: {error}") from error
+    if not isinstance(listed, list) or not all(
+            isinstance(entry, dict) and all(isinstance(value, str) for value in entry.values()) for entry in listed):
+        raise Refusal(f"{path}: want a JSON array of objects whose values are strings")
+    arches = sorted(set(CLASS_ARCH.values()))
+    for entry in listed:
+        if entry.get("arch") not in arches or any(key.startswith(TEST_PROPERTY) for key in entry):
+            raise Refusal(f"{path}: {json.dumps(entry, sort_keys=True)} is no set of an architecture: each names its "
+                          f"arch ({' or '.join(arches)}) and its properties without the {TEST_PROPERTY} prefix")
+    pairs = [tuple(sorted(entry.items())) for entry in listed]
+    if pairs != sorted(set(pairs)):
+        raise Refusal(f"{path}: want each pair once, sorted by its sorted keys and values, as "
+                      f"{json.dumps([dict(pair) for pair in sorted(set(pairs))])}")
+    return set(pairs)
 
 
 def class_job(klass):
@@ -993,6 +1068,7 @@ def select(args):
     for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
         if value not in ("", "true", "false"):
             raise Refusal(f"{name} is {value!r}; want true, false or empty")
+    listed = read_property_sets()
     changed, impacted = set(), None
     options_changed = runtime_keys_changed = False
     if args.route == "pull_request":
@@ -1049,10 +1125,15 @@ def select(args):
     expected = []
     pr_left_out = {}
     rules = {**tests, **steps}
+    # Each (architecture, set) pair by the tests that ask for it: of every test read, and of the
+    # tests the route keeps, with those a pull request leaves to the group, which the group runs.
+    asked_all, asked = {}, {}
     for label in sorted(rules):
         tags = rules[label]["tags"]
         klass = class_of(tags)
         job = class_job(klass)
+        asks = property_set(label, rules[label], klass)
+        asked_all.setdefault(asks, []).append(label)
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
@@ -1067,6 +1148,7 @@ def select(args):
                           f"{DOCKER_TAG} tag")
         if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
+        asked.setdefault(asks, []).append(label)
         if args.route == "pull_request":
             reason = pull_request_left_out(rules[label])
             if reason:
@@ -1096,6 +1178,22 @@ def select(args):
               f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "
               f"the train runs: "
               f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
+
+    # The group route reads all of //..., so there the list is held to every test of //... and
+    # every test to the list: an operator serves each pair it lists, and no other.
+    held = asked_all if args.route == "group" else asked
+    unlisted = sorted((label, asks) for asks, labels in held.items() if asks not in listed for label in labels)
+    if unlisted:
+        raise Refusal("; ".join(f"{label} asks for {set_text(asks)}, which {PROPERTY_SETS} does not list"
+                                for label, asks in unlisted[:10])
+                      + (f" and {len(unlisted) - 10} more" if len(unlisted) > 10 else "")
+                      + ", so no executor pool of an operator serves it: list the pair, or take the property off "
+                        "the test")
+    unused = sorted(listed - set(asked_all)) if args.route == "group" else []
+    if unused:
+        raise Refusal("; ".join(f"{PROPERTY_SETS} lists {set_text(asks)}, which no test of //... asks for"
+                                for asks in unused)
+                      + ", so an operator would keep a pool that no test uses: take it off the list")
 
     selected = [label for labels in chosen.values() for label in labels]
     # What the pull request's `build` job builds, over its legs; no other route's run has that job,

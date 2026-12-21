@@ -1606,7 +1606,7 @@ with_tools_test(
 # Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
 # (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
 # after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
+# exclusive-if-local: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
 # deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
@@ -1622,7 +1622,8 @@ go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -1646,8 +1647,8 @@ sh_binary(
 
 # resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
 # (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
-# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive: Bazel
-# runs exclusive tests after all the others, so its 9.5 minutes would be its leg's serial tail.
+# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive-if-local:
+# Bazel runs those tests after all the others, so its 9.5 minutes would be its leg's serial tail.
 # keep
 with_tools_test(
     name = "go_vet_linux",
@@ -1676,14 +1677,17 @@ with_tools_test(
 # linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
-# exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
+# exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
 # them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
 # so it runs alone.
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
     command = ":go_vet_command",
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,

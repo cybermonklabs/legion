@@ -357,7 +357,7 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone (exclusive) in the plain build, by
+# The xid window rows the race build cannot judge, alone (exclusive-if-local) in the plain build, by
 # their prefix, so a row added later lands here. They judge gaps
 # (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
 # the sandbox.
@@ -371,7 +371,10 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

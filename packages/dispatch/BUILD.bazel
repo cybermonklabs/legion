@@ -1073,11 +1073,12 @@ _REAL_BROWSER_DATA = [
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
 # The group targets, e2e_full_shard_<n>, one a group. Each runs its group with four Playwright
-# workers (cpu:4; exclusive runs it alone in its leg). browser: the browser image's container
-# class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its records under,
-# `full-shard-<n>`. They key the job-supplied browser runtime, so Bazel may reuse their results and
-# reports. A group's data is its import closure with what the closure's modules open by path (its
-# :e2e_<id>_closure directory), its stub specs' recordings and its stack's built app and programs.
+# workers, alone in its leg (exclusive-if-local, with cpu:16). browser: the browser image's
+# container class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its
+# records under, `full-shard-<n>`. They key the job-supplied browser runtime, so Bazel may reuse
+# their results and reports. A group's data is its import closure with what the closure's modules
+# open by path (its :e2e_<id>_closure directory), its stub specs' recordings and its stack's built
+# app and programs.
 [
     with_tools_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -1121,10 +1122,10 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ],
         tags = [
             "browser",
-            "cpu:4",
+            "cpu:16",
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
-            "exclusive",
+            "exclusive-if-local",
             "no-sandbox",
         ],
         test = ":e2e_group_command",
@@ -1190,8 +1191,9 @@ test_suite(
         # e2e-project: the identity the browser row reader expects records under (see above).
         tags = [
             "browser",
+            "cpu:16",
             "e2e-project:" + project,
-            "exclusive",
+            "exclusive-if-local",
             "no-sandbox",
         ],
     )
@@ -1249,7 +1251,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1300,7 +1303,8 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1313,7 +1317,7 @@ bun_script_test(
 # each prepares under its own $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring them over
 # :e2e_harness_data puts the web app, contracts, envoy-client and Dispatch server into their graph, so a
-# dashboard or e2e change selects them. exclusive runs each alone in its leg. A Playwright run
+# dashboard or e2e change selects them. exclusive-if-local runs each alone in its leg. A Playwright run
 # empties its output directory when it starts (e2e/playwright.config.ts's outputDir,
 # e2e/test-results), so each writes under a directory of its own beneath it (--output, which
 # Playwright resolves from this package, the target's working directory).
@@ -1340,7 +1344,8 @@ bun_script_test(
             "HOME",
         ],
         tags = [
-            "exclusive",
+            "cpu:16",
+            "exclusive-if-local",
             "leg-prepare:dispatch-host",
             "no-sandbox",
             "release-comparison",
@@ -1398,7 +1403,8 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1431,7 +1437,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1461,7 +1468,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1476,7 +1484,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
 # alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
-# under. exclusive runs it alone in its leg.
+# under. exclusive-if-local runs it alone in its leg.
 # deadline: its one measured attempt, times 1.15, in whole minutes.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
@@ -1503,9 +1511,9 @@ step_test(
     ],
     tags = [
         "browser",
-        "cpu:4",
+        "cpu:16",
         "e2e-project:" + _LAYOUT_PROJECT,
-        "exclusive",
+        "exclusive-if-local",
         "no-sandbox",
     ],
 )

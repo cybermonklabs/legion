@@ -790,7 +790,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+      tags: tags beside no-sandbox and requires-network (exclusive-if-local, where a unit runs it alone).
       deadline: the hard outer deadline of the vet, in seconds (step_test).
     """
     directory = native.package_name()
