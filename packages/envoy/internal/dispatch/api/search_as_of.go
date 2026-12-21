@@ -530,7 +530,7 @@ const searchAsOfAskDocumentSession = `(
 // the version. So a document's newest version at the cut is the version it is read at exactly when
 // that created_at is at or before the cut, and the two arms split the documents on it:
 //
-//   - At or before the cut: the version read now, its candidates from the chunk GIN or
+//   - At or before the cut: the version read now, each match read through the chunk GIN or
 //     document_search's GIN (documentSearchMatching).
 //   - After the cut: the newest version at the cut, read through
 //     artifact_versions_artifact_id_number_key, its own search column tested, which no index
@@ -561,9 +561,9 @@ func searchAsOfDocumentLegs(cut string) string {
 	return `  (with cut_document_hits as materialized (
     select v.artifact_id, v.created_at, v.search, a.issue_key, a.slug, a.name, a.created_by, a.project_key
       from ` + documentSearchMatching("(select q.tsq from q)") + ` v
-      join artifacts a on a.id = v.artifact_id, q
+      join artifacts a on a.id = v.artifact_id
      where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-       and v.search @@ q.tsq and v.created_at <= ` + cut + `),
+       and v.created_at <= ` + cut + `),
   cut_document_issues as materialized (
     select i.* from (select distinct h.issue_key from cut_document_hits h where h.issue_key is not null) k
     cross join lateral (select i.key, i.title, i.status, i.updated_at from issues i where i.key = k.issue_key) i),

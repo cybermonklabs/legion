@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func buildOwedDocumentSearch(t *testing.T, database *store.Store) {
@@ -69,8 +70,9 @@ func TestNoReaderFindsAWordOfADocumentsBuildBeforeItsSwap(t *testing.T) {
 		"a GIN reader of one lexeme (documentSearchHolding)": `select exists (select from (` +
 			documentSearchHolding(`'quetzal'::tsquery`) + `) h where h.artifact_id = $1::uuid)`,
 		"a GIN reader of a query (documentSearchMatching)": `with q as (select to_tsquery('english', 'quetzal') as tsq)
-			select exists (select from ` + documentSearchMatching("(select q.tsq from q)") + ` v, q
-				where v.artifact_id = $1::uuid and v.search @@ q.tsq)`,
+			select exists (select from ` + documentSearchMatching("(select q.tsq from q)") + ` v where v.artifact_id = $1::uuid)`,
+		"a GIN reader of a phrase (documentSearchMatching)": `with q as (select to_tsquery('english', 'quetzal <-> nest') as tsq)
+			select exists (select from ` + documentSearchMatching("(select q.tsq from q)") + ` v where v.artifact_id = $1::uuid)`,
 		"a reader of document_search_current": `select exists (select from document_search_current
 			where artifact_id = $1::uuid and search @@ to_tsquery('english', 'quetzal'))`,
 	}
@@ -91,6 +93,48 @@ func TestNoReaderFindsAWordOfADocumentsBuildBeforeItsSwap(t *testing.T) {
 		t.Fatalf("swap: %v", err)
 	}
 	read("after the swap", true)
+}
+
+// A conjunction of plain lexemes reads each lexeme once in the chunk GIN and then reads only the
+// documents whose chunks hold them all: each one's state and document_search row once, and no
+// version, since the chunks decide the match. Two thousand documents hold 'note', three 'zebra',
+// one both, so a read of the documents holding either word shows.
+func TestAConjunctionReadsOnlyTheStatesOfTheDocumentsHoldingEveryWord(t *testing.T) {
+	t.Parallel()
+	fixture := newDocumentSearchFixture(t)
+	database := fixture.database
+	ctx := context.Background()
+	buildOwedDocumentSearch(t, database)
+	if _, err := database.Pool.Exec(ctx, `analyze document_search, document_search_state, document_search_chunks`); err != nil {
+		t.Fatal(err)
+	}
+	query := `'note' & 'zebra'`
+	var either, both int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where search @@ $1::tsquery), count(*) filter (where search @@ $2::tsquery)
+		from document_search`, `'note' | 'zebra'`, query).Scan(&either, &both); err != nil {
+		t.Fatal(err)
+	}
+	if both != 1 || either < 2000 {
+		t.Fatalf("%d documents hold both words and %d either; want one and at least two thousand, or the plan decides nothing", both, either)
+	}
+	plan, text := explaintest.AnalyzedPlan(t, ctx, database.Pool, `select count(*) from `+documentSearchMatching("$1::tsquery")+` m`, query)
+	var states, versions float64
+	for _, node := range explaintest.Nodes(t, plan) {
+		switch node.Relation {
+		case "document_search_state":
+			states += node.Loops
+		case "artifact_versions":
+			versions += node.Loops
+		}
+	}
+	// The chunk arm reads the state of each document holding both words, and the legacy arm's
+	// reading rule the state of each document_search row holding both.
+	if states > float64(2*both) {
+		t.Fatalf("the read of %s read document_search_state %.0f times for %d document holding both words of %d holding either:\n%s", query, states, both, either, text)
+	}
+	if versions > 0 {
+		t.Fatalf("the read of %s read artifact_versions %.0f times, where the chunks decide a conjunction of plain lexemes:\n%s", query, versions, text)
+	}
 }
 
 // The term pass counts each document at the version it is read at: the step pass equals a full

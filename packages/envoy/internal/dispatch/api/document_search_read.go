@@ -3,22 +3,17 @@ package api
 // The readers of a document's keyword vector after migration 20261220224510. A document is read from
 // document_search_state while the state's number is at least its document_search row's, else from
 // that row; the view document_search_current is that rule for a reader that reads no GIN. A GIN
-// reader takes candidates from the chunks each document's state names by digest, union the legacy
-// GIN filtered to the documents read there, and tests and ranks on artifact_versions.search at the
-// state's number, the bytes document_search.search holds for that version.
+// reader takes the documents read from their states through the chunks each state names by digest,
+// and the rest through the legacy GIN, and ranks on artifact_versions.search at the state's number,
+// the bytes document_search.search holds for that version.
 
-// documentSearchChunkCandidates is the documents whose complete state names a chunk holding a lexeme
-// of words, a tsquery: a chunk is read only through the digest its document's complete state names
-// for its bucket, so a chunk a build in flight wrote is never a candidate.
-func documentSearchChunkCandidates(words string) string {
+// documentSearchChunkArm is the documents read from their states whose complete state names a chunk
+// holding a lexeme of words, a tsquery: a chunk is read only through the digest its document's
+// complete state names for its bucket, so a chunk a build in flight wrote is never read.
+func documentSearchChunkArm(words string) string {
 	return `select s.artifact_id from document_search_chunks c
   join document_search_state s on s.artifact_id = c.artifact_id and s.buckets = c.buckets and s.digests[c.bucket + 1] = c.digest
- where c.lexemes @@ ` + words
-}
-
-// documentSearchChunkArm is documentSearchChunkCandidates of the documents read from their state.
-func documentSearchChunkArm(words string) string {
-	return documentSearchChunkCandidates(words) + `
+ where c.lexemes @@ ` + words + `
    and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)`
 }
 
@@ -59,26 +54,54 @@ func documentSearchCurrent(withSearch bool) string {
 }
 
 // documentSearchMatching is the relation (artifact_id, number, created_at, search) of each document
-// whose read vector the tsquery tsq, an expression of no column of the statement's FROM list, may
-// match, with that vector, which its reader tests the query on and ranks. A chunk holds a share of
-// its document's lexemes, so the chunk arm takes a document holding any word of the query: its
-// querytree, which reads a negated part as true, with each & and phrase operator made |. A query
-// whose querytree is T has no word an index can answer, and every state is read, as the legacy GIN
-// reads every row for it. The state arm tests the reading rule once for each document, so its chunk
-// candidates are read without it.
+// whose read vector the tsquery tsq, an expression of no column of the statement's FROM list,
+// matches, with that vector, which its reader ranks. Of the documents read from their states it reads
+// those whose states name chunks holding every word document_search_words gives tsq: each word is
+// read once in the chunk GIN, and only the documents holding them all are read further. Where those
+// words decide the match it reads no version unless its reader reads search; else it tests tsq on
+// each such document's version. A query whose querytree is T has no word, and every state is tested,
+// as the legacy GIN reads every row for it.
 func documentSearchMatching(tsq string) string {
-	tree := `querytree(` + tsq + `)`
-	words := `regexp_replace(` + tree + `, ' (&|<[0-9]*-?>) ', ' | ', 'g')::tsquery`
-	state := `select s.artifact_id, s.number, s.created_at, sv.search
+	words := `document_search_words(` + tsq + `) w`
+	return `(select s.artifact_id, s.number, s.created_at, sv.search
+    from ` + documentSearchStatesHolding(words, "w.exact") + `
+    left join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
+  union all
+  select s.artifact_id, s.number, s.created_at, sv.search
+    from ` + documentSearchStatesHolding(words, "not w.exact") + `
+    join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
+   where sv.search @@ ` + tsq + `
+  union all
+  select s.artifact_id, s.number, s.created_at, sv.search
     from document_search_state s
     join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
-   where not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)`
-	return `(` + state + `
-     and ` + tree + ` <> 'T'
-     and s.artifact_id in (` + documentSearchChunkCandidates(words) + `)
-  union all
-  ` + state + `
-     and ` + tree + ` = 'T'
+   where (select w.words is null from ` + words + `)
+     and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
+     and sv.search @@ ` + tsq + `
   union all
   ` + documentSearchLegacyArm("d.artifact_id, d.number, d.created_at, d.search", "d.search @@ "+tsq) + `)`
+}
+
+// documentSearchStatesHolding is the FROM items, aliased s (artifact_id, number, created_at), of the
+// documents read from their states whose states name chunks holding every word of words, a
+// document_search_words call aliased w, read where gate, a condition on w, holds. Each word is read
+// once in the chunk GIN; a chunk a build in flight wrote may hold a word too, so a document holding
+// every word in some chunk is held to its state's digests afterwards, and its state and its
+// document_search row are read for those documents alone, one probe each.
+func documentSearchStatesHolding(words, gate string) string {
+	return `(select h.artifact_id, h.n, array_agg(h.i) as i, array_agg(h.buckets) as buckets, array_agg(h.bucket) as bucket, array_agg(h.digest) as digest
+       from (select c.artifact_id, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
+               from ` + words + `
+               cross join lateral unnest(w.words) with ordinality x(word, i)
+               join document_search_chunks c on c.lexemes @@ x.word
+              where ` + gate + `) h
+      group by h.artifact_id, h.n
+     having count(distinct h.i) = h.n) k
+    cross join lateral (
+      select s.artifact_id, s.number, s.created_at from document_search_state s
+       where s.artifact_id = k.artifact_id
+         and (select count(distinct y.i) from unnest(k.i, k.buckets, k.bucket, k.digest) y(i, buckets, bucket, digest)
+               where y.buckets = s.buckets and y.digest = s.digests[y.bucket + 1]) = k.n
+         and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
+      offset 0) s`
 }

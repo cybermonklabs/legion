@@ -277,7 +277,8 @@ func searchAsOfWindowLowSQL(versions store.TextVersions, kind string, oneProject
 // kept (store.TextVersions.Of). A query
 // whose querytree is T has no word the index can answer, and its select tests the whole vector of
 // each version of the window instead, gated as searchAsOfVersions gates it. The project test, the
-// reader's projects or none, comes before the test of the whole vector.
+// reader's projects or none, comes before the test of the whole vector. A document's matches are
+// documentSearchMatching's, which test a version only where the query's words do not decide them.
 func searchAsOfWindowMatchSQL(versions store.TextVersions, kind string, oneProject bool) string {
 	cut, depth := searchAsOfLiteral(versions), strconv.Itoa(searchAsOfCappedDepth)
 	q := `(select websearch_to_tsquery('english', ` + searchWebsearchText + `) as tsq) q`
@@ -288,8 +289,8 @@ func searchAsOfWindowMatchSQL(versions store.TextVersions, kind string, oneProje
 		}
 		return `select d.artifact_id::text, 0 from ` + documentSearchMatching(`websearch_to_tsquery('english', `+searchWebsearchText+`)`) + ` d
   join artifacts a on a.id = d.artifact_id
-  join projects p on p.key = a.project_key, ` + q + `
- where d.created_at >= $3 and d.created_at <= ` + cut + ` and d.search @@ q.tsq
+  join projects p on p.key = a.project_key
+ where d.created_at >= $3 and d.created_at <= ` + cut + `
    and a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)` + project + `
    and ` + searchPlanNeutral(access.ProjectClause("p.key", "$2::jsonb")) + `
  limit ` + depth
