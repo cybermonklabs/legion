@@ -41,7 +41,8 @@ func resultsFixture(t *testing.T, name string) []byte {
 // repository's branch) and why nothing is, its answer and reason, the results that decide it and
 // their commit, each subject's state, and the current deploy of a live check. Every fixture of the
 // directory is one of these reads but issue-with-a-backlog-child, an issue read the children
-// read's test decodes. An answer for another issue than the one read is refused.
+// read's test decodes, and two before-merge answers the close wait's tests read. An answer for
+// another issue than the one read is refused.
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
 		// document is the fixtures' placeholder of the Verification document's id, and first and
@@ -118,10 +119,6 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		}},
 		{fixture: "before-merge-second-pull-request-open", checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: heads,
 			PassStands: PassStands{Answer: PassStandsNo, Subjects: openSubjectNoResult}}}},
-		{fixture: "before-merge-fail-second-pull-request-open", checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: heads,
-			PassStands: PassStands{Answer: PassStandsNo, Subjects: openSubjectNoResult}}}},
-		{fixture: "before-merge-no-result-second-pull-request-open", checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: heads,
-			PassStands: PassStands{Answer: PassStandsNo, Subjects: openSubjectNoResult}}}},
 		{fixture: "before-merge-at-first-head", at: mergedHead, checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: atMergedHead,
 			PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: mergedHead}}}},
 		{fixture: "before-merge-fail-at-first-head", at: mergedHead, checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: atMergedHead,
@@ -193,7 +190,11 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		if err != nil || len(files) == 0 {
 			t.Fatalf("list the fixtures of %s: %v (%d files)", resultsFixtureDir, err, len(files))
 		}
-		read := map[string]bool{"issue-with-a-backlog-child": true}
+		read := map[string]bool{
+			"issue-with-a-backlog-child":                      true,
+			"before-merge-fail-second-pull-request-open":      true, // record/close_wait_test.go
+			"before-merge-no-result-second-pull-request-open": true, // record/close_wait_test.go
+		}
 		for _, tc := range cases {
 			read[tc.fixture] = true
 		}
