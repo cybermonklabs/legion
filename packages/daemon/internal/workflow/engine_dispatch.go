@@ -237,7 +237,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// observation is recorded with the status kept (keepStatus), which stops admission at its
 	// sequence fence, and the fact decides the close, taken or with the route writing the status
 	// back.
-	if closeRootWriteAhead(issue, fact) {
+	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
@@ -250,6 +250,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
+		return intake.Result{}, err
+	}
+	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
@@ -366,13 +369,19 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 }
 
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || !sessionOrControllerStatusWrite(fact) {
+	controller := controllerStatusWrite(fact)
+	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
 	if !waits && fact.Status == record.DoneStatus {
 		var err error
-		if waits, err = e.closesByChecks(ctx, tx, issue); err != nil {
+		if controller {
+			waits, err = e.mergedThisGeneration(ctx, tx, issue)
+		} else {
+			waits, err = e.closesByChecks(ctx, tx, issue)
+		}
+		if err != nil {
 			return false, err
 		}
 	}
@@ -385,14 +394,39 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
 }
 
-func sessionOrControllerStatusWrite(fact intake.DispatchIssue) bool {
-	return fact.ActorSession != "" || fact.DaemonActor && fact.Requester == claim.RoleController
+func controllerStatusWrite(fact intake.DispatchIssue) bool {
+	return fact.DaemonActor && fact.Requester == claim.RoleController
+}
+
+// A verification park changes status without completing the run or discarding its wait.
+func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if issue.Phase != phase.Verifying {
+		return false, nil
+	}
+	switch {
+	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):
+		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+			return false, err
+		}
+		issue.Status = fact.Status
+		return true, e.keepStatus(ctx, tx, issue, fact)
+	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
+		issue.Status = PhaseStatus(phase.Verifying)
+		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+			return false, err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
+			return false, err
+		}
+		return true, e.askCloseRead(ctx, tx, issue)
+	}
+	return false, nil
 }
 
 // sessionStatusWrite takes a lifecycle status change written by a session whose write the workflow
 // does not act on. A session holding a claim in the issue's tree is an agent, never a human move,
 // since a phase ends only by its completion (the `legion` tool's `handoff_complete`) and a tree
-// only by the architect's sign-off. Any other session on an issue of a running tree — one holding
+// only by the architect's sign-off. Any other session on the root of a running tree — one holding
 // its admission slot, or one waiting on a person, whose tree stays live and which keeps its slot
 // — another tree's agent, or one outside Legion that took the issue for its own, has no part
 // in the tree it would end or park, so the tree's architect is told who wrote what. Either way the
@@ -425,13 +459,8 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	} else {
-		// Whether the write lands on an issue of a tree that is running now, asked of the tree's
-		// root, since no tree is rooted at a child, by the one rule every reader of that question
-		// asks (record.TreeRunning, record.TreeRuns): the root's lifecycle stands open under the
-		// workflow's own authority, it does not linger, and it is not itself waiting in the line for
-		// its tree to be opened. It is the lifecycle rather than a slot because a slot counts one
-		// issue at work now, and a running tree holds none of its own while every issue in it waits
-		// in the line.
+		// A write on a running root is not a person's move. A child still takes the ordinary
+		// path, unless its verification wait already fenced the write.
 		//
 		// It is deliberately not record.TreeLive, which also calls a root waiting in the line for
 		// its tree to be opened live, so that a todo child of such a root records into the tree
@@ -440,14 +469,8 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// inside its own linger among them, whose readmit cleared the linger while the ended run's
 		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
 		// move, which is the whole of the question.
-		root := &issue
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
-				return false, err
-			}
-		}
-		waiting := root.AwaitingPerson() && !root.Lingers()
-		if admitted, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !admitted && !waiting {
+		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
+		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
 		}
 	}

@@ -248,9 +248,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
 	}
-	// A merge whose close waits stands the issue in verifying, where no role works and nothing
-	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
-	// task, done at its merge, the row's own place (Row.ToPlace).
+	// A taken merge enters verifying without starting another role.
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
@@ -325,14 +323,19 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		notices: endNotices(notice, w, from, reports)}); err != nil {
 		return err
 	}
-	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
-	// one task of an issue to done, and of the last task of a plan of several, whose others are
-	// each done. A task that does not merge is done at its last step while another task waits or
-	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
-	// is the first: the task that merges is the last task of its plan to be done. A merge already
-	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
-	// of its move.
+	// The last non-merging task can finish after another task's merge. Its completion starts
+	// verification, not a second merge or a direct close.
+	if row.To == phase.Done && written.Phase == phase.Verifying {
+		old, err := storedWaitOf(written)
+		if err != nil {
+			return err
+		}
+		issue, view, err := e.storeEnteredWait(ctx, tx, &s, old.Ended, e.now())
+		if err != nil {
+			return err
+		}
+		return e.waitEntered(ctx, tx, issue, view, nil)
+	}
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
 	}
@@ -370,8 +373,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
-	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
-	// verifying for its close.
+	// A merged task ends at its merge even when another task still runs.
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
@@ -416,6 +418,16 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	at, held, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
 		return "", record.Issue{}, err
+	}
+	if at == phase.Done && to == phase.Done && trigger != TriggerChecksPassed {
+		merged, err := e.mergedThisGeneration(ctx, tx, *issue)
+		if err != nil {
+			return "", record.Issue{}, err
+		}
+		if merged {
+			issue.OwnState = record.IssueVerifying
+			at = phase.Verifying
+		}
 	}
 	status := PhaseStatus(at)
 	if err := e.status(ctx, tx, *issue, status, said); err != nil {

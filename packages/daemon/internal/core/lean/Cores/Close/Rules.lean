@@ -20,14 +20,10 @@ Each rule is named by its row of the assumption ledger:
   contract).
 - CL-24: the production term reads every production check of the generation, and leaves out only
   an assessment a corrective merge replaced, by `ProductionCheck.ReplacedAssessment`'s rule.
-- CL-27: every open defect row holds the close, but a check row whose check the answer lists,
-  counted and passing, and a production row while production checking is on and its term is
-  empty.
+- CL-27: a counted read answers a check defect if its check passes or the approved version no
+  longer contains the check. A production defect is answered only while production checking is on
+  and its term is empty. Every other open defect holds the close.
 
-`Facts.copyFacts` is the facts as the engine gave them to the judge before the rules: replaced
-assessments filtered out before the judge, a `null` answer decoded as an empty one, and no
-generation or check of a defect read. The faults under `Faults/Rule*` plant that behaviour of each
-rule in the ruled judge.
 -/
 
 namespace Close.Rules
@@ -142,7 +138,7 @@ variable (f : Facts)
 
 /-- The facts the copy's check rules read: the repository, the merges and the renames. -/
 def checking : CloseFacts :=
-  ⟨f.repo, f.merge, f.merges, f.renames, f.entered, [], [], [], none, f.generation, [], false, [], false⟩
+  ⟨f.repo, f.merge, f.merges, f.renames, f.generation, [], false, false⟩
 
 /-- `Issue.nextChangeFollows`: the merge the issue's newest next change follows, by number and
 repository. -/
@@ -175,8 +171,7 @@ def assessed : List ProductionCheck := f.production.filter fun c => !f.replaced 
 
 /-- The production term over the assessed checks. -/
 def productionFacts : CloseFacts :=
-  ⟨f.repo, f.merge, f.merges, f.renames, f.entered, [], [], [], none, f.generation, f.assessed.map copyCheck,
-    f.productionOn, [], f.openChange⟩
+  { f.checking with production := f.assessed.map copyCheck, productionOn := f.productionOn, openChange := f.openChange }
 
 def productionTerm : String := Close.productionTerm f.productionFacts
 
@@ -186,12 +181,20 @@ def passesAll (a : CheckReadAnswer) (id : String) : Bool :=
   !same.isEmpty && same.all fun c =>
     (f.checking.checkAtNewestMerge c a).2 && (f.checking.checkAtNewestMerge c a).1.state == CheckStatePass
 
+/-- A positive approval version contains no check block with `id`. The current version and the
+result list alone cannot show that a person approved the removal. -/
+def approvedWithout (answer : CheckReadAnswer) (id : String) : Bool :=
+  match answer.approval with
+  | none => false
+  | some ap =>
+    decide (0 < ap.version) && !ap.approved.any (fun b => b.type == CheckBlockType && b.id == id)
+
 /-- CL-27: whether an open row is answered by another term of the wait, the read's answer being
 `answer`. -/
 def answered (answer : Option CheckReadAnswer) (d : Defect) : Bool :=
   if d.kind == DefectKindCheck then
     match answer with
-    | some a => f.passesAll a d.check
+    | some a => f.passesAll a d.check || approvedWithout a d.check
     | none => false
   else if d.kind == DefectKindProduction then f.productionOn && f.productionTerm == ""
   else false
@@ -203,18 +206,6 @@ def defectIds (answer : Option CheckReadAnswer) : List String :=
 def requestIds : List String :=
   f.defects.filterMap fun d =>
     if d.isOpen && d.kind == DefectKindRequest then some (toString d.id.toInt) else none
-
-/-- The facts as the engine gave them to the judge before the rules: replaced assessments filtered out before
-the judge, a `null` answer decoded as an empty one, and no generation of the read, check of a
-defect or entry's generation read. -/
-def copyFacts : CloseFacts :=
-  ⟨f.repo, f.merge, f.merges, f.renames, f.entered, f.beneath, f.openChildren, f.pullRequests,
-    f.read.map (fun r => ⟨r.readAt, r.failure, match r.answer with
-      | .absent => none
-      | .null => some ⟨[], none, none, []⟩
-      | .decoded a => some a⟩),
-    f.generation, (f.production.filter fun c => !f.replaced c).map copyCheck, f.productionOn,
-    f.defects.map (fun d => ⟨d.id, d.kind, d.mergedAt, d.withdrawnAt⟩), f.openChange⟩
 
 end Facts
 

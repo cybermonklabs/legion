@@ -2023,8 +2023,7 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 // alone, which never merges, the first request would be a reason again once change 3 merged
 // (record.CarriedNow), and the judge of the close would start change 4 on it with nobody asking: the
 // owner cannot withdraw a person's request, so only another pull request or the person's done would
-// end it. The controller parks no running change: its backlog is set back and the change runs on
-// (workflow's closeWaitDoor; guarantee 5: an agent stops only for a person's move).
+// end it. A controller's park also keeps all carried reasons.
 //
 // The last row holds the same rule in a rerun on today's path. A person's todo on a closed root
 // with no proof of its merge waits for the merge read; the person's backlog keeps the request and
@@ -2061,30 +2060,31 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 		}
 	})
 
-	t.Run("the controller's backlog of the running change is set back", func(t *testing.T) {
+	t.Run("the controller's park keeps the running change's reasons", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwClosedRoot(t, pool, true, false)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-		before := issue(t, pool, mnwRoot)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "controller"))
 		got := issue(t, pool, mnwRoot)
-		if got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != before.Phase || got.Status != before.Status {
-			t.Fatalf("%s after the controller's backlog stands at generation %d in %s at %s, change %d of %d; want its change 2 running as before, in %s at %s",
-				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, before.Phase, before.Status)
-		}
-		var setBacks int
-		for _, e := range effects(t, pool) {
-			if write, ok := e.payload.(record.StatusWrite); ok && e.issue == mnwRoot && write.Kind == record.ReassertStatusRow && write.ObservedStatus == "backlog" {
-				setBacks++
-			}
-		}
-		if setBacks != 1 {
-			t.Fatalf("the set-backs of the controller's backlog on %s = %d, want one", mnwRoot, setBacks)
+		if got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Done || got.Status != "backlog" {
+			t.Fatalf("%s after the controller's backlog = generation %d, phase %s, status %s, change %d; want change 2 parked at backlog",
+				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange)
 		}
 		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].withdrawn != "" {
 			t.Fatalf("the requests of %s after the controller's backlog = %+v, want the person's one, open", mnwRoot, requests)
+		}
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "controller"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+			t.Fatalf("%s resumed at generation %d with change %d of %d, want the next generation carrying the parked reasons",
+				mnwRoot, got.Generation, got.NextChange, got.NextChanges)
+		}
+		requests := mnwRequests(t, pool, mnwRoot)
+		if !slices.ContainsFunc(requests, func(r mnwRequest) bool {
+			return r.role == record.RequesterPerson && r.carriedBy == 3 && r.withdrawn == ""
+		}) {
+			t.Fatalf("the restart's carried requests = %+v, want the original person's request in generation 3", requests)
 		}
 	})
 

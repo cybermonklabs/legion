@@ -159,7 +159,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	// The stored wait names the change and each reason it carries, which close-wait.md's next
 	// version says, so the reasons are carried above before it is read. The change's start is the
-	// entry of its generation (CL-20): only a read of that generation begun after it counts, so a
+	// entry of its generation: only a read of that generation begun after it counts, so a
 	// read in flight across the start, or of the run before, never ends the change.
 	entering, err := enteredAt(started, now)
 	if err != nil {
@@ -421,33 +421,29 @@ func checkFailedText(failed record.CheckWait) string {
 	return text
 }
 
-// recordUnmergedReasons records a reason of the next change for each task's passed head the wait
-// holds unmerged (record.CloseWait.Unmerged) that no open reason names already: its kind is
-// unmerged_head and its head that commit (LEGION 2026-12-18 15:49Z, INFRA-3570). The close never
-// closes over such a head, so the next change carries it as its input (changeReasons), and its
-// notice names the task and the head to the architect, who plans the change from it
-// (Close.Unmerged.unmerged_starts_change). The reason holds the close until a merged change
-// carries it or a withdrawal ends it, as a reported defect does; a head still unmerged after a
-// merged change carried it is a reason again.
+// recordUnmergedReasons records one next-change reason per unmerged commit that has no open
+// reason yet. Its kind is unmerged_head and its head is that commit.
+// A head still unmerged after a merged change carried it becomes a reason again.
 func (e *Engine) recordUnmergedReasons(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
 	if len(view.wait.Unmerged) == 0 {
 		return nil
 	}
-	held, err := e.store.Defects(ctx, tx, issue.Key)
-	if err != nil {
-		return err
+	seen := make(map[string]struct{}, len(view.wait.Unmerged))
+	for _, defect := range view.facts.Defects {
+		if defect.Kind == record.DefectKindUnmergedHead {
+			seen[defect.Head] = struct{}{}
+		}
 	}
 	for _, unmerged := range view.wait.Unmerged {
-		if slices.ContainsFunc(held, func(defect record.Defect) bool {
-			return defect.Kind == record.DefectKindUnmergedHead && defect.Head == unmerged.Head && defect.Open()
-		}) {
+		if _, known := seen[unmerged.Head]; known {
 			continue
 		}
 		id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindUnmergedHead,
-			Text: unmergedHeadText(unmerged), Head: unmerged.Head, ReportedAt: e.now()})
+			Text: unmergedHeadText(unmerged), Head: unmerged.Head, UnmergedTask: unmerged.Task, ReportedAt: e.now()})
 		if err != nil {
 			return err
 		}
+		seen[unmerged.Head] = struct{}{}
 		e.logOnCommit(ctx, "workflow: a task's passed head that no merged head holds is a reason of the next change", "issue", issue.Key,
 			"generation", issue.Generation, "task", unmerged.Task, "head", unmerged.Head, "defect", id)
 	}

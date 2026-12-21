@@ -306,53 +306,48 @@ func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 // TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild); (n) no write of done for an issue in verifying,
 // with why. The merge writes no done (Close.Faults.MergeCloses): it enters verifying.
 var closeDoorSites = map[string]string{
-	// (a) The automatic close: judgeClose and the withdrawal's judge reach judgeCloseNoting, which
-	// calls closeOnChecks only where the wait is done and the boot has taken the links
-	// (close_wait.go:1237-1243); every event that changes an input calls judgeClose.
-	"judgeClose: judgeCloseNoting":                            "a: close_wait.go:1206",
-	"waitNamesDefects: judgeCloseNoting":                      "a: defects.go:273",
-	"judgeCloseNoting: closeOnChecks":                         "a: close_wait.go:1243",
-	"closeOnChecks: TriggerChecksPassed":                      "a: close_wait.go:1461, 1473, the row out of verifying and the arrive on it",
-	"closeOnChecks: closeLingeringMember":                     "a: close_wait.go:1471, a lingering tree",
-	`closeOnChecks: leave("done")`:                            "a: close_wait.go:1477, a tree that does not linger",
-	"closeLingeringMember: TriggerChecksPassed":               "a: close_wait.go:1492",
-	"closeLingeringMember: moveTask(row.To, record.TaskDone)": "a: close_wait.go:1495",
-	"TableOf: TriggerChecksPassed":                            "a: table.go:189, the one row out of verifying",
-	// arrive's target is done from closeOnChecks (a) and from transitionReporting's row into done of
-	// the last step of a line with no merge (no merged issue). Its other callers (EnterStep,
-	// enterVerifying, holdBeforeRetro, startReady, returnAttested) name a phase of a line or
-	// verifying.
-	"arrive: moveTask(to, state)":                  "a: engine_transition.go:388, or a line with no merge",
-	`transitionReporting: leave("done")`:           "n: engine_transition.go:338, the last step of a line with no merge, which never enters verifying",
-	"takeMerge: moveTask(row.To, record.TaskDone)": "n: pullrequest.go:1587, the merge's move into verifying in a lingering tree",
+	"judgeClose: judgeCloseNoting":                            "a: common close judge",
+	"waitNamesDefects: judgeCloseNoting":                      "a: judge reached after a defect withdrawal",
+	"judgeCloseNoting: closeOnChecks":                         "a: judge found no outstanding terms",
+	"closeOnChecks: TriggerChecksPassed":                      "a: select and apply the verifying-to-done row",
+	"closeOnChecks: closeLingeringMember":                     "a: publish the checked close in a lingering tree",
+	`closeOnChecks: leave("done")`:                            "a: publish the checked close in a running tree",
+	"closeLingeringMember: TriggerChecksPassed":               "a: select the verifying-to-done row for a lingering tree member",
+	"closeLingeringMember: moveTask(row.To, record.TaskDone)": "a: apply that row to the member",
+	"TableOf: TriggerChecksPassed":                            "a: the only row out of verifying",
+	"arrive: moveTask(to, state)":                             "a: apply a checked close or finish a step of a line with no merge",
+	"arrive: OwnState = record.IssueVerifying":                "n: the last non-merging task finished after another task merged",
+	"arrive: TriggerChecksPassed":                             "a: a successful close judge can move to done; a last task after a merge cannot",
+	`transitionReporting: leave("done")`:                      "n: arrive has checked that this generation has no merge",
+	"takeMerge: moveTask(row.To, record.TaskDone)":            "n: taken merge enters verifying in a lingering tree",
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
 	// close does not wait (owningArchitectsMove); and close_root.
-	"dispatchIssue: leave(fact.Status)":                  "b: engine_dispatch.go:294",
-	"leave: endTaskWithLeave":                            "b: linger.go:230, a child",
-	"beginLinger: endTaskWithLeave":                      "b: linger.go:1032, a root",
-	"leaveUnderOperator: endTaskWithLeave":               "b: linger.go:550, a root under the operator's tree (D16 door 11)",
-	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: linger.go:439",
-	"endTasks: moveTask(to, leaveState(s.walk, status))": "b: linger.go:461, done from endTaskWithLeave, verifying from endChange",
-	"endTasks: OwnState = s.issue.OwnState":              "b: linger.go:466, moveTask's own state copied",
-	`closeRoot: leave("done")`:                           "b: close_root.go:77, refused CLOSE_AFTER_MERGE in verifying (close_root.go:101-110, close_wait.go:1833)",
+	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
+	"leave: endTaskWithLeave":                            "b: end a child's task",
+	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
+	"leaveUnderOperator: endTaskWithLeave":               "b: leave a root of the operator's tree",
+	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: end the tasks on leave",
+	"endTasks: moveTask(to, leaveState(s.walk, status))": "b: move to done on leave or verifying when a change ends",
+	"endTasks: OwnState = s.issue.OwnState":              "b: take the state computed by moveTask",
+	`closeRoot: leave("done")`:                           "b: a root close is refused after the merge",
 	// (n) No write of done for an issue in verifying.
-	"LeaveUnslotted: leave(root.Status)":                        "n: linger.go:566, never for verifying (admit.go:4130)",
-	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: next_change.go:579, enters verifying",
-	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: attestation.go:148, a passed task alone, reached from the merge gate (mergeAttested), never from verifying",
-	"goBack: moveTask(to, record.TaskRunning)":                  "n: awaiting_children.go:1057, a running state never derives done (line.go:529)",
-	"holdForChildren: moveTask(to, record.TaskRunning)":         "n: awaiting_children.go:486",
-	"holdFirstStep: moveTask(first, record.TaskRunning)":        "n: tasks.go:237",
-	"startAtFirstStep: moveTask(first, record.TaskRunning)":     "n: plan_stop.go:519",
-	"stopTask: moveTask(from, record.TaskRunning)":              "n: plan_stop.go:89",
-	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)": "n: plan_stop.go:590",
-	"moveTask: OwnState = own":                                  "the one writer: line.go:522, 558, done only for a move to done (ownStateOf)",
-	"moveIntoTree: OwnState = record.IssueDone":                 "n: adopt.go:354, at the next generation, of a member at admitted or a root that never ran (adopt.go:45-50, 81)",
-	"StartNextChange: OwnState = record.IssueAdmitted":          "n: next_change.go:148, at the next generation",
-	"enterChild: OwnState: record.IssueAdmitted":                "n: engine_children.go:198, a new record",
-	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit.go:1692, a new record",
-	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit.go:2285, at the next generation (admit.go:2303)",
-	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: admit.go:3655, the resume of a root that waited on a person at admitted",
+	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
+	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
+	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
+	"goBack: moveTask(to, record.TaskRunning)":                  "n: a running task cannot derive done",
+	"holdForChildren: moveTask(to, record.TaskRunning)":         "n: a running task waits for children",
+	"holdFirstStep: moveTask(first, record.TaskRunning)":        "n: a running task waits at its first step",
+	"startAtFirstStep: moveTask(first, record.TaskRunning)":     "n: a task starts running",
+	"stopTask: moveTask(from, record.TaskRunning)":              "n: the task remains in its assigned phase",
+	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)": "n: the task has not started",
+	"moveTask: OwnState = own":                                  "the shared writer; done comes only from a move to done",
+	"moveIntoTree: OwnState = record.IssueDone":                 "n: forget a prior run while adopting an unstarted issue",
+	"StartNextChange: OwnState = record.IssueAdmitted":          "n: admit the next generation",
+	"enterChild: OwnState: record.IssueAdmitted":                "n: admit a new child",
+	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit a new root",
+	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit a later generation",
+	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: resume a root that awaited a person",
 }
 
 // The writes that can stand an issue in done are the listed ones, each classified: a new write, or
@@ -379,7 +374,7 @@ func TestTheWritesOfDoneAreTheClassifiedOnes(t *testing.T) {
 	for _, site := range stale {
 		t.Errorf("classified write no longer in the source: %q", site)
 	}
-	t.Logf("writes read: %d, classified: %d", len(sites), len(closeDoorSites))
+	t.Logf("writes read: %d, classified: %d", len(sites), len(sites)-len(unclassified))
 
 	t.Run("control: a door planted outside the judge is named", func(t *testing.T) {
 		t.Parallel()
@@ -394,18 +389,42 @@ func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error
 			t.Fatalf("unclassified writes of the planted door = %q, want %q", unclassified, want)
 		}
 	})
+	t.Run("control: a second dispatch leave cannot reuse the existing classification", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{"engine_dispatch.go": `package workflow
+func (e *Engine) dispatchIssue() error {
+	if bypass {
+		return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+	}
+	e.closeWaitDoor(ctx, tx, *issue, fact)
+	return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"dispatchIssue: leave(fact.Status)"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted duplicate = %q, want %q", unclassified, want)
+		}
+	})
 }
 
-// classifySites is each of sites closeDoorSites does not classify, and each it classifies that
-// sites lacks, a site classified once standing for each of its copies.
+// classifySites consumes one classification per actual occurrence.
 func classifySites(sites []string) (unclassified, stale []string) {
+	unused := make(map[string]int, len(closeDoorSites))
+	for site := range closeDoorSites {
+		unused[site] = 1
+	}
+	// The close selects and applies its row. The task move assigns the state with and without plan rows.
+	unused["closeOnChecks: TriggerChecksPassed"]++
+	unused["moveTask: OwnState = own"]++
 	for _, site := range sites {
-		if _, ok := closeDoorSites[site]; !ok {
+		if unused[site] == 0 {
 			unclassified = append(unclassified, site)
+		} else {
+			unused[site]--
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(closeDoorSites)) {
-		if !slices.Contains(sites, site) {
+	for _, site := range slices.Sorted(maps.Keys(unused)) {
+		for range unused[site] {
 			stale = append(stale, site)
 		}
 	}
@@ -527,4 +546,69 @@ func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {
 			t.Errorf("line %v: %d rows out of verifying and %d merge rows, want %d of each", line, out, mergeRows, want)
 		}
 	}
+}
+
+func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	// Seed the two task walks directly. seedRoot would add a third, default task at merging.
+	const status = "testing"
+	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
+		Project: "LEGION", Title: "root", Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	mergePlace := record.TaskPlace{Kind: record.PlaceMerge}
+	testPlace := stepPlace(2)
+	seedTasks(t, rig.pool, waitRoot, waitGeneration,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+			needs: []string{"b"}, state: record.TaskRunning, place: mergePlace},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			state: record.TaskRunning, place: testPlace})
+	bBranch := claim.IssueBranch(waitRoot)
+	aBranch := claim.TaskBranchOfGive(waitRoot, "a", 1)
+	seedTaskBranch(t, rig.pool, waitRoot, "b", bBranch)
+	seedTaskBranch(t, rig.pool, waitRoot, "a", aBranch)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
+		Branch: aBranch, Base: "main", HeadSHA: headOne, Failing: []string{}})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitChildNumber,
+		Branch: bBranch, Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), false)
+	})
+	merger, tester := wakeTokenOf(t, waitRoot, claim.RoleMerger), wakeTokenOf(t, waitRoot, claim.RoleTester)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: merger, StepTask: "a", HandoffCommit: headOne})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: testPlace.Position})
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, mergePlace.StepPlace("a"),
+		merger, record.RunEntry{Entry: 1, Task: "Merge a."}, waitMergedAt.Add(-time.Minute), true)
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, testPlace.StepPlace("b"),
+		tester, record.RunEntry{Entry: 1, Task: "Test b."}, waitMergedAt.Add(-time.Minute), true)
+
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Testing, status)
+	if got := rig.issue(waitRoot).Merge; got.Number != waitRootNumber || got.SHA != waitRootMerge {
+		t.Fatalf("issue merge = %+v, want a's pull request #%d at %s", got, waitRootNumber, waitRootMerge)
+	}
+	if pr := pullRequestsOf(t, rig.pool, waitRoot)[waitRootNumber]; pr.Task != "a" || pr.State != record.PullRequestMerged || !pr.MergedAsOwn {
+		t.Fatalf("pull request #%d = %+v, want a's own recorded merge", waitRootNumber, pr)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(t.Context(), tx, waitRoot, waitGeneration)
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.TaskAttestations || len(stored.Tasks) != 2 {
+			return fmt.Errorf("plan = %+v, want only two tasks with task attestations off", stored)
+		}
+		if merging, _ := stored.MergingTask(); merging != "a" || len(stored.Steps["b"]) != testPlace.Position {
+			return fmt.Errorf("merging task = %q, b's steps = %+v; want a merging and b ending at step %d", merging, stored.Steps["b"], testPlace.Position)
+		}
+		tasks := tasksIn(stored)
+		assertTask(t, tasks, "a", record.TaskDone, mergePlace)
+		assertTask(t, tasks, "b", record.TaskRunning, testPlace)
+		return nil
+	})
+	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
+	holdsItsWait(t, rig, waitRoot)
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
 }

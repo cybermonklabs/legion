@@ -46,9 +46,7 @@
     "archive": "Cores.Close.Link"
   },
   "go": {
-    "packages": [
-      "./internal/record/leancopy/..."
-    ],
+    "packages": ["./internal/record/leancopy/..."],
     "fuzz": {
       "package": "./internal/record/leancopy",
       "target": "FuzzCloseWaitAgreesWithLean"

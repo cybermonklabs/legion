@@ -21,8 +21,7 @@ import (
 type DefectKind string
 
 const (
-	// DefectKindCheck is a check whose state Dispatch computes as a fail. Its check's state in the
-	// newest read answers it: it holds nothing once that check passes.
+	// DefectKindCheck records a failing check. A counted pass or an approved removal answers it.
 	DefectKindCheck DefectKind = "check"
 	// DefectKindProduction is a production check's fail. The production check of the newest merge
 	// answers it.
@@ -34,10 +33,8 @@ const (
 	// asked (RequesterPerson, claim.RoleController or claim.RoleArchitect). It holds the close until
 	// a merged change carries it, or until the asker's word ends it.
 	DefectKindRequest DefectKind = "request"
-	// DefectKindUnmergedHead is a task's passed head that no merged head of the issue's set holds
-	// (CloseWait.Unmerged), its Head that commit. The close never closes over it (LEGION
-	// 2026-12-18 15:49Z, INFRA-3570): the next change carries it as its input, and it holds the
-	// close, as a reported defect does, until a merged change carries it or a withdrawal ends it.
+	// DefectKindUnmergedHead records a task's passed head that no merged head contains.
+	// A carrying merge must still prove it contains Head.
 	DefectKindUnmergedHead DefectKind = "unmerged_head"
 )
 
@@ -71,6 +68,7 @@ type Defect struct {
 	Text           string
 	Role           claim.Role
 	Head           string
+	UnmergedTask   string
 	Check          string
 	Result         string
 	Person         string
@@ -101,7 +99,7 @@ type CheckRead struct {
 }
 
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
-	carried_task, merged_at, withdrawn_at, withdraw_reason`
+	carried_task, merged_at, withdrawn_at, withdraw_reason, unmerged_task`
 
 // openDefect selects a defect that still holds: no withdrawal ended it and no merged change
 // carried it.
@@ -124,10 +122,10 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
-		carried_task)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12) returning id`,
+		carried_task, unmerged_task)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12, $13) returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask).Scan(&id); err != nil {
+		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
@@ -153,6 +151,26 @@ func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args .
 func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the open defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
+}
+
+// CarriedUnmergedHeads lists the commits whose reasons a change marked merged. The close reader
+// checks whether a merge actually contains each distinct commit; the oldest reason names the task.
+func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error) {
+	rows, err := tx.Query(ctx, `select distinct on (head) head, unmerged_task from defects
+		where issue = $1 and kind = 'unmerged_head' and merged_at is not null and withdrawn_at is null and head <> ''
+		order by head, id`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnmergedHead, error) {
+		var head UnmergedHead
+		err := row.Scan(&head.Head, &head.Task)
+		return head, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+	}
+	return heads, nil
 }
 
 func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
@@ -299,7 +317,7 @@ func scanDefect(row scanner) (Defect, error) {
 	var generation, carriedBy int64
 	var kind, role string
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason, &defect.UnmergedTask); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {

@@ -53,20 +53,6 @@ theorem checks_pass {f : CloseFacts} {a : CheckReadAnswer}
   obtain ⟨x, hx, hy⟩ := waitOf_pass hpass
   exact ⟨x, Prod.ext hx hfresh, hy⟩
 
-theorem freshAnswer_some {f : CloseFacts} {answer : CheckReadAnswer} (h : f.freshAnswer = some answer) :
-    ∃ r, f.read = some r ∧ r.failure = "" ∧ r.answer = some answer ∧ r.readAt.after f.entered = true := by
-  unfold CloseFacts.freshAnswer at h
-  cases hr : f.read with
-  | none => simp [hr] at h
-  | some r =>
-    rw [hr] at h
-    by_cases hf : r.failure = ""
-    · by_cases ha : r.readAt.after f.entered = true
-      · simp only [hf, ha, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true, ite_false] at h
-        exact ⟨r, rfl, hf, h, ha⟩
-      · simp [ha] at h
-    · simp [hf] at h
-
 theorem approved_kept {approval : Option CheckApproval} (h : unapprovedSince approval = false) :
     ∀ a ∈ approval, a.version ≠ 0 → ∀ b ∈ a.approved, b.type = CheckBlockType →
       ∃ n, currentCheck a.current b.id = some n ∧ sameCheckBlock b n = true := by
@@ -125,21 +111,6 @@ theorem production_holds {f : CloseFacts} (h : productionTerm f = "") (hon : f.p
   · simp only [Bool.not_eq_true] at hany
     simp only [hany, Bool.not_false, ite_true] at h
     split at h <;> simp [ProductionAwaitingChange, ProductionOpening] at h
-
-theorem defects_closed {ds : List Defect} (hd : defectIds ds = []) (hr : requestIds ds = []) :
-    ∀ d ∈ ds, d.isOpen = true → d.kind = DefectKindCheck ∨ d.kind = DefectKindProduction := by
-  intro d hmem hopen
-  rw [defectIds, List.filterMap_eq_nil_iff] at hd
-  rw [requestIds, List.filterMap_eq_nil_iff] at hr
-  have h1 := hd d hmem
-  have h2 := hr d hmem
-  by_cases hc : d.kind = DefectKindCheck
-  · exact Or.inl hc
-  · by_cases hp : d.kind = DefectKindProduction
-    · exact Or.inr hp
-    · by_cases hq : d.kind = DefectKindRequest
-      · simp [hopen, hq, DefectKindRequest, DefectKindCheck, DefectKindProduction] at h2
-      · simp [hopen, hc, hp, hq] at h1
 
 theorem readAtMergeHead_block {f : CloseFacts} {c x : CheckBlock} {m : Option (List CheckBlock)} {b : Bool}
     (h : f.readAtMergeHead c m = (some x, b)) : x.blockID = c.blockID := by
