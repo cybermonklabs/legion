@@ -795,9 +795,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := admin.Exec(ctx, "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic"); err != nil {
-		t.Fatal(err)
-	}
+	store.CreateControlDatabase(t)
 	before := map[string]string{}
 	for _, statement := range statements {
 		for _, view := range githubUseViewNames {

@@ -58,9 +58,9 @@ func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 	if !t.Run("dirty", func(t *testing.T) {
 		store := sharedStore.Start(t, options)
 		clickHouseURL, natsURL = store.URL, store.NATSURL
+		store.CreateControlDatabase(t)
 		for _, sql := range []string{
 			"CREATE TABLE events.fixture_probe (n UInt8) ENGINE = Memory",
-			"CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic",
 			"CREATE TABLE control.fixture_probe (n UInt8) ENGINE = Memory",
 		} {
 			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), sql); err != nil {

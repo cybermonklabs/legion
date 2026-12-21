@@ -324,6 +324,13 @@ func (s *Store) Settle(t testing.TB) {
 	}
 }
 
+// CreateControlDatabase makes the ClickHouse database for a test's control
+// tables and views. It leaves any existing control objects in place.
+func (s *Store) CreateControlDatabase(t testing.TB) {
+	t.Helper()
+	s.exec(t, "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic")
+}
+
 // HoldAcks makes the reader hold messages on subjects past their durable's
 // acknowledgement wait. A view on events.bus delays an insert that contains
 // a subject and body it has not held yet, then records the pair. The reader
@@ -352,8 +359,8 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 		}
 		held[d] = info.Config.AckWait
 	}
+	s.CreateControlDatabase(t)
 	for _, statement := range []string{
-		"CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic",
 		"CREATE TABLE control.held (subject String, body String, slept UInt8) ENGINE = Memory",
 		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT subject, body, sleep(%g) AS slept FROM events.bus WHERE subject IN (%s) AND (subject, body) NOT IN (SELECT subject, body FROM control.held)", hold.Seconds(), strings.Join(quoted, ", ")),
 	} {
