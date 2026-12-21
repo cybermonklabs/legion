@@ -734,23 +734,35 @@ func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.D
 	}
 }
 
-// A transaction held open 5.1 s and then committed has the line written after 5 s, with its
-// id, path and age, and the end line with its length and end=commit (rollback for a read at a
-// cut, which the pool rolls back), on every way the server opens one. Each way runs beside the
-// others, on a store of its own, so the case takes the hold once.
+// pastThresholdHold is how long the cases of a transaction past 5 s hold it open. The watch proves
+// a transaction long only by a read of the observer that still finds it open past 5 s, and a loaded
+// runner can make that read late: one that comes after the transaction ended leaves it unresolved
+// coverage, as the watch must (the store's README, "The transaction observer reads a candidate on
+// each side of 5 s"). So the hold leaves that read a second past 5 s, as
+// TestATransactionOpenPast16sLogsALineEach5sUnderOneID leaves the line of each later mark.
+// TestTheObserverLooksBeforeAndAfterTheThreshold and
+// TestAnEndBetweenTheThresholdLooksRemainsUnresolved hold the reads just past 5 s on a clock the
+// test moves.
+const pastThresholdHold = 6 * time.Second
+
+// A transaction held open past 5 s (pastThresholdHold) and then committed has the line written
+// after 5 s, with its id, path and age, and the end line with its length and end=commit (rollback
+// for a read at a cut, which the pool rolls back), on every way the server opens one. Each way
+// runs beside the others, on a store of its own, so the case takes the hold once.
 func TestATransactionOpenPast5sThenCommittedLogsItsLineAndItsEnd(t *testing.T) {
 	t.Parallel()
-	runTransactionCase(t, transactionCase{hold: 5100 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
-		checkOpenThenEnd(t, run, lines, 5100*time.Millisecond, run.way.ends)
+	runTransactionCase(t, transactionCase{hold: pastThresholdHold, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		checkOpenThenEnd(t, run, lines, pastThresholdHold, run.way.ends)
 	}})
 }
 
-// A transaction held open 5.1 s and then rolled back, or a statement, batch or copy sent alone
-// that fails after 5.1 s, has the line and the end line with end=rollback, on every way.
+// A transaction held open past 5 s (pastThresholdHold) and then rolled back, or a statement, batch
+// or copy sent alone that fails after that hold, has the line and the end line with end=rollback,
+// on every way.
 func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) {
 	t.Parallel()
-	runTransactionCase(t, transactionCase{hold: 5100 * time.Millisecond, fail: true, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
-		checkOpenThenEnd(t, run, lines, 5100*time.Millisecond, longtx.Rollback)
+	runTransactionCase(t, transactionCase{hold: pastThresholdHold, fail: true, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		checkOpenThenEnd(t, run, lines, pastThresholdHold, longtx.Rollback)
 	}})
 }
 
