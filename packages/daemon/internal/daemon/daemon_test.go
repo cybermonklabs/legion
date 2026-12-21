@@ -75,10 +75,7 @@ const testOperatorToken = "operator-bearer-for-daemon-tests"
 // itself, to a server its own test needs, gets the value it set.
 func testDSN(t *testing.T) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	dsn := testdb.ServerDSN(t)
 	if dsn != processDSN {
 		return dsn
 	}

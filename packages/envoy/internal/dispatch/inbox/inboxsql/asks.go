@@ -207,7 +207,7 @@ var InboxOpenAsk = AskOpenOf("a") + `
 // InboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
 // its own document ar (the joins of AskReadFrom): an open ask on an open issue (InboxOpenAsk), of
 // the project project names, or of any where project is empty, which the viewer bound at viewer
-// sees (ProjectVisible). listInbox reads it twice, as its own filter and as the filter of
+// sees (InboxAskVisible). listInbox reads it twice, as its own filter and as the filter of
 // `subjects`, the issues its priority walk climbs from, so the walk climbs from the issue of every
 // ask the read can list: a change of which asks the Inbox lists moves the walk with it, and no
 // listed ask reads a resolved priority of null for want of a climb. The count reads take it as the
@@ -216,21 +216,27 @@ var InboxOpenAsk = AskOpenOf("a") + `
 func InboxListedAsks(project, viewer string) string {
 	return InboxOpenAsk + `
 		  and (` + project + ` = '' or coalesce(i.project_key, ar.project_key) = ` + project + `)
-		  and ` + ProjectVisible("coalesce(i.project_key, ar.project_key)", viewer)
+		  and ` + InboxAskVisible(viewer)
 }
 
-// ProjectVisible passes a row of the project projectExpr names when the viewer bound at viewer
-// (access.VisibilityArgument) sees that project, and a row of no project when that viewer is open,
-// as access's rules let a viewer read (access.ProjectClause, access.OpenClause).
-func ProjectVisible(projectExpr, viewer string) string {
-	return `(` + access.ProjectClause(projectExpr, viewer) + ` or (` + projectExpr + ` is null and ` + access.OpenClause(viewer) + `))`
+// InboxAskVisible applies the shared item-owner rule to the ask's joined issue and document.
+func InboxAskVisible(viewer string) string {
+	return access.OwnedRowClause("coalesce(i.project_key, ar.project_key)", "ar.session_id", viewer)
 }
 
-// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees.
-// Every row names its project (user_threads.project_key is not null), so a thread of a project the
-// reader lost, or never saw, keeps no subject and no newest reply on their Inbox.
-func ThreadVisible(viewer string) string {
-	return access.ProjectClause("u.project_key", viewer)
+// InboxAskVisibleByLookup applies the same owner rule when the count reads an issue but avoids
+// joining the document of an issue-owned ask.
+func InboxAskVisibleByLookup(viewer string) string {
+	return access.OwnedRowClause(
+		"coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))",
+		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
+	)
+}
+
+// ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
+// thread itself for reads and for read or dismissal selectors.
+func ThreadVisible(project, viewer string) string {
+	return access.ProjectClause(project, viewer)
 }
 
 // AskThreadTypeOf is the type an ask's thread row carries (displaymodel.MyReplyRow.AskType) for the ask

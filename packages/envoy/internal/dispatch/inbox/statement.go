@@ -238,9 +238,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		//
 		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
 		// is open (AskRowOpenOf, the asks_open index) on an open issue (InboxIssueOpen), of a
-		// project the viewer sees (ProjectVisible, with the document's project looked up rather
-		// than joined), whose person is the reader (AskedOfPersonLookup: the person through the
-		// issue, and the project only for an ask whose recipient and issue name nobody). Only
+		// project or conversation the viewer sees (InboxAskVisibleByLookup), whose person is the
+		// reader (AskedOfPersonLookup: the person through the issue, and the project only for an
+		// ask whose recipient and issue name nobody). Only
 		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
 		// a probe of graph_tuples per ask: run on every open ask, those probes were most of this
 		// statement's time at scale 1, for the one ask in seven that is the reader's. The CTE is
@@ -261,7 +261,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		) i on true
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
-		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
+		  and ` + inboxsql.InboxAskVisibleByLookup(viewer()) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
 	),
 	waiting_asks as materialized (
@@ -317,7 +317,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	unread_threads as materialized (
 		select coalesce((select ` + askType + ` from asks a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
-		  and ` + inboxsql.ThreadVisible(viewer()) + `
+		  and ` + inboxsql.ThreadVisible("u.project_key", viewer()) + `
 	),
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
@@ -333,7 +333,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	thread_rows as materialized (
 		select u.thread_id, u.kind, u.replied_at
 		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
-		  and ` + inboxsql.ThreadVisible(viewer()) + `
+		  and ` + inboxsql.ThreadVisible("u.project_key", viewer()) + `
 	),
 	thread_entries as (
 		select 'thread'::text as kind, t.thread_id::text as id,

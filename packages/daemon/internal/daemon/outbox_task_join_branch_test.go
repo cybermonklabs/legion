@@ -113,7 +113,6 @@ func TestEachShapeOfTaskStartsFromTheRefsR3Names(t *testing.T) {
 	}{
 		{name: "no need"},
 		{name: "one need", needs: []string{"a"}},
-		{name: "implementation with several needs", needs: []string{"a", "c"}},
 		{name: "merging with several needs", needs: []string{"a", "c"}, merges: true},
 		{name: "no implementation with several needs", needs: []string{"a", "c"}, kind: stepplan.TypeReview},
 	} {

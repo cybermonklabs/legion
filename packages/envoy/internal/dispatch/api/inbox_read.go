@@ -85,6 +85,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 			offset 0
 		) owner on true
 		where m.` + mark + ` <= least($4::text::timestamptz, now())
+		  and ` + inboxsql.ThreadVisible("owner.project_key", "$9") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
 			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
@@ -333,7 +334,7 @@ func (s *server) markInboxReadUnder(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *readThrough, scope)
+	marked, events, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -533,8 +534,14 @@ func (s *server) markInboxReadUnder(
 // the last node row its transaction takes, then its own event, and then what that node states with
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *server) markInboxReadThreads(
-	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
+	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
+	ctx := r.Context()
+	viewer, err := s.inboxReplyViewer(r, scope.wantsReplyThreads())
+	if err != nil {
+		return 0, nil, err
+	}
+	scope.replyViewer = viewer
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -630,7 +637,7 @@ func readInboxReadThreads(
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
-			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
+			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyViewer); err != nil {
 			return read, err
 		}
 	}
