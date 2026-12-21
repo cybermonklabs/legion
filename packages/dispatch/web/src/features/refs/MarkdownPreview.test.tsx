@@ -7,10 +7,12 @@ import type { ComponentProps, ReactNode } from "react";
 import { snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
@@ -525,6 +527,48 @@ test("a long body is parsed whole in the worker, so formatting past any visible 
     expect(preview().textContent?.endsWith("held and docs")).toBe(true);
   } finally {
     restoreParseWorker();
+    view.unmount();
+  }
+});
+
+// Inside an Inbox scope a text parsed off the page shows its source first, so its element is built
+// once more once the parse lands, and Chromium times the formatted words. That element draws from
+// the parse the engine keeps, so the worker is asked once and no element is built after it.
+test("inside an Inbox scope a long body's element is built once more once its parse lands, and the worker is asked once", async () => {
+  const worker = installFakeParseWorker();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <InboxOpenPaintScope threadId="row-1">
+        <MarkdownPreview
+          lines={2}
+          markdown={`${"word ".repeat(400)}**held**`}
+          taskComments={WHOLE_TEXT}
+        />
+      </InboxOpenPaintScope>
+    </QueryClientProvider>
+  );
+  const preview = () => view.container.querySelector<HTMLElement>("[data-markdown-preview]");
+  const built: Element[] = [];
+  const watch = new MutationObserver((records) => {
+    for (const node of records.flatMap((record) => [...record.addedNodes])) {
+      if (node instanceof Element && node.matches("[data-markdown-preview]")) built.push(node);
+    }
+  });
+  watch.observe(view.container, { childList: true, subtree: true });
+  try {
+    expect(preview()?.querySelector("[data-markdown-source]")).not.toBeNull();
+    await act(() => worker.answer(0));
+    await waitFor(() => expect(preview()?.querySelector("strong")?.textContent).toBe("held"));
+    await flushTasks();
+    expect(built.length).toBe(1);
+    expect(built[0] === preview()).toBe(true);
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview()).toHaveAttribute("data-inbox-open-text", "");
+    expect(preview()?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", "row-1"));
+    expect(worker.requests.length).toBe(1);
+  } finally {
+    watch.disconnect();
     view.unmount();
   }
 });

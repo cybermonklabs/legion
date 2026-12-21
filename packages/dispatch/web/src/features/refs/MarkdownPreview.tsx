@@ -1,8 +1,11 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
@@ -64,20 +67,50 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
  * A copy of a selection that holds a reference the preview drew writes the reference's address,
  * as a copy of a full body does (`copy-references.ts`): the Conversation's collapsed card, which
  * is a turn's whole default view there, is such a preview.
+ *
+ * Inside the selected Inbox result's scope (`useInboxOpenElementTiming`) the element is the text
+ * box Chromium times the preview's words in (`INBOX_OPEN_TEXT_BOX_ATTRIBUTE`), wherever the
+ * preview is drawn there: a reference card's, a reply quote's. Chromium times an element's first
+ * paint of words only, so the element is built again for each identifier and each text, and once
+ * more where its words stand complete only after it was drawn: a text still parsing shows its
+ * source first, and one whose engine is still loading shows nothing. Outside a scope it carries
+ * none of this.
  */
-export function MarkdownPreview({
-  className = "",
-  fullTitle = false,
-  highlightClassName = "",
-  lead,
-  lines,
-  markdown,
-  source,
-  surface,
-  taskComments,
-  tree,
-  wholeText = false,
-}: {
+export function MarkdownPreview(props: MarkdownPreviewProps): ReactNode {
+  const { fullTitle = false, markdown, source, surface, taskComments, tree } = props;
+  // The whole text for a pointer reader is the one plain-text projection, where a reference
+  // reads as its target's own name rather than as its short form (`PlainText`), by the facts
+  // the body beside it is drawn with: the record the text is (`source`), and what its markdown
+  // cites. A text with no tree is one Dispatch does not store, and its own source is all that
+  // projection can read (`useMarkdownHeadline`).
+  const { reads, text: title } = usePlainHeadline(
+    fullTitle ? tree : undefined,
+    fullTitle ? markdown : undefined,
+    { source, surface, taskComments }
+  );
+  const inboxOpenTiming = useInboxOpenElementTiming();
+  const shows = inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}\0${markdown}`;
+  /** The identifier and text whose words stood complete only after their element was drawn. */
+  const [completed, setCompleted] = useState<string>();
+  const complete = useCallback(() => setCompleted(shows), [shows]);
+  if (shows === undefined) return <PreviewRoot {...props} reads={reads} title={title?.text} />;
+  // Built once more, and never again for this identifier and text: the root built then can be
+  // drawn pending again where the engine no longer holds the text's parse, and each completion
+  // would ask for another root, and another parse.
+  const done = completed === shows;
+  return (
+    <PreviewRoot
+      {...props}
+      inboxOpenTiming={inboxOpenTiming}
+      key={`${shows}\0${done ? 1 : 0}`}
+      onComplete={done ? undefined : complete}
+      reads={reads}
+      title={title?.text}
+    />
+  );
+}
+
+interface MarkdownPreviewProps {
   /** Styles the element: its place in a layout, a margin, a colour. Not its size: a `text-*` or
    *  `leading-*` utility here is overridden by `.dispatch-markdown`'s `font-size: inherit;
    *  line-height: inherit` (styles.css), a rule in no layer, so a caller that sizes the text
@@ -116,6 +149,45 @@ export function MarkdownPreview({
    *  piece of a text - a quoted excerpt, a block of a document - in which a leading U+FEFF is its
    *  first character (`MarkdownBody`'s `wholeText`). */
   wholeText?: boolean;
+}
+
+/** Whether the words in `root` stand as they will be shown: some are drawn, and neither the root
+ *  nor anything in it is still formatting or the literal text drawn while the text parses
+ *  (`data-markdown-source`), which the formatting replaces before the root says it is no longer
+ *  pending. */
+function wordsComplete(root: HTMLElement): boolean {
+  return (
+    root.textContent !== "" &&
+    !root.hasAttribute("data-markdown-pending") &&
+    root.querySelector("[data-markdown-pending], [data-markdown-source]") === null
+  );
+}
+
+/** The preview's element and what draws it. In an Inbox scope it carries `inboxOpenTiming`, and
+ *  once its words stand complete after it was drawn it calls `onComplete`, in a commit of its own
+ *  in the mutation's microtask, so the element its owner builds again stands before the browser
+ *  paints and no frame shows the complete words in this one. */
+function PreviewRoot({
+  className = "",
+  highlightClassName = "",
+  inboxOpenTiming,
+  lead,
+  lines,
+  markdown,
+  onComplete,
+  reads,
+  source,
+  taskComments,
+  title,
+  tree,
+  wholeText = false,
+}: MarkdownPreviewProps & {
+  inboxOpenTiming?: string;
+  onComplete?: () => void;
+  /** What reads the facts the title is projected by (`usePlainHeadline`). */
+  reads: ReactNode;
+  /** The whole text for a pointer reader, where the preview offers one. */
+  title: string | undefined;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);
   const decorate = useCallback<DecorateMarkdown>(
@@ -142,6 +214,10 @@ export function MarkdownPreview({
     {
       pictures: "inline",
       decorate,
+      // In an Inbox scope the element times its own words, as a part's text box times an inline
+      // body's: the source it shows while the text parses is an element of its own, and it is
+      // pending while its engine loads.
+      inInboxScope: inboxOpenTiming !== undefined,
       // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
       rawHtml: "text",
@@ -150,19 +226,31 @@ export function MarkdownPreview({
       wholeText,
     }
   );
-  // The whole text for a pointer reader is the one plain-text projection, where a reference
-  // reads as its target's own name rather than as its short form (`PlainText`), by the facts
-  // the body beside it is drawn with: the record the text is (`source`), and what its markdown
-  // cites. A text with no tree is one Dispatch does not store, and its own source is all that
-  // projection can read (`useMarkdownHeadline`).
-  const { reads, text: title } = usePlainHeadline(
-    fullTitle ? tree : undefined,
-    fullTitle ? markdown : undefined,
-    { source, surface, taskComments }
-  );
   // A collapsed comment card draws no byline: in the Conversation tab's first card, its preview
   // is the box that holds the card's first text (`components/turn-first-screen.ts`).
   const firstScreen = useTurnFirstScreen();
+  // After the paint's own layout effect, so an element painted in the commit that mounts it is
+  // complete here and asks for nothing.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (onComplete === undefined || element === null || wordsComplete(element)) return;
+    const watch = new MutationObserver(() => {
+      if (!wordsComplete(element)) return;
+      watch.disconnect();
+      flushSync(onComplete);
+    });
+    watch.observe(element, {
+      attributeFilter: ["data-markdown-pending"],
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    return () => watch.disconnect();
+  }, [onComplete]);
+  const timing =
+    inboxOpenTiming === undefined
+      ? firstScreen
+      : { [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming };
 
   return (
     <span
@@ -171,8 +259,8 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={title?.text}
-      {...firstScreen}
+      title={title}
+      {...timing}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}

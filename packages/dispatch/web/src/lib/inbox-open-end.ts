@@ -111,6 +111,20 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "deletion",
   },
   {
+    // A reference card's title is a block of its own in the card's link on both builds, which
+    // the candidate tags; a deleted post's card draws its deleted line there instead, untimed.
+    base: "a > span.block.font-medium:not([data-post-deleted])",
+    candidate: "a > [data-inbox-open-text].font-medium",
+    part: "card-title",
+  },
+  {
+    // A preview is a block box of its own on both builds, its clamp's, which the candidate tags
+    // wherever it is drawn in an Inbox scope: a reference card's under its title, a reply quote's.
+    base: "[data-markdown-preview]",
+    candidate: "[data-markdown-preview][data-inbox-open-text]",
+    part: "preview",
+  },
+  {
     // At the frozen base a byline's name is inline words in its link, so the box that times them
     // is the nearest block box around them: its host (a turn head's flex item, the clamp of
     // AskHeader's "Asked by" or of a reply quote), the byline itself where a flex row lays it out,
@@ -132,8 +146,8 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "composer",
   },
   {
-    // An Agent thread's line saying its session is not in the live list is a block of its own on
-    // both builds: the base draws it after the thread, the candidate in the composer's place.
+    // An Agent thread's line saying its session is not in the live list is a block of its own
+    // after the thread on both builds, which the candidate tags.
     base: '[data-testid="agent-session-ended"]',
     candidate: '[data-testid="agent-session-ended"][data-inbox-open-text]',
     part: "ended",

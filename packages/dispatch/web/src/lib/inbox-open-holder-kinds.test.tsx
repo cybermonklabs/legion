@@ -586,7 +586,7 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-test("an Agent conversation's turns and composer: the list names what the application tags", async () => {
+test("an Agent conversation's turns and composer, with its quote of the reply it answers: the list names what the application tags", async () => {
   registry();
   const queries = client();
   queries.setQueryData(agentMessagesQuery("planner").queryKey, [
@@ -614,6 +614,43 @@ test("an Agent conversation's turns and composer: the list names what the applic
       expect(
         result.querySelector(`button[type=submit] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
       ).not.toBeNull();
+      expect(
+        result.querySelector(`[data-markdown-preview][${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
+          ?.textContent
+      ).toBe("— Looked at it.");
+    }
+  );
+});
+
+test("a body that is one Dispatch reference and one that is a GitHub issue, each with its card's title and preview: the list names what the application tags", async () => {
+  const queries = client();
+  queries.setQueryData(["issue-message", "CORE-1", "message-1"], {
+    message: message("message-1", "Ship the release **behind a flag** first.", {
+      issue_key: "CORE-1",
+    }),
+    replies: [],
+  });
+  queries.setQueryData(["github", "/repos/acme/widgets/issues/7"], {
+    body: "Steps: **open** it.",
+    title: "The widget crashes",
+  });
+  await listsWhatTheApplicationTags(
+    queries,
+    <>
+      <MarkdownBody markdown="dispatch://CORE-1/message/message-1" taskComments={WHOLE_TEXT} />
+      <MarkdownBody markdown="https://github.com/acme/widgets/issues/7" taskComments={WHOLE_TEXT} />
+    </>,
+    (result) => {
+      expect(
+        [...result.querySelectorAll(`a > [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}].font-medium`)].map(
+          ({ textContent }) => textContent
+        )
+      ).toEqual(["Ship the release behind a flag first.", "The widget crashes"]);
+      expect(
+        [...result.querySelectorAll("a > [data-markdown-preview]")].map(
+          ({ textContent }) => textContent
+        )
+      ).toEqual(["Ship the release behind a flag first.", "Steps: open it."]);
     }
   );
 });
