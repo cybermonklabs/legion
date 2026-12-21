@@ -80,18 +80,7 @@ func TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCom
 	if err := joins(); err == nil {
 		t.Fatal("this registry's copy of the chunks joins the other listener's manifest before its read began: the order this row forces did not hold")
 	}
-	window.Release()
-
-	// The read either follows its bucket at its scan's end, or waits past it for its consumer to
-	// deliver the chunks and the manifest.
-	testwait.Until(t, "the read's scan to end: the read completes, or waits past it", func() (bool, bool) {
-		ended := reg.watcher.Following() || waits.Waiting()
-		return ended, ended
-	})
-	if !reg.watcher.Following() {
-		window.LetThrough()
-	}
-	kvwatchtest.AwaitFollowing(t, "the read to complete", reg.watcher)
+	kvwatchtest.FinishHeldRead(t, window, waits, reg.watcher)
 	listed, err := reg.List()
 	if err != nil {
 		t.Fatalf("the registry cannot list its copy once its read completed: %v", err)

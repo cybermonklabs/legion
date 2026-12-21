@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// rereadDelay is how long a watcher waits before it reads its bucket again after the current
-// read's scan timed out, or a re-read failed to start, unless it has a re-read backoff
-// (WithRereadBackoff, armReread).
-const rereadDelay = 5 * time.Second
+// RereadDelay is how long a watcher waits before it reads its bucket again after a read that
+// completed nothing (readAgainLater), a re-read that failed to start (reread) or a run of stream
+// reads that failed past the stale bound (unread), unless it has a re-read backoff
+// (WithRereadBackoff, armReread). It is exported for the tests of other packages that count the
+// re-reads a watcher arms through WithAfterFunc, so they follow a change of it.
+const RereadDelay = 5 * time.Second
 
 // The causes a re-read names in the line it logs when it fails to start (reread). A timed-out
 // scan's wording is the refill rig's key (internal/testnats/cmd/refillrig).
@@ -44,7 +46,7 @@ const unrepairedDelay = bus.RepairGrace
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
 // it read could not be confirmed, or its newest record not read or not delivered (completeRead,
 // expireWait) -- so the cache removes nothing, and the watcher
-// reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
+// reads the bucket again after RereadDelay, or its re-read backoff's wait (armReread, reread),
 // rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
 // nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
 // line a failed one logs.
@@ -55,7 +57,7 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 		return
 	}
 	w.reading = false
-	w.armReread(generation, rereadDelay, cause)
+	w.armReread(generation, RereadDelay, cause)
 }
 
 // readIncomplete is readAgainLater for a read that counts toward ReadErr's run: one whose read of
@@ -160,7 +162,7 @@ func (w *Watcher) retire() {
 // generation began a read of its own, and through watch's expect, so a Rewatch that installs first
 // wins. A re-read whose setup fails (the stream read or the watcher's create; a recreated bucket
 // deleted again, say) logs a WARN naming cause and is armed again for the same generation after
-// rereadDelay, or its re-read backoff's next wait (armReread); the watcher it would have replaced
+// RereadDelay, or its re-read backoff's next wait (armReread); the watcher it would have replaced
 // goes on, and so does whether its copy follows.
 //
 // A re-read that finds the handle's connection closed, which nats.go never opens again, is the
@@ -205,7 +207,7 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if generation == w.generation && !w.stopped {
-		w.armReread(generation, rereadDelay, cause)
+		w.armReread(generation, RereadDelay, cause)
 	}
 }
 

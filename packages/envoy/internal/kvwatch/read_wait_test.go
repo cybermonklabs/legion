@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readAgainAfter is the delay of the re-read a read that completes nothing arms (rereadDelay).
+// readAgainAfter is the delay of the re-read a read that completes nothing arms
+// (kvwatch.RereadDelay).
 const readAgainAfter = 5 * time.Second
 
 // newestUnread is the line a read logs when its read of the newest record of its keys fails.

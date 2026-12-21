@@ -292,7 +292,7 @@ func waitForHeld(t *testing.T, reg *Registry, sessionID string, want ...string) 
 // (kvwatch.WithStreamProbeInterval), so nothing fires one of them but the test. This moves the fake
 // past the stalled scan's idle wait (kvwatch.ScanIdleTimeout) once the view holds the claims that
 // scan delivered, so the scan times out after them, and returns reread, which fires the re-read the
-// timed-out scan arms (kvwatch's rereadDelay after it): the case calls it once it has read the view
+// timed-out scan arms (kvwatch.RereadDelay after it): the case calls it once it has read the view
 // between the two.
 func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registry, rawRoles natsgo.KeyValue, delivered int) (reread func()) {
 	t.Helper()
@@ -331,7 +331,7 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 // A role claim view whose first scan kvwatch's own idle wait ended (kvwatch.ScanIdleTimeout)
 // holds only the claims that scan delivered, so it is no answer: RolesHeldBy refuses it as not
 // ready rather than report the holder of a claim the scan did not deliver without its roles. The
-// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch's rereadDelay
+// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch.RereadDelay
 // after it), and the view answers once that read completes. The re-read waits on the test's fake
 // until the view has refused (restartRoleViewTimingOutAfter, heldOnceComplete), so the view refuses
 // before it answers on every run.

@@ -5,16 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,7 +52,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 	// The session cache's reads cannot complete: a watcher whose reads of the newest record of
 	// their keys from the stream's leader fail, on a clock the test moves.
 	clock := &listenerClock{now: time.Now()}
-	waits := &heldRereads{}
+	waits := &kvwatchtest.HeldWaits{}
 	incomplete := incompleteReadWatcher(t, client, clock.Now, waits)
 	caches := listenerCaches(registry, sessions, nil, nil)
 	for i := range caches {
@@ -74,7 +73,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 	}
 
 	incomplete.Start()
-	waitFor(t, "the first read that could not complete", func() bool { return waits.armed() > 0 })
+	waitFor(t, "the first read that could not complete", func() bool { return waits.Rereads() > 0 })
 	if code, body := get("after the first failed read"); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("/healthz within the stale bound = %d %v, want 200 healthy", code, body)
 	}
@@ -191,9 +190,9 @@ func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
 // stream ends past every record it holds: its one record is purged. So each read's stream read
 // once its scan has ended finds the stream past what the read applied, and the read then reads the
 // newest record of its keys from the stream's leader (kvwatch's completeRead) on a closed
-// connection (closedLeaderReads), which fails, so no read completes. Its copy keeps nothing. It
-// measures on now and arms its waits through waits.
-func incompleteReadWatcher(t *testing.T, client *bus.Client, now func() time.Time, waits *heldRereads) *kvwatch.Watcher {
+// connection (kvwatchtest.ClosedLeaderReads), which fails, so no read completes. Its copy keeps
+// nothing. It measures on now and keeps its waits, unfired, on waits.
+func incompleteReadWatcher(t *testing.T, client *bus.Client, now func() time.Time, waits *kvwatchtest.HeldWaits) *kvwatch.Watcher {
 	t.Helper()
 	const bucket = "healthz-incomplete-read"
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
@@ -206,49 +205,9 @@ func incompleteReadWatcher(t *testing.T, client *bus.Client, now func() time.Tim
 	if err := client.JS().PurgeStream("KV_" + bucket); err != nil {
 		t.Fatalf("purge the bucket's stream: %v", err)
 	}
-	closed := testnats.Connect(t, client.Conn.ConnectedUrl())
-	closed.Close()
-	handle := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), closedLeaderReads{JetStream: kv.Streams(), closed: closed})
-	w := kvwatch.New("session registry", handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.after),
+	handle := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), kvwatchtest.ClosedLeaderReads(t, kv.Streams()))
+	w := kvwatch.New("session registry", handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	return w
 }
-
-// closedLeaderReads is a bucket's jetstream context whose connection, the one a read of the newest
-// record of its keys from the stream's leader sends on (bus.KeyValue.LastRevisionFromLeader), is
-// closed, while its stream reads and watches go through the open one it embeds.
-type closedLeaderReads struct {
-	jetstream.JetStream
-	closed *natsgo.Conn
-}
-
-func (s closedLeaderReads) Conn() *natsgo.Conn { return s.closed }
-
-// heldRereads is a kvwatch.AfterFunc that keeps every wait and fires none: the watcher's re-reads
-// wait for the test, which reads only how many re-reads of a failed read were armed (the 5 s wait
-// the first of a run of failed reads arms).
-type heldRereads struct {
-	mu      sync.Mutex
-	rereads int
-}
-
-func (h *heldRereads) after(d time.Duration, _ func()) kvwatch.Timer {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if d == 5*time.Second {
-		h.rereads++
-	}
-	return heldReread{}
-}
-
-func (h *heldRereads) armed() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.rereads
-}
-
-// heldReread is a wait heldRereads keeps, which never fires.
-type heldReread struct{}
-
-func (heldReread) Stop() bool { return true }

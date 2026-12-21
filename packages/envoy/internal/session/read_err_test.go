@@ -5,17 +5,14 @@ import (
 	"errors"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -117,23 +114,21 @@ func TestKnownSessionsReadErrReportsReadsThatCannotReadTheirNewestRecord(t *test
 // stores a record the read's scan does not deliver (failed), so the read's stream read once its
 // scan has ended finds that record past what the read applied, and the read then reads the newest
 // record of its keys from the stream's leader (kvwatch's completeRead) on a closed connection
-// (closedLeaderConn), which fails. The watcher's clock is the test's (advance), its waits never
-// fire, and rereads counts the re-reads its failed reads arm.
+// (kvwatchtest.ClosedLeaderReads), which fails. The watcher's clock is the test's (advance), and
+// waits keeps its waits unfired, counting the re-reads its failed reads arm.
 type leaderUnread struct {
-	window  *kvwatchtest.WindowWatch
-	handle  bus.KeyValue
-	mu      sync.Mutex
-	now     time.Time
-	rereads atomic.Int32
+	window *kvwatchtest.WindowWatch
+	handle bus.KeyValue
+	waits  kvwatchtest.HeldWaits
+	mu     sync.Mutex
+	now    time.Time
 }
 
 // newLeaderUnread is a leaderUnread over kv's bucket, its window let through as the test ends.
 func newLeaderUnread(t *testing.T, kv bus.KeyValue) *leaderUnread {
 	t.Helper()
-	closed := testnats.Connect(t, testnats.URL(t))
-	closed.Close()
 	u := &leaderUnread{window: kvwatchtest.NewWindowWatch(kv.WatchHandle()), now: time.Now()}
-	u.handle = bus.NewKeyValue(kv.Legacy(), u.window, closedLeaderConn{JetStream: kv.Streams(), closed: closed})
+	u.handle = bus.NewKeyValue(kv.Legacy(), u.window, kvwatchtest.ClosedLeaderReads(t, kv.Streams()))
 	t.Cleanup(u.window.LetThrough)
 	return u
 }
@@ -150,16 +145,9 @@ func (u *leaderUnread) advance(d time.Duration) {
 	u.now = u.now.Add(d)
 }
 
-// options are the watcher's: its clock, no stream probe, and waits that never fire, counting the
-// re-reads its failed reads arm.
+// options are the watcher's: its clock, no stream probe, and waits.
 func (u *leaderUnread) options() []kvwatch.Option {
-	return []kvwatch.Option{kvwatch.WithNow(u.clock), kvwatch.WithStreamProbeInterval(0),
-		kvwatch.WithAfterFunc(func(d time.Duration, _ func()) kvwatch.Timer {
-			if d == 5*time.Second {
-				u.rereads.Add(1)
-			}
-			return heldTimer{}
-		})}
+	return []kvwatch.Option{kvwatch.WithNow(u.clock), kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(u.waits.After)}
 }
 
 // failed stores value under key in kv's bucket in the read's window, lets the read begin, and
@@ -171,23 +159,8 @@ func (u *leaderUnread) failed(t *testing.T, kv bus.KeyValue, key string, value [
 		t.Fatalf("put %s in the read's window: %v", key, err)
 	}
 	u.window.Release()
-	testwait.Until(t, "the failed read's re-read to be armed", func() (int32, bool) {
-		armed := u.rereads.Load()
+	testwait.Until(t, "the failed read's re-read to be armed", func() (int, bool) {
+		armed := u.waits.Rereads()
 		return armed, armed > 0
 	})
 }
-
-// closedLeaderConn is a bucket's jetstream context whose connection, the one a read of the newest
-// record of its keys from the stream's leader sends on (bus.KeyValue.LastRevisionFromLeader), is
-// closed, while its stream reads and watches go through the open one it embeds.
-type closedLeaderConn struct {
-	jetstream.JetStream
-	closed *natsgo.Conn
-}
-
-func (s closedLeaderConn) Conn() *natsgo.Conn { return s.closed }
-
-// heldTimer is a wait that never fires.
-type heldTimer struct{}
-
-func (heldTimer) Stop() bool { return true }

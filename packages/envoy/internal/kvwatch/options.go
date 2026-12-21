@@ -61,7 +61,7 @@ func (b Backoff) Wait(n int) time.Duration {
 }
 
 // WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of the fixed
-// rereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
+// RereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
 // re-read armed since the last read that completed waits backoff.Wait(n). Each re-read of a watcher
 // is a new watch of the bucket's last message on each key, which the server serves by walking the
 // stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
@@ -88,7 +88,7 @@ type Timer interface{ Stop() bool }
 type AfterFunc func(d time.Duration, f func()) Timer
 
 // WithAfterFunc sets how the watcher arms its waits, time.AfterFunc by default: the unrepairedDelay
-// wait for a repair, the wait before a bucket is read again (rereadDelay after a timed-out scan or
+// wait for a repair, the wait before a bucket is read again (RereadDelay after a timed-out scan or
 // a re-read that failed to start, none after a recreate a stream read found, or the re-read
 // backoff's wait in place of either: WithRereadBackoff), the wait before a
 // scheduled read (WithScheduledRead), the wait before the next stream probe, a read's scan idle

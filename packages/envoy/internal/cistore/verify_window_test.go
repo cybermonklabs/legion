@@ -55,18 +55,7 @@ func TestAVerifyRequestStoredAsTheReadStartsIsListedOnceTheReadCompletes(t *test
 	if held {
 		t.Fatal("the watch's copy holds the verify request before its read began: the order this row forces did not hold")
 	}
-	window.Release()
-
-	// The read either follows its bucket at its scan's end, or waits past it for its consumer to
-	// deliver the request.
-	testwait.Until(t, "the read's scan to end: the read completes, or waits past it", func() (bool, bool) {
-		ended := watcher.Following() || waits.Waiting()
-		return ended, ended
-	})
-	if !watcher.Following() {
-		window.LetThrough()
-	}
-	kvwatchtest.AwaitFollowing(t, "the read to complete", watcher)
+	kvwatchtest.FinishHeldRead(t, window, waits, watcher)
 	listed, err := requests.list(testwait.Context(t), handle)
 	if err != nil {
 		t.Fatalf("list the verify requests once the read completed: %v", err)

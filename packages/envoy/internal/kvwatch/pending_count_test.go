@@ -94,7 +94,7 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	t.Parallel()
 	const held = "a.held-by-the-copy"
-	// The delay of the re-read a read that completes nothing arms (kvwatch's rereadDelay).
+	// The delay of the re-read a read that completes nothing arms (kvwatch.RereadDelay).
 	const rereadDelay = 5 * time.Second
 	stream := "KV_" + testBucketName
 	leaderRead := "$JS.API.STREAM.MSG.GET." + stream

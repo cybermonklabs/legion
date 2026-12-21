@@ -747,7 +747,7 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	// their streams on no period, so nothing else of theirs is armed there; the pass waits on the
 	// registry's timer clock, timers (Registry.timers), which is also its clock. Two fakes, so the
 	// move that ends the pass's scan does not fire the re-read the timed-out warm-up arms on scans
-	// (kvwatch's rereadDelay): the warm-up line read below is that warm-up's alone.
+	// (kvwatch.RereadDelay): the warm-up line read below is that warm-up's alone.
 	scans, timers := clocktest.New(registryClockStart), clocktest.New(registryClockStart)
 	records, logger := ownJSONLogs(t)
 	watchOn := []kvwatch.Option{

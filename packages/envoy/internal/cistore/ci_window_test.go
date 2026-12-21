@@ -45,18 +45,7 @@ func TestACIRecordAnotherWriterStoredAsTheReadStartsIsHeldOnceTheReadCompletes(t
 	if _, held := s.cached(key); held {
 		t.Fatal("this store's copy holds the other writer's record before its read began: the order this row forces did not hold")
 	}
-	window.Release()
-
-	// The read either follows its bucket at its scan's end, or waits past it for its consumer to
-	// deliver the record.
-	testwait.Until(t, "the read's scan to end: the read completes, or waits past it", func() (bool, bool) {
-		ended := s.watcher.Following() || waits.Waiting()
-		return ended, ended
-	})
-	if !s.watcher.Following() {
-		window.LetThrough()
-	}
-	kvwatchtest.AwaitFollowing(t, "the read to complete", s.watcher)
+	kvwatchtest.FinishHeldRead(t, window, waits, s.watcher)
 	st, ok := s.cachedState(key)
 	if !ok {
 		t.Fatalf("this store's copy holds no record of %s once its read completed: the summary loop does not see the head", key)

@@ -84,19 +84,7 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 	if err := joins(); err == nil {
 		t.Fatal("this store's copy of the chunks joins the other listener's manifest before its read began: the order this row forces did not hold")
 	}
-	window.Release()
-
-	// The read either follows its bucket at its scan's end, or waits past it for its consumer to
-	// deliver the chunks and the manifest.
-	watcher := known.watch()
-	testwait.Until(t, "the read's scan to end: the read completes, or waits past it", func() (bool, bool) {
-		ended := watcher.Following() || waits.Waiting()
-		return ended, ended
-	})
-	if !watcher.Following() {
-		window.LetThrough()
-	}
-	kvwatchtest.AwaitFollowing(t, "the read to complete", watcher)
+	kvwatchtest.FinishHeldRead(t, window, waits, known.watch())
 	if !known.Opened() {
 		t.Fatal("the store does not answer once its read completed")
 	}

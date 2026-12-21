@@ -1282,9 +1282,9 @@ func TestAFailedRewatchLeavesAFollowingWatcherServing(t *testing.T) {
 }
 
 // A read whose scan delivers nothing for the idle timeout removes nothing, and the watcher reads
-// the bucket again itself after rereadDelay: the watcher still runs, so nothing else -- no terminal
-// error, no self-health rebuild -- would start that read. A re-read whose setup fails is armed
-// again; a newer read or a Stop makes the armed one read nothing.
+// the bucket again itself after kvwatch.RereadDelay: the watcher still runs, so nothing else -- no
+// terminal error, no self-health rebuild -- would start that read. A re-read whose setup fails is
+// armed again; a newer read or a Stop makes the armed one read nothing.
 func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
 	t.Parallel()
 	// timedOut starts a watcher whose first read stalls after one record and times out at its
