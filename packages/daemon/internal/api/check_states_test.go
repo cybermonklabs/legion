@@ -186,10 +186,10 @@ func TestATestersVerdictNamingNoHeadMovesTheIssueWhereItsTestRecordCarriesNoSeri
 
 // Where the tester's test record carries no serial and its verdict moved the issue, a repeat moves
 // nothing. The same pass sent again keeps its key, since a pass raises no pass of the task, and is
-// answered 409 HANDOFF_ALREADY_RECORDED. The same fail sent again finds the pass its own return
-// raised, which is in the key, so the workflow core answers it 409 HANDOFF_NOT_CURRENT_PHASE. The
-// same report with the other verdict is another completion, sent after the phase moved, and is
-// refused 409 HANDOFF_NOT_CURRENT_PHASE.
+// answered 409 HANDOFF_ALREADY_RECORDED. The same fail sent again carries the pass its own return
+// raised in its key, and the route finds it under its key at the pass before, so it is answered
+// 409 HANDOFF_ALREADY_RECORDED too. The same report with the other verdict is another completion,
+// sent after the phase moved, and is refused 409 HANDOFF_NOT_CURRENT_PHASE.
 func TestATestersRepeatAfterItsVerdictMovedTheIssueMovesNothing(t *testing.T) {
 	const issue = "LEGION-208"
 	for _, tc := range []struct {
@@ -197,7 +197,7 @@ func TestATestersRepeatAfterItsVerdictMovedTheIssueMovesNothing(t *testing.T) {
 		at                     phase.Phase
 	}{
 		{"pass", "fail", "HANDOFF_ALREADY_RECORDED", phase.Reviewing},
-		{"fail", "pass", "HANDOFF_NOT_CURRENT_PHASE", phase.Implementing},
+		{"fail", "pass", "HANDOFF_ALREADY_RECORDED", phase.Implementing},
 	} {
 		t.Run(tc.verdict, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)

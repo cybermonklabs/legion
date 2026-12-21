@@ -556,21 +556,42 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	counted := fmt.Sprint(pass)
-	if position.task != "" {
-		counted = position.task + ":" + counted
+	keyAt := func(at int) string {
+		counted := fmt.Sprint(at)
+		if position.task != "" {
+			counted = position.task + ":" + counted
+		}
+		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+			entry, req.Commit, req.Verdict)
+		if req.ReturnTo != nil {
+			key += fmt.Sprintf(":%d", *req.ReturnTo)
+		}
+		if len(req.FailedTasks) > 0 {
+			key += failedTasksKey(req.FailedTasks)
+		}
+		return key
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-		entry, req.Commit, req.Verdict)
+	eventID := keyAt(pass)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
 	}
-	if len(req.FailedTasks) > 0 {
-		eventID += failedTasksKey(req.FailedTasks)
+	// A tester's completion of a step its task has left, where its row there holds the completion
+	// that step took, is one the workflow core refuses as not current: its left-phase rule takes
+	// only a report the step never took. It may be that completion sent again after the move back it
+	// caused, and the move back raised the task's pass, which is part of the key, so it is also read
+	// under its key at each lower pass. Either way it is answered before its record is written, since
+	// a record written for it would stand as the phase's newest. A completion at the step the task
+	// stands at keeps its own pass's key alone, so a report the step takes again at the same commit
+	// is a fact of its own.
+	leftTaken := recordBacked && role == claim.RoleTester && of != stands && position.roleRow(role).Completed()
+	keys := []string{eventID}
+	if leftTaken {
+		for lower := pass - 1; lower >= 0; lower-- {
+			keys = append(keys, keyAt(lower))
+		}
 	}
-	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
+	applied, err := intake.Applied(r.Context(), s.pool, "api", keys)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
@@ -591,6 +612,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
 		return
 	}
+	for i, key := range keys[1:] {
+		if applied[key] {
+			s.completionAlreadyRecorded(w, r, role, position.task, of, pass-1-i, received)
+			return
+		}
+	}
 	if finished {
 		refusal := finishedTaskCompletion(grant.Role, grant.Issue, position.task, position.taskState)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -600,6 +627,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// task, so its report is refused here, past the key a retry of a report taken before the stop is
 	// answered by, and before the record is written.
 	if refusal := stoppedTaskReport(position, role, of); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
+	if leftTaken {
+		refusal := intake.NotCurrentPhase(role, position.standsAt(), grant.Issue)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
