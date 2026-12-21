@@ -1141,8 +1141,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}))
 
 		// postAndWaitErr sends a message to target, a role whose claim the case seeded for holder,
-		// whose send the stub refuses: role_not_kept leaves attempt 1 waiting for a holder, pending
-		// and owing no receipt yet, and maybe_stored settles it failed.
+		// whose send the stub refuses (r4NativeListenerReasonRoleAttempt).
 		postAndWaitErr := func(target, holder, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
 			bound := r4ListenerReasonMaybeStoredWindowBound
@@ -1203,11 +1202,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
 			})
 			r4NativeObserveWindowAnswer(&out.windows, tag, aObs, window.end(t))
-			plan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"}
-			if roleNotKept {
-				plan.State = "pending"
-			}
-			out.predicted["window:"+tag] = r4NativeMessageWritePrediction(outID.ID, true, target, holder, plan)
+			out.plans["window:"+tag], out.predicted["window:"+tag] = r4NativeMessagePlanFor(outID.ID, target, holder, r4NativeListenerReasonRoleAttempt(roleNotKept))
 			if roleNotKept {
 				if !settledCreatedAt.Equal(aged.agedAt) {
 					t.Errorf("%s %s settled created_at=%s, want aged %s", role, tag, settledCreatedAt.UTC().Format(time.RFC3339Nano), aged.agedAt.UTC().Format(time.RFC3339Nano))
@@ -1743,9 +1738,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			cfg.AnswerConfigs[name] = answer
 		}
 		if !toHead {
-			return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
-				c.Fixture.AttemptPlans, c.Fixture.Predicted = r.plans, r.predicted
-			})
+			return r4NativeListenerReasonWindowsWToB(cfg, r.plans, r.predicted)
 		}
 		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
 			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
@@ -1838,6 +1831,26 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 	for _, form := range r4NativeIdentifierForms("CLRID") {
 		t.Run(form.name, func(t *testing.T) { r4NativeClientRefusalLogConsumersForm(t, h, form) })
 	}
+}
+
+// r4NativeListenerReasonRoleAttempt is attempt 1 of a listener-reason message to a role whose
+// claim the case seeded, whose send the stub refuses: role_not_kept leaves it waiting for a
+// holder, pending and owing no receipt yet, and maybe_stored settles it failed.
+func r4NativeListenerReasonRoleAttempt(roleNotKept bool) identifierWToBPlannedAttempt {
+	if roleNotKept {
+		return identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"}
+	}
+	return identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"}
+}
+
+// r4NativeListenerReasonWindowsWToB is cfg, the listener-reason windows' W-to-B comparison, with
+// the attempts and write_recipients B's run planned and predicted, by answer, from its inputs: the
+// d27 roles' messages (r4NativeListenerReasonRoleAttempt), the resumed session's message and the
+// setup writes.
+func r4NativeListenerReasonWindowsWToB(cfg r4ComparisonConfig, plans map[string][]identifierWToBPlannedAttempt, predicted map[string]identifierWToBPrediction) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		c.Fixture.AttemptPlans, c.Fixture.Predicted = plans, predicted
+	})
 }
 
 // r4NativeListenerReasonPlans is, by answer, the attempts a listener-reason tag's message to its

@@ -30,12 +30,44 @@ import (
 
 // r4NativeAttemptSet is what a case observed of one write's attempts; plans, by answer name, the
 // attempts the case's own inputs make B record for that answer's write (WB-1's
-// identifierWToBFixture.AttemptPlans); and predicted, by answer name, the write_recipients those
-// inputs predict for it (identifierWToBFixture.Predicted).
+// identifierWToBFixture.AttemptPlans); predicted, by answer name, the write_recipients those
+// inputs predict for it (identifierWToBFixture.Predicted); and roleRoutes, by answer name, the role
+// the case claimed before that answer's write (identifierWToBFixture.RoleRoutes).
 type r4NativeAttemptSet struct {
-	obs       r4Observation
-	plans     map[string][]identifierWToBPlannedAttempt
-	predicted map[string]identifierWToBPrediction
+	obs        r4Observation
+	plans      map[string][]identifierWToBPlannedAttempt
+	predicted  map[string]identifierWToBPrediction
+	roleRoutes map[string]identifierWToBRoleRoute
+}
+
+// r4NativePlannedFor is plans as attempts to target: to a role, each names the role and holder,
+// the session the case makes the role resolve to ("" for none); to a session, plans as they are.
+func r4NativePlannedFor(target, holder string, plans ...identifierWToBPlannedAttempt) []identifierWToBPlannedAttempt {
+	role, isRole := strings.CutPrefix(target, "role:")
+	if !isRole {
+		return plans
+	}
+	out := slices.Clone(plans)
+	for i := range out {
+		out[i].Role, out[i].Holder = role, holder
+	}
+	return out
+}
+
+// r4NativeMessagePlanFor is the planned attempts of a message the case's write created, messageID,
+// to target resolving to holder (r4NativePlannedFor), and the write_recipients B's answer to that
+// write names for them (r4NativeMessageWritePrediction).
+func r4NativeMessagePlanFor(messageID, target, holder string, plans ...identifierWToBPlannedAttempt) ([]identifierWToBPlannedAttempt, identifierWToBPrediction) {
+	planned := r4NativePlannedFor(target, holder, plans...)
+	return planned, r4NativeMessageWritePrediction(messageID, true, target, holder, planned...)
+}
+
+// planMessage sets s's plans and prediction to answer's alone: the attempts of message messageID,
+// which answer's write created, to target resolving to holder (r4NativeMessagePlanFor).
+func (s *r4NativeAttemptSet) planMessage(answer, messageID, target, holder string, plans ...identifierWToBPlannedAttempt) {
+	planned, predicted := r4NativeMessagePlanFor(messageID, target, holder, plans...)
+	s.plans = map[string][]identifierWToBPlannedAttempt{answer: planned}
+	s.predicted = map[string]identifierWToBPrediction{answer: predicted}
 }
 
 // r4NativeListenerAttempt is attempt number attempt of a send in mode delivery to a session the
@@ -553,7 +585,7 @@ func r4NativeAttemptWToB(t *testing.T, w, b r4NativeAttemptSet) r4ComparisonConf
 		return cfg
 	}
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
-		c.Fixture.AttemptPlans, c.Fixture.Predicted = b.plans, b.predicted
+		c.Fixture.AttemptPlans, c.Fixture.Predicted, c.Fixture.RoleRoutes = b.plans, b.predicted, b.roleRoutes
 	})
 }
 
@@ -2077,7 +2109,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 	readEffects := readWindow.end(t)
 	attempts = r4NativeCaptureAttemptSet(t, s, cOut.ID, mOut.ID, start, sendsBefore)
 	attempts.obs.Answers = map[string]identifierObservedAnswer{"comment": cObs, "message": mObs, "message_read": readObs}
-	attempts.plans = r4NativeMentionAndMessagePlans(delivery)
+	attempts.plans = r4NativeMentionAndMessagePlans(target, delivery)
 	attempts.predicted = r4NativeMentionAndMessagePredictions(cOut.ID, mOut.ID, target, attempts.plans)
 	r4ObserveWindow(&attempts.obs, "comment", commentEffects)
 	r4ObserveWindow(&attempts.obs, "message", messageEffects)
@@ -2086,14 +2118,22 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 }
 
 // r4NativeMentionAndMessagePlans is, by answer, the attempts r4NativePostMentionAndMessage's comment
-// and message, in mode delivery, make B record. Every caller gives a target B resolves to no
-// session, which the helper requires of the mention's resolve error and the message's delivery
-// error, so the mention's attempt 1 stays pending and the message's attempt 1 fails.
-func r4NativeMentionAndMessagePlans(delivery string) map[string][]identifierWToBPlannedAttempt {
+// and message, to target in mode delivery, make B record. Every caller gives a target B resolves to
+// no session, which the helper requires of the mention's resolve error and the message's delivery
+// error, so the mention's attempt 1 stays pending, the message's attempt 1 fails, and a role
+// target's attempts name no holder.
+func r4NativeMentionAndMessagePlans(target, delivery string) map[string][]identifierWToBPlannedAttempt {
 	return map[string][]identifierWToBPlannedAttempt{
-		"comment": {{Attempt: 1, Delivery: delivery, State: "pending"}},
-		"message": {{Attempt: 1, Delivery: delivery, State: "failed"}},
+		"comment": r4NativePlannedFor(target, "", identifierWToBPlannedAttempt{Attempt: 1, Delivery: delivery, State: "pending"}),
+		"message": r4NativePlannedFor(target, "", identifierWToBPlannedAttempt{Attempt: 1, Delivery: delivery, State: "failed"}),
 	}
+}
+
+// r4NativeUnrecordedHolderRoutes is, for slot-d/read's comment and message, the role the case
+// claimed for holder, a session no session registration names (wtobRoleHolderUnrecorded).
+func r4NativeUnrecordedHolderRoutes(role, holder string) map[string]identifierWToBRoleRoute {
+	route := identifierWToBRoleRoute{Role: role, Claim: wtobRoleHolderUnrecorded, Holder: holder}
+	return map[string]identifierWToBRoleRoute{"comment": route, "message": route}
 }
 
 // r4NativeMentionAndMessagePredictions is the write_recipients B's answers to
@@ -3163,9 +3203,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 			attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
 			// B's preflight resolves the session, which advertises steer, and the listener refuses
 			// the send its re-registration left without steer: attempt 1 fails for that session.
-			plan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "steer", State: "failed"}
-			attempts.plans = map[string][]identifierWToBPlannedAttempt{"message": {plan}}
-			attempts.predicted = map[string]identifierWToBPrediction{"message": r4NativeMessageWritePrediction(mOut.ID, true, "session:"+sid, sid, plan)}
+			attempts.planMessage("message", mOut.ID, "session:"+sid, sid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "steer", State: "failed"})
 			r4ObserveWindow(&attempts.obs, "message", window.end(t))
 			return *mPtr, *rPtr, attempts, mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 		}
@@ -3259,6 +3297,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		claimRev := r4NativeRoleClaimRevision(t, s.Probes.NATSJetStream, roleName)
 		resolveErr, msgErr, receiptErr, readCopyErr, attempts := r4NativePostMentionAndMessage(
 			t, h, s, issueKey, "role:"+roleName, "aside", "slotd-read")
+		attempts.roleRoutes = r4NativeUnrecordedHolderRoutes(roleName, holderID)
 		return slotDObs{
 			roleAns: roleAns,
 			obs: r4Observation{
@@ -3888,8 +3927,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			// The stub names cleanSid the role's live holder, and the listener keeps nothing for the
 			// role-marked send, so attempt 1 waits for a holder, pending for cleanSid, and owes no
 			// receipt until the Retry settles it.
-			attempts.predicted = map[string]identifierWToBPrediction{"create": r4NativeMessageWritePrediction(mOut.ID, true, "role:"+dispRole, cleanSid,
-				identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})}
+			attempts.planMessage("create", mOut.ID, "role:"+dispRole, cleanSid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
 			r4ObserveWindow(&attempts.obs, "create", createEffects)
 			r4ObserveWindow(&attempts.obs, "read", readEffects)
 			return dispSendObs{
@@ -5223,8 +5261,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
 					// The stub names cleanSid the role's live holder, and the try the case observes is the
 					// one the cut hit, whose send the listener refused: attempt 1 failed for cleanSid.
-					attempts.predicted = map[string]identifierWToBPrediction{"message": r4NativeMessageWritePrediction(mOut.ID, true, "role:"+roleName, cleanSid,
-						identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})}
+					attempts.planMessage("message", mOut.ID, "role:"+roleName, cleanSid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})
 					r4ObserveWindow(&attempts.obs, "message", window.end(t))
 					return d06DispObs{
 						msgErr:        *mPtr,
@@ -5508,6 +5545,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	}
 
 	type bucketOpenObs struct {
+		issueKey     string
 		publishErr   string
 		otherSent    bool
 		openWasHeld  bool
@@ -5679,6 +5717,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			outboxHasLog: hasWords,
 			logs:         logs,
 			obs:          obs,
+			issueKey:     issueKey,
 		}
 	}
 
@@ -5748,9 +5787,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	}
 	if wObs != nil && bObs != nil {
 		r4NativeBindAnswerValues(&wb, *wObs, *bObs)
-		wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
-			c.Fixture.Predicted = map[string]identifierWToBPrediction{"comment": r4NativeBucketOpenCommentPrediction(roleName, holderID)}
-		})
+		wb = r4NativeBucketOpenWToB(wb, bo.issueKey, roleName, holderID)
 	}
 	r4NativeBindAnswerValues(&bh, *lObs, hObs.obs)
 	r4NativeFormTriple(t, raw, form, "r4/target-read/holder-bucket-open", wObs, bObs, hObs.obs, wb, bh)
@@ -5760,12 +5797,16 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	}
 }
 
-// r4NativeBucketOpenCommentPrediction is the write_recipients B names for holder-bucket-open's
-// comment, a person's comment on an issue the case routed to role, whose claim it seeded for
-// holder: the comment's comment.created event, and the role's forward, which B cannot resolve
-// while the case withholds the session bucket's open, so B names the seeded holder in state
-// unknown and the audience unknown.
-func r4NativeBucketOpenCommentPrediction(role, holder string) identifierWToBPrediction {
-	return wtobPredictEvents(wtobPredictedEventOf("comment.created")).
-		with(expectedRecipientItem{Kind: "role", ID: role, State: "unknown", SessionID: &holder}).Unknown()
+// r4NativeBucketOpenWToB is cfg, holder-bucket-open's W-to-B comparison, with the role route its
+// setup gives issue before the comment, a role whose claim it seeded for holder and whose
+// resolution it withheld (wtobRoleUnresolved), and the comment's write_recipients: its
+// comment.created event, and the role's forward, which B cannot resolve while the case withholds
+// the session bucket's open, so B names the seeded holder in state unknown and the audience
+// unknown.
+func r4NativeBucketOpenWToB(cfg r4ComparisonConfig, issue, role, holder string) r4ComparisonConfig {
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+		c.Fixture.RoleRoutes = map[string]identifierWToBRoleRoute{"comment": {Issue: issue, Role: role, Claim: wtobRoleUnresolved, Holder: holder}}
+		c.Fixture.Predicted = map[string]identifierWToBPrediction{"comment": wtobPredictEvents(wtobPredictedEventOf("comment.created")).
+			with(expectedRecipientItem{Kind: "role", ID: role, State: "unknown", SessionID: &holder}).Unknown()}
+	})
 }
