@@ -49,6 +49,8 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		const generation = 7
 		r.seedBound(child, generation, "Polish the telescope mirror")
 		r.refusedStatus(child.Key, "triage", "backlog", "only a person or the project's controller")
+		r.refusedStatusBy(r.unrelated, child.Key, "triage", "todo", "managing architect's proven session")
+		r.noStart(child.Key)
 		original := r.todo(child)
 		if got := r.state().Issues[child.Key]; got.Generation != generation || got.Status != "todo" {
 			t.Fatalf("the architect's todo left bound child %s at generation %d, status %s; want generation %d, todo", child.Key, got.Generation, got.Status, generation)
@@ -65,6 +67,7 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		r.checkStartAcrossBoot(child.Key, generation, original)
 
 		r.refusedStatus(child.Key, "in_progress", "todo", "already started")
+		r.formerOperationsRefused(child.Key)
 		paused := r.create(asPerson, "Realign the guide rails", map[string]any{"parent": r.parent.Key})
 		parked := r.setStatus(paused.Key, "backlog")
 		r.applied(r.newestEvent(paused.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parked.LastSeq }))
@@ -126,11 +129,17 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 type childStartOnceRig struct {
 	*personHandoverRig
 	parent    scratchIssue
-	architect string
-	writer    *http.Client
+	architect statusWriter
+	unrelated statusWriter
 	js        jetstream.JetStream
 	stream    jetstream.Stream
 	restart   func()
+}
+
+// statusWriter is a session that writes Dispatch statuses under its own broker identity.
+type statusWriter struct {
+	session string
+	client  *http.Client
 }
 
 func newChildStartOnceRig(t *testing.T) *childStartOnceRig {
@@ -181,11 +190,13 @@ func newChildStartOnceRig(t *testing.T) *childStartOnceRig {
 	boot()
 	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v2/projects/"+project+"/legion/daemon", map[string]string{"state_url": stateURL}, nil, asPerson)
 	grant := r.admit(r.parent.Key)
-	r.architect = r.architects[r.parent.Key].session
+	r.architect.session = r.architects[r.parent.Key].session
 	r.registerGate(r.parent.Key, r.parent.PrimaryArtifactID, grant)
 	r.ready(r.parent.Key)
 	r.awaitArchitectPublished()
-	r.writer = childStartArchitectClient(t, broker, r.architect)
+	r.architect.client = childStartArchitectClient(t, broker, r.architect.session)
+	r.unrelated.session = "ses-unrelated-" + strings.ToLower(randomSuffix(t))
+	r.unrelated.client = childStartArchitectClient(t, broker, r.unrelated.session)
 	return r
 }
 
@@ -270,7 +281,7 @@ func (r *childStartOnceRig) awaitArchitectPublished() {
 		}
 		dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+r.parent.Key+"/role-holder-session-set", nil, &roles, asPerson)
 		for _, holder := range roles.Holders {
-			if holder.Role == "architect" && holder.Session == r.architect {
+			if holder.Role == "architect" && holder.Session == r.architect.session {
 				return true
 			}
 		}
@@ -288,7 +299,7 @@ func (r *childStartOnceRig) todo(child scratchIssue) *jetstream.RawStreamMsg {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, answer := r.patchAsArchitect(child.Key, "todo")
+	status, answer := r.patchStatus(r.architect, child.Key, "todo")
 	var updated scratchIssue
 	if status != http.StatusOK || json.Unmarshal(answer, &updated) != nil || updated.Key != child.Key || updated.Status != "todo" || updated.LastSeq <= child.LastSeq {
 		t.Fatalf("architect's todo for %s = HTTP %d %s; want a committed todo", child.Key, status, answer)
@@ -321,19 +332,19 @@ func (r *childStartOnceRig) todo(child scratchIssue) *jetstream.RawStreamMsg {
 	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Actor.scratchActor != (scratchActor{Kind: "session", ID: r.architect}) || !payload.Actor.Proven || payload.Issue.Status != "todo" || !payload.Issue.StatusRights {
+	if payload.Actor.scratchActor != (scratchActor{Kind: "session", ID: r.architect.session}) || !payload.Actor.Proven || payload.Issue.Status != "todo" || !payload.Issue.StatusRights {
 		t.Fatalf("Dispatch did not publish the proven architect's authorized todo: %s", envelope.Payload)
 	}
 	r.applied(event)
 	return message
 }
 
-func (r *childStartOnceRig) patchAsArchitect(key, status string) (int, []byte) {
+func (r *childStartOnceRig) patchStatus(by statusWriter, key, status string) (int, []byte) {
 	t := r.t
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
 		"status": status,
-		"actor":  scratchActor{Kind: "session", ID: r.architect},
+		"actor":  scratchActor{Kind: "session", ID: by.session},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -343,9 +354,9 @@ func (r *childStartOnceRig) patchAsArchitect(key, status string) (int, []byte) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := r.writer.Do(request)
+	response, err := by.client.Do(request)
 	if err != nil {
-		t.Fatalf("architect requests %s for %s: %v", status, key, err)
+		t.Fatalf("session %s requests %s for %s: %v", by.session, status, key, err)
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
@@ -356,27 +367,59 @@ func (r *childStartOnceRig) patchAsArchitect(key, status string) (int, []byte) {
 }
 
 func (r *childStartOnceRig) refusedStatus(key, current, requested, reason string) {
+	r.t.Helper()
+	r.refusedStatusBy(r.architect, key, current, requested, reason)
+}
+
+func (r *childStartOnceRig) refusedStatusBy(by statusWriter, key, current, requested, reason string) {
 	t := r.t
 	t.Helper()
 	before := r.issue(key)
 	if before.Status != current {
-		t.Fatalf("%s is %s before the architect requests %s, want %s", key, before.Status, requested, current)
+		t.Fatalf("%s is %s before session %s requests %s, want %s", key, before.Status, by.session, requested, current)
 	}
-	status, answer := r.patchAsArchitect(key, requested)
+	status, answer := r.patchStatus(by, key, requested)
 	var refusal struct{ Code, Error string }
 	if status != http.StatusForbidden || json.Unmarshal(answer, &refusal) != nil ||
 		refusal.Code != "STATUS_WRITE_NOT_PERMITTED" || !strings.Contains(refusal.Error, reason) {
-		t.Fatalf("architect's %s to %s on %s = HTTP %d %s; want STATUS_WRITE_NOT_PERMITTED naming %q", current, requested, key, status, answer, reason)
+		t.Fatalf("session %s's %s to %s on %s = HTTP %d %s; want STATUS_WRITE_NOT_PERMITTED naming %q", by.session, current, requested, key, status, answer, reason)
 	}
 	if got := r.issue(key); got.Status != current {
 		t.Fatalf("Dispatch changed %s to %s after refusing %s, want %s", key, got.Status, requested, current)
 	}
 	for _, event := range r.issueEvents(key) {
-		if event.Seq > before.LastSeq && event.Type == "issue.updated" && event.Actor == (scratchActor{Kind: "session", ID: r.architect}) {
+		if event.Seq > before.LastSeq && event.Type == "issue.updated" && event.Actor == (scratchActor{Kind: "session", ID: by.session}) {
 			t.Fatalf("refused %s wrote Dispatch event %s on %s", requested, event.factID(), key)
 		}
 	}
-	t.Logf("Dispatch refused the architect's %s to %s on %s: %s", current, requested, key, refusal.Error)
+	t.Logf("Dispatch refused session %s's %s to %s on %s: %s", by.session, current, requested, key, refusal.Error)
+}
+
+// formerOperationsRefused calls the routes release_children and park_child called, as a plugin of
+// the release before sends them, and holds the started child to its one start.
+func (r *childStartOnceRig) formerOperationsRefused(key string) {
+	t := r.t
+	t.Helper()
+	starts, status := r.startCount(key), r.issue(key).Status
+	for _, call := range []struct {
+		path string
+		body any
+	}{
+		{"/legion/v1/waves/release", map[string]any{"grantId": "grant-of-the-release-before", "issues": []string{key}}},
+		{"/legion/v1/children/park", map[string]any{"grantId": "grant-of-the-release-before", "issue": key}},
+	} {
+		code, answer := r.d.request(http.MethodPost, call.path, call.body, false)
+		var refusal struct{ Code, Error string }
+		if code != http.StatusGone || json.Unmarshal(answer, &refusal) != nil || refusal.Code != "ROUTE_REMOVED" {
+			t.Fatalf("POST %s for %s = HTTP %d %s; want 410 ROUTE_REMOVED", call.path, key, code, answer)
+		}
+	}
+	if got := r.startCount(key); got != starts {
+		t.Fatalf("the former operations made %d more step starts of %s", got-starts, key)
+	}
+	if got := r.issue(key).Status; got != status {
+		t.Fatalf("the former operations moved %s from %s to %s in Dispatch", key, status, got)
+	}
 }
 
 func (r *childStartOnceRig) replay(original *jetstream.RawStreamMsg) {
