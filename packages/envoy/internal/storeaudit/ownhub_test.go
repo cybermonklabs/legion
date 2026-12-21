@@ -384,17 +384,6 @@ func (w *ownHubWatch) servedAt(res *result, i int) (time.Time, bool) {
 	return w.starts[i].began.Add(after), true
 }
 
-// startOf is the index of the start a time falls in: the last that began at or before it.
-func (w *ownHubWatch) startOf(at time.Time) int {
-	i := -1
-	for n, s := range w.starts {
-		if !s.began.After(at) {
-			i = n
-		}
-	}
-	return i
-}
-
 // outboxEvents are the outbox's messages, in the order the admin received them.
 func (w *ownHubWatch) outboxEvents() []watchedEvent {
 	w.mu.Lock()
@@ -542,68 +531,36 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 			t.Errorf("%s reached no open site %s, whose store the hub holds", at, site.SiteKey)
 		}
 	}
-	judgeMarks(t, at, list, release, p, run, res, w)
+	judgeMarks(t, at, list, release, p, run, held, res)
 }
 
-// judgeMarks fails t where a site's mark of start or after-readiness differs from what the run
-// shows: a site marked start that opens a store outside R's start set; a store outside the set
-// requested while the process served, with an open site of the process on it not marked
-// after-readiness; and a store requested before the serving point whose every open site of the
-// process is marked after-readiness. A probe is outside these marks: a probed store is never in
-// R's start set, and the process may probe it at any time (dispatch://INFRA-9444/spec, R2).
-func judgeMarks(t *testing.T, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, res *result, w *ownHubWatch) {
+// judgeMarks fails t where a site's mark differs from what the run shows. Marks are judged only on
+// stores outside R's start set, which the own hub lacks: a site is reached after readiness when
+// its process reaches its serving point on a hub that lacks the site's store
+// (dispatch://INFRA-9444/spec, "The audit target"). So a reached open site of such a store marked
+// start fails, and one marked after-readiness fails where a start served no point. The order of a
+// request and the serving point's first answer is no part of the judgement.
+func judgeMarks(t *testing.T, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result) {
 	t.Helper()
 	startSet := release.StartSet(p.Name, run)
-	opens := map[string][]string{}
+	var unserved []int
+	for i, start := range res.Starts {
+		if start.ServedAfter == "" {
+			unserved = append(unserved, i+1)
+		}
+	}
 	for _, site := range list.Sites {
+		if slices.Contains(startSet, site.Store) || slices.Contains(held, site.Store) || !res.reached[site.SiteKey] {
+			continue
+		}
 		for _, r := range reachesOf(site, p.Name, run) {
-			if r.Use != storesites.UseOpen {
-				continue
-			}
-			opens[site.Store] = append(opens[site.Store], r.When)
-			if r.When == storesites.WhenStart && res.reached[site.SiteKey] && !slices.Contains(startSet, site.Store) {
+			switch {
+			case r.Use != storesites.UseOpen:
+			case r.When == storesites.WhenStart:
 				t.Errorf("%s reached %s, a site marked start that opens %s, which is outside R's start set %v", at, site.SiteKey, site.Store, startSet)
+			case r.When == storesites.WhenAfterReadiness && len(unserved) > 0:
+				t.Errorf("%s reached %s, marked after-readiness, on %s, which the hub lacks, and served no point at start %v: the site holds its readiness", at, site.SiteKey, site.Store, unserved)
 			}
 		}
 	}
-	serving := map[string]bool{}
-	before := map[string]string{}
-	for _, record := range res.records {
-		sent := time.Unix(0, record.Time)
-		i := w.startOf(sent)
-		served, ok := w.servedAt(res, i)
-		if record.Store == "" || i < 0 || !ok {
-			continue
-		}
-		if !sent.Before(served) {
-			serving[record.Store] = true
-		} else if _, seen := before[record.Store]; !seen {
-			before[record.Store] = fmt.Sprintf("%s%s on %s at start %d, %s after its start and %s before its serving point, from %s",
-				record.Method, record.Verb, record.Store, i+1, sent.Sub(w.starts[i].began).Round(time.Millisecond), served.Sub(sent).Round(time.Millisecond), callers(record))
-		}
-	}
-	for _, store := range slices.Sorted(maps.Keys(serving)) {
-		if slices.Contains(startSet, store) {
-			continue
-		}
-		if slices.ContainsFunc(opens[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
-			t.Errorf("%s requested %s while it served, a store outside R's start set, and the register marks an open site of it on that store %v, not each after-readiness", at, store, opens[store])
-		}
-	}
-	for _, store := range slices.Sorted(maps.Keys(before)) {
-		if len(opens[store]) > 0 && !slices.ContainsFunc(opens[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
-			t.Errorf("%s requested %s before its serving point, and the register marks each open site of it on that store after-readiness: the first such request, %s", at, store, before[store])
-		}
-	}
-}
-
-// callers are the module's functions on a record's stack, outward from the callee.
-func callers(r siteRecord) string {
-	var functions []string
-	for _, frame := range r.Frames {
-		if strings.HasPrefix(frame.Function, modulePath+"/") || strings.HasPrefix(frame.Function, "main.") {
-			functions = append(functions, strings.TrimPrefix(frame.Function, modulePath+"/"))
-		}
-	}
-	return strings.Join(functions, " < ")
 }
