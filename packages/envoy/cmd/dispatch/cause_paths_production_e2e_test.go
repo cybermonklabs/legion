@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/causepaths"
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx/longtxtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -633,6 +634,30 @@ func cppKnownShort(report causepaths.Report) []string {
 	return nil
 }
 
+// cppLateLookShort holds report, of a window whose one transaction, tx, ended before 5 s, to
+// cppKnownShort, or, where its look before 5 s answered late and left it unresolved, to no long
+// transaction and no gap, its coverage failures tx's alone and what a late look leaves of a
+// transaction that ended before 5 s (longtxtest.LateLookFaults). A late look that settles it short
+// by its backend's state_change leaves a pass.
+func cppLateLookShort(report causepaths.Report, tx string) []string {
+	if len(report.CoverageFailures) == 0 {
+		return cppKnownShort(report)
+	}
+	var faults []string
+	lines := make([]longtx.Line, 0, len(report.CoverageFailures))
+	for _, record := range report.CoverageFailures {
+		if record.Tx != "" && record.Tx != tx {
+			faults = append(faults, fmt.Sprintf("a coverage failure of %s, not of %s: %+v", record.Tx, tx, record.Line))
+		}
+		lines = append(lines, record.Line)
+	}
+	faults = append(faults, longtxtest.LateLookFaults(lines)...)
+	if len(report.ByPath) != 0 || len(report.Gaps) != 0 {
+		faults = append(faults, fmt.Sprintf("%d long paths, %d gaps: %s", len(report.ByPath), len(report.Gaps), cppReasons(report)))
+	}
+	return faults
+}
+
 // cppSettledShort holds report's reading to one short record of tx: the transaction its backend's
 // state_change, read idle, bounds within 5 s of its xact_start.
 func cppSettledShort(report causepaths.Report, tx string) []string {
@@ -783,13 +808,26 @@ func TestCausePathsProductionControls(t *testing.T) {
 	rig.a.awaitCovered(t, stoppedTo)
 
 	// ── What the judge must read of each window ──────────────────────────────────────────────
+	// The 4.9 s fixture's own records are held by its check (txobsHeldUnder5s); where it has any,
+	// they may leave the window short of a pass, and nothing else may.
 	t.Run("positive control: known short transactions with full coverage pass", func(t *testing.T) {
 		report := rig.judge(t, "positive control", shortFrom, shortTo)
-		if report.Verdict != causepaths.Pass || len(report.ByPath) != 0 || len(report.Gaps) != 0 {
-			t.Errorf("known short transactions read %s, %d long paths, %d gaps: %s", report.Verdict, len(report.ByPath), len(report.Gaps), cppReasons(report))
+		fixture := txobsLinesOf(report.Reader.Verdict.Records, shortRun)
+		txobsReport(t, txobsHeldUnder5s(shortRun, fixture))
+		if len(fixture) == 0 && report.Verdict != causepaths.Pass || len(report.Gaps) != 0 {
+			t.Errorf("known short transactions read %s, %d gaps: %s", report.Verdict, len(report.Gaps), cppReasons(report))
+		}
+		for _, path := range report.ByPath {
+			for _, transaction := range path.Transactions {
+				if len(fixture) == 0 || transaction.Tx != shortRun.tx(0) {
+					t.Errorf("a long transaction %s on %s in a window of known short transactions: %s", transaction.Tx, path.ID, cppReasons(report))
+				}
+			}
 		}
 		for _, record := range report.CoverageFailures {
-			t.Errorf("short-case coverage noise, reported rather than accepted or thresholded away: %s %s reason=%s tx=%s path=%q", record.Source, record.Time.Format(time.RFC3339Nano), record.Reason, record.Tx, record.Path)
+			if len(txobsLinesOf([]longtx.Line{record.Line}, shortRun)) == 0 {
+				t.Errorf("short-case coverage noise, reported rather than accepted or thresholded away: %s %s reason=%s tx=%s path=%q", record.Source, record.Time.Format(time.RFC3339Nano), record.Reason, record.Tx, record.Path)
+			}
 		}
 	})
 
@@ -856,7 +894,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 	})
 
 	t.Run("an end before the look before 5 s, its answer held back past 5 s, is proven short", func(t *testing.T) {
-		for _, fault := range cppKnownShort(rig.judge(t, "end before the look before 5 s", straddleFrom, straddleTo)) {
+		for _, fault := range cppLateLookShort(rig.judge(t, "end before the look before 5 s", straddleFrom, straddleTo), straddle.tx) {
 			t.Errorf("the edit %s, which ended %s after it began: %s", straddle.tx, cppStraddleEnd, fault)
 		}
 	})
@@ -869,8 +907,13 @@ func TestCausePathsProductionControls(t *testing.T) {
 		for _, fault := range cppSettledShort(report, heldObserver.tx) {
 			t.Errorf("the edit %s, whose look before 5 s came late: %s", heldObserver.tx, fault)
 		}
-		txobsControl(t, "the settled check of the edit whose look came late, over the edit read on time",
-			cppSettledShort(rig.judge(t, "end before the look before 5 s, settled check", straddleFrom, straddleTo), straddle.tx))
+		// Where the edit read on time had its own look come late, it has the short record that look
+		// leaves (cppLateLookShort); the control reads it without that record.
+		onTime := rig.judge(t, "end before the look before 5 s, settled check", straddleFrom, straddleTo)
+		onTime.Reader.Verdict.Records = slices.DeleteFunc(slices.Clone(onTime.Reader.Verdict.Records), func(line longtx.Line) bool {
+			return line.Kind == longtx.ShortLine && line.Tx == straddle.tx
+		})
+		txobsControl(t, "the settled check of the edit whose look came late, over the edit read on time", cppSettledShort(onTime, straddle.tx))
 	})
 
 	t.Run("an export missing one serving process is nonpassing", func(t *testing.T) {

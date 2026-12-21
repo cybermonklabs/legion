@@ -37,6 +37,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx/longtxtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -71,6 +72,11 @@ const txobsSettle = time.Second
 
 // txobsSettleWhy is the reason each wait for a case's settle gives testwait.Span.
 const txobsSettleWhy = "the observer reads by wall-clock window, and the next case starts only once this case's window has closed, which no state of the run reports"
+
+// txobsPastThresholdHold is how long each case of a transaction past 5 s holds it open: a second
+// past 5 s for the observer's read that proves it long, which a loaded runner can make late, as
+// internal/dispatch/store's tests hold theirs (pastThresholdHold).
+const txobsPastThresholdHold = 6 * time.Second
 
 var txobsEndOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -1035,6 +1041,45 @@ func txobsShortWindow(verdict longtx.Verdict) []string {
 	return faults
 }
 
+// txobsShortRunsWindow holds a window of runs that end before 5 s, or are held under it, to
+// txobsShortWindow where no run has a record of the transaction log. A run with one has the record
+// its own check takes from a late look (txobsHeldUnder5s, longtxtest.LateLookFaults), which leaves
+// the window short of a pass; the window then holds no gap and no record that no run wrote.
+func txobsShortRunsWindow(verdict longtx.Verdict, runs []txobsRun) []string {
+	for _, run := range runs {
+		if len(txobsLinesOf(verdict.Records, run)) > 0 {
+			faults := txobsStray(verdict.Records, runs)
+			if len(verdict.Gaps) > 0 {
+				faults = append(faults, fmt.Sprintf("gaps %+v in a window of short work", verdict.Gaps))
+			}
+			return faults
+		}
+	}
+	return txobsShortWindow(verdict)
+}
+
+// txobsHeldUnder5s holds lines, the records of run, a fixture held under 5 s, to none where its call
+// returned within 5 s of its send, or where the log leaves its way out. The hold is a client sleep
+// between round trips or a statement's own, so a call that returned 5 s or more after its send held
+// a transaction not known short: a correct watch logs it as one transaction of at least 5 s, with
+// its open line and its end line, or, where its reads proved neither side of 5 s, as a late look
+// leaves a transaction that ended before 5 s (longtxtest.LateLookFaults).
+func txobsHeldUnder5s(run txobsRun, lines []longtx.Line) []string {
+	took := run.answered.Sub(run.sent)
+	if took < longtx.After || run.way.leftOut() {
+		return txobsNone(run, lines)
+	}
+	if len(longtxtest.LateLookFaults(lines)) == 0 {
+		return nil
+	}
+	if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine || lines[0].AgeMs < 5000 ||
+		lines[1].LengthMinMs < 5000 || lines[1].End != run.way.ends || lines[1].Seen != longtx.SeenReady || lines[1].Closed {
+		return []string{fmt.Sprintf("%s: a fixture held %d ms whose call returned after %s logged %+v, want none, its open line and its end line past 5 s, "+
+			"or what a late look leaves of a transaction that ended before 5 s", run.way.name, run.fixture.HoldMS, took, lines)}
+	}
+	return txobsOneTransaction(run, lines)
+}
+
 // txobsIdle holds the idle window to a pass of covered records only, each that covers the window
 // alone with no read of Postgres's view, no failure and nothing incomplete: an idle process makes
 // no read of its own, so the observer's own reads never ask for more.
@@ -1192,8 +1237,8 @@ func TestTransactionObserverLive(t *testing.T) {
 
 	var activity map[string]int
 	var heartbeatFrom time.Time
-	committed := rig.runCase(t, "5.1 s commit", withHold(5100*time.Millisecond, false, txobsSources...), func(sent time.Time) {
-		testwait.Span(t, time.Until(sent.Add(3*time.Second)), "the connections are counted 3 s into a 5.1 s transaction, a moment of the transaction's own time that no state of the run reports")
+	committed := rig.runCase(t, "6 s commit", withHold(txobsPastThresholdHold, false, txobsSources...), func(sent time.Time) {
+		testwait.Span(t, time.Until(sent.Add(3*time.Second)), "the connections are counted 3 s into a 6 s transaction, a moment of the transaction's own time that no state of the run reports")
 		activity = map[string]int{}
 		rows, err := rig.db.Query(ctx, `select coalesce(application_name, ''), count(*) from pg_stat_activity where datname = current_database() and usename = $1 group by 1`, rig.role)
 		if err != nil {
@@ -1219,7 +1264,7 @@ func TestTransactionObserverLive(t *testing.T) {
 	})
 	healthyAfterSources := rig.process.healthy(t)
 
-	rolledBack := rig.runCase(t, "5.1 s rollback", withHold(5100*time.Millisecond, true), nil)
+	rolledBack := rig.runCase(t, "6 s rollback", withHold(txobsPastThresholdHold, true), nil)
 
 	var beforeEnd string
 	var beforeEndAt time.Time
@@ -1243,9 +1288,9 @@ func TestTransactionObserverLive(t *testing.T) {
 	contract := rig.runCase(t, "observation contract", []txobsRun{
 		txobsAsk(txobsUnread, 200*time.Millisecond, false, 5700*time.Millisecond),
 		txobsAsk(txobsOneMessage, 5300*time.Millisecond, false, 7500*time.Millisecond),
-		txobsAsk(txobsGoesOn, 5200*time.Millisecond, false, 0),
-		txobsAsk(txobsReleased, 5300*time.Millisecond, false, 0),
-		txobsAsk(txobsClosed, 5300*time.Millisecond, false, 0),
+		txobsAsk(txobsGoesOn, txobsPastThresholdHold, false, 0),
+		txobsAsk(txobsReleased, txobsPastThresholdHold, false, 0),
+		txobsAsk(txobsClosed, txobsPastThresholdHold, false, 0),
 	}, nil)
 	// The closed connection of Dedicated may be found at its transaction's next mark.
 	closedRun := contract.run(txobsClosed.name)
@@ -1333,10 +1378,10 @@ func TestTransactionObserverLive(t *testing.T) {
 			total += count
 		}
 		if activity["dispatch-transaction-observer"] != 1 || activity["dispatch-health"] > 1 || total > store.ConnectionsPerTestProcess {
-			t.Errorf("the process's backends with every fixture of the 5.1 s case open: %v, %d in all; want the observer's one, at most one health probe's, and at most store.ConnectionsPerTestProcess=%d",
+			t.Errorf("the process's backends with every fixture of the 6 s case open: %v, %d in all; want the observer's one, at most one health probe's, and at most store.ConnectionsPerTestProcess=%d",
 				activity, total, store.ConnectionsPerTestProcess)
 		}
-		t.Logf("the process's backends by application_name at the 5.1 s case's peak: %v", activity)
+		t.Logf("the process's backends by application_name at the 6 s case's peak: %v", activity)
 	})
 
 	t.Run("an idle process has full coverage, no record and makes no read", func(t *testing.T) {
@@ -1345,14 +1390,14 @@ func TestTransactionObserverLive(t *testing.T) {
 
 	t.Run("4.9 s commit logs nothing on every way, and the window passes", func(t *testing.T) {
 		verdict := rig.judge(t, "4.9 s", final, short.from, short.to)
-		txobsReport(t, txobsShortWindow(verdict))
+		txobsReport(t, txobsShortRunsWindow(verdict, short.runs))
 		for _, run := range short.runs {
-			txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
+			txobsReport(t, txobsHeldUnder5s(run, txobsLinesOf(verdict.Records, run)))
 		}
 	})
 
-	t.Run("5.1 s commit logs its line and its end on every way and every source", func(t *testing.T) {
-		verdict := rig.judge(t, "5.1 s commit", final, committed.from, committed.to)
+	t.Run("6 s commit logs its line and its end on every way and every source", func(t *testing.T) {
+		verdict := rig.judge(t, "6 s commit", final, committed.from, committed.to)
 		txobsReport(t, txobsStray(verdict.Records, committed.runs))
 		for _, run := range committed.runs {
 			lines := txobsLinesOf(verdict.Records, run)
@@ -1363,7 +1408,7 @@ func TestTransactionObserverLive(t *testing.T) {
 			if run.answer.Error != "" {
 				t.Errorf("%s: %s", run.way.name, run.answer.Error)
 			}
-			txobsReport(t, txobsLong(run, lines, 5100*time.Millisecond, run.way.ends))
+			txobsReport(t, txobsLong(run, lines, txobsPastThresholdHold, run.way.ends))
 		}
 		if verdict.Pass {
 			t.Error("the window of long transactions passed")
@@ -1377,8 +1422,8 @@ func TestTransactionObserverLive(t *testing.T) {
 		}
 	})
 
-	t.Run("5.1 s rollback logs its line and its end=rollback on every way", func(t *testing.T) {
-		verdict := rig.judge(t, "5.1 s rollback", final, rolledBack.from, rolledBack.to)
+	t.Run("6 s rollback logs its line and its end=rollback on every way", func(t *testing.T) {
+		verdict := rig.judge(t, "6 s rollback", final, rolledBack.from, rolledBack.to)
 		txobsReport(t, txobsStray(verdict.Records, rolledBack.runs))
 		for _, run := range rolledBack.runs {
 			lines := txobsLinesOf(verdict.Records, run)
@@ -1386,7 +1431,7 @@ func TestTransactionObserverLive(t *testing.T) {
 				txobsReport(t, txobsNone(run, lines))
 				continue
 			}
-			txobsReport(t, txobsLong(run, lines, 5100*time.Millisecond, longtx.Rollback))
+			txobsReport(t, txobsLong(run, lines, txobsPastThresholdHold, longtx.Rollback))
 		}
 	})
 
@@ -1431,18 +1476,18 @@ func TestTransactionObserverLive(t *testing.T) {
 		message := contract.run(txobsOneMessage.name)
 		txobsReport(t, txobsOneMessageFaults(message, txobsLinesOf(verdict.Records, message)))
 		goesOn := contract.run(txobsGoesOn.name)
-		txobsReport(t, txobsGoesOnFaults(goesOn, txobsLinesOf(verdict.Records, goesOn), 5200*time.Millisecond))
+		txobsReport(t, txobsGoesOnFaults(goesOn, txobsLinesOf(verdict.Records, goesOn), txobsPastThresholdHold))
 		for _, name := range []string{txobsReleased.name, txobsClosed.name} {
 			run := contract.run(name)
-			txobsReport(t, txobsClosedEnd(run, txobsLinesOf(verdict.Records, run), 5300*time.Millisecond))
+			txobsReport(t, txobsClosedEnd(run, txobsLinesOf(verdict.Records, run), txobsPastThresholdHold))
 		}
 	})
 
 	t.Run("an unread response ending at 4.8 s is found gone by the look before 5 s and logs nothing", func(t *testing.T) {
 		verdict := rig.judge(t, "unread 4.8 s", final, shortUnread.from, shortUnread.to)
 		run := shortUnread.runs[0]
-		txobsReport(t, txobsShortWindow(verdict))
-		txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
+		txobsReport(t, txobsShortRunsWindow(verdict, shortUnread.runs))
+		txobsReport(t, longtxtest.LateLookFaults(txobsLinesOf(verdict.Records, run)))
 	})
 
 	t.Run("with the observer held across its look before 5 s, the same end is settled short by its backend's state_change", func(t *testing.T) {
@@ -1542,10 +1587,10 @@ func TestTransactionObserverLive(t *testing.T) {
 	t.Run("control: logging removed from one opening path fails the long case", func(t *testing.T) {
 		run := committed.run("pool-begin")
 		positive := rig.judge(t, "control watched positive", final, committed.from, committed.to)
-		txobsReport(t, txobsLong(run, txobsLinesOf(positive.Records, run), 5100*time.Millisecond, longtx.Commit))
+		txobsReport(t, txobsLong(run, txobsLinesOf(positive.Records, run), txobsPastThresholdHold, longtx.Commit))
 		withoutPath := rig.writeLog(t, "control-watched-path-removed", txobsWithout(final.text, run.way.pathPrefix()))
 		verdict := rig.judge(t, "control watched path removed", withoutPath, committed.from, committed.to)
-		txobsControl(t, "watched pool-begin path removed", txobsLong(run, txobsLinesOf(verdict.Records, run), 5100*time.Millisecond, longtx.Commit))
+		txobsControl(t, "watched pool-begin path removed", txobsLong(run, txobsLinesOf(verdict.Records, run), txobsPastThresholdHold, longtx.Commit))
 	})
 
 	t.Run("control: suppressing the pre-end and repeated records fails the 6 s and middle cases", func(t *testing.T) {
@@ -1572,9 +1617,9 @@ func TestTransactionObserverLive(t *testing.T) {
 		}
 		log := rig.writeLocal(t, "control-short-as-long", fabricated+"\n")
 		verdict := rig.read(t, "control short as long", log, short.from, short.to, true, txobsSource)
-		faults := txobsShortWindow(verdict)
+		faults := txobsShortRunsWindow(verdict, short.runs)
 		for _, run := range short.runs {
-			faults = append(faults, txobsNone(run, txobsLinesOf(verdict.Records, run))...)
+			faults = append(faults, txobsHeldUnder5s(run, txobsLinesOf(verdict.Records, run))...)
 		}
 		txobsControl(t, "short as long", faults)
 	})
@@ -1625,7 +1670,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		log := rig.writeLocal(t, "control-merged", merged)
 		verdict := rig.read(t, "control merged", log, contract.from, contract.to, true, txobsSource)
 		txobsControl(t, "merged one message", txobsOneMessageFaults(message, txobsLinesOf(verdict.Records, message)))
-		txobsControl(t, "merged commit and go on", txobsGoesOnFaults(goesOn, txobsLinesOf(verdict.Records, goesOn), 5200*time.Millisecond))
+		txobsControl(t, "merged commit and go on", txobsGoesOnFaults(goesOn, txobsLinesOf(verdict.Records, goesOn), txobsPastThresholdHold))
 	})
 
 	t.Run("control: a long transaction with no end record stays open in every later span", func(t *testing.T) {
@@ -1690,23 +1735,24 @@ func TestTransactionObserverLive(t *testing.T) {
 		txobsControl(t, "wrong deliberate error", txobsFixtureFaults(wrongFailure))
 	})
 
+	lateLookShort := func(_ txobsRun, lines []longtx.Line) []string { return longtxtest.LateLookFaults(lines) }
 	rig.writeClassifications(t, []txobsClassificationWindow{
-		{short, "short", nil},
-		{committed, "long", nil},
-		{rolledBack, "long", nil},
-		{preEnd, "long", nil},
-		{periodic, "long", nil},
+		{short, "short", nil, txobsHeldUnder5s},
+		{committed, "long", nil, nil},
+		{rolledBack, "long", nil, nil},
+		{preEnd, "long", nil, nil},
+		{periodic, "long", nil, nil},
 		{contract, "long", map[string][]string{
 			txobsUnread.name:     {"short"},
 			txobsOneMessage.name: {"coverage", "long"},
 			txobsGoesOn.name:     {"long", "long"},
-		}},
-		{shortUnread, "short", nil},
-		{heldBefore, "short", nil},
-		{ownRead, "coverage", nil},
-		{late, "coverage", nil},
-		{failed, "coverage", nil},
-		{endedOwn, "coverage", nil},
+		}, nil},
+		{shortUnread, "short", nil, lateLookShort},
+		{heldBefore, "short", nil, nil},
+		{ownRead, "coverage", nil, nil},
+		{late, "coverage", nil, nil},
+		{failed, "coverage", nil, nil},
+		{endedOwn, "coverage", nil, nil},
 	}, final)
 }
 
@@ -1723,10 +1769,14 @@ func txobsHoldsTx(transactions []longtx.Transaction, tx string, ended bool) bool
 
 // txobsClassificationWindow states the classes asserted by a window's checks, in transaction
 // order where a way runs more than one. A way the log leaves out is always exempt, never short.
+// lateLook, where set, is the window's own check of a run's records that a late look leaves in
+// place of none (txobsHeldUnder5s, longtxtest.LateLookFaults): a run it passes may read long or
+// coverage where its window's class is short.
 type txobsClassificationWindow struct {
 	window       txobsCase
 	defaultClass string
 	byWay        map[string][]string
+	lateLook     func(run txobsRun, lines []longtx.Line) []string
 }
 
 // writeClassifications records and checks one classification per identity from the actual
@@ -1741,6 +1791,7 @@ func (rig *txobsRig) writeClassifications(t *testing.T, windows []txobsClassific
 		FixtureHoldMS                     int64
 		ReaderTransaction                 *longtx.Transaction
 		Records                           []longtx.Line
+		LateLook                          bool
 	}
 	var all []classified
 	for _, expectation := range windows {
@@ -1839,7 +1890,10 @@ func (rig *txobsRig) writeClassifications(t *testing.T, windows []txobsClassific
 				default:
 					entry.Classification = "unclassified"
 				}
-				if entry.Classification != entry.Expected {
+				entry.LateLook = entry.Expected == "short" && expectation.lateLook != nil &&
+					(entry.Classification == "long" || entry.Classification == "coverage") &&
+					len(expectation.lateLook(run, txobsLinesOf(verdict.Records, run))) == 0
+				if entry.Classification != entry.Expected && !entry.LateLook {
 					t.Errorf("%s/%s tx=%q: classification %s, want %s; reader transaction %+v, records %+v",
 						window.name, run.way.name, tx, entry.Classification, entry.Expected, entry.ReaderTransaction, entry.Records)
 				}

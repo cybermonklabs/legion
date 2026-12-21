@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx/longtxtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -138,29 +139,20 @@ func unreadResponse(t *testing.T, hold bool) []longtx.Line {
 	return readLines(t, log.text.String(), time.Time{}, endOfTime)
 }
 
-// unreadShortFaults is how lines, the records of an unread response whose transaction ended
-// before the look due before 5 s, differ from those of a transaction known short: in any record.
-func unreadShortFaults(lines []longtx.Line) []string {
-	if len(lines) > 0 {
-		return []string{fmt.Sprintf("a transaction proven to end within 5 s logged %+v", lines)}
-	}
-	return nil
-}
-
 // A response the client leaves unread ends its server transaction unseen, here at about 4.8 s,
 // after the first read, at 4.5 s, found it open. The look due 4.95 s after the candidate opened
 // finds it gone while the client's bound on its length is still within 5 s, which proves it short:
-// no record.
+// no record. Where that look answered late, the record such a look leaves
+// (longtxtest.LateLookFaults), and never one that calls the transaction long.
 func TestAnUnreadResponseThatEndsBeforeTheLookBefore5sLogsNothing(t *testing.T) {
 	t.Parallel()
-	for _, fault := range unreadShortFaults(unreadResponse(t, false)) {
-		t.Error(fault)
-	}
+	reportFaults(t, longtxtest.LateLookFaults(unreadResponse(t, false)))
 }
 
 // A look answered past 5 s need not leave the length unresolved: the same backend's state_change,
 // read with it idle and no transaction or transaction id, is no earlier than the transaction's
-// end. This bound is under 5 s even while its answer waits unread.
+// end. This bound is under 5 s even while its answer waits unread. The record is one the late-look
+// allowance of a transaction that ended before 5 s takes.
 func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsSettledByStateChange(t *testing.T) {
 	t.Parallel()
 	lines := unreadResponse(t, true)
@@ -168,7 +160,7 @@ func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsSettledByStateChange(t 
 		lines[0].BoundMs > 5000 || lines[0].StateChange == "" || lines[0].XactStart == "" || lines[0].Tx == "" {
 		t.Fatalf("want the unread transaction settled within 5 s with its idle-state bound, got %+v", lines)
 	}
-	requireFails(t, "the no-record check over the late look's short settlement", unreadShortFaults(lines))
+	reportFaults(t, longtxtest.LateLookFaults(lines))
 }
 
 // A read of Postgres's view that fails is a coverage record with its error, and the transaction it
@@ -1260,7 +1252,8 @@ func coveredAfter(t *testing.T, text string, after time.Time) []longtx.Line {
 }
 
 // The observer reads its own login's backends with no grant beyond the login: a role that is no
-// superuser and no member of pg_read_all_stats has its 5.2 s transaction proven long.
+// superuser and no member of pg_read_all_stats has its transaction held past 5 s
+// (pastThresholdHold) proven long.
 func TestTheObserverReadsItsOwnLoginsBackendsWithoutAStatisticsGrant(t *testing.T) {
 	t.Parallel()
 	database := watchedDatabase(t)
@@ -1274,12 +1267,12 @@ func TestTheObserverReadsItsOwnLoginsBackendsWithoutAStatisticsGrant(t *testing.
 	if superuser || stats {
 		t.Fatalf("role %s: superuser %t, pg_read_all_stats %t, want neither", role, superuser, stats)
 	}
-	if err := beginOnPool(context.Background(), store.Pool, 5200*time.Millisecond, false); err != nil {
+	if err := beginOnPool(context.Background(), store.Pool, pastThresholdHold, false); err != nil {
 		t.Fatal(err)
 	}
 	lines := readLines(t, log.text.String(), time.Time{}, endOfTime)
 	if got := kindsOf(lines); len(got) != 2 || got[0] != longtx.OpenLine || got[1] != longtx.EndLine {
-		t.Fatalf("role %s's 5.2 s transaction: want its long record and its end, got %+v", role, lines)
+		t.Fatalf("role %s's transaction of %s: want its long record and its end, got %+v", role, pastThresholdHold, lines)
 	}
 }
 

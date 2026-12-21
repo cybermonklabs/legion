@@ -81,7 +81,8 @@ Each item below names a subtest, then what it requires.
 - `positive control: known short transactions with full coverage pass`
 
   an edit, a title change and a 4.9 s fixture, side by side, read as a pass with no long transaction, no coverage failure and no gap.
-  Any coverage record in the window fails the subtest and is reported as short-case coverage noise, never accepted or thresholded away
+  Any coverage record in the window fails the subtest and is reported as short-case coverage noise, never accepted or thresholded away.
+  The one exception is the 4.9 s fixture on a loaded runner: where its call returned 5 s or more after its send, its transaction was not known short, and its own records, held as the transaction observer's proof holds its 4.9 s case (`txobsHeldUnder5s`), may leave the window short of a pass; nothing else may
 
 - `a 6 s hold on a path neither R1 nor a moved wait reaches is in the census and does not fail`
 
@@ -109,11 +110,12 @@ Each item below names a subtest, then what it requires.
 
 - `an end before the look before 5 s, its answer held back past 5 s, is proven short`
 
-  the real edit that commits at 4.75 s, whose `ReadyForQuery` the relay holds back to 6.5 s, reads as a pass with no long transaction, no coverage failure and no gap
+  the real edit that commits at 4.75 s, whose `ReadyForQuery` the relay holds back to 6.5 s, reads as a pass with no long transaction, no coverage failure and no gap.
+  The look before 5 s is a deadline, never evidence, and a loaded runner can make it answer past 5 s: the edit then reads as a pass with the short record that look leaves, or, where no read found its backend idle first, with one unresolved record of it whose bounds straddle 5 s, never a long transaction (`longtxtest.LateLookFaults`)
 
 - `an end interval straddling 5 s, the observer held across its look before 5 s, is settled short by its backend's state_change`
 
-  the same edit with the observer's answers held back from 4.65 s to 5.4 s: by the client's clock its end interval straddles 5 s, but the late look finds its backend idle, whose `state_change`, no earlier than the commit, is within 5 s of the transaction's `xact_start`; it reads as a pass with no long transaction, no coverage failure and no gap, and the reader holds one `dispatch: transaction ended within 5s` record of its transaction naming that bound; the same check of a short record over the first edit's window, which needed none, fails
+  the same edit with the observer's answers held back from 4.65 s to 5.4 s: by the client's clock its end interval straddles 5 s, but the late look finds its backend idle, whose `state_change`, no earlier than the commit, is within 5 s of the transaction's `xact_start`; it reads as a pass with no long transaction, no coverage failure and no gap, and the reader holds one `dispatch: transaction ended within 5s` record of its transaction naming that bound; the same check of a short record over the first edit's window, which needed none, fails, that window read without the first edit's short record where its own look came late
 
 - `an export missing one serving process is nonpassing`
 
