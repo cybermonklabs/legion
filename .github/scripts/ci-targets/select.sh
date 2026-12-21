@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
-# The targets job's selection (.github/workflows/ci.yaml, "Select each leg's tests from the
-# graph"): on a pull request the targets bazel-diff finds the change reaches, then the files the
-# workflow executes, then targets.py's selection for the route in $RUNNER_TEMP/route and the job
-# CI_JOB names. targets.py reads CI_DAILY_PAIR, CI_LEG_FRESH and CI_NAMED_OPT_IN from the
-# environment.
+# select.sh: the targets job's step "Select each leg's tests from the graph" (ci.yaml). On a pull
+# request it lists the targets the change impacts against the base (impacted.sh); it writes the
+# shared Go closure's inputs (ci-executed); it fetches the live test times (live-times.sh fetch,
+# kept in the run's ci-targets artifact beside the selection that read them); and it runs
+# targets.py select over all three, into $RUNNER_TEMP/ci-targets.
+#
+# Env: $RUNNER_TEMP/route (the route ci-route.sh wrote), CI_JOB and CI_LEG_FRESH (the dispatch's
+# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE. targets.py reads
+# CI_DAILY_PAIR, CI_LEG_FRESH and CI_NAMED_OPT_IN from the environment.
 set -euo pipefail
+
+out=$RUNNER_TEMP/ci-targets
 route=$(cat "$RUNNER_TEMP/route")
 impacted=()
 if [ "$route" = pull_request ]; then
-  base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-  .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
-  impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
+  base=$(cat "$out/base.txt")
+  .github/scripts/ci-targets/impacted.sh "$base" "$out/impacted.txt"
+  impacted=(--impacted "$out/impacted.txt" --base "$base")
 fi
-bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-.github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$out/ci-executed.json"
+times=()
+.github/scripts/ci-targets/live-times.sh fetch "$out/live-times.json"
+if [ -s "$out/live-times.json" ]; then
+  times=(--times "$out/live-times.json")
+fi
+.github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$out/ci-executed.json" \
+  "${impacted[@]}" "${times[@]}" --out "$out"
