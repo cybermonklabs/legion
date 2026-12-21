@@ -113,10 +113,16 @@ type idleRigMessage struct {
 // start, far sooner than an Oh My Pi does, and a test that needs the daemon's publish to meet a
 // role its woken session has not claimed yet would be racing it.
 //
-// A process reads Topics and ExitsAsReleasedInProduction once, as it starts
+// Redials is a process that outlives its worker stream, as the shim does across a daemon's
+// restart (internal/shim's run): once the daemon drops the stream it dials it again and says hello
+// with the same boot token, and a frame it writes in between waits for the next connection the
+// daemon acknowledges (idleRigRoleProcess.redial, idleRigStream). Without it the process ends with
+// its stream.
+//
+// A process reads Topics, ExitsAsReleasedInProduction and Redials once, as it starts
 // (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at each
 // task and each activity report, and StopDelaySeconds at its SIGTERM, so a test can hold one stop
-// of a role and no later one. So a plan that sets either of the first two, or HoldsBeforeEnvoy,
+// of a role and no later one. So a plan that sets any of the first three, or HoldsBeforeEnvoy,
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
 // before the boot; a plan for a woken process is set before its wake.
@@ -136,6 +142,7 @@ type idleRigPlan struct {
 	HoldTurn                    bool     `json:"holdTurn"`
 	Unpushed                    bool     `json:"unpushed"`
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
+	Redials                     bool     `json:"redials"`
 
 	ImageDrift *idleRigImageDrift `json:"imageDrift,omitempty"`
 }
@@ -522,9 +529,22 @@ type idleRigRoleProcess struct {
 	// zero when the rig set none.
 	daemonDeadline time.Time
 
-	conn   net.Conn
-	lines  *bufio.Reader
-	writer *shimwire.Writer
+	// boot is the boot token every hello of this process carries. conn is the worker stream
+	// connection whose hello the daemon acknowledged last, which frames are written to
+	// (idleRigStream), and dialling one whose hello is still unanswered; dialled counts the
+	// acknowledged ones, and hungUp says the process has closed its stream for good (hangUp).
+	// connMu guards the four, and connChanged is signalled when one of them changes. lines reads
+	// conn and is read by the stream reader alone. redials is the plan's Redials, read once.
+	boot        string
+	connMu      sync.Mutex
+	connChanged *sync.Cond
+	conn        net.Conn
+	dialling    net.Conn
+	dialled     int
+	hungUp      bool
+	redials     bool
+	lines       *bufio.Reader
+	writer      *shimwire.Writer
 
 	// turn is set before AgentStart and cleared before AgentEnd. The independent stream reader
 	// snapshots it before recording a prompt, so a late record cannot lose a held-turn arrival.
@@ -579,6 +599,8 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	// a machine at load5 1,100 to 2,000 the listener answers POST /v1/interests/subscribe later
 	// than that, and the process ends before it registers, so the pod never becomes ready.
 	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
+	p.connChanged = sync.NewCond(&p.connMu)
+	p.writer = shimwire.NewWriter(idleRigStream{p})
 	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
 		p.pod = os.Getenv("LEGION_ISSUE")
@@ -660,7 +682,8 @@ func (p *idleRigRoleProcess) run() error {
 	if err != nil {
 		return err
 	}
-	if err := p.dial(bootToken); err != nil {
+	p.boot = bootToken
+	if err := p.dial(context.Background()); err != nil {
 		return err
 	}
 	// run owns the reader's context, connection and join, including the held stop's os.Exit path.
@@ -670,7 +693,7 @@ func (p *idleRigRoleProcess) run() error {
 	var end func()
 	closeReader := func() {
 		stopReading()
-		_ = p.conn.Close()
+		p.hangUp()
 		if readDone != nil {
 			<-readDone
 		}
@@ -698,6 +721,7 @@ func (p *idleRigRoleProcess) run() error {
 			return err
 		}
 	}
+	p.redials = plan.Redials
 	if err := p.subscribe(plan.Topics); err != nil {
 		return err
 	}
@@ -835,27 +859,120 @@ func (p *idleRigRoleProcess) bootToken() (string, error) {
 	return answer.Token, nil
 }
 
-// dial connects to the worker stream and says hello, as the shim does, and waits for the daemon's
-// hello_ack as the shim waits for it: with no bound of its own (internal/shim's connect), so a
-// daemon that answers late under load is answered, and one that never answers holds this process
-// until the rig ends it.
-func (p *idleRigRoleProcess) dial(bootToken string) error {
-	conn, err := net.Dial("tcp", p.connect)
+// dial connects to the worker stream and says hello with the process's boot token, as the shim
+// does, and waits for the daemon's hello_ack as the shim waits for it: with no bound of its own
+// (internal/shim's connect), so a daemon that answers late under load is answered, and one that
+// never answers holds this process until the rig ends it or the process hangs up (hangUp). The
+// hello goes on the new connection alone, and the process's frames go to it (idleRigStream) only
+// once the daemon has acknowledged it, so no frame reaches the daemon ahead of the hello.
+func (p *idleRigRoleProcess) dial(ctx context.Context) error {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", p.connect)
 	if err != nil {
 		return fmt.Errorf("dial the worker stream %s: %w", p.connect, err)
 	}
-	p.conn, p.lines, p.writer = conn, bufio.NewReader(conn), shimwire.NewWriter(conn)
-	if err := p.writer.WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
-		return err
+	p.connMu.Lock()
+	hungUp := p.hungUp
+	if !hungUp {
+		p.dialling = conn
 	}
-	frame, err := p.next()
+	p.connMu.Unlock()
+	if hungUp {
+		_ = conn.Close()
+		return net.ErrClosed
+	}
+	p.lines = bufio.NewReader(conn)
+	err = shimwire.NewWriter(conn).WriteFrame(shimwire.Hello2{BootToken: p.boot})
+	var frame shimwire.Frame
+	if err == nil {
+		frame, err = p.next()
+	}
+	if err == nil && frame.FrameType() != shimwire.TypeHelloAck {
+		err = fmt.Errorf("the daemon answered the hello with %s", frame.FrameType())
+	}
+	p.connMu.Lock()
+	defer p.connMu.Unlock()
+	p.dialling = nil
+	if err == nil && p.hungUp {
+		err = net.ErrClosed
+	}
 	if err != nil {
+		_ = conn.Close()
 		return err
 	}
-	if frame.FrameType() != shimwire.TypeHelloAck {
-		return fmt.Errorf("the daemon answered the hello with %s", frame.FrameType())
+	if p.conn != nil {
+		_ = p.conn.Close()
 	}
+	p.conn = conn
+	p.dialled++
+	p.connChanged.Broadcast()
 	return nil
+}
+
+// redial is the shim's redial (internal/shim's run) for a process whose plan redials: once the
+// daemon has dropped an acknowledged stream, it dials again at once, and after a dial that fails
+// or a hello the daemon refuses, again after a backoff that doubles from 200 ms to 5 s. It answers
+// whether the stream is up again, and false once the process hangs up (ctx, run's closeReader).
+func (p *idleRigRoleProcess) redial(ctx context.Context) bool {
+	for failures := 0; ctx.Err() == nil; failures++ {
+		if failures > 0 {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(min(200*time.Millisecond<<min(failures-1, 5), 5*time.Second)):
+			}
+		}
+		err := p.dial(ctx)
+		if err == nil {
+			return true
+		}
+		if ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "idle rig role process: redial the worker stream of %s: %v\n", p.session, err)
+		}
+	}
+	return false
+}
+
+// hangUp closes the process's stream for good: the connection the daemon acknowledged and one
+// still waiting for its hello_ack, so the stream reader's read ends and nothing dials again, and a
+// frame waiting for the next connection (idleRigStream) gives up.
+func (p *idleRigRoleProcess) hangUp() {
+	p.connMu.Lock()
+	defer p.connMu.Unlock()
+	p.hungUp = true
+	for _, conn := range []net.Conn{p.conn, p.dialling} {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+	p.connChanged.Broadcast()
+}
+
+// idleRigStream is the worker stream as the process's one frame writer (shimwire.Writer, one
+// Write per frame) writes to it: the connection the daemon acknowledged last (dial). In a process
+// that redials, a frame whose write fails waits for the next acknowledged connection and is
+// written there whole, as the shim keeps what its agent says while the stream is down and sends
+// it after the next ack (internal/shim); it fails once the process hangs up.
+type idleRigStream struct{ p *idleRigRoleProcess }
+
+func (s idleRigStream) Write(b []byte) (int, error) {
+	p := s.p
+	p.connMu.Lock()
+	defer p.connMu.Unlock()
+	for {
+		conn, dialled := p.conn, p.dialled
+		p.connMu.Unlock()
+		n, err := conn.Write(b)
+		p.connMu.Lock()
+		if err == nil || !p.redials {
+			return n, err
+		}
+		for p.dialled == dialled && !p.hungUp {
+			p.connChanged.Wait()
+		}
+		if p.hungUp {
+			return n, err
+		}
+	}
 }
 
 // openDelivery opens the session's own NATS connection and takes the one subject a session is
@@ -1097,7 +1214,9 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 
 // serve reads and records wire prompts independently of the serial frame handler. The queue
 // keeps reading even when a turn holds the handler, including past intervening control frames.
-// Neither recording a wire prompt nor queueing it acknowledges it or starts another turn.
+// Neither recording a wire prompt nor queueing it acknowledges it or starts another turn. A
+// process that redials (idleRigPlan.Redials) reads on from the next connection once the daemon
+// drops the stream; any other ends its reading there.
 func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
 	var mu sync.Mutex
 	ready := sync.NewCond(&mu)
@@ -1115,6 +1234,9 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 		for {
 			frame, err := p.next()
 			if err != nil {
+				if p.redials && p.redial(ctx) {
+					continue
+				}
 				return
 			}
 			if prompt, ok := frame.(shimwire.Prompt); ok {

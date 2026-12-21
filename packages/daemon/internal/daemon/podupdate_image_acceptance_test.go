@@ -71,7 +71,13 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 				t.Fatal(err)
 			}
 			volumes[issue.pod] = v
-			plans[issue.name] = idleRigPlan{Background: []string{"async-job"}, ImageDrift: work}
+			// The boot's start of each open step leaves the step's task pending on its claim, and
+			// the daemon refuses the operator's deliver of the Git turn while an untaken task is
+			// pending ("a delivery is already pending"). The role answers that task in a turn of
+			// its own on I1, as the rig's ordinary role does (TakeTurn), so the Git task goes once
+			// it has. The role outlives the daemon's restart as the shim does (Redials), so the I2
+			// daemon finds each I1 pod's role, its session and its writer still running.
+			plans[issue.name] = idleRigPlan{TakeTurn: true, Redials: true, Background: []string{"async-job"}, ImageDrift: work}
 			r.pods.mu.Lock()
 			r.pods.workspaces[issue.key] = ws.Dir
 			r.pods.mu.Unlock()
@@ -285,8 +291,12 @@ func imageDriftClaimStatus(c supervise.Claim) string {
 	if c.Locator != nil && c.Locator.Sandbox != nil {
 		pod = c.Locator.Sandbox.PodUID
 	}
-	return fmt.Sprintf("claim=%s, generation=%d, pod=%q, session=%q, start=%s, end=%s, activity=%s, writer=%t",
-		c.State, c.Generation, pod, c.Session, c.LastTurnStart, c.LastTurnEnd, c.ActivityAt, c.ActivityBackground)
+	pending := "none"
+	if p := c.Pending; p != nil {
+		pending = fmt.Sprintf("%s taken=%t", p.ID, !p.ConfirmedAt.IsZero())
+	}
+	return fmt.Sprintf("claim=%s, generation=%d, pod=%q, session=%q, start=%s, end=%s, activity=%s, writer=%t, pending=%s",
+		c.State, c.Generation, pod, c.Session, c.LastTurnStart, c.LastTurnEnd, c.ActivityAt, c.ActivityBackground, pending)
 }
 
 func imageDriftOpenRun(r *idleWakeRig, issue idleRigIssue) record.Run {
@@ -457,7 +467,7 @@ func imageDriftFileSize(name string) int64 {
 // have the same origin. Recreating it clones only what origin holds, never the old pod's files.
 type imageDriftVolume struct {
 	root, origin, clone, issue string
-	work                      *idleRigImageDrift
+	work                       *idleRigImageDrift
 }
 
 func (v imageDriftVolume) provision() error {
@@ -488,7 +498,7 @@ func (v imageDriftVolume) provision() error {
 type idleRigImageDrift struct {
 	Workspace, Branch, Git, JJ, Home string
 	CommitGate, BackgroundFile       string
-	Push                            bool
+	Push                             bool
 }
 
 func (w idleRigImageDrift) command(dir, program string, args ...string) (string, error) {

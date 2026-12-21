@@ -119,7 +119,10 @@ type idleWakeRig struct {
 	// streamSocket is the worker stream's listening socket, which every boot of the rig serves on
 	// (heldSocketListen, cfg.WorkerStreamPort), so the launchers of a pod built before a restart
 	// reach the daemon after it, as they reach a deployment's restarted daemon at its one address.
+	// apiSocket is the API's, held the same way on cfg.Port, so a role process started before a
+	// restart reaches the daemon after it at the URL its launch named (LEGION_DAEMON_URL).
 	streamSocket *os.File
+	apiSocket    *os.File
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -184,10 +187,11 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.
 	cfg.AdmissionCap = len(issues) + 4
-	// The worker stream listens on one port the rig holds through every restart (restart), so the
-	// address each launcher was handed stays the daemon's.
+	// The worker stream and the API each listen on one port the rig holds through every restart
+	// (restart), so the address each launcher and each role process was handed stays the daemon's.
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
+	apiSocket := takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
 	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
 	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
@@ -216,7 +220,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket,
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket, apiSocket: apiSocket,
 		stageBound: opts.StageBound}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
@@ -426,7 +430,7 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
-			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
+			listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
 			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		}))
@@ -614,14 +618,14 @@ func (r *idleWakeRig) stopDaemon() {
 	}
 }
 
-// restart stops the daemon and boots it again on the same store and the same worker stream port,
-// as a deployment's restart does: the launchers of a pod built before it reach the new daemon at
-// the address they were handed (streamSocket). The wakes the listener reported while it was down
-// are on its durable consumer, which is what makes them wait for it rather than be lost.
+// restart stops the daemon and boots it again on the same store, the same worker stream port and
+// the same API port, as a deployment's restart does: the launchers and role processes of a pod
+// built before it reach the new daemon at the addresses they were handed (streamSocket,
+// apiSocket). The wakes the listener reported while it was down are on its durable consumer,
+// which is what makes them wait for it rather than be lost.
 func (r *idleWakeRig) restart() {
 	r.t.Helper()
 	r.stopDaemon()
-	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 }
 
