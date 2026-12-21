@@ -42,8 +42,8 @@ _GUARD_DATA = [
 # What the typecheck and the suite compile beside the package: pi-envoy's extensions
 # (extensions/legion.test.ts imports them), the test
 # helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import,
-# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive's reader
-# and bucket stand-in, which scripts/skill-scenarios/rebuild.ts and its tests import.
+# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive reader
+# that scripts/skill-scenarios/rebuild.ts imports.
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
@@ -498,10 +498,9 @@ bun_test(
 )
 
 # Job test-arm64: the harness of bun_test's check (scripts/dispatch-stack-rows-check.py), over Bun
-# reports it writes: a report whose four rows all ran passes, and one where a row skipped (in CI),
-# is to do, failed, is absent or is written twice fails, naming it; and through
-# //bazel/bun:runner.sh --check with a stand-in command, a passing command whose check fails fails
-# with the check's status, a failing command runs no check, and a run with no check is unchanged.
+# reports it writes: a skipped row (in CI), a to-do row, a failed row, a missing row or a duplicate
+# fails, naming the row. Through //bazel/bun:runner.sh --check, a passing command returns the
+# check's failure status and a failing command runs no check.
 harness_test(
     name = "dispatch_stack_rows_check_test",
     src = "scripts/dispatch-stack-rows-check.test.sh",
