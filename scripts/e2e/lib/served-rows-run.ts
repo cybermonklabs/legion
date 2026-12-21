@@ -179,6 +179,7 @@ export class RowContext {
       {
         name: "the session store's password",
         value: decodeURIComponent(pgUrl(this.stack.storeDsn).password),
+        password: true,
       },
       { name: "this machine's host name", value: hostname() },
       { name: "the run's work directory", value: this.stack.work },

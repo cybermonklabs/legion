@@ -130,10 +130,12 @@ export type Screenshots = Partial<
   Record<ShownState, { at: number; file?: string; error?: string }>
 >;
 
-/** A value no screenshot may show, and the name a refusal gives it in place of the value. */
+/** A value no screenshot may show, and the name a refusal gives it in place of the value; a
+ *  password is looked for only at `PASSWORD_LENGTH` characters or more. */
 export interface Hidden {
   name: string;
   value: string;
+  password?: boolean;
 }
 
 /** The fault of a row that kept no screenshot of one of `states`, naming each such state and why,
@@ -149,10 +151,20 @@ export function missingScreenshots(
     .join("; ")}`;
 }
 
-/** The names of the values of `hidden` that `text` holds. An empty value is left out, since every
- *  text holds it. */
+/** The fewest characters a password has for a page to be refused over it (NIST SP 800-63B). A
+ *  shorter one is no secret, and ordinary words hold it, as "specific" holds `ci`, the password of
+ *  the CI's test databases. */
+const PASSWORD_LENGTH = 8;
+
+/** The names of the values of `hidden` that `text` holds, leaving out an empty value and a password
+ *  shorter than `PASSWORD_LENGTH`. */
 export function privateIn(text: string, hidden: readonly Hidden[]): string[] {
-  return hidden.filter(({ value }) => value !== "" && text.includes(value)).map(({ name }) => name);
+  return hidden
+    .filter(
+      ({ value, password }) =>
+        value !== "" && (!password || value.length >= PASSWORD_LENGTH) && text.includes(value)
+    )
+    .map(({ name }) => name);
 }
 
 /**
