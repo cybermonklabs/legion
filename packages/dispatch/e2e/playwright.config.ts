@@ -64,6 +64,33 @@ const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WE
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness =
   process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
+// Two-process measurements and diagnostics that only their own commands run, each named by the
+// variable that command sets, so that no other two-process run starts their rows only to skip
+// them after the database reset (e2e/README.md, "The Playwright configuration"): the ask view
+// moves, the forced opens, the open press, and the old client against the frozen base, with its
+// paint probes and calibrations.
+const askViewMovesSpecs = /\/inbox-ask-view-moves\.multiprocess\.e2e\.ts$/;
+const namesAskViewMoves = Boolean(process.env.INBOX_ASK_MOVES);
+const forcedOpenSpecs = /\/inbox-open-forced\.multiprocess\.e2e\.ts$/;
+const namesForcedOpens = process.env.INBOX_OPEN_FORCED === "on";
+const openPressSpecs = /\/inbox-open-press\.multiprocess\.e2e\.ts$/;
+const namesOpenPress = Boolean(process.env.INBOX_OPEN_PRESS_OUT);
+const oldClientSpecs = /\/inbox-thread-old-client\.multiprocess\.e2e\.ts$/;
+const namesFrozenBase = binaryB !== undefined;
+const paintProbeRows =
+  /native-paint refresh probe|one-add candidate\/base probe|one-add identical-build probe/;
+const namesPaintProbe = process.env.DISPATCH_E2E_THREAD_PAINT_PROBE === "1";
+const paintCalibrationRows = /native-paint calibration/;
+const namesPaintCalibration = process.env.DISPATCH_E2E_THREAD_PAINT_CALIBRATION === "1";
+// The parity spec's sampled-reopen row, which a candidate run holds to the record its base run
+// wrote: it runs only in a run of that procedure, the base's or a candidate's that names the base's
+// results or commit, while the spec's other rows decide in every run (e2e/README.md, "The
+// Playwright configuration").
+const parityReopenRow = /R4: a reopen in one document keeps the composer's draft/;
+const namesParityRun =
+  process.env.DISPATCH_E2E_THREAD_PARITY_BUILD === "base" ||
+  Boolean(process.env.DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS) ||
+  Boolean(process.env.DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE);
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -151,7 +178,15 @@ const multiprocessProjects = [
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+            ...(namesAskViewMoves ? [] : [askViewMovesSpecs]),
+            ...(namesForcedOpens ? [] : [forcedOpenSpecs]),
+            ...(namesOpenPress ? [] : [openPressSpecs]),
+            ...(namesFrozenBase ? [] : [oldClientSpecs]),
           ],
+    grepInvert: [
+      ...(namesPaintProbe ? [] : [paintProbeRows]),
+      ...(namesPaintCalibration ? [] : [paintCalibrationRows]),
+    ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -195,7 +230,11 @@ const parallelProjects = [
       stubSpecs,
       nestingLayoutSpecs,
     ],
-    grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
+    grepInvert: [
+      phoneOnlyTagged,
+      webkitPhoneDeliveryRow,
+      ...(namesParityRun ? [] : [parityReopenRow]),
+    ],
     use: { ...devices["Desktop Chrome"] },
   },
   {
