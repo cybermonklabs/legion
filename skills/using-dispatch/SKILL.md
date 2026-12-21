@@ -72,9 +72,9 @@ When a repeated agent habit could work through product support, fix Dispatch rat
 ## 4. Keep waits visible
 
 Read `skill://using-dispatch/references/waits.md` when you record, report or resolve a wait.
-Read it before you create an ask or change a `blocked_by` link.
-Read it also when your change needs another change's deploy.
+Read it before you ask for an answer or send a reminder about one, or change a `blocked_by` link.
+Read it when your change depends on another change being deployed.
 
 ## 5. Put each file where it belongs
 
-Read `skill://using-dispatch/references/files.md` when you decide where the files that the work cites belong.
+Read `skill://using-dispatch/references/files.md` when you decide where to store a file your work cites.
