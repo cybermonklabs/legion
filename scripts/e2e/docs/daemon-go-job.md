@@ -41,8 +41,10 @@ Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
 The directory is relative to the repository root.
-The Job's own steps fetch their inputs from buckets, not from GitHub or the Go module proxy.
-Three exceptions remain: a test that reads a file of another commit makes git fetch it from GitHub, as below; a test that builds another revision fetches the modules it needs that the cache lacks from the module proxy; and a node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
+The Job reads its staged inputs from the build bucket.
+A test that reads a file of another commit can still fetch it from GitHub.
+A module not in the cache can come from the module proxy.
+A node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
 Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
 The snapshot pack holds an anchor commit of main, its whole tree, and the commits and trees of its history without their files; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
@@ -53,7 +55,11 @@ No other branch and no tag is there.
 When a test reads a file of another commit, git fetches it from GitHub, as a filtered clone does.
 The Go module cache comes from the bucket too: a tar of a module download cache that the client makes from the tested tree's `go.work` and `go.mod` files, with its own module cache and `GOPROXY`, and keeps under `out/builds/<project>/gomodcache/`, one per set of those files and step directories.
 It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
-The Job keeps the default `GOPROXY`, so a test that builds another revision on purpose fetches the modules that revision needs and the cache lacks from the module proxy.
+The Job keeps the default `GOPROXY`, so tests can fetch modules the cache lacks, including when a test builds another revision.
+After the steps, `run.json` lists the module paths and versions with download files added to the cache in `go_module_cache_misses`, and counts them in `go_module_cache_miss_count`.
+The client prints the same count and list, including when the verdict is pass.
+A cache miss does not change the verdict.
+The list shows downloads outside the staged cache, not a measurement of network traffic.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
