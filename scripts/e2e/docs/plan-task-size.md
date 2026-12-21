@@ -14,9 +14,9 @@ The project uses `config.Project{}`, with no experiment override.
 
 - `LEGION_E2E_SIZE_V16_BINARY`: the absolute path of Dispatch built at `6cece6d2631cdcae657df24b08c873a9acc6e08d`, the version-16 build of the release before, which creates `size` and stores it as its total minutes followed by one `m` (`size="90m"`).
 
-- `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of the ordinary Dispatch build: the build before the raise that creates `size`, Dispatch built from this source with only the embedded manifest's `version` lowered to 18, one below `size.creatable_since`.
+- `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of Dispatch built with schema 18, before the raise that creates `size`.
 
-- `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of the candidate writer: Dispatch built from the source as it is, at 19, `size.creatable_since`.
+- `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of Dispatch built with schema 19, the first version that creates `size`.
 
 - `LEGION_E2E_SIZE_DISPATCH_CLI`: an optional absolute path of an executable `dispatch` command of the pi-envoy release Legion's pods run when the check runs, such as a wrapper that runs that release's `dist/dispatch.js` with bun.
   The driver runs it as an omp session's shell runs the CLI (`cliShell`, `internal/daemon/handoff_records_live_test.go`): its home, configuration, state and `TMPDIR` under a directory of its own, `DISPATCH_HOST=omp`, a session of its own, and `DISPATCH_URL` and `DISPATCH_TOKEN` naming the candidate's Dispatch and its agent token.
@@ -42,8 +42,7 @@ A daemon package without it would fail the driver at its first daemon read of a 
 ## Builds
 
 Build outside the shared issue pod.
-Keep the source manifest unchanged and use a local Go overlay, following `packages/envoy/cmd/dispatch/older_build_test.go`.
-The overlay lowers only the manifest's `version`, to 18, one below `size.creatable_since` (19), so the ordinary build is the build before the raise that creates `size`.
+Keep the source manifest unchanged. Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read. Both builds use the checkout's migrations.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
@@ -55,16 +54,22 @@ git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08
 go -C "$scratch/v16/packages/envoy" build -o "$scratch/v16-dispatch" ./cmd/dispatch
 git worktree remove --force "$scratch/v16"
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
-jq '.version = (.types[] | select(.name == "plan_task") | .attributes.size.creatable_since - 1)' "$manifest" > "$scratch/blocks.json"
-jq -n --arg source "$manifest" --arg replacement "$scratch/blocks.json" \
-  '{Replace: {($source): $replacement}}' > "$scratch/overlay.json"
-go -C packages/envoy build -overlay "$scratch/overlay.json" -o "$scratch/reader" ./cmd/dispatch
-go -C packages/envoy build -o "$scratch/writer" ./cmd/dispatch
+for version in 18 19; do
+  jq --argjson version "$version" '
+    .version = $version
+    | .types |= map(
+        select((.since // 1) <= $version)
+        | .attributes |= with_entries(select((.value.since // 1) <= $version)))
+  ' "$manifest" > "$scratch/blocks-$version.json"
+  jq -n --arg source "$manifest" --arg replacement "$scratch/blocks-$version.json" \
+    '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"
+  go -C packages/envoy build -overlay "$scratch/overlay-$version.json" -o "$scratch/dispatch-$version" ./cmd/dispatch
+done
 go -C packages/daemon test -c -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_E2E_SIZE_V16_BINARY="$scratch/v16-dispatch" \
-  LEGION_E2E_SIZE_READER_BINARY="$scratch/reader" \
-  LEGION_E2E_SIZE_WRITER_BINARY="$scratch/writer" \
+  LEGION_E2E_SIZE_READER_BINARY="$scratch/dispatch-18" \
+  LEGION_E2E_SIZE_WRITER_BINARY="$scratch/dispatch-19" \
   LEGION_E2E_SIZE_DRIVER="$scratch/size.test" \
   bash scripts/e2e/plan-task-size.sh     # → "plan task size e2e: PASS in <n>s", exit 0
 ```
@@ -73,9 +78,9 @@ To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATC
 
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
 It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18; from then on every read and write goes through this source's builds.
-This source's migrations raise the store's block types to 19, and the ordinary build installs that schema at its own version.
-Later it stops that process, raises the disposable store's block-type versions to 19, which those migrations have already done, and starts the candidate on the same database.
-It asserts that the candidate actually serves 19: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
+The ordinary build installs the migrated store's schema at its own version.
+Later the driver stops that process, sets the disposable store's block-type versions to 19, and starts the candidate on the same database.
+It asserts that the candidate actually serves 19: changing only the embedded manifest is insufficient because the server installs its schema from the store.
 No creation bypass, test-only production setting or mutation control is part of the driver.
 
 ## Observations
@@ -161,7 +166,7 @@ The other control `c-size-document` names, which restores `main`'s two sentences
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
 - Make size creatable at version 16, below the reader's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
-  Build this control's reader at version 18 with `jq '.version = 18'` in place of the recipe's `creatable_since - 1`: the mutation makes that 15, a manifest that still declares elements read from 16 to 18, which the build refuses at start (`validateElementVersions`), so the reader would never reach the assertion.
+  Keep the build versions at 18 and 19, as in the recipe. Neither build version comes from the mutated creation threshold.
   The reader then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
   The text of the reader's edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
 
