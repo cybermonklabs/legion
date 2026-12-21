@@ -1394,6 +1394,167 @@ func wtobWB42Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB42Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
+// ---- WB-43: W lacks the merge bot's and the merge window's tables and columns ----
+
+// wtobWB43Migration is a migration of one of WB-43's commits: the tables it creates that B's schema
+// keeps, and the columns it adds, as table.column.
+type wtobWB43Migration struct {
+	commit, file    string
+	tables, columns []string
+}
+
+// wtobWB43Migrations are the migrations of the merge bot's and the merge window's tables that B's
+// set holds and W's lacks, each with the commit that adds it. ee0fdefc9c's merge_bot_queue_actions
+// and merge_bot_foreign_dequeues are not listed, since 20065cea41 drops them.
+var wtobWB43Migrations = []wtobWB43Migration{
+	{"67d27b26a9", "20261207200400_merge_bot_groups.up.sql", []string{"merge_bot_groups", "merge_bot_judgements", "merge_bot_outcome_claims"}, nil},
+	{"67d27b26a9", "20261207200415_merge_bot_outcomes.up.sql", []string{"merge_bot_outcomes"}, nil},
+	{"67d27b26a9", "20261207200433_merge_bot_queue_reads.up.sql", []string{"merge_bot_queue_reads"}, nil},
+	{"67d27b26a9", "20261207204505_pull_request_window_facts_mergeable_head.up.sql", nil,
+		[]string{"pull_request_window_facts.mergeable_head", "pull_request_window_facts.mergeable_base_ref"}},
+	{"67d27b26a9", "20261208014858_merge_bot_run_causes.up.sql", []string{"merge_bot_run_causes"}, nil},
+	{"889f903887", "20261208135834_merge_window_stack_lending.up.sql", []string{"merge_window_stack_lending"}, nil},
+	{"67d27b26a9", "20261210061216_pull_request_window_mergeable_read_at.up.sql", nil, []string{"pull_request_window_facts.mergeable_read_at"}},
+	{"8d66fe9856", "20261212195151_pull_request_window_unread_causes.up.sql", nil, []string{"pull_request_window_facts.unread_causes"}},
+	{"5284aea0c3", "20261212234330_merge_bot_stagings.up.sql", []string{"merge_bot_stagings"}, nil},
+	{"5284aea0c3", "20261212234331_merge_bot_staging_pushes.up.sql", []string{"merge_bot_staging_pushes"}, nil},
+	{"5284aea0c3", "20261212234332_merge_bot_staging_cancels.up.sql", []string{"merge_bot_staging_cancels"}, nil},
+	{"5284aea0c3", "20261212234333_merge_bot_staging_left.up.sql", []string{"merge_bot_staging_left"}, nil},
+	{"5284aea0c3", "20261212234334_merge_bot_tells.up.sql", []string{"merge_bot_tells"}, nil},
+	{"5284aea0c3", "20261212234335_merge_bot_staging_claims.up.sql", []string{"merge_bot_staging_claims"}, nil},
+	{"5284aea0c3", "20261212234336_merge_bot_tree_checks.up.sql", []string{"merge_bot_tree_checks"}, nil},
+	{"5284aea0c3", "20261212234337_merge_bot_staging_prefixes.up.sql", []string{"merge_bot_staging_prefixes"}, nil},
+	{"5284aea0c3", "20261212234342_merge_bot_tree_claims.up.sql", []string{"merge_bot_tree_claims"}, nil},
+	{"8d66fe9856", "20261213070000_pull_request_window_checks_cause.up.sql", nil, []string{"pull_request_window_checks.version"}},
+	{"ee0fdefc9c", "20261213172823_design_gate_publications.up.sql", []string{"design_gate_publications"}, nil},
+	{"ee0fdefc9c", "20261213191810_merge_bot_person_order_journal.up.sql", []string{"merge_bot_person_order_journal"}, nil},
+	{"e58326e9d2", "20261215074101_merge_window_post_attempts_success_hold.up.sql", nil, []string{"merge_window_post_attempts.success_held_until"}},
+	{"550aa6cfa5", "20261217165231_design_gate_changes.up.sql", []string{"design_gate_changes"}, nil},
+	{"550aa6cfa5", "20261217165232_merge_window_events.up.sql",
+		[]string{"merge_window_events", "merge_window_decisions", "merge_window_decision_inputs", "merge_window_dispatch_changes"}, nil},
+	{"20065cea41", "20261218084107_merge_window_repositories_branch_rules.up.sql", nil,
+		[]string{"merge_window_repositories.required_check_apps", "merge_window_repositories.merge_queue"}},
+	{"20065cea41", "20261218172426_merge_bot_merges.up.sql", []string{"merge_bot_merges"}, nil},
+	{"e8900b3dd4", "20261219115016_merge_window_code_owners.up.sql", []string{"merge_window_code_owners", "pull_request_window_files"},
+		[]string{"merge_window_repositories.required_approving_review_count", "merge_window_repositories.require_code_owner_review",
+			"merge_window_repositories.require_last_push_approval", "merge_window_repositories.required_review_thread_resolution",
+			"merge_window_repositories.required_reviewers", "merge_window_repositories.reviews_read",
+			"pull_request_window_facts.review_decision", "pull_request_window_facts.review_decision_head"}},
+	{"b13e819d57", "20261219225547_window_reconcile_attempts.up.sql", []string{"merge_window_reconcile_attempts", "merge_window_mergeable_attempts"}, nil},
+	{"8e79a10179", "20261220122548_window_file_failures.up.sql", []string{"merge_window_file_failures"}, nil},
+	{"6d9d8ebba9", "20261220151619_merge_bot_staging_left_log.up.sql", nil, []string{"merge_bot_staging_left.log"}},
+}
+
+// wtobMigrationSet is one build's migrations of the merge bot's and the merge window's tables, by
+// file name: the tables each creates and drops and the columns it adds, as table.column.
+type wtobMigrationSet struct {
+	Commit     string
+	Migrations map[string]wtobMigrationStatements
+}
+
+type wtobMigrationStatements struct {
+	Creates, Drops, Adds []string
+}
+
+// schema is the tables the set's migrations leave, in file order, and the columns they add.
+func (s wtobMigrationSet) schema() (tables, columns map[string]bool) {
+	tables, columns = map[string]bool{}, map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(s.Migrations)) {
+		m := s.Migrations[name]
+		for _, t := range m.Creates {
+			tables[t] = true
+		}
+		for _, t := range m.Drops {
+			delete(tables, t)
+		}
+		for _, c := range m.Adds {
+			columns[c] = true
+		}
+	}
+	return tables, columns
+}
+
+// wtobSchemaAbsences is each table B's set leaves that W's does not, and each column B's set adds to
+// a table W's set leaves that W's does not add, sorted.
+func wtobSchemaAbsences(w, b wtobMigrationSet) []string {
+	wTables, wColumns := w.schema()
+	bTables, bColumns := b.schema()
+	var out []string
+	for t := range bTables {
+		if !wTables[t] {
+			out = append(out, t)
+		}
+	}
+	for c := range bColumns {
+		if table, _, _ := strings.Cut(c, "."); wTables[table] && !wColumns[c] {
+			out = append(out, c)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// wtobWB43Judge answers each absence of W's schema (wtobSchemaAbsences) that WB-43 does not
+// explain, and an error naming where the two sets contradict the entry: a comparison that is not
+// W-to-B; one of its migrations in W's set, or missing from B's; a table or column it names that
+// its migration does not make; or a migration of W's that creates one of its tables.
+func wtobWB43Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]string, error) {
+	if mode != compareWToB {
+		return nil, fmt.Errorf("WB-43 judges W's schema against B's, not a %s comparison", mode)
+	}
+	named := map[string]bool{}
+	for _, m := range wtobWB43Migrations {
+		statements, inB := b.Migrations[m.file]
+		if _, inW := w.Migrations[m.file]; inW || !inB {
+			return nil, fmt.Errorf("WB-43: %s's migration %s is not in B's set less W's", m.commit, m.file)
+		}
+		for _, t := range m.tables {
+			if !slices.Contains(statements.Creates, t) {
+				return nil, fmt.Errorf("WB-43: %s's migration %s creates no table %s", m.commit, m.file, t)
+			}
+			named[t] = true
+		}
+		for _, c := range m.columns {
+			if !slices.Contains(statements.Adds, c) {
+				return nil, fmt.Errorf("WB-43: %s's migration %s adds no column %s", m.commit, m.file, c)
+			}
+			named[c] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(w.Migrations)) {
+		for _, t := range w.Migrations[name].Creates {
+			if named[t] {
+				return nil, fmt.Errorf("WB-43: W's migration %s creates %s, a table the entry says W's schema lacks", name, t)
+			}
+		}
+	}
+	var unexplained []string
+	for _, absence := range wtobSchemaAbsences(w, b) {
+		if !named[absence] {
+			unexplained = append(unexplained, absence)
+		}
+	}
+	return unexplained, nil
+}
+
+// wtobWB43Records is a record of each of tables that WB-43 names, so that a B-to-H comparison of
+// the merge bot's tables shows which entry covers W's lack of them.
+func wtobWB43Records(tables []string) []identifierBindingRecord {
+	var out []identifierBindingRecord
+	for _, table := range slices.Sorted(slices.Values(tables)) {
+		i := slices.IndexFunc(wtobWB43Migrations, func(m wtobWB43Migration) bool { return slices.Contains(m.tables, table) })
+		if i >= 0 {
+			out = append(out, identifierBindingRecord{Path: "table:" + table, Kind: "w-absence",
+				Source: "WB-43: W's schema lacks the table (" + wtobWB43Migrations[i].commit + ", " + wtobWB43Migrations[i].file + ")"})
+		}
+	}
+	return out
+}
+
+func wtobWB43Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+func wtobWB43Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
 // wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
 // where B's value is [].
 func wtobFxMissingStreams(left, right any) (any, any, bool, error) {
