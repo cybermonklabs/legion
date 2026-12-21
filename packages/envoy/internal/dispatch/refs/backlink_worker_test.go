@@ -1283,10 +1283,11 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 }
 
 // backlinkRipeAllowance is how long past backlinkMarkDelay the mark loop may take to count an
-// issue whose oldest mark has waited it out: the loop's timer firing and one count pass, a few tens
-// of milliseconds. The check of an issue left behind a younger one leaves more than this between
-// the two marks, so a loop that waited for the younger mark misses it.
-const backlinkRipeAllowance = 75 * time.Millisecond
+// issue left behind a younger one, once its own oldest mark has waited the delay out: the loop's
+// timer firing and one count pass, which take a few tens of milliseconds and stay under half the
+// delay on a loaded machine. The check leaves more than this between the two marks, so a loop that
+// waited for the younger mark, that gap later, misses it.
+const backlinkRipeAllowance = backlinkMarkDelay / 2
 
 // TestTheMarkLoopCountsAFreshMarkOnceItHasWaited holds the mark loop's wait before it counts a
 // freshly marked issue (backlinkMarkDelay), over the correctness seed settled, with the loop
@@ -1299,10 +1300,10 @@ const backlinkRipeAllowance = 75 * time.Millisecond
 //   - two-marks: two marks of ACME-4 inside backlinkMarkDelay, the loop woken after each and the
 //     first taken into the definition's issue marks before the second is written, are counted by
 //     one count of ACME-4, whose oldest mark is the first;
-//   - behind-a-younger-issue: a write that cites ACME-2, then, half of backlinkMarkDelay later, a
-//     mark of ACME-5, the loop woken after each, so one pass leaves both: ACME-2's count is stored
-//     no sooner than backlinkMarkDelay after its own mark and no later than backlinkRipeAllowance
-//     after that, not when ACME-5's younger mark has waited too.
+//   - behind-a-younger-issue: a write that cites ACME-2, then, once its mark is older than
+//     backlinkRipeAllowance, a mark of ACME-5, the loop woken after each, so one pass leaves both:
+//     ACME-2's count is stored no sooner than backlinkMarkDelay after its own mark and no later
+//     than backlinkRipeAllowance after that, not when ACME-5's younger mark has waited too.
 func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	// Not parallel: it holds the loop to backlinkWokenWithin and two marks to backlinkMarkDelay, wall-clock bounds the parallel tests' load could make it miss.
 	ctx := context.Background()
@@ -1412,11 +1413,11 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
 		return untaken, untaken == 0
 	})
-	awaitMarkAge(t, database, older, backlinkMarkDelay/2)
+	awaitMarkAge(t, database, older, backlinkRipeAllowance)
 	younger := markBacklinkIssue(t, database, "ACME-5")
-	if gap := younger.Sub(older); gap <= backlinkRipeAllowance || gap >= backlinkMarkDelay-backlinkRipeAllowance {
-		t.Fatalf("ACME-5's mark is %s after ACME-2's, want more than backlinkRipeAllowance (%s) and less than backlinkMarkDelay less it (%s): the check cannot tell which mark the loop waited for",
-			gap, backlinkRipeAllowance, backlinkMarkDelay-backlinkRipeAllowance)
+	if gap := younger.Sub(older); gap <= backlinkRipeAllowance || gap >= backlinkMarkDelay {
+		t.Fatalf("ACME-5's mark is %s after ACME-2's, want more than backlinkRipeAllowance (%s) and less than backlinkMarkDelay (%s): the check cannot tell which mark the loop waited for",
+			gap, backlinkRipeAllowance, backlinkMarkDelay)
 	}
 	signal()
 	settled("ACME-2 and ACME-5 to be counted")
@@ -1436,4 +1437,34 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 		t.Logf("the loop stored ACME-2's count %s after its mark, ACME-5's mark %s younger", waited, younger.Sub(older))
 	}
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders, "ACME-2", "ACME-5")
+}
+
+// TestAPassWaitsOnlyForTheFirstIssueItLeaves holds the wait a pass of the mark loop's worker answers
+// (BacklinkPass.Ripe), which the loop waits out before it passes again: over the correctness seed
+// settled, with a raw mark of ACME-2 stamped 150 ms ago and one of ACME-5 stamped now, by the
+// database's clock, a pass of a worker with backlinkMarkDelay leaves both and answers at most
+// ACME-2's own wait, backlinkMarkDelay less 150 ms, not ACME-5's, which is about the whole delay.
+func TestAPassWaitsOnlyForTheFirstIssueItLeaves(t *testing.T) {
+	// Not parallel: both marks must be younger than backlinkMarkDelay when the pass lists them, a wall-clock bound the parallel tests' load could make it miss.
+	database, _, worker := backlinkSettledSeed(t, "definition")
+	worker.markDelay = backlinkMarkDelay
+	const older = 150 * time.Millisecond
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "mark ACME-2 150 ms ago and ACME-5 now", `
+			insert into issue_backlink_marks (at, relation, op, issues, nodes)
+			values (pg_catalog.clock_timestamp() - interval '150 milliseconds', 'check', 'check', array['ACME-2'], '[]'::jsonb),
+			       (pg_catalog.clock_timestamp(), 'check', 'check', array['ACME-5'], '[]'::jsonb)
+		`)
+	})
+	pass, err := worker.Pass(context.Background())
+	if err != nil {
+		t.Fatalf("the pass: %v", err)
+	}
+	if pass.Young != 2 || pass.Counted != 0 {
+		t.Fatalf("the pass left %d issues and counted %d, want ACME-2 and ACME-5 left and none counted: ACME-2's mark had passed backlinkMarkDelay by the time the pass listed it", pass.Young, pass.Counted)
+	}
+	if pass.Ripe <= 0 || pass.Ripe > backlinkMarkDelay-older {
+		t.Errorf("the pass that left ACME-2 and ACME-5 answers a wait of %s, want more than none and at most ACME-2's own, %s: ACME-5's younger mark would have it wait about %s",
+			pass.Ripe, backlinkMarkDelay-older, backlinkMarkDelay)
+	}
 }

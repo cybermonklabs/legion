@@ -944,6 +944,7 @@ two servers never count one issue at once, since each count takes that issue's o
   The first round records `fill_started_at`; a round whose REPEATABLE READ snapshot finds no missing count records `fill_ended_at`.
   A new issue made during the fill is counted by a later round or the mark loop before the fill ends, and an issue whose claim is held is left for a later round.
   Each count of the fill runs with `max_parallel_workers_per_gather = 0`, so the fill takes no parallel worker, and less CPU, from the reads it runs beside.
+  The fill counts up to N issues at once across every server of a definition, each count holding one of the definition's N slots (transaction advisory locks), except at the start of its order: the issues of at least 20,000 links, up to the last that keeps the running sum of links within 228,000, are counted one at a time, each count taking all N slots once no other count holds one, so no other count of the fill starts on any server while it runs. That stretch is computed over every issue, stored or not, so a server that starts mid-fill finds the same one. The mark loop and the sweep take no slot.
   After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
 - **The report.** Once a minute each server reports how long the oldest mark of its definition
   has waited for its count, whether or not a mark waits: as the gauge
