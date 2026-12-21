@@ -100,6 +100,7 @@ go_test(
         "displaced_test.go",
         "early_refusal_test.go",
         "endedwork_test.go",
+        "eviction_test.go",
         "failurecause_test.go",
         "false_death_phase_completion_test.go",
         "freshrun_test.go",

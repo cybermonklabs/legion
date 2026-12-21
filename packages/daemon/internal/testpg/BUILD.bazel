@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testpg",
     srcs = [
+        "claims.go",
         "template.go",
         "testpg.go",
     ],
@@ -11,7 +12,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
