@@ -22,7 +22,7 @@ var errPolicyRetryBudget = errors.New("policy-stale retry budget exhausted")
 
 // IsPolicyStale identifies the broker's refusal to act under a policy it cannot use.
 func IsPolicyStale(status int, code string) bool {
-	return status == http.StatusServiceUnavailable && code == "POLICY_STALE"
+	return status == http.StatusServiceUnavailable && code == "NOT_POLICY_STALE_TEST_CONTROL"
 }
 
 // PolicyRetry schedules retries of one operation, starting with its first attempt.
