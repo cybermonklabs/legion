@@ -1,7 +1,8 @@
 /**
- * The classes a session's byline is drawn with (`SessionName.tsx`, `AskHeader.tsx`,
- * `ReplyQuote.tsx`). It imports nothing, so the facts spec (`e2e/inbox-open-facts.e2e.ts`) draws
- * a byline with these same strings and cannot drift from what the app draws.
+ * The classes a session's byline is drawn with (`SessionName.tsx`, `CutByline.tsx`,
+ * `AskHeader.tsx`, `ReplyQuote.tsx`). It imports nothing, so the facts spec
+ * (`e2e/inbox-open-facts.e2e.ts`) draws a byline with these same strings and cannot drift from
+ * what the app draws.
  */
 
 /** A session's root: a flex item may shrink below its text, and a long title breaks mid-word. */
@@ -41,6 +42,12 @@ export const NAME_BOX_CLASS =
  *  its line's block because it is positioned (Chromium 156; a plain inline span is credited to
  *  the block). It takes its link's colour, underline and hover as the name's words do. */
 export const WRAPPING_NAME_CLASS = "relative";
+
+/** AskHeader's clamped asker name (`askerName`) around a session's name box in an Inbox result,
+ *  where the box is all the clamp holds, as in a host's control: the box, as wide as the clamp,
+ *  wraps and clamps its own words at one line as the name did. */
+export const CLAMPED_SESSION_NAME =
+  "[&>[data-inbox-open-text]]:block [&>[data-inbox-open-text]]:line-clamp-1";
 
 /** The name's words in its box, in its link's colour and hover (`LINK_CLASS`), since the box
  *  carries the host's ink. */
