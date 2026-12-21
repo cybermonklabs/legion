@@ -543,3 +543,18 @@ func TestThePublisherChecksASuccessUpdateAfterJournaling(t *testing.T) {
 		t.Fatalf("the success update did not patch the original run after journaling: %+v, writes=%+v", out, writes)
 	}
 }
+
+func TestAConclusionUpdateSendsTheNewOutput(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("success")
+	post.Title, post.Summary = "Ready", "all pass"
+	f.publish(post)
+	post.Conclusion, post.Title, post.Summary, post.Revision = "failure", "Blocked", "k1 fails", 18
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(writes) != 2 ||
+		writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID || writes[1].Conclusion != "failure" ||
+		writes[1].Title != "Blocked" || writes[1].Summary != "k1 fails" {
+		t.Fatalf("the conclusion update did not carry the new output: %+v, writes=%+v", out, writes)
+	}
+}
