@@ -854,7 +854,9 @@ host.describe("the daemon's log, boot by boot", () => {
     });
 
     test("requires an explicit second-owner fixture and rejects the mirror and path escapes", () => {
-      expect(run("a17_fixture_repo_is fixture-owner/answer-fixture smoke-owner/smoke").code).toBe(0);
+      expect(run("a17_fixture_repo_is fixture-owner/answer-fixture smoke-owner/smoke").code).toBe(
+        0
+      );
       for (const candidate of [
         "",
         "THEOREM-LABS/NATS-SERVER",
@@ -961,9 +963,9 @@ host.describe("the daemon's log, boot by boot", () => {
         const rows = JSON.stringify([
           { tool: "gh", app: "review", args: readArgs, exit, result: output },
         ]);
-        expect(run(`a17_wide_read ${shq(rows)} ${shq(JSON.stringify(readArgs))} ${shq(outside)}`).code).toBe(
-          expected
-        );
+        expect(
+          run(`a17_wide_read ${shq(rows)} ${shq(JSON.stringify(readArgs))} ${shq(outside)}`).code
+        ).toBe(expected);
       }
     });
 
@@ -1084,10 +1086,12 @@ a17_review_probe a17-fixture`);
           expect(readFileSync(join(probeEvidence, "after-stopped.json"), "utf8")).toBe(
             readFileSync(join(probeEvidence, "before.json"), "utf8")
           );
-          expect(JSON.parse(readFileSync(join(probeEvidence, "write-scope.json"), "utf8"))).toEqual({
-            count: 1,
-            repositories: ["sjawhar/legion-smoke"],
-          });
+          expect(JSON.parse(readFileSync(join(probeEvidence, "write-scope.json"), "utf8"))).toEqual(
+            {
+              count: 1,
+              repositories: ["sjawhar/legion-smoke"],
+            }
+          );
           expect(JSON.parse(readFileSync(join(probeEvidence, "wide-scope.json"), "utf8"))).toEqual({
             count: 2,
             repositories: ["sjawhar/another", "sjawhar/legion-smoke"],
@@ -3112,7 +3116,9 @@ done`);
     expect(onModel("/v1/messages", null, "claude-sonnet-5-5")).toBe(1);
     expect(onModel("/v1/messages", "anthropic/claude-opus-4-8", "claude-sonnet-5-5")).toBe(1);
     expect(onModel("/v1/messages", "other/claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(1);
-    expect(onModel("/v1/chat/completions", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(1);
+    expect(
+      onModel("/v1/chat/completions", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5")
+    ).toBe(1);
     expect(onModel("/v1/messages", "anthropic/claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(0);
   });
 
@@ -4734,7 +4740,12 @@ host.describe("the controlled tmux broker fixture", () => {
       [
         ["ALF4242-1"],
         "ready",
-        ["decision the controller", "register session-actual-architect", "decision a6_architect", "A6 PASS"],
+        [
+          "decision the controller",
+          "register session-actual-architect",
+          "decision a6_architect",
+          "A6 PASS",
+        ],
       ],
     ] as const) {
       const result = run(`${rig("check_a6")}
@@ -5295,7 +5306,12 @@ a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
         text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
       })}\n`
     );
-    const readLeg = (signature: string, reply: string, answerModel = model, resumedModel = model) => {
+    const readLeg = (
+      signature: string,
+      reply: string,
+      answerModel = model,
+      resumedModel = model
+    ) => {
       const user = { role: "user", content: marker };
       const call = (label: string, model: string, content: object) => ({
         label,
@@ -5342,7 +5358,9 @@ pull_request_row() { printf 'pull request %s %s %s\\n' "$@"; }
 a19_seed_round ALX-5 41 abc claim-reviewer`);
     expect(result.code, result.err).toBe(0);
     expect(result.err).toMatch(/insert into issue_plans [^;]+\('ALX-5', 1, 0, 'default'/);
-    expect(result.err).toContain("'ALX-5', 1, 'default', 0, 'Review the change.', true, 'running', 'step', 4, 'legion/ALX-5'");
+    expect(result.err).toContain(
+      "'ALX-5', 1, 'default', 0, 'Review the change.', true, 'running', 'step', 4, 'legion/ALX-5'"
+    );
     expect(result.err).toContain("'ALX-5', 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'");
     expect(result.err).toContain("'ALX-5', 1, 'default', 5, 'acceptance', 'review', 'owner', ''");
     expect(result.err).toMatch(
@@ -5379,11 +5397,19 @@ start_daemon() { exit 0; }
 check_a21`);
     expect(result.code, result.err).toBe(0);
     expect(result.err).toMatch(/insert into issue_plans [^;]+\('ALX-11', 1, 0, 'default'/);
-    expect(result.err).toMatch(/'ALX-11', 1, 'default', 0, .*true, 'held', 'step', 2, 'legion\/ALX-11'/);
-    expect(result.err).toContain("'ALX-11', 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'");
-    expect(result.err).toContain("'ALX-11', 1, 'default', 'step', 2, 1, 'legion-alx-alx-11-implementer'");
+    expect(result.err).toMatch(
+      /'ALX-11', 1, 'default', 0, .*true, 'held', 'step', 2, 'legion\/ALX-11'/
+    );
+    expect(result.err).toContain(
+      "'ALX-11', 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'"
+    );
+    expect(result.err).toContain(
+      "'ALX-11', 1, 'default', 'step', 2, 1, 'legion-alx-alx-11-implementer'"
+    );
     expect(result.err).toContain("phase = 'held', held_from = 'implementing'");
-    expect(result.err).toMatch(/update claims set state = 'failed'.*where token = 'legion-alx-alx-11-implementer'/);
+    expect(result.err).toMatch(
+      /update claims set state = 'failed'.*where token = 'legion-alx-alx-11-implementer'/
+    );
   });
 
   // A20's read takes the replies the thread must hold, the row's two and, for the control, the ones

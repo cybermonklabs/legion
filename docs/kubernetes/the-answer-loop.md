@@ -302,12 +302,17 @@ A call that ran a write command did not necessarily succeed.
 The daemon runs `gh` on its own host in an empty directory, with a separate environment and a temporary bundle for the stopped agent's role App (`ghtool.Open`).
 The call must name its repository because there is no checkout.
 `ghtool` routes permitted commands through `ghroute` and runs the shared leak guard before it starts `gh`.
-It rejects commands outside its allow list, options that read host files, and writes to owners the role App cannot write to.
+It rejects commands outside its allow list and options that read host files.
+Reads use the App's read-only credentials for its installations.
+Writes use a separate token that GitHub limits to the issue's repository, after configured repository renames.
+The daemon refuses writes when the App uses `token_command`, which cannot attest the token's repository scope.
+`legion config check` and the boot log identify the affected App.
 
-The tool adds the agent's Legion footer to comments and reviews.
-For review submissions it checks the pull request head against the head recorded for the agent's round.
-It refuses a review that would decide a different head.
-An answer's bundle is removed when the tool closes.
+The tool adds the agent's Legion footer to comments.
+For a stopped reviewer's `gh pr review --approve`, the daemon checks the pull request head and submits the approval through its recorded review path.
+It records the claim, session and exact head. A footer alone cannot let a raw App approval decide a review round.
+The daemon refuses a review of a different head.
+It removes the answer's temporary credential directories when the tool closes.
 
 ## The `dispatch` tool
 
