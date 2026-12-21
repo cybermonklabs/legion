@@ -5110,17 +5110,140 @@ func (o identifierOwedTakeovers) overdue(now time.Time) error {
 	return nil
 }
 
-// identifierTakeoverWaited is each stack's whole wait for its records' writes (awaitTakeoverWrites),
-// by stack, which each wait logs, so a run's cost of the wait is read from its log.
-var identifierTakeoverWaited sync.Map
+// moved is a held record readings find written since it was held, the first by subject, and
+// whether there is one: a write made while a settle waited, which only the sweep makes then.
+func (o identifierOwedTakeovers) moved(readings []identifierTakeoverReading) (identifierTakeoverReading, bool) {
+	for _, reading := range readings {
+		if owed, held := o[reading.subject]; held && reading.sequence != owed.reading.sequence {
+			return reading, true
+		}
+	}
+	return identifierTakeoverReading{}, false
+}
+
+// identifierSweepWriteSlack is how far from one of its ticks a write of the kept-role sweep may land
+// either way: a pass starts at its tick and writes each record it changes within seconds, and the
+// tick a settle keeps is the stored time of one such write, which lags its own tick as much. Twice it
+// and identifierSessionReapLead stay below identifierKeptRoleSweepInterval, so a settle meets at
+// most one tick within its lead.
+const identifierSweepWriteSlack = time.Minute
+
+// identifierSweepTicks is the tick of one listener process's kept-role sweep. The sweep runs every
+// identifierKeptRoleSweepInterval at a fixed phase of the epoch (startSweep and untilPhase,
+// cmd/listener/main.go:2481-2512 at W, :2773-2803 at e510ed74, :2808-2837 at B and H), so the stored
+// time of one write it made fixes every tick of that process (t0), learned from that write's record;
+// the phase is drawn from the host name of the process (sweepPhaseSeed, :2526-2531 at W, :2853-2858
+// at B), so a new process is learned again.
+type identifierSweepTicks struct {
+	t0      time.Time
+	learned string
+}
+
+func (k identifierSweepTicks) known() bool { return !k.t0.IsZero() }
+
+// next is the first tick whose span, identifierSweepWriteSlack either way, has not ended at now.
+func (k identifierSweepTicks) next(now time.Time) time.Time {
+	since := now.Sub(k.t0) - identifierSweepWriteSlack
+	ticks := since / identifierKeptRoleSweepInterval
+	if since > 0 && since%identifierKeptRoleSweepInterval != 0 {
+		ticks++
+	}
+	return k.t0.Add(ticks * identifierKeptRoleSweepInterval)
+}
+
+// identifierTickWrite is a record's write owed at a tick, and whether it came due before the tick's
+// span opens, so that tick is sure to make it; one due inside the span may fall to the next tick.
+type identifierTickWrite struct {
+	reading identifierTakeoverReading
+	kind    string
+	sure    bool
+}
+
+// identifierTickWrites is the next tick of ticks after now and the writes owed by it, by subject,
+// when its span opens within lead of now and some record's next write comes due by it; none
+// otherwise, so a tick with no write due, or one beyond the lead, holds no window.
+func identifierTickWrites(ticks identifierSweepTicks, readings []identifierTakeoverReading, registration func(session string) identifierSessionReapReading, now time.Time, lead time.Duration) (time.Time, map[string]identifierTickWrite) {
+	tick := ticks.next(now)
+	if tick.Add(-identifierSweepWriteSlack).After(now.Add(lead)) {
+		return tick, nil
+	}
+	due := map[string]identifierTickWrite{}
+	for _, reading := range readings {
+		kind, at, owed := reading.nextWrite(registration)
+		if !owed || at.After(tick) {
+			continue
+		}
+		due[reading.subject] = identifierTickWrite{reading: reading, kind: kind, sure: !at.After(tick.Add(-identifierSweepWriteSlack))}
+	}
+	return tick, due
+}
+
+// identifierTickLanded judges readings at now against the writes due at tick: each due record
+// written since must have been written within the tick's span, and once that span has ended each
+// write sure to be due must have landed. It answers whether the tick's writes have landed, every
+// due one written or the span ended, or names the first that broke its tick: an off-phase write, or
+// a late tick or a write that did not come at its tick.
+func identifierTickLanded(ticks identifierSweepTicks, tick time.Time, due map[string]identifierTickWrite, readings []identifierTakeoverReading, now time.Time) (bool, error) {
+	read := map[string]identifierTakeoverReading{}
+	for _, reading := range readings {
+		read[reading.subject] = reading
+	}
+	ended := now.After(tick.Add(identifierSweepWriteSlack))
+	written := 0
+	for _, subject := range slices.Sorted(maps.Keys(due)) {
+		owed := due[subject]
+		reading, ok := read[subject]
+		switch {
+		case !ok:
+			written++
+		case reading.sequence != owed.reading.sequence:
+			if d := reading.written.Sub(tick); d < -identifierSweepWriteSlack || d > identifierSweepWriteSlack {
+				return false, fmt.Errorf("the takeover record %s was written at %s, off the kept-role sweep's tick at %s (within %s either way) that the listener's first sweep write, on %s at %s, fixes every %s",
+					subject, reading.written.Format(time.RFC3339Nano), tick.Format(time.RFC3339), identifierSweepWriteSlack, ticks.learned, ticks.t0.Format(time.RFC3339Nano), identifierKeptRoleSweepInterval)
+			}
+			written++
+		case ended && owed.sure:
+			return false, fmt.Errorf("the takeover record %s owed its %s by the kept-role sweep's tick at %s, whose span ended at %s with no write of it: a late tick, or a write that did not come at its tick (the tick the listener's first sweep write, on %s at %s, fixes every %s); its last write is sequence %d at %s",
+				subject, owed.kind, tick.Format(time.RFC3339), tick.Add(identifierSweepWriteSlack).Format(time.RFC3339), ticks.learned, ticks.t0.Format(time.RFC3339Nano), identifierKeptRoleSweepInterval, reading.sequence, reading.written.Format(time.RFC3339Nano))
+		}
+	}
+	return ended || written == len(due), nil
+}
+
+// identifierListenerProcess names one process of a stack's listener: a restart, or a new process,
+// is another, whose sweep tick is learned again.
+type identifierListenerProcess struct {
+	listener *nativeListenerProcess
+	pid      int
+}
+
+func identifierListenerProcessOf(l *nativeListenerProcess) identifierListenerProcess {
+	if l == nil || l.Process == nil || l.Cmd == nil || l.Cmd.Process == nil {
+		return identifierListenerProcess{listener: l}
+	}
+	return identifierListenerProcess{listener: l, pid: l.Cmd.Process.Pid}
+}
+
+// identifierSweepTickOf is each listener process's sweep tick once a settle has learned it, and
+// identifierTakeoverWaited each stack's whole wait for its records' writes (awaitTakeoverWrites),
+// which each wait logs, so a run's cost of the wait is read from its log.
+var identifierSweepTickOf, identifierTakeoverWaited sync.Map
 
 // awaitTakeoverWrites waits, in a settle that readies a window (readyLead above zero), until no
 // takeover or handover record on the stack's stream owes a write due within identifierSessionReapLead,
 // which bounds what follows such a wait before a case's second snapshot. The listener's kept-role
 // sweep makes each such write on the stack's stream although no request made it: a handover's copy
 // of the replaced session's unread messages, with the successor's wake, a record's refresh, a
-// takeover record's finish. Each owed record is waited for until a read finds it written since, for
-// at most identifierTakeoverWriteBound from the moment its write came due (identifierOwedTakeovers).
+// takeover record's finish.
+//
+// Until it knows the tick of the stack's listener process, it holds each record whose write comes
+// due within the lead until a read finds it written, for at most identifierTakeoverWriteBound from
+// the moment its write came due (identifierOwedTakeovers); the first such write teaches it the tick
+// (identifierSweepTicks), which it logs on one line, "sweep-tick:". Once it knows the tick, it waits
+// only where the next tick's span opens within the lead and some record's write is due by that
+// tick, and only until that tick's writes have landed (identifierTickWrites, identifierTickLanded),
+// failing by name a write off the tick, and a late tick or a due write that did not come at it.
+//
 // A settle inside a window waits for none: a wait there could only bring the write into that window,
 // whose readying settle waited out every write due within it. A wait logs one line,
 // "takeover-settle:", with the writes it held by kind, how long it took and the stack's whole wait so
@@ -5141,34 +5264,67 @@ func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, re
 	registration := func(session string) identifierSessionReapReading {
 		return s.readSessionReap(t, s.sessionBucket(t), session)
 	}
+	process := identifierListenerProcessOf(s.Listener)
 	began := time.Now()
-	owed := identifierOwedTakeovers{}
-	held := owed.hold(read(), registration, began, identifierSessionReapLead)
+	held, kinds, waits := 0, map[string]string{}, []string{}
+	var ticks identifierSweepTicks
+	if known, ok := identifierSweepTickOf.Load(process); ok {
+		ticks = known.(identifierSweepTicks)
+	}
+	if !ticks.known() {
+		owed := identifierOwedTakeovers{}
+		if added := owed.hold(read(), registration, began, identifierSessionReapLead); added > 0 {
+			held += added
+			waits = append(waits, "records")
+			note := func() {
+				for subject, each := range owed {
+					kinds[subject] = each.kind
+				}
+			}
+			note()
+			testwait.Until(t, label+": the kept-role sweep of "+s.Role+"'s listener to make the takeover record writes it owes", func() (string, bool) {
+				readings := read()
+				if first, ok := owed.moved(readings); ok {
+					ticks = identifierSweepTicks{t0: first.written, learned: first.subject}
+					identifierSweepTickOf.Store(process, ticks)
+					t.Logf("sweep-tick: role=%s listener_pid=%d t0=%s learned_from=%s", s.Role, process.pid, ticks.t0.Format(time.RFC3339Nano), ticks.learned)
+					return "the listener's sweep tick learned", true
+				}
+				owed.release(readings)
+				if len(owed) == 0 {
+					held += owed.hold(readings, registration, time.Now(), identifierSessionReapLead)
+					note()
+					if len(owed) == 0 {
+						return "no takeover record write owed", true
+					}
+				}
+				if err := owed.overdue(time.Now()); err != nil {
+					t.Fatalf("%s: %s's listener: %v", label, s.Role, err)
+				}
+				return fmt.Sprintf("%d takeover record write(s) owed", len(owed)), false
+			})
+		}
+	}
+	if ticks.known() {
+		tick, due := identifierTickWrites(ticks, read(), registration, time.Now(), identifierSessionReapLead)
+		if len(due) > 0 {
+			held += len(due)
+			waits = append(waits, "tick "+tick.Format(time.RFC3339))
+			for subject, each := range due {
+				kinds[subject] = each.kind
+			}
+			testwait.Until(t, label+": the writes due at "+s.Role+"'s listener's kept-role sweep tick at "+tick.Format(time.RFC3339), func() (string, bool) {
+				landed, err := identifierTickLanded(ticks, tick, due, read(), time.Now())
+				if err != nil {
+					t.Fatalf("%s: %s's listener: %v", label, s.Role, err)
+				}
+				return fmt.Sprintf("%d write(s) due by the tick", len(due)), landed
+			})
+		}
+	}
 	if held == 0 {
 		return 0
 	}
-	kinds := map[string]string{}
-	note := func() {
-		for subject, each := range owed {
-			kinds[subject] = each.kind
-		}
-	}
-	note()
-	testwait.Until(t, label+": the kept-role sweep of "+s.Role+"'s listener to make the takeover record writes it owes", func() (string, bool) {
-		readings := read()
-		owed.release(readings)
-		if len(owed) == 0 {
-			held += owed.hold(readings, registration, time.Now(), identifierSessionReapLead)
-			note()
-			if len(owed) == 0 {
-				return "no takeover record write owed", true
-			}
-		}
-		if err := owed.overdue(time.Now()); err != nil {
-			t.Fatalf("%s: %s's listener: %v", label, s.Role, err)
-		}
-		return fmt.Sprintf("%d takeover record write(s) owed", len(owed)), false
-	})
 	byKind := map[string]int{}
 	for _, kind := range kinds {
 		byKind[kind]++
@@ -5176,7 +5332,7 @@ func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, re
 	waited := time.Since(began)
 	total, _ := identifierTakeoverWaited.LoadOrStore(s, new(atomic.Int64))
 	sum := time.Duration(total.(*atomic.Int64).Add(int64(waited)))
-	t.Logf("takeover-settle: role=%s case=%s label=%q held=%d kinds=%v waited=%s stack_waited=%s", s.Role, t.Name(), label, held, byKind, waited.Round(time.Millisecond), sum.Round(time.Millisecond))
+	t.Logf("takeover-settle: role=%s case=%s label=%q held=%d kinds=%v waits=%q t0=%s waited=%s stack_waited=%s", s.Role, t.Name(), label, held, byKind, waits, ticks.t0.Format(time.RFC3339Nano), waited.Round(time.Millisecond), sum.Round(time.Millisecond))
 	return held
 }
 
@@ -5752,6 +5908,91 @@ func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T)
 	}
 	if !(identifierTakeoverReading{floorMissed: true}).passed() || (identifierTakeoverReading{floorMissed: true, last: message}).passed() {
 		t.Error("a pass that found no floor owes no copy only where the subject holds no message")
+	}
+}
+
+// TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue holds the settle's tick rule
+// (identifierSweepTicks, identifierTickWrites, identifierTickLanded) to records whose writes come
+// due before, inside and after a tick's span. The first write a held record gets teaches the tick. A
+// tick whose span opens within the lead holds the writes due by it, and its sure writes landing in
+// its span pass; a tick with no write due, and one beyond the lead, hold nothing. A write off the
+// tick, and a sure write missing once the span has ended, are named. A restarted listener is another
+// process, which has no tick until it is learned again. The window that a tick's write lands in when
+// no settle waited fails by name (TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow).
+func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 21, 22, 1, 9, 0, time.UTC)
+	const lead = identifierSessionReapLead
+	unregistered := func(string) identifierSessionReapReading { return identifierSessionReapReading{} }
+	record := func(name string, sequence uint64, written time.Time) identifierTakeoverReading {
+		return identifierTakeoverReading{subject: bus.TakeoverSubject("ar1rprole-2", "ar1-rp2-role-old", name), previous: "ar1-rp2-role-old",
+			sequence: sequence, written: written, claimedAt: t0.Add(-30 * time.Minute)}
+	}
+	sure := record("a", 10, t0.Add(-12*time.Minute))
+	inSpan := record("b", 20, t0.Add(-10*time.Minute-30*time.Second))
+	later := record("c", 30, t0.Add(-9*time.Minute))
+	written := func(r identifierTakeoverReading, at time.Time) identifierTakeoverReading {
+		r.sequence++
+		r.written = at
+		return r
+	}
+
+	taught := record("t", 5, t0.Add(-16*time.Minute))
+	owed := identifierOwedTakeovers{}
+	if held := owed.hold([]identifierTakeoverReading{taught}, unregistered, t0.Add(-150*time.Second), lead); held != 1 {
+		t.Fatalf("a refresh due within the lead must be held: held %d", held)
+	}
+	if _, ok := owed.moved([]identifierTakeoverReading{taught}); ok {
+		t.Error("a held record not written since must not teach the tick")
+	}
+	first, ok := owed.moved([]identifierTakeoverReading{written(taught, t0)})
+	ticks := identifierSweepTicks{t0: first.written, learned: first.subject}
+	if !ok || !ticks.t0.Equal(t0) || ticks.learned != taught.subject {
+		t.Fatalf("the first write of a held record must teach the tick: %+v", ticks)
+	}
+
+	now := t0.Add(4 * time.Minute)
+	tick, due := identifierTickWrites(ticks, []identifierTakeoverReading{sure, inSpan, later}, unregistered, now, lead)
+	if want := t0.Add(identifierKeptRoleSweepInterval); !tick.Equal(want) || len(due) != 2 || !due[sure.subject].sure || due[inSpan.subject].sure {
+		t.Fatalf("the next tick %s must hold the refresh due before its span as sure and the one due inside it as not: tick %s due %+v", want, tick, due)
+	}
+	if _, idle := identifierTickWrites(ticks, []identifierTakeoverReading{later}, unregistered, now, lead); len(idle) != 0 {
+		t.Errorf("a tick within the lead with no write due must hold nothing: %+v", idle)
+	}
+	if _, far := identifierTickWrites(ticks, []identifierTakeoverReading{sure, inSpan}, unregistered, t0.Add(90*time.Second), lead); len(far) != 0 {
+		t.Errorf("a tick whose span opens beyond the lead must hold nothing: %+v", far)
+	}
+
+	landing := tick.Add(9 * time.Second)
+	if landed, err := identifierTickLanded(ticks, tick, due, []identifierTakeoverReading{written(sure, landing), inSpan, later}, landing.Add(time.Second)); landed || err != nil {
+		t.Errorf("a tick whose span is open with a due write not yet landed must go on waiting: landed=%t err=%v", landed, err)
+	}
+	if landed, err := identifierTickLanded(ticks, tick, due, []identifierTakeoverReading{written(sure, landing), inSpan, later}, tick.Add(identifierSweepWriteSlack+time.Second)); !landed || err != nil {
+		t.Errorf("a tick whose sure write landed in its span must pass once the span ends, the write due inside it left to the next tick: landed=%t err=%v", landed, err)
+	}
+	if landed, err := identifierTickLanded(ticks, tick, due, []identifierTakeoverReading{written(sure, landing), written(inSpan, landing), later}, landing.Add(time.Second)); !landed || err != nil {
+		t.Errorf("a tick whose due writes have all landed must pass at once: landed=%t err=%v", landed, err)
+	}
+	if _, err := identifierTickLanded(ticks, tick, due, []identifierTakeoverReading{written(sure, tick.Add(2*identifierSweepWriteSlack)), inSpan, later}, tick.Add(3*identifierSweepWriteSlack)); err == nil || !strings.Contains(err.Error(), "the takeover record "+sure.subject+" was written at") || !strings.Contains(err.Error(), "off the kept-role sweep's tick") {
+		t.Errorf("a write off the tick must be named: %v", err)
+	} else {
+		t.Logf("must-fail control, a write off the tick: %v", err)
+	}
+	if _, err := identifierTickLanded(ticks, tick, due, []identifierTakeoverReading{sure, inSpan, later}, tick.Add(identifierSweepWriteSlack+time.Second)); err == nil || !strings.Contains(err.Error(), "the takeover record "+sure.subject+" owed its refresh by the kept-role sweep's tick") {
+		t.Errorf("a sure write missing once the tick's span ended must be named: %v", err)
+	} else {
+		t.Logf("must-fail control, a late tick or a write that did not come at it: %v", err)
+	}
+
+	original := &nativeListenerProcess{Process: &cmdtest.Process{Cmd: &exec.Cmd{Process: &os.Process{Pid: 4101}}}}
+	restarted := &nativeListenerProcess{Process: &cmdtest.Process{Cmd: &exec.Cmd{Process: &os.Process{Pid: 4102}}}}
+	var tickOf sync.Map
+	tickOf.Store(identifierListenerProcessOf(original), ticks)
+	if known, ok := tickOf.Load(identifierListenerProcessOf(original)); !ok || !known.(identifierSweepTicks).t0.Equal(t0) {
+		t.Errorf("the listener process that taught the tick must keep it: %v %t", known, ok)
+	}
+	if known, ok := tickOf.Load(identifierListenerProcessOf(restarted)); ok {
+		t.Errorf("a restarted listener must not use the old process's tick: %v", known)
 	}
 }
 
