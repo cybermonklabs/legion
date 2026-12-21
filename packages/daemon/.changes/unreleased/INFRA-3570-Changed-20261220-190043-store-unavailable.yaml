@@ -6,9 +6,11 @@ body: |-
   wait (contract entry 20261220184055, store-unavailable): `legion claims spawn`, `legion claims
   retry`, the controller's `retry` and fresh session of a running agent, which stops nothing then,
   and an architect's `assign_review` that retries a reviewer, whose assignment is recorded. Ask
-  again after the `Retry-After`. These answered `500` where the daemon took the request and made
+  again after the `Retry-After`. These answered `200` where the daemon took the request and made
   its launch itself at the end of that wait, which a second refused write or a restart could lose.
-  A caller below the entry is answered as before.
+  A caller below the entry is answered no 503: such a start or restart is answered `500`, a failed
+  action, where it was answered `200`, since the daemon no longer makes that launch at the end of
+  the wait; an `assign_review` is answered its assignment's success, its reviewer not started again.
 time: 2026-12-20T19:00:43Z
 custom:
   Issue: INFRA-3570

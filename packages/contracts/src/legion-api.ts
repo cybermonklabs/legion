@@ -2839,7 +2839,8 @@ const legionDeliveryView = z.object({
  * `claims/fresh-session` of an agent that runs, asked while the claim's writes are held after a
  * claim write the daemon's store refused, made nothing and wrote nothing, and is
  * `STORE_UNAVAILABLE` (503, with `Retry-After`, the store-unavailable entry): ask again then; a
- * fresh session stops nothing then. A caller below that entry is answered `500` as before. */
+ * fresh session stops nothing then. A caller below that entry is answered `500`, where before that
+ * entry it was answered `200` with the launch made at the window's end. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
   phaseNotRestarted: z.string().optional(),

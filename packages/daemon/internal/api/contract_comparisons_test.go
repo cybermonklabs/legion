@@ -142,9 +142,9 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
 	}},
 	// The store-unavailable entry's row (contract_20261220184055_store-unavailable.go), which answers
-	// a caller below it a start or restart the window after a refused claim write held as before:
-	// the 500 of a failed action, and the assignment's success.
-	{row: "A start the store's refused write held answered as before", compares: []comparisonSite{
+	// a caller below it no 503 for a start or restart the window after a refused claim write held:
+	// the 500 of a failed action, where it was 200 before the entry, and the assignment's success.
+	{row: "A start the store's refused write held answered with no 503 below the entry", compares: []comparisonSite{
 		comparedIn("internal/api/operator.go", "server.storeUnavailableBelow", "at.restore >= entryNumber(storeUnavailableContract)"),
 	}},
 	// The claim-words entry's row of shapeAnswer (contract_20261218142500_claim-words.go), which

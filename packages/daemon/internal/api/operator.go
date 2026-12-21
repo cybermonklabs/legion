@@ -774,8 +774,8 @@ func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by sup
 // held after a claim write the store refused (supervise.WritesHeld): 503 STORE_UNAVAILABLE with a
 // Retry-After of what was left of that window, in whole seconds and at least 1, its sentence what
 // the request did (did) and when to ask again. It reports whether it answered: it answers nothing
-// for any other error, and nothing for a caller below storeUnavailableContract, which is answered
-// as before (storeUnavailableBelow).
+// for any other error, and nothing for a caller below storeUnavailableContract
+// (storeUnavailableBelow).
 func (s *server) storeUnavailable(w http.ResponseWriter, r *http.Request, did string, token claim.Token, err error) bool {
 	left, held := supervise.WritesHeld(err)
 	if !held || s.storeUnavailableBelow(r, token) {
@@ -789,9 +789,12 @@ func (s *server) storeUnavailable(w http.ResponseWriter, r *http.Request, did st
 }
 
 // storeUnavailableBelow is whether the caller of r is placed below storeUnavailableContract
-// (contractsFor), as answersAsBefore places a caller for the claim-start entry: such a caller is
-// answered a request the window after a refused claim write held as the daemon answered it before
-// that entry, and the line it logs says so.
+// (contractsFor), as answersAsBefore places a caller for the claim-start entry, and the line it
+// logs says so. Such a caller is answered no 503: a start or restart the window after a refused
+// claim write held is answered 500 (operationFailure's failed action), where before that entry it
+// was answered 200 and the machine made the launch at the window's end, which this daemon no longer
+// does; and an assignment whose reviewer's retry the window held answers the assignment's success,
+// as before, with that reviewer not started again.
 func (s *server) storeUnavailableBelow(r *http.Request, token claim.Token) bool {
 	at := s.contractsFor(r, s.placingClaims(r))
 	if at.restore >= entryNumber(storeUnavailableContract) {

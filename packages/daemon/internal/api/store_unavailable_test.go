@@ -64,7 +64,9 @@ func heldFailedArchitect(t *testing.T) *harness {
 // The operator's retry of a claim whose writes are held after a claim write the store refused
 // launches nothing and writes nothing, and is answered 503 STORE_UNAVAILABLE with a Retry-After of
 // what is left of the window, the probe interval, so the operator asks again then. A caller below
-// the store-unavailable entry is answered the 500 of an action the machine failed, as before.
+// the store-unavailable entry is answered no 503: the retry is the 500 of an action the machine
+// failed (operationFailure), where before that entry it was a 200 whose launch the machine made at
+// the window's end.
 //
 // The negative control is the 503 taken off (operationFailure answering the window's wait as any
 // other failure), under which the retry is the 500 of a failed action.
@@ -101,7 +103,7 @@ func TestARetryWhileTheClaimsWritesAreHeldIsAnsweredStoreUnavailable(t *testing.
 		recorder := h.request(http.MethodPost, retry, nil, header)
 
 		if recorder.Code != http.StatusInternalServerError {
-			t.Fatalf("the retry of a caller below the entry = %d, want 500 as before; body %s", recorder.Code, recorder.Body)
+			t.Fatalf("the retry of a caller below the entry = %d, want the 500 of a failed action; body %s", recorder.Code, recorder.Body)
 		}
 		if got := recorder.Header().Get("Retry-After"); got != "" {
 			t.Errorf("Retry-After = %q, want none, as before", got)
@@ -163,33 +165,50 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldIsAnsweredStoreUnavailable(t *te
 // reviewer's claim writes are held after a claim write the store refused is recorded and answered
 // 503 STORE_UNAVAILABLE: the reviewer's retry, whose first act (PrepareAskedRetry) would empty its
 // window of failed launches, makes nothing and writes nothing, and the architect assigns again
-// once the window is over. The reviewer stays failed with its failed launches counted.
+// once the window is over. The reviewer stays failed with its failed launches counted. A caller
+// below the store-unavailable entry is answered the assignment's success, with the reviewer not
+// started again (storeUnavailableBelow).
 //
 // The negative control is the route answering the window's wait of that first act as any other
 // failure of it (retryFailedReviewer's logged failure), under which the assignment is answered 200
 // while its reviewer was not started again.
 func TestAnAssignmentWhileItsReviewersWritesAreHeldIsAnsweredStoreUnavailable(t *testing.T) {
-	h := newReviewAssignHarness(t)
-	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
-	h.supervisor.deps.Store = refusing
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
-	refusing.armed.Store(true)
-	c := m.Claim()
-	if err := m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); err == nil {
-		t.Fatal("the claim write the store refused answered no error")
-	}
-	launches := launchesOf(h)
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		status int
+	}{
+		{"at the entry", nil, http.StatusServiceUnavailable},
+		{"below the entry", http.Header{pluginContractHeader: {strconv.Itoa(entryNumber(storeUnavailableContract) - 1)}}, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewAssignHarness(t)
+			refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+			h.supervisor.deps.Store = refusing
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+			refusing.armed.Store(true)
+			c := m.Claim()
+			if err := m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); err == nil {
+				t.Fatal("the claim write the store refused answered no error")
+			}
+			launches := launchesOf(h)
 
-	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
-		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+				"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, tc.header)
 
-	sentence := refused(t, recorder, http.StatusServiceUnavailable, "STORE_UNAVAILABLE")
-	if !strings.Contains(sentence, "is recorded") || !strings.Contains(sentence, string(token)) {
-		t.Errorf("the refusal says %q, want it to say the assignment is recorded and name the reviewer", sentence)
-	}
-	if got := m.Claim(); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != 3 || launchesOf(h) != launches {
-		t.Errorf("after the assignment the reviewer is %s counting the failed launches %v, launched %d more times; want it failed as it was, counting three, launched no more",
-			got.State, got.LaunchFailureTimes, launchesOf(h)-launches)
+			if tc.status == http.StatusServiceUnavailable {
+				sentence := refused(t, recorder, http.StatusServiceUnavailable, "STORE_UNAVAILABLE")
+				if !strings.Contains(sentence, "is recorded") || !strings.Contains(sentence, string(token)) {
+					t.Errorf("the refusal says %q, want it to say the assignment is recorded and name the reviewer", sentence)
+				}
+			} else if recorder.Code != tc.status {
+				t.Fatalf("the assignment of a caller below the entry = %d, want its success; body %s", recorder.Code, recorder.Body)
+			}
+			if got := m.Claim(); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != 3 || launchesOf(h) != launches {
+				t.Errorf("after the assignment the reviewer is %s counting the failed launches %v, launched %d more times; want it failed as it was, counting three, launched no more",
+					got.State, got.LaunchFailureTimes, launchesOf(h)-launches)
+			}
+		})
 	}
 }

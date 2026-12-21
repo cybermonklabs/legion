@@ -10,16 +10,20 @@ package api
 // caller owns the launch. The routes and their answers: the operator's spawn (`POST
 // /legion/v1/operator/claims`) and retry (`POST /legion/v1/operator/claims/{token}/retry`), the
 // controller's `POST /legion/v1/agents/retry`, and `POST /legion/v1/claims/fresh-session` of an
-// agent that runs, which stops nothing in the window: each answers 503 where it answered `500` (an
-// agent action the machine failed). A retry that asked for a fresh session of an agent that runs
-// nothing has left its recorded session behind before the start meets the window, so it keeps its
-// `200` with `phaseNotRestarted` (the claim-start entry). `review/assign`, which retries a reviewer
-// that failed on a moved head, answers 503 `STORE_UNAVAILABLE` with the assignment recorded, as it
-// answers `503 DAEMON_STOPPING` where the daemon's stop refused that retry, where it answered the
-// assignment as if the reviewer were started again. A caller below this entry is answered as before
-// (storeUnavailableBelow): the 500 of a failed action, and the assignment's success. No request or
-// answer shape changes, and no value table widens: `STORE_UNAVAILABLE` is an `api.Failure`, which no
-// contract shapes.
+// agent that runs, which stops nothing in the window: each answers 503 where it answered the
+// request taken (`200`), its launch to be made at the window's end. A retry that asked for a fresh
+// session of an agent that runs nothing has left its recorded session behind before the start
+// meets the window, so it keeps its `200` with `phaseNotRestarted` (the claim-start entry).
+// `review/assign`, which retries a reviewer that failed on a moved head, answers 503
+// `STORE_UNAVAILABLE` with the assignment recorded, as it answers `503 DAEMON_STOPPING` where the
+// daemon's stop refused that retry, where it answered the assignment as if the reviewer were
+// started again. A caller below this entry is not answered 503 (storeUnavailableBelow), and this
+// daemon makes no launch at the window's end for it: each of those starts is answered `500`, the
+// failure of an agent action the machine did not take (operationFailure), where before this entry
+// it was answered `200`, and `review/assign` answers the assignment's success as before, its
+// reviewer not started again. No request or answer shape changes, and no value table widens:
+// `STORE_UNAVAILABLE` is an `api.Failure`, which no contract shapes, so the entry's fixture holds no
+// row.
 const storeUnavailableContract = 20261220184055
 
 func init() {
