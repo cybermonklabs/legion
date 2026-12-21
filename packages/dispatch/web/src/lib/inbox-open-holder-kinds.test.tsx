@@ -622,11 +622,18 @@ test("an Agent conversation's turns and composer, with its quote of the reply it
   );
 });
 
-test("a body that is one Dispatch reference and one that is a GitHub issue, each with its card's title and preview: the list names what the application tags", async () => {
+test("a body that is one Dispatch reference, one that is a reference to a deleted post and one that is a GitHub issue, each with its card's title and preview or its deleted line: the list names what the application tags", async () => {
   const queries = client();
   queries.setQueryData(["issue-message", "CORE-1", "message-1"], {
     message: message("message-1", "Ship the release **behind a flag** first.", {
       issue_key: "CORE-1",
+    }),
+    replies: [],
+  });
+  queries.setQueryData(["comment", "comment-0"], {
+    comment: comment("comment-0", "", {
+      deleted_at: "2026-10-12T01:00:00Z",
+      deleted_by: { id: "bob", kind: "user" },
     }),
     replies: [],
   });
@@ -638,6 +645,7 @@ test("a body that is one Dispatch reference and one that is a GitHub issue, each
     queries,
     <>
       <MarkdownBody markdown="dispatch://CORE-1/message/message-1" taskComments={WHOLE_TEXT} />
+      <MarkdownBody markdown="dispatch://CORE-1/comment/comment-0" taskComments={WHOLE_TEXT} />
       <MarkdownBody markdown="https://github.com/acme/widgets/issues/7" taskComments={WHOLE_TEXT} />
     </>,
     (result) => {
@@ -651,6 +659,9 @@ test("a body that is one Dispatch reference and one that is a GitHub issue, each
           ({ textContent }) => textContent
         )
       ).toEqual(["Ship the release behind a flag first.", "Steps: open it."]);
+      expect(
+        result.querySelector(`a [data-post-deleted][${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
+      ).toHaveTextContent("Deleted by bob");
     }
   );
 });

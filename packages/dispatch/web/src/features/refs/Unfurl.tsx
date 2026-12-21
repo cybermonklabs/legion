@@ -121,6 +121,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
     text: true,
   });
   const href = useReferenceHref(card.route);
+  const inboxOpenTiming = useInboxOpenElementTiming();
 
   // The card is the one link: everything drawn inside it reads as a link and is none.
   return (
@@ -153,7 +154,11 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
             )}
           </>
         ) : (
-          <DeletedBody className="block font-medium" deleted={deleted} />
+          <DeletedBody
+            className="block font-medium"
+            deleted={deleted}
+            inboxOpenTiming={inboxOpenTiming}
+          />
         )}
       </a>
     </ReferenceHostIs>

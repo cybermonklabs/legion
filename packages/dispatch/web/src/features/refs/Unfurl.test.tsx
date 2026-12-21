@@ -1077,6 +1077,72 @@ test("Unfurl marks an edited comment, and a deleted one's title is the deleted l
   expect(deleted).not.toContain("edited");
 });
 
+// Inside an Inbox scope a deleted target's card draws its deleted line as a post's deleted line is
+// drawn in a result, a text box built with the open's identifier, here inside the card's link;
+// outside one it draws the line as a block of the link's own, with no identifier.
+test("a deleted target's card draws its deleted line as a tagged text box inside its link in an Inbox scope, and untagged outside one", async () => {
+  const commentRead: CommentRead = {
+    comment: {
+      id: "comment-1",
+      issue_key: "CORE-1",
+      author: { id: "alice", kind: "user" },
+      body: "",
+      anchor: null,
+      reply_to: null,
+      ask_id: null,
+      turn: null,
+      resolved: false,
+      resolved_by: null,
+      resolved_at: null,
+      edited_at: null,
+      suggestion: null,
+      created_at: "2026-09-09T00:00:00Z",
+      ...commentDeliveryFields(),
+      deleted_at: "2026-09-09T01:00:00Z",
+      deleted_by: { id: "alice", kind: "user" },
+    },
+    replies: [],
+  };
+  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <section aria-label="In the result">
+        <InboxOpenPaintScope threadId="row-1">
+          <Unfurl body="dispatch://CORE-1/comment/comment-1" />
+        </InboxOpenPaintScope>
+      </section>
+      <section aria-label="Elsewhere">
+        <Unfurl body="dispatch://CORE-1/comment/comment-1" />
+      </section>
+    </QueryClientProvider>
+  );
+  try {
+    const scoped = view.getByRole("region", { name: "In the result" });
+    const elsewhere = view.getByRole("region", { name: "Elsewhere" });
+    await waitFor(() => {
+      for (const card of [scoped, elsewhere]) {
+        expect(card.querySelector("a [data-post-deleted]")).toHaveTextContent("Deleted by alice");
+      }
+    });
+    const line = scoped.querySelector(
+      `a > [data-inbox-open-body] > [data-post-deleted][${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`
+    );
+    expect(line?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", "row-1"));
+    expect(elsewhere.querySelector("a > span[data-post-deleted]")?.className).toEndWith(
+      " block font-medium"
+    );
+    expect(
+      elsewhere.querySelector(
+        `[elementtiming], [data-inbox-open-body], [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`
+      )
+    ).toBeNull();
+  } finally {
+    getComment.mockRestore();
+    view.unmount();
+  }
+});
+
 // The page keeps a GitHub answer fresh for its 30 s (`APP_QUERY_DEFAULTS`), as long as the
 // interval it is read again on, so a card remounted inside it asks GitHub nothing.
 test("a remounted GitHub card reuses its fresh answer", async () => {
