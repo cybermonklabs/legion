@@ -260,7 +260,7 @@ def roundAfterGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     st := settleRoundGate gate st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
+  return endRound st ti
 
 /-- `roundEvent` (`Step.lean:1286-1301`) over the gate `gate`. -/
 def roundEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (p : PullRequestEvent) :
@@ -444,13 +444,19 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   else if phase == Reviewing then
     st := clearRound st ti
     st := settleRoundGate gate st ti row byCompletion «at» carried ended worked
-    st := waitOnGitHub st ti
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
+  -- The deferred technical read is the one read of GitHub's merge state the core asks (4acf7572; Go `step.go:295-299`
+  -- at ee7c1f79); every other read stays the engine's (`askMergeState`).
+  if deferred then
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
   settleStep (st : Stepping) : State × List Effect :=

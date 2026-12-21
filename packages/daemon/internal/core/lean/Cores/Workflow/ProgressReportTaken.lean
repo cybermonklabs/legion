@@ -49,8 +49,8 @@ theorem Still.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb => split <;> assumption
 
-/-- A taken report that moves its task keeps every property each of rule 17's writes, its moves and the round's wait on
-GitHub keep: since S3 the pass of a rerun (`rerunPassed`, where the report is a rerun's, `Case.rerun`), the return out
+/-- A taken report that moves its task keeps every property each of rule 17's writes, its moves and the end of the
+round's obligation keep: since S3 the pass of a rerun (`rerunPassed`, where the report is a rerun's, `Case.rerun`),
 of the merge's reruns (`clearReruns`, then `returnWork`), and the round settled once its obligation is cleared
 (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
@@ -62,7 +62,7 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
       K (rerunPassed st (Case.index s r) place w))
     (hback : ∀ st c reason n w, Pre s t r st → K st →
       K (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w))
-    (hwait : ∀ st, K st → K (waitOnGitHub st (Case.index s r)))
+    (hwait : ∀ st, K st → K (endRound st (Case.index s r)))
     {st : Stepping} (h : ReachAt s t r st) : K st := by
   induction h with
   | pre h => exact hpre _ h
@@ -71,15 +71,15 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
   | settleRound row by_ at' c n w hp => exact hround _ row by_ at' c n w hp (hpre _ hp)
   | rerunPassed place w hp hr => exact hpass _ place w hp hr (hpre _ hp)
   | rerunReturn c reason n w hp => exact hback _ c reason n w hp (hpre _ hp)
-  | waitOnGitHub _ ih => exact hwait _ ih
+  | endRound _ ih => exact hwait _ ih
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb =>
     split
     · exact iha ‹_›
     · exact ihb ‹_›
 
-/-- **A taken report's output is a settled stepping that keeps every property rule 17's writes, its moves and the
-round's wait on GitHub where `Moves` holds of a current report, and the settle keep.** -/
+/-- **A taken report's output is a settled stepping that keeps every property rule 17's writes, its moves and the end
+of the round's obligation where `Moves` holds of a current report, and the settle keep.** -/
 theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
     (hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
@@ -90,7 +90,7 @@ theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
       K (rerunPassed st (Case.index s r) place w))
     (hback : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
       K (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w))
-    (hwait : Current s r → Moves s r → ∀ st, K st → K (waitOnGitHub st (Case.index s r)))
+    (hwait : Current s r → Moves s r → ∀ st, K st → K (endRound st (Case.index s r)))
     (hsettle : ∀ st, K st → K (settleAttestations st)) (h : Taken s r) :
     ∃ st, K (settleAttestations st) ∧
       report s t r = ((settleAttestations st).s, (settleAttestations st).effects) := by
