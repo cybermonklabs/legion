@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -47,9 +48,12 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 			t.Fatalf("restart %d: subscribe through another listener: %v", round, err)
 		}
 		writer.Close()
-		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (bool, bool) {
-			listed := listsInterest(t, ctx, listener.port, sessionID)
-			return listed, listed
+		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (string, bool) {
+			listed, err := listsInterest(t, ctx, listener.port, sessionID)
+			if err != nil {
+				return "the last read failed: " + err.Error(), false
+			}
+			return "the last answer did not list " + sessionID, listed
 		})
 	}
 	// One interest before the first restart, so the read after the reconnect has a row to keep: an
@@ -72,22 +76,32 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		// GET /v1/interests/, which answers from the copy, lists every one of them throughout: a
 		// re-read that emptied the cache and refilled it would drop one. The write below waits for
 		// the warm-up line, so it cannot land inside the read and be counted in it.
-		kept := func() {
+		// An answer that drops a row fails at once, whenever it comes. Only a read that fails at
+		// or after the give-up is handed back: inside the warm-up wait it ends that pass unmet,
+		// so the wait names its give-up.
+		kept := func() error {
 			for round := range restart {
-				if id := writerSession(round); !listsInterest(t, ctx, listener.port, id) {
+				id := writerSession(round)
+				listed, err := listsInterest(t, ctx, listener.port, id)
+				if err != nil {
 					if testwait.PastGiveUp(ctx) {
-						// The read failed because the warm-up wait gave up, which that wait names.
-						return
+						return fmt.Errorf("the read of the interest cache for %s had no answer by the give-up: %w", id, err)
 					}
+					t.Fatalf("restart %d: read the interest cache for %s: %v", restart, id, err)
+				}
+				if !listed {
 					t.Fatalf("restart %d: while its bucket was read again, the interest cache stopped listing %s, written before the restart", restart, id)
 				}
 			}
+			return nil
 		}
 		warmUp := interestWarmUp(t, listener, restart+1, kept)
 		if warmUp["outcome"] != "completed" || warmUp["entries"] != float64(restart) || warmUp["delete_markers"] != float64(0) {
 			t.Fatalf("restart %d: the interest cache's warm-up after the reconnect = %v, want a completed read of the whole bucket, its %d interests and no delete markers", restart, warmUp, restart)
 		}
-		kept()
+		if err := kept(); err != nil {
+			t.Fatalf("restart %d: after the warm-up, %v", restart, err)
+		}
 
 		subscribe(restart)
 	}
@@ -106,12 +120,15 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 
 // interestWarmUp waits for the listener's nth interest registry warm-up line (1 is its start's)
 // and returns it, running while on every pass of the wait, which is how a caller checks what the
-// cache answers while the read it waits for runs.
-func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[string]any {
+// cache answers while the read it waits for runs. An error from while ends that pass unmet, so it
+// is what the wait names if it gives up.
+func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func() error) map[string]any {
 	t.Helper()
 	var warmUp map[string]any
 	testwait.Until(t, "the listener's interest registry warm-up line "+strconv.Itoa(n), func() (string, bool) {
-		while()
+		if err := while(); err != nil {
+			return err.Error(), false
+		}
 		output := p.Output.String()
 		seen := 0
 		for line := range strings.SplitSeq(output, "\n") {
@@ -129,8 +146,10 @@ func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[s
 }
 
 // listsInterest reports whether the listener's GET /v1/interests/, which answers from its cache,
-// lists the session. The request carries ctx, the caller's testwait.Context.
-func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string) bool {
+// lists the session, or the error of a call that got no such answer: a failed request, a status
+// other than 200 or a body that does not decode. The request carries ctx, the caller's
+// testwait.Context.
+func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string) (bool, error) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/", nil)
 	if err != nil {
@@ -139,17 +158,20 @@ func listsInterest(t *testing.T, ctx context.Context, port int, sessionID string
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("GET /v1/interests/ answered %d", response.StatusCode)
+	}
 	var interests []store.Interest
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&interests) != nil {
-		return false
+	if err := json.NewDecoder(response.Body).Decode(&interests); err != nil {
+		return false, fmt.Errorf("decode GET /v1/interests/'s answer: %w", err)
 	}
 	for _, interest := range interests {
 		if interest.SessionID == sessionID {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
