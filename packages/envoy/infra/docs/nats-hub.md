@@ -218,8 +218,8 @@ The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
 `envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
 `WebhookListenerHostPermissions`, whose listener's redelivery sweep keeps its records there, and
-for `DispatchPermissions`, which keeps its calls for the broker's release order
-([Permission sets](../README.md#permission-sets)).
+for `DispatchPermissions`, whose Dispatch carries the sweep's rate-limit hold there, and which
+keeps its calls for the broker's release order ([Permission sets](../README.md#permission-sets)).
 `ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
 which retires one merge-state key's old generation.
 Each is granted to every one of these users, and

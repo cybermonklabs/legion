@@ -53,6 +53,10 @@ func newHoldCarry(natsClient *bus.Client, limits *ratelimit.Store, hook string) 
 	return &holdCarry{limits: limits, open: openRedeliveryBucket(natsClient), hook: hook, logger: slog.Default()}
 }
 
+// errNATSNotConnected is the open of a pass while the process has no NATS connection, as at boot
+// before the client's first connection: the pass carries nothing, and the next one tries again.
+var errNATSNotConnected = errors.New("NATS is not connected, so the webhook redelivery bucket cannot be opened yet")
+
 // openRedeliveryBucket opens the redelivery bucket on natsClient's connection at each call, as the
 // listener's sweep opens it at each sweep: the client replaces a connection it lost, and a bucket
 // opened on the old one answers nothing again. It creates and raises nothing (bus.OpenKeyValue).
@@ -60,16 +64,21 @@ func openRedeliveryBucket(natsClient *bus.Client) func(context.Context) (bus.Key
 	return func(ctx context.Context) (bus.KeyValue, error) {
 		conn := natsClient.ConnectedConn()
 		if conn == nil {
-			return bus.KeyValue{}, errors.New("NATS is not connected, so the webhook redelivery bucket cannot be opened yet")
+			return bus.KeyValue{}, errNATSNotConnected
 		}
 		return bus.OpenKeyValue(ctx, conn, natsClient.JS(), bus.WebhookRedeliveryBucket)
 	}
 }
 
-// pass is one carry of the running loop (duty.RunWoken), and the time the next is due. A carry
-// that fails is logged and made again at the next pass; one a shutdown cut short is not logged.
+// pass is one carry of the running loop (duty.RunWoken), and the time the next is due. A pass with
+// no NATS connection is logged at INFO, as the merge-state reads log theirs, and any other carry
+// that fails at WARN; each is made again at the next pass. One a shutdown cut short is not logged.
 func (c *holdCarry) pass(ctx context.Context) time.Time {
-	if err := c.carry(ctx); err != nil && ctx.Err() == nil {
+	switch err := c.carry(ctx); {
+	case err == nil || ctx.Err() != nil:
+	case errors.Is(err, errNATSNotConnected):
+		c.logger.Info("dispatch: webhook redelivery hold not carried yet", "hook", c.hook, "error", err)
+	default:
 		c.logger.Warn("dispatch: webhook redelivery hold not carried; the next pass carries it again", "hook", c.hook, "error", err)
 	}
 	return time.Now().Add(holdCarryInterval)

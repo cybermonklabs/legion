@@ -182,6 +182,7 @@ What the two processes share, and what each keeps to itself:
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
+  The webhook redelivery sweep runs in the Envoy listener, which keeps its hold in the bucket `envoy_webhook_redelivery`; every process carries that hold to and from scope `redelivery` (`redelivery.<hook>` for the hook `DISPATCH_REDELIVERY_HOOK` names), where a build that ran the sweep itself held it, and a limit of scope `app` into it, at start and every 30 seconds, with no lease ([Webhook redelivery](/legion/dispatch/envoy-webhook-redelivery/)).
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.

@@ -6956,11 +6956,12 @@ publish to a session's agent-stream frames, or a read of a session's relay subje
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
 lane, `notifications.ci.>`, taken off, so it still publishes Dispatch's lane: `envoy-dispatch`
 publishes every event there. It keeps the CI lane open for the release pins the base entries' deny
-above names. It still denies GitHub's lane: Dispatch publishes nothing there. No Dispatch path
-opens `envoy_webhook_redelivery`, the webhook listener's redelivery sweep's bucket; the set keeps
-its calls because the deployment repository's pin mover moves the broker only to a release whose
-Dispatch grant contains the grant of every Dispatch build that may serve, and builds that run the
-sweep in Dispatch may still serve. They come off once no such build may. It also denies the
+above names. It still denies GitHub's lane: Dispatch publishes nothing there. Dispatch opens
+`envoy_webhook_redelivery`, the webhook listener's redelivery sweep's bucket, only to carry the
+sweep's rate-limit hold to and from its GitHub rate limits; the set keeps the bucket's calls also
+because the deployment repository's pin mover moves the broker only to a release whose Dispatch
+grant contains the grant of every Dispatch build that may serve, and builds that run the sweep in
+Dispatch may still serve. They come off once no such build may, and the carry is gone. It also denies the
 listener's resume lane, `notifications.envoy.resume.>`, which holds each session's resume record:
 the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
