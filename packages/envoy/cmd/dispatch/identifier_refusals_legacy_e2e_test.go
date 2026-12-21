@@ -554,12 +554,13 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 			}
 
 			// The access line writes this read's path, the by-name value's LF spelling, as it writes
-			// any path, so the stop scan sets that spelling aside on this one request's line alone.
+			// any path, so the stop scan sets that spelling aside on this one request's line alone,
+			// by a User-Agent that names the case and that no other request of the run sends.
 			lfReq := identifierBuiltRequest{
 				Method:     http.MethodGet,
 				Path:       "/api/v1/issues/" + st.docIssue + "/artifacts/" + fieldRowPathEscape(lfName),
 				Credential: credPersonalPerson,
-				UserAgent:  h.nextUserAgent("legacy-read"),
+				UserAgent:  h.nextUserAgent("legacy-artifacts-line-feed-spelling-by-name"),
 			}
 			h.Rig.setAsideSeedLine(identifierSeedLine{
 				Role:      stack.Role,
