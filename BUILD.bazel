@@ -295,6 +295,12 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [".github/workflows/e2e.yaml"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The configuration //packages/envoy:squawk_migrations reads.
 # keep
 exports_files(
