@@ -1439,6 +1439,7 @@ func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, sp
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
+	closed := time.Now()
 	delta, err := identifierRequestEffectsDelta(rows, afterRows)
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
@@ -1452,7 +1453,7 @@ func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, sp
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
-	rowsJudged, renewals := r4SliceRows(rows, afterRows, delta.Tables, identifierLaunchedProcesses(s.Pool.Config().ConnString()))
+	rowsJudged, renewals := r4SliceRows(rows, afterRows, closed, delta.Tables, identifierLaunchedProcesses(s.Pool.Config().ConnString()))
 	gap := identifierWakeGap{published: published, named: identifierHeldWakeKeys(held), copies: identifierCopyWakeKeys(sent),
 		probes: r4ProbeDelta(probes, afterProbes), rows: rowsJudged}
 	for _, problem := range append(identifierWakeGapProblems(gap), renewals...) {
@@ -1467,12 +1468,14 @@ func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, sp
 // their registry rows on schedules of their own, in a slice as in any span, so those tables leave
 // the rows and are judged as a window judges them (identifierOwnRowChanges, under the processes
 // the stack launched): only a renewal of the stack's own holds, passes and registry rows passes,
-// and any other insert, delete, column change or holder is named.
-func r4SliceRows(before, after identifierEffectSnapshot, tables map[string][]r4TableRow, processes []identifierStackProcess) (map[string][]r4TableRow, []string) {
+// and any other insert, delete, column change or holder is named. The slice ends at closed, once
+// the after snapshot is read, as an R4 window ends: a renewal that snapshot shows may have stamped
+// its now() after the snapshot began (after.At).
+func r4SliceRows(before, after identifierEffectSnapshot, closed time.Time, tables map[string][]r4TableRow, processes []identifierStackProcess) (map[string][]r4TableRow, []string) {
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
 	}
-	window := identifierTimeWindow{Start: before.At, End: after.At}
+	window := identifierTimeWindow{Start: before.At, End: closed}
 	own := identifierOwnRowsOf(keyed(before, "server_processes"), keyed(after, "server_processes"), keyed(before, "duty_holds"), before.At)
 	identifierStackOwn(&own, processes, keyed(after, "server_processes"), window)
 	var violations []string
@@ -6087,16 +6090,25 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 		// registry row's heartbeat at 5 s, inside the slice's 9 s.
 		renewed := []map[string]string{hold("dispatch-outbox", "h-1", 12), hold("search-text-versions-fill", "h-2", 22)}
 		ownTables := map[string][]r4TableRow{"duty_holds": {wtobFxRow("name=dispatch-outbox", "changed", nil, nil)}, "server_processes": {wtobFxRow("instance=i-1", "changed", nil, nil)}}
-		judge := func(after identifierEffectSnapshot, extra map[string][]r4TableRow) string {
+		judge := func(after identifierEffectSnapshot, closed int, extra map[string][]r4TableRow) string {
 			tables := maps.Clone(ownTables)
 			maps.Copy(tables, extra)
-			rows, renewals := r4SliceRows(before, after, tables, nil)
+			rows, renewals := r4SliceRows(before, after, start.Add(time.Duration(closed)*time.Second), tables, nil)
 			g := good()
 			g.rows = rows
 			return strings.Join(append(identifierWakeGapProblems(g), renewals...), "; ")
 		}
-		if problems := judge(snapshot(9, renewed, 5), map[string][]r4TableRow{"messages": nil}); problems != "" {
+		if problems := judge(snapshot(9, renewed, 5), 9, map[string][]r4TableRow{"messages": nil}); problems != "" {
 			t.Fatalf("a slice whose stack renewed its own holds and registry row holds nothing else: %q", problems)
+		}
+		// The outbox's hold renewed at 10 s, after the after snapshot began at 9 s and before it
+		// closed at 11 s.
+		late := []map[string]string{hold("dispatch-outbox", "h-1", 16), renewed[1]}
+		if problems := judge(snapshot(9, late, 5), 11, nil); problems != "" {
+			t.Fatalf("a renewal stamped while the after snapshot was read is the stack's own: %q", problems)
+		}
+		if problems := judge(snapshot(9, late, 5), 9, nil); !strings.HasPrefix(problems, "duty_holds row dispatch-outbox expires_at=") || !strings.Contains(problems, "after the window") {
+			t.Fatalf("a renewal stamped after the slice closed must fail naming its hold, got %q", problems)
 		}
 		for _, tc := range []struct {
 			name, want string
@@ -6108,7 +6120,7 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 			{"a message beside the renewals", "table messages: the gap wrote 1 rows", renewed,
 				map[string][]r4TableRow{"messages": {wtobFxRow("id=m-1", "added", nil, map[string]any{"id": "m-1"})}}},
 		} {
-			if problems := judge(snapshot(9, tc.holds, 5), tc.extra); !strings.HasPrefix(problems, tc.want) || strings.Contains(problems, "; ") {
+			if problems := judge(snapshot(9, tc.holds, 5), 9, tc.extra); !strings.HasPrefix(problems, tc.want) || strings.Contains(problems, "; ") {
 				t.Errorf("%s: the slice's problems are %q, want the one naming %q", tc.name, problems, tc.want)
 			}
 		}
