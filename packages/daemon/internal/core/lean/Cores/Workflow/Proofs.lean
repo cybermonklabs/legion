@@ -115,10 +115,12 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     no owed task but the run's closed, the gate's tells and reads, and `end_step` for the reporting
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
     T still waits for its attestation or is done, unless the settle emitted something: every move the
-    settle makes ends a run, every rejoin tells its attester, and the ancestry read the settle asks in
-    place of a rejoin (`queueAttestationRead`: an attester waiting for its attestation, its row reported
-    and not rejected, whose join is no longer current but carried the snapshot its gate reads now,
-    `gateSnapshotSame`) writes no task, whether it emits the read or nothing (`settle_soFar`). So a step that
+    settle makes ends a run, and every rejoin tells its attester. In place of a rejoin, an attester
+    waiting for its attestation, its row reported and not rejected, whose join is no longer current but
+    carried the snapshot its gate reads now (`gateSnapshotSame`), has its ancestry read queued
+    (`queueAttestationReadAtRun`) or, its join blocked, the architect told of the stall
+    (`tellGateStalled`, `tellGateWorkStalled`): none of those writes a task, whether it emits or not
+    (`settle_soFar`). So a step that
     takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 15. Every report: the step's effects are numbered one after another from `s.lastEffect + 1`, and the
@@ -5439,13 +5441,40 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
-/-- The ancestry read the settle asks in place of a rejoin (`queueAttestationRead`: an attester waiting for its
-attestation, its row reported and not rejected, whose join is no longer current but carried the snapshot its gate reads
-now, `gateSnapshotSame`) writes no task: whether it emits the read or nothing, task `i` stays as it was. -/
-theorem keeps_queueAttestationRead (i : Nat) (st : Stepping) (s : State) (T : Task) :
-    KeepsAt i st (queueAttestationRead st s T) := by
-  obtain ⟨m, hm⟩ := grows_of_frame (queueAttestationRead_frame st s T)
-  exact ⟨m, hm, fun _ hK => by rw [queueAttestationRead_tasks]; exact hK⟩
+/-- The read the settle queues in place of a rejoin (`queueAttestationReadAtRun`, `Step.lean:546`: an attester
+waiting for its attestation, its row reported and not rejected, whose join is no longer current but carried the
+snapshot its gate reads now, `gateSnapshotSame`, no read of its head standing and its needs done) writes no task:
+whether it emits the read or nothing, task `i` stays as it was. -/
+theorem keeps_atRun (i : Nat) (st : Stepping) (s : State) (T : Task) :
+    KeepsAt i st (queueAttestationReadAtRun st s T).1 := by
+  unfold queueAttestationReadAtRun
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact KeepsAt.refl i st
+    | exact keeps_end (Grows.refl st) _
+
+/-- The architect's notice of a stall at the merge's gate (`tellGateStalled`, `Step.lean:551`: such an attester whose
+read is not queued and whose join is blocked) writes a told record and the notice alone: task `i` stays as it was. -/
+theorem keeps_tellGateStalled (i : Nat) (st : Stepping) (T : Task) : KeepsAt i st (tellGateStalled st T) := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact KeepsAt.refl i st
+  · refine keeps_end ?_ _
+    exact grows_of_eq rfl
+
+/-- The architect's notice of the work a blocked join lacks (`tellGateWorkStalled`, `Step.lean:554`: such an attester a
+read of whose head stands and whose join is blocked) writes a told record and the notice alone: task `i` stays as it
+was. -/
+theorem keeps_tellGateWorkStalled (i : Nat) (st : Stepping) (T : Task) :
+    KeepsAt i st (tellGateWorkStalled st T) := by
+  unfold Workflow.tellGateWorkStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact KeepsAt.refl i st
+  · refine keeps_end ?_ _
+    exact grows_of_eq rfl
 
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
@@ -5468,10 +5497,11 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact hk rfl
 
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run, every rejoin tells its
-attester, and the ancestry read it asks in place of a rejoin, of an attester waiting for its attestation whose row is
-reported and not rejected and whose join carried the snapshot its gate reads now (`queueAttestationRead`,
-`gateSnapshotSame`), writes no task, whether it emits the read or nothing (`keeps_queueAttestationRead`). -/
+waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run, and every rejoin tells
+its attester. What it does in place of a rejoin, for an attester waiting for its attestation whose row is reported and
+not rejected and whose join carried the snapshot its gate reads now (`gateSnapshotSame`), writes no task, whether it
+emits or not: the read it queues (`keeps_atRun`) and the architect's notice of a blocked join
+(`keeps_tellGateStalled`, `keeps_tellGateWorkStalled`). -/
 theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
     SoFar i st (settleAttestations st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
@@ -5483,7 +5513,9 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i def
     intro _ x hx
     repeat' split
     all_goals first
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_queueAttestationRead i _ _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_atRun i _ _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_tellGateStalled i _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_tellGateWorkStalled i _ _))
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
@@ -6054,6 +6086,39 @@ theorem Al.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Al 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' al_step
 
+/-- The read the settle queues (`queueAttestationReadAtRun`, `Step.lean:546`) emits the read or nothing. `al_step`
+names no step for the first part of a pair, so `Al.settleAttestations` applies this one by name. -/
+theorem Al.atRun_fst {st : Stepping} {s' : State} {t : Task} (h : Al L st) :
+    Al L (queueAttestationReadAtRun st s' t).1 := by
+  unfold queueAttestationReadAtRun
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact h
+    | exact al_emit h
+
+/-- The notice of a stall at the merge's gate (`tellGateStalled`) writes a told record and emits the notice, or nothing
+where that record stands. -/
+theorem Al.tellGateStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateStalled st t) := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · apply al_emit
+    unfold Al at h ⊢
+    exact h
+
+/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`) writes a told record and emits the notice, or
+nothing where that record stands. -/
+theorem Al.tellGateWorkStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateWorkStalled st t) := by
+  unfold Workflow.tellGateWorkStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · apply al_emit
+    unfold Al at h ⊢
+    exact h
+
 theorem Al.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Al L st) :
     Al L (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -6213,9 +6278,13 @@ theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' al_step
 
+/-- The settle of the attestations numbers its effects on from the allocator. `al_step` takes each of its parts by
+name, the notices of a blocked join (`Al.tellGateStalled`, `Al.tellGateWorkStalled`) among them, and leaves the read the
+settle queues, the first part of `queueAttestationReadAtRun`'s pair, to `Al.atRun_fst`. -/
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) := by
   ok_unfold [Workflow.settleAttestations]
   repeat' al_step
+  all_goals exact Al.atRun_fst (by assumption)
 
 /-! ## Every report's effects numbered from the allocator on -/
 
@@ -6629,8 +6698,9 @@ theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
 
-/-- The settle of the attestations only appends effects: its ancestry read in place of a rejoin
-(`queueAttestationRead`) emits the read or nothing. -/
+/-- The settle of the attestations only appends effects: in place of a rejoin it emits the read it queues
+(`queueAttestationReadAtRun`) or the architect's notice of a blocked join (`tellGateStalled`, `tellGateWorkStalled`), or
+nothing. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
   unfold settleAttestations
   dsimp only [Id.run, pure, bind]
@@ -6640,7 +6710,9 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
     intro _ x hx
     repeat' split
     all_goals first
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_queueAttestationRead 0 _ _ _).grows)
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_atRun 0 _ _ _).grows)
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_tellGateStalled 0 _ _).grows)
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_tellGateWorkStalled 0 _ _).grows)
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩

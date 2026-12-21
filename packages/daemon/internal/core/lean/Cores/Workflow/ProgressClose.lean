@@ -30,12 +30,15 @@ branch a `sorry` with that comment, and `Excluded` is the conjunction of their n
 * A task that waits for a join: M5.
 * A task that has not started, or waits for its attestation and does not merge (`byRank_next`), by induction on the
   rank the needs lower (`NeedsAcyclic`): every need done gives its start (`startReady`), else it waits on a need that is
-  not done, which has not passed and is lower (`needsWait`); a waiting task's read is due (M4) or it waits (M6) for a task
-  that neither attests nor has yet to start, or for a need or input that has not passed, which is lower.
-* A task that passed, or waits at the merge's gate (`attest_next`): its read is due (M4), or it waits for another open
-  task (M6) that is not attesting, or that is lower in the plan: a need or an implementation input, or any task the
-  merge's gate waits for (the one merge, `OneMerge`, is needed by no task); or for an attester that waits for a task
-  that does not attest, or for one that waits for its attestation and does not merge (`byRank_next`).
+  not done, which has not passed and is lower (`needsWait`); a waiting task's read is due (M4), its stall at its gate is
+  told (M7: `GateStalled`, or the settle's tells `SettleAttest.TellsUnreadStalled` and `SettleAttest.TellsWorkStalled`,
+  INFRA-6532), or it waits (M6) for a task that neither attests nor has yet to start, or for a need or input that has
+  not passed, which is lower.
+* A task that passed, or waits at the merge's gate (`attest_next`): its read is due (M4), its stall at its gate is told
+  (M7), or it waits for another open task (M6) that is not attesting, or that is lower in the plan: a need or an
+  implementation input, or any task the merge's gate waits for (the one merge, `OneMerge`, is needed by no task); or for
+  an attester whose read is due or whose stall the settle tells, or that waits for a task that does not attest, or for
+  one that waits for its attestation and does not merge (`byRank_next`).
   `AttestSettled` is what the close leaves of each attesting task; `ProgressCloseSettle.lean` reads it from the copy.
 -/
 
@@ -282,19 +285,22 @@ where `t` merges, any other task. -/
 def DownEdge (s : State) (t u : Task) : Prop :=
   u.id ∈ t.needs ++ implementationInputs s.tasks t ∨ (merges t = true ∧ u.id ≠ t.id)
 
-/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), or it waits
-(`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or implementation input that has not
-passed, or, where it passed or merges, for a task that does not attest, for one lower than it (`DownEdge`), or for an
-attesting task whose own read is due or that waits for a task that does not attest or that waits for its attestation
-and does not merge. -/
+/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), its stall at
+its merge's gate is told (`GateStalled`), or the settle tells the architect its stall (`SettleAttest.TellsUnreadStalled`,
+`SettleAttest.TellsWorkStalled`, INFRA-6532: M7), or it waits (`WaitsFor`) for a task that neither attests nor has yet
+to start, or for a need or implementation input that has not passed, or, where it passed or merges, for a task that does
+not attest, for one lower than it (`DownEdge`), or for an attesting task whose own read is due, whose stall the settle
+tells, or that waits for a task that does not attest or that waits for its attestation and does not merge. -/
 def AttestSettled (s : State) : Prop :=
   ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-    (ReadDue s t ∨ GateStalled s t) ∨ ∃ u, WaitsFor s t u ∧
+    (ReadDue s t ∨ GateStalled s t ∨ SettleAttest.TellsUnreadStalled s t ∨ SettleAttest.TellsWorkStalled s t) ∨
+    ∃ u, WaitsFor s t u ∧
       ((¬ Attesting u ∧ ¬ Unstarted u) ∨
         (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ u.state ≠ TaskPassed) ∨
         ((t.state = TaskPassed ∨ merges t = true) ∧
-          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ ∃ w, WaitsFor s u w ∧
-            (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false)))))
+          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ SettleAttest.TellsUnreadStalled s u ∨
+            SettleAttest.TellsWorkStalled s u ∨ ∃ w, WaitsFor s u w ∧
+              (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false)))))
 
 /-! ## Reading the invariant -/
 
@@ -635,9 +641,11 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · exact absurd hm (hM.2 t ht u hu h)
         exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
     · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
-      rcases hA t ht hF ha with (hrd | hgate) | ⟨u, hw, hu⟩
+      rcases hA t ht hF ha with (hrd | hgate | htu | htw) | ⟨u, hw, hu⟩
       · exact NextMove.read ha hrd
       · exact NextMove.notice _ (NoticeOwed.gateStalled hgate) (hR _ _ (NoticeOwed.gateStalled hgate))
+      · exact NextMove.notice _ (NoticeOwed.gateUnreadStalled htu) (hR _ _ (NoticeOwed.gateUnreadStalled htu))
+      · exact NextMove.notice _ (NoticeOwed.gateWorkStalled htw) (hR _ _ (NoticeOwed.gateWorkStalled htw))
       · refine NextMove.waitsOn ha hw ?_
         have hum := hw.mem
         have huF := waitsFor_open hw
@@ -669,9 +677,11 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     intro t ht hF ha ih
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
     · exact byRank_next hI hC hA hR hB t ht hF (Or.inr hwn)
-    rcases hA t ht hF ha with (hr | hgate) | ⟨u, hwu, hu⟩
+    rcases hA t ht hF ha with (hr | hgate | htu | htw) | ⟨u, hwu, hu⟩
     · exact NextMove.read ha hr
     · exact NextMove.notice _ (NoticeOwed.gateStalled hgate) (hR _ _ (NoticeOwed.gateStalled hgate))
+    · exact NextMove.notice _ (NoticeOwed.gateUnreadStalled htu) (hR _ _ (NoticeOwed.gateUnreadStalled htu))
+    · exact NextMove.notice _ (NoticeOwed.gateWorkStalled htw) (hR _ _ (NoticeOwed.gateWorkStalled htw))
     · have hum := hwu.mem
       have huF := waitsFor_open hwu
       refine NextMove.waitsOn ha hwu ?_
@@ -682,11 +692,13 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · exact ih u hum huF hau hmu hr
         · exact nonAtt u hum huF hau
       · by_cases hau : Attesting u
-        · rcases hu with hu | hd | hr | ⟨w, hw', hnw⟩
+        · rcases hu with hu | hd | hr | htu | htw | ⟨w, hw', hnw⟩
           · exact absurd hau hu
           · obtain ⟨h1, h2⟩ := downEdge_lower hI hrank ht hum hd
             exact ih u hum huF hau h1 h2
           · exact NextMove.read hau hr
+          · exact NextMove.notice _ (NoticeOwed.gateUnreadStalled htu) (hR _ _ (NoticeOwed.gateUnreadStalled htu))
+          · exact NextMove.notice _ (NoticeOwed.gateWorkStalled htw) (hR _ _ (NoticeOwed.gateWorkStalled htw))
           · refine NextMove.waitsOn hau hw' ?_
             rcases hnw with hnw | hbr
             · exact nonAtt w hw'.mem (waitsFor_open hw') hnw

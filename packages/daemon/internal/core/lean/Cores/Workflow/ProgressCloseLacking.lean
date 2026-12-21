@@ -666,12 +666,67 @@ theorem movedOn_ne {st : Stepping} {k : Nat} {outT : Task} {effs : List Effect}
   obtain ⟨s', e', -, -, hB, hM, -, hD⟩ := h
   exact movesFrom_ne hM hB hr hD
 
+/-- The notice of work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes, of the state, its told record
+and the effect counter alone, or nothing where that record stands. -/
+theorem keeps3_tellWork (x : Stepping) (T : Task) : SettleAttest.Keeps3 x.s (tellGateWorkStalled x T).s := by
+  unfold Workflow.tellGateWorkStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact SettleAttest.Keeps3.refl _
+  · exact rfl
+
+/-- The notice of work a blocked join lacks writes no task. -/
+theorem tellWork_tasks (x : Stepping) (T : Task) : (tellGateWorkStalled x T).s.tasks = x.s.tasks := by
+  unfold Workflow.tellGateWorkStalled
+  dsimp only [Id.run, pure, bind]
+  split <;> rfl
+
+/-- The tell of a stall at the merge's gate (`tellGateStalled`) writes, of the state, its told record and the effect
+counter alone, or nothing where that record stands. -/
+theorem keeps3_tellGateStalled (x : Stepping) (T : Task) : SettleAttest.Keeps3 x.s (tellGateStalled x T).s := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact SettleAttest.Keeps3.refl _
+  · exact rfl
+
+/-- **The finish of `Z` makes no task done**, where one more pass of the settle changes no task of `Z` (`hfix`): the
+rule would leave a task the finish makes done done (`SettleAttest.settle_rule`), and the pass left it as `Z` had it. -/
+theorem fix_finished (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
+    (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks) :
+    SettleAttest.finishedTasks Z.s = Z.s.tasks := by
+  obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
+  have hout : ∀ k, (settleAttestations Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
+    rw [hfix]
+  have hDE := Workflow.finishAttested_tasks Z
+  rw [SettleAttest.finishAttested_tasks] at hDE
+  obtain ⟨hlen, -, hat⟩ := hDE
+  apply List.ext_getElem hlen
+  intro i h1 h2
+  have e1 : (SettleAttest.finishedTasks Z.s).getD i default = (SettleAttest.finishedTasks Z.s)[i] := by
+    simp [List.getD_eq_getElem?_getD, h1]
+  have e2 : Z.s.tasks.getD i default = Z.s.tasks[i] := by simp [List.getD_eq_getElem?_getD, h2]
+  rw [← e1, ← e2]
+  rcases hat i with h | h
+  · exact h
+  · have h5 := (hR i h2).2.2.2.2.1
+    rw [hout] at h5
+    exact (h5 (by rw [h])).symm
+
 /-- **What the settle leaves of each task of its result** `Z`, where one more pass would change no task (`hfix`, the
 negation of the SHARED stall `SettleUnfixed`): a passed task whose attestation is complete would be made done, a task
 the rule rejoins (its first attesting place a step) would be rejoined, and a task the rule moves on would move, unless
 its merge's gate is read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The gate is read
 on `Z` itself: a gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass
-moves no task, and the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
+moves no task. In place of a rejoin it may queue the ancestry read of a task whose read does not stand and can be
+asked (`SettleAttest.QueuesRead`), or tell the architect the stall of a task whose join is blocked
+(`SettleAttest.TellsUnreadStalled`, `SettleAttest.TellsWorkStalled`; INFRA-6532, `Step.lean:542-557`): none writes a
+task, the read writes of the state the effect counter alone (`SettleAttest.queue_state`), each notice its told record
+and the effect counter (`keeps3_tellGateStalled`, `keeps3_tellWork`). So the stepping it reaches the task with holds
+the tasks of the finish of `Z`, which makes no task done (`fix_finished`), and is `Z`'s state but for its tasks, told
+messages and effect ids (`SettleAttest.Keeps3`), all the gate reads. Before `Step.lean:542-557` that stepping was the
+finish of `Z` itself, and the second clause covered those three tasks too: `RejoinsWaiting` no longer holds of them, so
+this clause says nothing of them. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
     (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
@@ -715,39 +770,36 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     exact absurd h (by decide)
   · obtain ⟨hg, hno⟩ := noMove j hj hmv
     refine ⟨hg, fun ho => hno ?_⟩
-    -- the finish of `Z` makes no task done: the rule would leave such a task done, and the pass left it as `Z` had it
-    have hfin : SettleAttest.finishedTasks Z.s = Z.s.tasks := by
-      have hDE := Workflow.finishAttested_tasks Z
-      rw [SettleAttest.finishAttested_tasks] at hDE
-      obtain ⟨hlen, -, hat⟩ := hDE
-      apply List.ext_getElem hlen
-      intro i h1 h2
-      have e1 : (SettleAttest.finishedTasks Z.s).getD i default = (SettleAttest.finishedTasks Z.s)[i] := by
-        simp [List.getD_eq_getElem?_getD, h1]
-      have e2 : Z.s.tasks.getD i default = Z.s.tasks[i] := by simp [List.getD_eq_getElem?_getD, h2]
-      rw [← e1, ← e2]
-      rcases hat i with h | h
-      · exact h
-      · have h5 := (hR i h2).2.2.2.2.1
-        rw [hout] at h5
-        exact (h5 (by rw [h])).symm
-    -- before `j` the pass moves no task: only `j`'s task merges, so only its gate is read
+    -- the finish of `Z` makes no task done
+    have hfin : SettleAttest.finishedTasks Z.s = Z.s.tasks := fix_finished Z hN ha hl hfix
+    -- before `j` the pass moves no task: only `j`'s task merges, so only its gate is read; a read it queues writes the
+    -- effect counter alone
     have hL := SettleAttest.settle_loop Z hN ha hl
     have hlenF : (finishAttested Z).s.tasks.length = Z.s.tasks.length := by
       rw [SettleAttest.finishAttested_tasks, hfin]
-    have hstay : ∀ k, k ≤ j → SettleAttest.settleAt Z k = finishAttested Z := by
+    have hK0 : SettleAttest.Keeps3 Z.s (finishAttested Z).s :=
+      SettleAttest.finishRounds_inv (fun y => SettleAttest.Keeps3 Z.s y.s)
+        (fun y hy => hy.trans (SettleAttest.keeps3_finishPass y)) _ _ (SettleAttest.Keeps3.refl _)
+    have hstay : ∀ k, k ≤ j → (SettleAttest.settleAt Z k).s.tasks = (finishAttested Z).s.tasks ∧
+        SettleAttest.Keeps3 Z.s (SettleAttest.settleAt Z k).s := by
       intro k
       induction k with
-      | zero => intro _; simp [SettleAttest.settleAt]
+      | zero =>
+        intro _
+        have h0 : SettleAttest.settleAt Z 0 = finishAttested Z := by simp [SettleAttest.settleAt]
+        rw [h0]
+        exact ⟨rfl, hK0⟩
       | succ k ih =>
         intro hk
         have hkl : k < (finishAttested Z).s.tasks.length := by rw [hlenF]; omega
-        have hS := hL.2.2.2.2.2.1 k hkl
-        rw [← ih (by omega)]
-        obtain ⟨hs1, -, hs3⟩ := hS
+        obtain ⟨ih1, ih2⟩ := ih (by omega)
+        obtain ⟨hs1, -, hs3⟩ := hL.2.2.2.2.2.1 k hkl
         by_cases hr : SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
             SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)
-        · exact (hs1 hr).2 (noRej k (by omega) hr)
+        · have he : SettleAttest.settleAt Z (k + 1) = SettleAttest.settleAt Z k :=
+            (hs1 hr).2 (noRej k (by omega) hr)
+          rw [he]
+          exact ⟨ih1, ih2⟩
         · by_cases hm : SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default)
           · exfalso
             have hid := hM _ (Rows.getD_mem (by omega)) _ (Rows.getD_mem hj) (noMove k (by omega) hm).1.1 hg.1
@@ -755,12 +807,33 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
             have h2 := Rows.taskIndex_nodup hN hj
             rw [hid] at h1
             omega
-          · exact hs3 hr hm
-    rw [hstay j (Nat.le_refl j)]
-    have hK : SettleAttest.Keeps3 Z.s (finishAttested Z).s :=
-      SettleAttest.finishRounds_inv (fun y => SettleAttest.Keeps3 Z.s y.s)
-        (fun y hy => hy.trans (SettleAttest.keeps3_finishPass y)) _ _ (SettleAttest.Keeps3.refl _)
-    rw [SettleAttest.gateOpensAt_iff hK j, SettleAttest.finishAttested_tasks, hfin,
+          · by_cases hq : SettleAttest.QueuesRead Z.s (Z.s.tasks.getD k default)
+            · -- the read queued in place of a rejoin: no task moves, the effect counter alone written
+              have he : SettleAttest.settleAt Z (k + 1) =
+                  queueAttestationRead (SettleAttest.settleAt Z k)
+                    (SettleAttest.roundsWritten (Z.s.tasks.length + 1) Z).s (Z.s.tasks.getD k default) :=
+                (hs3 hr hm).1 hq
+              rw [he]
+              refine ⟨?_, ih2.trans (SettleAttest.keeps3_queue _ _ _)⟩
+              rcases SettleAttest.queue_state (SettleAttest.settleAt Z k)
+                  (SettleAttest.roundsWritten (Z.s.tasks.length + 1) Z).s (Z.s.tasks.getD k default) with h | h
+              · rw [h]; exact ih1
+              · rw [h]; exact ih1
+            · by_cases hu : SettleAttest.TellsUnreadStalled Z.s (Z.s.tasks.getD k default)
+              · -- the stall of a blocked join with no read to queue told in place of a rejoin: no task moves, a told
+                -- record and the effect counter alone written
+                rw [(hs3 hr hm).2.1 hu]
+                exact ⟨(tellGateStalled_frame _ _).1.trans ih1, ih2.trans (keeps3_tellGateStalled _ _)⟩
+              · by_cases hw : SettleAttest.TellsWorkStalled Z.s (Z.s.tasks.getD k default)
+                · -- the work a blocked join lacks told in place of a rejoin: no task moves, a told record and the
+                  -- effect counter alone written
+                  rw [(hs3 hr hm).2.2.1 hw]
+                  exact ⟨(tellWork_tasks _ _).trans ih1, ih2.trans (keeps3_tellWork _ _)⟩
+                · have he : SettleAttest.settleAt Z (k + 1) = SettleAttest.settleAt Z k := (hs3 hr hm).2.2.2 hq hu hw
+                  rw [he]
+                  exact ⟨ih1, ih2⟩
+    obtain ⟨hjt, hjK⟩ := hstay j (Nat.le_refl j)
+    rw [SettleAttest.gateOpensAt_iff hjK j, hjt, SettleAttest.finishAttested_tasks, hfin,
       show SettleAttest.roundsOf Z.s (Z.s.tasks.length + 1) Z.s.tasks = SettleAttest.finishedTasks Z.s from rfl, hfin]
     exact ho
 
@@ -813,15 +886,17 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
 
 /-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release
 keep every task (`release_none`), and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`);
-the rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
-stepping's. -/
+the rows, the evidence, the plan's attests, the tree's lingers, whether the issue is out of the workflow, the generation
+and the runs are the stepping's. -/
 theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     (settleInput s «at»).s.tasks = (settleFix s «at»).s.tasks.map SettleKeeps.joinedTask ∧
       (settleInput s «at»).s.rows = (settleFix s «at»).s.rows ∧
       (settleInput s «at»).s.evidence = (settleFix s «at»).s.evidence ∧
       (settleInput s «at»).s.attests = (settleFix s «at»).s.attests ∧
       (settleInput s «at»).s.lingers = (settleFix s «at»).s.lingers ∧
-      (settleInput s «at»).s.outOfWorkflow = (settleFix s «at»).s.outOfWorkflow := by
+      (settleInput s «at»).s.outOfWorkflow = (settleFix s «at»).s.outOfWorkflow ∧
+      (settleInput s «at»).s.generation = (settleFix s «at»).s.generation ∧
+      (settleInput s «at»).s.runs = (settleFix s «at»).s.runs := by
   have hl : (settleFix s «at»).s.lingers = false := (settleFix_keeps s «at» hs.1.1.1).2.2.trans hs.2.1.1
   have hE := ProgressSettle.endOverRuns_eq (settleFix s «at») none
   obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
@@ -830,7 +905,7 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
     rw [show settleAttestations { s, effects := [], «at» := «at» } = settleFix s «at» from rfl,
       release_none s «at» hs hid]
   rw [he, hJ (by rw [hE]; exact hl), hE]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A task the carried joins wrote is the settle's stepping's of the same view, running and waiting for its join. -/
 theorem joinedTask_cases (t : Task) :

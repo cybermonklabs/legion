@@ -35,7 +35,15 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     if !rejected && !unreported row && gateSnapshotSame settled t then
-      return .yield (queueAttestationRead st settled t)
+      if !readStands settled t then
+        if inputsDone settled.tasks t then
+          let (next, queued) := queueAttestationReadAtRun st settled t
+          if queued then
+            return .yield next
+        if t.joinBlocked then
+          return .yield (tellGateStalled st t)
+      else if t.joinBlocked then
+        return .yield (tellGateWorkStalled st t)
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&

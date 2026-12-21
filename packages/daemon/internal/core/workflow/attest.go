@@ -1062,8 +1062,18 @@ func (st *stepping) settleAttestations() {
 		// report (rejoinedRow).
 		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
 			if !rejected && !unreported(row) && gateSnapshotSame(settled, t) {
-				st.queueAttestationRead(settled, t)
-				continue
+				if !readStands(settled, t) {
+					if inputsDone(settled.Tasks, t) && st.queueAttestationReadAtRun(settled, t) {
+						continue
+					}
+					if t.JoinBlocked {
+						st.tellGateStalled(t)
+						continue
+					}
+				} else if t.JoinBlocked {
+					st.tellGateWorkStalled(t)
+					continue
+				}
 			}
 			st.rejoinAttester(ti)
 			continue
@@ -1143,15 +1153,21 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 	if !inputsDone(s.Tasks, t) || readStands(s, t) {
 		return
 	}
+	st.queueAttestationReadAtRun(s, t)
+}
+
+// queueAttestationReadAtRun returns true when this step has already asked, or now asks, the read.
+func (st *stepping) queueAttestationReadAtRun(s State, t Task) bool {
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
 	if !ok {
-		return
+		return false
 	}
 	read := ReadInputs{Task: t.ID, Attempt: t.JoinAttempt, Position: t.At, Entry: run.Entry}
 	if slices.ContainsFunc(st.effects, func(e Effect) bool { return e.Kind == EffectReadInputs && e.Inputs == read }) {
-		return
+		return true
 	}
 	st.emit(Effect{Kind: EffectReadInputs, Inputs: read})
+	return true
 }
 
 // rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
@@ -1412,6 +1428,23 @@ func (st *stepping) tellGateStalled(t Task) {
 	}
 	st.s.Told = putTold(st.s.Told, told)
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "task-join-failed", Task: t.ID, Place: t.At, Role: Architect, Why: why}})
+}
+
+func (st *stepping) tellGateWorkStalled(t Task) {
+	told := Told{Kind: ToldGateStalled, Key: fmt.Sprintf("%s:%d:%s:%d", st.s.Issue, st.s.Generation, t.ID, t.JoinAttempt)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	var heads []string
+	for _, in := range t.ReadCompared {
+		if !strings.HasPrefix(in.Key, "attestation:") && headOf(t.JoinedInputs, in.Key) != in.Head && t.JoinedHead != in.Head {
+			heads = append(heads, in.Key+"="+in.Head)
+		}
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "task-join-failed", Task: t.ID, Place: t.At, Role: Architect,
+		Why: fmt.Sprintf("task %s of %s still lacks required work after its join: inputs not contained: %s. Resolve the join conflict or stop the task.",
+			t.ID, st.s.Issue, strings.Join(heads, ", "))}})
 }
 
 // readStands says whether a read of t's own current head stands for the inputs t needs now: the read

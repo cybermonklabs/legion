@@ -11,7 +11,8 @@ of a `Settle` and of a `SettleStart`, where it held before:
   enters its place (`move_entry_keeps`, from the state before the release, where the held task is no live start).
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
 - `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
-  and owes nothing), or moves a task on (`moveOn`).
+  and owes nothing), asks the read of a task's head at its run or tells a stall at a merge's gate (an effect and a
+  told record alone), or moves a task on (`moveOn`).
 - `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry), rejoins an
   attester (it waits for its join and owes nothing), or tells the stall of a task at its merge's gate (a told record
   and a notice alone).
@@ -283,7 +284,45 @@ theorem tellGateStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateStall
   · exact Calm.refl _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ h => h)
 
-/-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
+/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes a told record and emits the
+architect's notice, or changes nothing where that record stands: no task, owed start or occupant changes. -/
+theorem tellGateWorkStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateWorkStalled x t).s := by
+  unfold Workflow.tellGateWorkStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Calm.refl _
+  · exact calm_of_tasks rfl rfl rfl rfl (fun _ h => h)
+
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`) emits that read at most: no task, owed
+start or occupant changes. -/
+theorem queueAttestationReadAtRun_calm (x : Stepping) (s : State) (t : Task) :
+    Calm x.s (queueAttestationReadAtRun x s t).1.s := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact Calm.refl _
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact Calm.refl _
+    · exact calm_of_tasks rfl rfl rfl rfl (fun _ h => h)
+
+/-- A calm change carries what the settle's loop holds: the invariant and the tasks' ids. -/
+theorem calm_carry {x y : Stepping} {M : List String} (hc : Calm x.s y.s)
+    (hx : AgentInv x.s ∧ x.s.tasks.map (·.id) = M) : AgentInv y.s ∧ y.s.tasks.map (·.id) = M :=
+  ⟨calm_keeps hc hx.1, hc.ids.trans hx.2⟩
+
+/-- The stepping `queueAttestationReadAtRun` answers, named by the pair it answers, carries what the settle's loop
+holds. -/
+theorem atRun_carry {x y : Stepping} {s : State} {t : Task} {q : Bool} {M : List String}
+    (heq : queueAttestationReadAtRun x s t = (y, q)) (hx : AgentInv x.s ∧ x.s.tasks.map (·.id) = M) :
+    AgentInv y.s ∧ y.s.tasks.map (·.id) = M := by
+  have hy : (queueAttestationReadAtRun x s t).1 = y := congrArg Prod.fst heq
+  rw [← hy]
+  exact calm_carry (queueAttestationReadAtRun_calm x s t) hx
+
+/-- The settle of the attestations keeps the invariant, where every move on keeps it: a rejoin waits for its join,
+owed nothing, and the read of a task's head at its run and the tells of a stall at a merge's gate write no task. -/
 theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
@@ -320,6 +359,11 @@ theorem settleAttestations_keeps_of
       | with_reducible exact hx
       | with_reducible exact hrej
       | with_reducible exact hmv _ _ _
+      | with_reducible exact calm_carry (tellGateStalled_calm x _) hx
+      | with_reducible exact calm_carry (tellGateWorkStalled_calm x _) hx
+      | with_reducible exact calm_carry (queueAttestationReadAtRun_calm x _ _) hx
+      | exact atRun_carry (by assumption) hx
+      | exact atRun_carry (Eq.symm (by assumption)) hx
 
 /-! ## The return pass -/
 

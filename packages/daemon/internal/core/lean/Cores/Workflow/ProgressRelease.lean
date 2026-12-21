@@ -32,7 +32,7 @@ it, and what it leaves of the task:
   open (M3). Both writes' premises come from the invariant.
 - M6 `waitsOn_releases`: once the task waited for is finished, no wait on it stands; `needsWait_releases`: once the
   need is done, an unstarted task's wait on it ends, and once every need is done the task is M9's.
-- M7, one per `NoticeOwed` constructor but `gateStalled`:
+- M7, one per `NoticeOwed` constructor but the three gate constructors:
   `acceptance_releases` (the sign-off: the engine's move to the next step, running, its start left to the fact; the
   acceptance notice is owed no more), `pullRequestElsewhere_releases` (the owner's write of the pull request at the
   reported head, then the core's own pull-request event, which moves the implementing task on: `moveOn`),
@@ -42,8 +42,11 @@ it, and what it leaves of the task:
   engine's move moves the task; the act the engine tells the architect of is a person's close of the issue, which
   takes it out of the workflow, where `Progressing` asks nothing), `pullRequestClosed_releases` (the architect's
   reopen of the task's own pull request, a GitHub write after which the task's case is M8, or the issue's close).
-  `gateStalled` (the architect told that a gate join still lacks its attestation heads, `gateStalledNotice`) has no
-  release lemma in this file.
+  The gate constructors have no release lemma in this file: `gateStalled` (the architect told that a gate join still
+  lacks its attestation heads, `gateStalledNotice`, where `SettleAttest.TellsWorkStalled` does not hold),
+  `gateUnreadStalled` (the same notice, where no read of the task's head stands and its join is blocked,
+  `SettleAttest.TellsUnreadStalled`) and `gateWorkStalled` (the architect told the work a blocked join lacks,
+  `gateWorkStalledNotice`, `SettleAttest.TellsWorkStalled`).
 - M8 `mergeQueued_releases`: GitHub's merge of the task's own queued pull request to main (`EngineWrite.gitHub`) leaves
   the task's take owed where no link holds the close (`mergeTakes`), else the close held is M7's; the engine's take
   (`EngineWrite.engineMove` to verifying) gives it: finished.
@@ -628,6 +631,12 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
     exact absurd h2 (by decide)
   | gateStalled _ =>
     simp only [gateStalledNotice]
+    decide
+  | gateUnreadStalled _ =>
+    simp only [gateStalledNotice]
+    decide
+  | gateWorkStalled _ =>
+    simp only [gateWorkStalledNotice]
     decide
   | _ => dsimp only; decide
 

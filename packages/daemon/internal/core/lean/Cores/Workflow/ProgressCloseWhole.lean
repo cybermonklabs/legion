@@ -623,14 +623,15 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
     (hfix : ¬ SettleUnfixed (settleFix s «at»)) :
     FixRel (settleFix s «at») (closeFact step s «at» mid post) := by
   obtain ⟨hR, hrows⟩ := closeRel s «at» mid post hs hS hM
-  obtain ⟨ht, hrw, hev, hat, hli, hoo⟩ := settleInput_fix s «at» hs hM.1
+  obtain ⟨ht, hrw, hev, hat, hli, hoo, hgen, hruns⟩ := settleInput_fix s «at» hs hM.1
   have hmZA : ∀ j, CloseMoved ((settleFix s «at»).s.tasks.getD j default)
       ((settleInput s «at»).s.tasks.getD j default) := fun j => by
     rw [ht, getD_map_joined]
     exact closeMoved_joined _
   exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
-    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), Classical.byContradiction fun h => hfix h⟩
+    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), Classical.byContradiction fun h => hfix h,
+    hR.generation.trans hgen, fun id p h => hR.runs id p (by rw [hruns]; exact h)⟩
 
 /-- `HeldBlocked` reads the tasks, the held starts, the running steps, the generation and the issue's architect alone. -/
 theorem heldBlocked_congr {a b : State} (ht : b.tasks = a.tasks) (hw : b.agentWaiters = a.agentWaiters)

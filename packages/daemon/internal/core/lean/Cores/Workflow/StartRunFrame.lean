@@ -496,6 +496,29 @@ theorem Rf.tellGateStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (
   · exact h
   · exact rf_emit h
 
+/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes a told record and a notice
+alone, or nothing where that record stands. -/
+theorem Rf.tellGateWorkStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateWorkStalled st t) := by
+  unfold Workflow.tellGateWorkStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact rf_emit h
+
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
+input with the read emitted. -/
+theorem Rf.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Rf X G st) :
+    Rf X G (queueAttestationReadAtRun st s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact rf_emit h
+
 theorem Rf.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Rf X G st) : Rf X G (takeMerge st t line claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -553,9 +576,12 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' rf_step
 
+/-- The settle of the attestations, through its body by `rf_step`. The read the settle asks at a task's run
+(`queueAttestationReadAtRun`) is the first of a pair, which `rf_step` has no step for: its lemma closes it. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) := by
   ok_unfold [Workflow.settleAttestations]
   repeat' rf_step
+  all_goals exact Rf.queueAttestationReadAtRun (by assumption)
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by

@@ -1192,6 +1192,7 @@ MODULES = {
     ],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
+        "Cores.Workflow.GateRules",
         "Cores.Workflow.Rows.Inputs",
     ],
     "Cores.Workflow.ProgressAttestPass": [

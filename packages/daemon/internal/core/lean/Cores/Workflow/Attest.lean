@@ -835,6 +835,14 @@ main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
+def queueAttestationReadAtRun (st : Stepping) (s : State) (t : Task) : Stepping × Bool :=
+  let (run, ok) := latestRunAt s.runs t.id t.«at»
+  if !ok then (st, false)
+  else
+    let read : ReadInputs := { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := run.entry }
+    if st.effects.any (fun e => e.kind == EffectReadInputs && e.inputs == read) then (st, true)
+    else ((emit st { (default : Effect) with kind := EffectReadInputs, inputs := read }).2, true)
+
 /-- Go's `queueAttestationRead`, main's (`workflow/attestation.go:1003-1027` at 22fa0ba1): the ancestry read of `t`'s
 head, asked where its needs are done and no read of its own current head stands for the inputs it needs now
 (`readStands`), once in a step. A head is read once for those inputs: a read that stands answers for them, whether it
@@ -951,6 +959,21 @@ def tellGateStalled (st : Stepping) (t : Task) : Stepping := Id.run do
   if st.s.told.contains told then return st
   let st := { st with s.told := putTold st.s.told told }
   return (emit st { (default : Effect) with kind := EffectNotice, notice := gateStalledNotice st.s t }).2
+
+def gateWorkStalledNotice (st : State) (t : Task) : Notice :=
+  let heads := (t.readCompared.filter fun «in» =>
+    !("attestation:".toList.isPrefixOf «in».key.toList) &&
+      headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head).map
+        fun «in» => «in».key ++ "=" ++ «in».head
+  { (default : Notice) with
+    to := st.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect,
+    why := s!"task {t.id} of {st.issue} still lacks required work after its join: inputs not contained: {String.intercalate ", " heads}. Resolve the join conflict or stop the task." }
+
+def tellGateWorkStalled (st : Stepping) (t : Task) : Stepping := Id.run do
+  let told : Told := { kind := ToldGateStalled, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{t.joinAttempt}" }
+  if st.s.told.contains told then return st
+  let st := { st with s.told := putTold st.s.told told }
+  return (emit st { (default : Effect) with kind := EffectNotice, notice := gateWorkStalledNotice st.s t }).2
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone

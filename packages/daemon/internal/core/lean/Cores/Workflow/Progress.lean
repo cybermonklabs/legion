@@ -1,4 +1,5 @@
 import Cores.Workflow.Fact
+import Cores.Workflow.GateRules
 import Cores.Workflow.Rows.Inputs
 
 /-!
@@ -182,8 +183,14 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
 (`workflow/pullrequest.go:1937-1938` at daemon-cutover 3e5132c7). -/
 def NoticePullRequestClosed : String := "pr-closed-unmerged"
 
+/-- The settle's last pass tells the architect that `t` stalls at its merge's gate (`returnLacking`,
+`tellGateStalled`, INFRA-6532): `t` waits at its gate, the pass would rejoin it (`rejoinsUnread`), and the snapshot its
+last join carried is the one its gate reads now. Where the settle of the attestations tells the work `t`'s blocked join
+lacks (`SettleAttest.TellsWorkStalled`), that tell puts the same told record first (`SettleAttest.stallTold`), so this
+notice is not sent: the work notice is owed instead (`NoticeOwed.gateWorkStalled`). -/
 def GateStalled (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ rejoinsUnread s t = true ∧ gateSnapshotSame s t = true
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ rejoinsUnread s t = true ∧ gateSnapshotSame s t = true ∧
+    ¬ SettleAttest.TellsWorkStalled s t
 
 instance (s : State) (t : Task) : Decidable (GateStalled s t) := by
   unfold GateStalled
@@ -221,6 +228,15 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
   | gateStalled : GateStalled s t → NoticeOwed s t (gateStalledNotice s t)
+  /-- INFRA-6532 (`Step.lean:542-557`): the settle of the attestations reads a task waiting for its attestation whose
+  work is reported and not rejected, whose join is no longer current and blocked, and whose last join carried the
+  snapshot its gate reads now, and no read of its head stands and none can be queued (a need not done on the tasks the
+  rounds leave, or no run at its place): it tells the architect the task has no current read (`tellGateStalled`, once
+  per issue, generation, task and join attempt). -/
+  | gateUnreadStalled : SettleAttest.TellsUnreadStalled s t → NoticeOwed s t (gateStalledNotice s t)
+  /-- INFRA-6532 (`Step.lean:542-557`): the same task, a read of its head standing: the settle tells the architect the
+  work its blocked join lacks (`tellGateWorkStalled`, once per issue, generation, task and join attempt). -/
+  | gateWorkStalled : SettleAttest.TellsWorkStalled s t → NoticeOwed s t (gateWorkStalledNotice s t)
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's
@@ -593,13 +609,15 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
-progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that
+waits for no other task (the decidable test `WaitsForCases` false of every task), and whose stall at its gate no pass
+tells (`GateStalled`, and the settle's tells `SettleAttest.TellsUnreadStalled` and `SettleAttest.TellsWorkStalled`,
+INFRA-6532): the form each refutation of progress reads. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hN : ¬ GateStalled s t) : ¬ NextMove reaches s t := by
+    (hN : ¬ GateStalled s t) (hU : ¬ SettleAttest.TellsUnreadStalled s t)
+    (hK : ¬ SettleAttest.TellsWorkStalled s t) : ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
@@ -608,7 +626,12 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
-  | notice _ hn _ => cases hn <;> first | exact hI ‹Idle t› | exact hN ‹GateStalled s t›
+  | notice _ hn _ =>
+    cases hn <;> first
+      | exact hI ‹Idle t›
+      | exact hN ‹GateStalled s t›
+      | exact hU ‹SettleAttest.TellsUnreadStalled s t›
+      | exact hK ‹SettleAttest.TellsWorkStalled s t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle

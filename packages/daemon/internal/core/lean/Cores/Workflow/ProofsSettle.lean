@@ -347,6 +347,31 @@ theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttest
     | exact Same.refl _
     | exact same_emit _ _
 
+theorem same_queueAtRun (st : Stepping) (s : State) (T : Task) :
+    Same st (queueAttestationReadAtRun st s T).1 := by
+  unfold queueAttestationReadAtRun
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact Same.refl _
+    | exact same_emit _ _
+
+theorem same_tellGateStalled (st : Stepping) (T : Task) : Same st (tellGateStalled st T) := by
+  unfold tellGateStalled
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact Same.refl _
+  · exact (show Same st { st with s.told := putTold st.s.told _ } from ⟨rfl, rfl, rfl, [], by simp⟩).trans
+      (same_emit _ _)
+
+theorem same_tellGateWorkStalled (st : Stepping) (T : Task) : Same st (tellGateWorkStalled st T) := by
+  unfold tellGateWorkStalled
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact Same.refl _
+  · exact (show Same st { st with s.told := putTold st.s.told _ } from ⟨rfl, rfl, rfl, [], by simp⟩).trans
+      (same_emit _ _)
+
 theorem same_tellInputHead (st : Stepping) (input source verdict head : String) :
     Same st (tellInputHead st input source verdict head) := by
   unfold tellInputHead
@@ -1070,6 +1095,9 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
       | with_reducible exact hx.same_step (same_queue _ _ _)
+      | with_reducible exact hx.same_step (same_queueAtRun _ _ _)
+      | with_reducible exact hx.same_step (same_tellGateStalled _ _)
+      | with_reducible exact hx.same_step (same_tellGateWorkStalled _ _)
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
 
 theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st := by

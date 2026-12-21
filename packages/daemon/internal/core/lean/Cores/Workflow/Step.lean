@@ -541,8 +541,18 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       if !rejected && !unreported row && gateSnapshotSame settled t then
-        st := queueAttestationRead st settled t
-        continue
+        if !readStands settled t then
+          if inputsDone settled.tasks t then
+            let (next, queued) := queueAttestationReadAtRun st settled t
+            if queued then
+              st := next
+              continue
+          if t.joinBlocked then
+            st := tellGateStalled st t
+            continue
+        else if t.joinBlocked then
+          st := tellGateWorkStalled st t
+          continue
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A

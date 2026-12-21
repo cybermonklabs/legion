@@ -633,6 +633,14 @@ elab "keeps_step" : tactic => withMainContext do
       evalTactic (← `(tactic| first | exact optKeepsStep_yield_none | apply optKeepsStep_yield_same))
     | _ => evalTactic (← `(tactic| split))
     return
+  -- The read the settle asks at the run of a task's place answers a pair: the stepping is its first.
+  let fst? : Option Expr := match x with
+    | .proj ``Prod 0 d => some d.consumeMData
+    | _ => if x.isAppOfArity ``Prod.fst 3 then some x.appArg!.consumeMData else none
+  if let some d := fst? then
+    if d.isAppOf ``Workflow.queueAttestationReadAtRun then
+      evalTactic (← `(tactic| apply Workflow.KeepsStarts.queueAttestationReadAtRun))
+      return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
@@ -745,6 +753,20 @@ theorem KeepsStarts.queueAttestationRead {a x : Stepping} {s' : State} {t : Task
   ok_unfold [Workflow.queueAttestationRead]
   repeat' keeps_step
 
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping
+emits a `read_inputs` at most. -/
+theorem KeepsStarts.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (queueAttestationReadAtRun x s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact KeepsStarts.emit h
+
 theorem KeepsStarts.finishPass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (finishPass x) := by
   ok_unfold [Workflow.finishPass]
   repeat' keeps_step
@@ -789,6 +811,13 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts 
 theorem KeepsStarts.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
     KeepsStarts a (tellGateStalled x t) := by
   ok_unfold [Workflow.tellGateStalled]
+  repeat' keeps_step
+
+/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`, INFRA-6532) writes a told record
+and a notice alone. -/
+theorem KeepsStarts.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (tellGateWorkStalled x t) := by
+  ok_unfold [Workflow.tellGateWorkStalled]
   repeat' keeps_step
 
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}

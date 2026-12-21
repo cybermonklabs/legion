@@ -332,6 +332,14 @@ elab "adds_step" : tactic => withMainContext do
       evalTactic (← `(tactic| first | exact optAddsStep_yield_none | apply optAddsStep_yield_same))
     | _ => evalTactic (← `(tactic| split))
     return
+  -- The read the settle asks at the run of a task's place answers a pair: the stepping is its first.
+  let fst? : Option Expr := match x with
+    | .proj ``Prod 0 d => some d.consumeMData
+    | _ => if x.isAppOfArity ``Prod.fst 3 then some x.appArg!.consumeMData else none
+  if let some d := fst? then
+    if d.isAppOf ``Workflow.queueAttestationReadAtRun then
+      evalTactic (← `(tactic| apply Workflow.AddsOwes.queueAttestationReadAtRun))
+      return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
@@ -447,6 +455,20 @@ theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (
   ok_unfold [Workflow.queueAttestationRead]
   repeat' adds_step
 
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping
+emits a `read_inputs` at most, no run-end effect, and owes no task. -/
+theorem AddsOwes.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : AddsOwes a x) :
+    AddsOwes a (queueAttestationReadAtRun x s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact AddsOwes.emit (by not_run_end) h
+
 theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by
   ok_unfold [Workflow.finishPass]
   repeat' adds_step
@@ -489,6 +511,13 @@ architect's notice, no run-end effect, or changes nothing where that record stan
 theorem AddsOwes.tellGateStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
     AddsOwes a (tellGateStalled x t) := by
   ok_unfold [Workflow.tellGateStalled]
+  repeat' adds_step
+
+/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`, INFRA-6532) puts a told record
+and emits the architect's notice, no run-end effect, or changes nothing where that record stands; it owes no task. -/
+theorem AddsOwes.tellGateWorkStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
+    AddsOwes a (tellGateWorkStalled x t) := by
+  ok_unfold [Workflow.tellGateWorkStalled]
   repeat' adds_step
 
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/

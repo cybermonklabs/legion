@@ -812,6 +812,20 @@ theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kmn_step
 
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
+input with the read emitted. -/
+theorem KeepsMain.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (queueAttestationReadAtRun x s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact KeepsMain.emit h
+
 /-- A wait for attestation, set at a place that is no merge. -/
 theorem KeepsMain.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
     (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
@@ -838,6 +852,16 @@ theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
 theorem KeepsMain.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsMain a x) :
     KeepsMain a (tellGateStalled x t) := by
   unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsMain.emit (KeepsMain.mk h rfl)
+
+/-- A blocked join's tell of the work its head lacks writes a told record and a notice alone
+(`tellGateWorkStalled`). -/
+theorem KeepsMain.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (tellGateWorkStalled x t) := by
+  unfold Workflow.tellGateWorkStalled
   dsimp only [Id.run, pure, bind]
   split
   · exact h
