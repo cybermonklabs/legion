@@ -16,9 +16,7 @@ call; `pullRequestEvent` calls `applyOnMain` (`:900`), `roundAfter` (`:1276`) an
 `settleRound`, `roundEvent` calls `pullRequestEvent` (`:1291`) and `roundAfter` (`:1300`), `pullRequestStep` calls
 `pullRequestEvent` and `roundEvent` (`:1305`), `settleRounds` repeats `settlePass` for `settleAttestations`,
 `report`'s `settleStep` (`:1524`) and `settle` (`:1810`) call `settleAttestations`, and `step` calls `report`,
-`pullRequestStep` and `settle` (`Step.lean:1819-1830`). The engine's review handler (`EngineWrite.reviewHandler`,
-`ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the core's, so no copy of it reads this
-gate. So this module copies each of these functions over a gate `gate` (`passAttestedGate`, `moveOnGate`,
+`pullRequestStep` and `settle`. This module copies each of these functions over a gate `gate` (`passAttestedGate`, `moveOnGate`,
 `settleRoundGate`, `settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`, `applyOnMainGate`,
 `pullRequestEventGate`, `roundAfterGate`, `roundEventGate`, `pullRequestStepGate`, `reportGate`, `settleGate`,
 `stepGate`); over the copy's gate they are the copy's step (`stepGate_copy`), and the plant `stepWith` is
@@ -91,9 +89,10 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- `moveOn` (`Step.lean:433-454`) over the gate `gate`. -/
-def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+/-- `moveOnWithApproval` over the gate `gate`. -/
+def moveOnGateWithApproval (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat)
+    (carried : Handoff) (ended : Notice) (worked : StepRecord) (approvedHead : String) (approvedPull : Int64) :
+    Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttestedGate gate st ti
@@ -103,6 +102,10 @@ def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (t
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  if approvedHead != "" then
+    st := (emit st { (default : Effect) with
+      kind := EffectBindApproval
+      bind := { task := t.id, head := approvedHead, entry := worked.entry, pullRequest := approvedPull } }).2
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
@@ -116,38 +119,43 @@ def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (t
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
+def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff)
+    (ended : Notice) (worked : StepRecord) : Stepping :=
+  moveOnGateWithApproval gate st ti carried ended worked "" 0
+
 /-- `settleRound` (`Step.lean:655-689`) over the gate `gate`. -/
 def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (row : Row) (by_ : String)
-    («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+    («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) (returnTo : Int64) :
+    Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      let told := tellRejection st t row r.other
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOnGate gate told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_
     if reviewRerun t then
       st := clearReruns st ti
-    return returnWork st ti 0 carried r.body ended worked
+    return returnWork st ti returnTo carried r.body ended worked
   else if r.outcome == .roundApproved then
-    if reviewRerun t then
-      return rerunPassed st ti (rolePlace t Reviewer) worked
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
-    return moveOnGate gate st ti carried ended worked
+      return roundOpens st ti by_
+    if reviewRerun t then
+      return rerunPassed st ti row.place worked
+    return moveOnGateWithApproval gate st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- `settlePass` (`Step.lean`), the copy's one pass, over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
@@ -167,25 +175,26 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if row.completed == 0 then
       continue
-    let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+    let rejected := waitingReviewRejected settled.evidence step.phase t row
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+    let approved := reviewAttestationApproved step.phase row entry ran
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-          (!row.decision.person || row.commit != "" || row.record != "")) then
+        (!reviewAttestationStands settled.pullRequest t row || !approved) then
       continue
     if step.phase == Merging && !t.reruns.isEmpty then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
-                                  head := row.commit, verdict := row.verdict, summary := row.summary,
-                                  body := row.report } ended worked
+    st := moveOnGateWithApproval gate st ti
+      { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+        verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+      (settledApprovalHead approved row entry) entry.pullRequest
   return st
 
 /-- `settleRounds` (`Step.lean`) over the gate `gate`. -/
@@ -272,25 +281,28 @@ def roundAfterGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
     st := settleRoundGate gate st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-        verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+        verdict := row.verdict, summary := row.summary, body := row.report } ended worked 0
   return endRound st ti
 
 /-- `roundEvent` (`Step.lean:1286-1301`) over the gate `gate`. -/
 def roundEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (p : PullRequestEvent) :
     State × List Effect := Id.run do
+  if p.cause == CauseReview then return (s, [])
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if standing t == Implementing && p.cause != CauseReview then
+  if p.cause == CauseDeferredReviewExpired then
+    if !s.lingers && roundStands t then
+      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
+        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
+      return (st.s, st.effects)
+    return (s, [])
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
+  if standing t == Implementing then
     return pullRequestEventGate gate s «at» p
-  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
-    p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
-    p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
-  let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
-  let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
-  let st := if onMain t && stepsPassed t then st else roundAfterGate gate st ti by_
+  let st := changeOn st ti p
+  let st := if onMain t && stepsPassed t then st else roundAfterGate gate st ti p.cause
   return (st.s, st.effects)
 
 /-- `pullRequestStep` (`Step.lean:1304-1305`) over the gate `gate`. -/
@@ -328,6 +340,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
+  let reviews := effectiveReview t place entry r
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -363,18 +376,24 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
+  let lateReview := current && lateReviewReport s t row entry r
+  let decides := reviews && current && !lateReview
+  if let some (status, code, words) := reviewAdmission reviews ran decides row entry r then
+    return refuse st status code words
   if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
+    let site := reportReturnSite t place rerun reviews current r
     let words := returnRefusal s.issue t site reported r.returnTo
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
+  if let some (code, words) := reviewBasisRefusal decides s.pullRequest entry r then
+    return refuse st 409 code words
+  row := Workflow.reviewRow decides row entry r
+  let decision := row.decision
+  let attestingPlace := if rerun then place else t.«at»
+  let (kept, code, words) := attestationOfAt s t row entry r attestingPlace current lateReview
   if code != "" then
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
@@ -395,9 +414,12 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := if decides then reviewedHead s row entry r else row
+  st := { st with s.linked := completionLinked decides s.linked t entry decision,
+                  s.pullRequest := completionPull decides s.pullRequest t.id r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
+  let deferred := current && s.pullRequest.task == t.id && technicalReadOwed s t row
   if deferred then
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
@@ -434,6 +456,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let answeredRound := if phase == Reviewing then t.round else 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOnGate gate st ti carried ended worked
   else if phase == Implementing then
@@ -444,8 +467,6 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     else if appliesImplementation pr then
       st := moveOnGate gate st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
-    if phase == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOnGate gate st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -456,8 +477,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRoundGate gate st ti row byCompletion «at» carried ended worked
+    st := settleRoundGate gate (clearRound st ti).2 ti row byCompletion «at» carried ended worked r.returnTo
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -471,10 +491,18 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  return settleAnsweredRound st (roundSubject s.issue t.id) answeredRound
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestationsGate gate st
+    (st.s, st.effects)
+
+  settleAnsweredRound (st : Stepping) (subject : String) (answeredRound : Core.EffectID) : State × List Effect :=
+    let st := settleAttestationsGate gate st
+    let st := if answeredRound == 0 then st else
+      (emit st { (default : Effect) with
+        kind := EffectClose
+        close := { kind := ObligationRound, subject, episode := answeredRound, outcome := Core.Answered } }).2
     (st.s, st.effects)
 
 /-- `settle` (`Step.lean`) over the gate `gate`: the copy's passes, the start of the stale steps a re-admission carried
@@ -503,20 +531,20 @@ def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Eve
 
 theorem passAttestedGate_copy : passAttestedGate mergeAttested = passAttested := rfl
 
-theorem moveOnGate_copy : moveOnGate mergeAttested = moveOn := by
-  funext st ti carried ended worked
-  unfold moveOnGate moveOn
-  rw [passAttestedGate_copy]
+theorem moveOnGateWithApproval_copy : moveOnGateWithApproval mergeAttested = moveOnWithApproval := rfl
 
-theorem settleRoundGate_copy : settleRoundGate mergeAttested = settleRound := by
-  funext st ti row by_ at_ carried ended worked
+theorem moveOnGate_copy : moveOnGate mergeAttested = moveOn := rfl
+
+theorem settleRoundGate_copy :
+    settleRoundGate mergeAttested = (fun st ti row by_ at_ c n w rt => settleRound st ti row by_ at_ c n w rt) := by
+  funext st ti row by_ at_ carried ended worked rt
   unfold settleRoundGate settleRound
-  rw [moveOnGate_copy]
+  rw [moveOnGate_copy, moveOnGateWithApproval_copy]
 
 theorem settlePassGate_copy : settlePassGate mergeAttested = settlePass := by
   funext st
   unfold settlePassGate settlePass
-  rw [moveOnGate_copy]
+  rw [moveOnGateWithApproval_copy]
 
 theorem settleRoundsGate_copy : settleRoundsGate mergeAttested = settleRounds := by
   funext fuel
@@ -562,10 +590,16 @@ theorem reportGate_settleStep_copy : reportGate.settleStep mergeAttested = repor
   unfold reportGate.settleStep report.settleStep
   rw [settleAttestationsGate_copy]
 
+theorem reportGate_settleAnsweredRound_copy :
+    reportGate.settleAnsweredRound mergeAttested = report.settleAnsweredRound := by
+  funext st subject episode
+  unfold reportGate.settleAnsweredRound report.settleAnsweredRound
+  rw [settleAttestationsGate_copy]
+
 theorem reportGate_copy : reportGate mergeAttested = report := by
   funext s at_ r
   unfold reportGate report
-  rw [moveOnGate_copy, settleRoundGate_copy, reportGate_settleStep_copy]
+  rw [moveOnGate_copy, settleRoundGate_copy, reportGate_settleStep_copy, reportGate_settleAnsweredRound_copy]
 
 theorem stepGate_copy : stepGate mergeAttested = step := by
   funext s e
@@ -638,7 +672,8 @@ def aTask : Task :=
 def mTask : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
-    joinedHead := "h", pullState := PullRequestMerged, pullHead := "h", line := [implStep, mergeStep] }
+    joinedHead := "h", pullState := PullRequestMerged, pullHead := "h", pullRepo := "o/r", pullNumber := 7,
+    line := [implStep, mergeStep] }
 
 /-- `m`'s own pull request #7 as the issue's, merged to main. -/
 def mPull : PullRequest :=

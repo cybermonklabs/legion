@@ -108,8 +108,7 @@ next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form,
 event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the report and
 writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
 [ProgressKept.lean](ProgressKept.lean)), the close (ProgressClose*, ProgressRelease*), and the controls
-([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
-Faults/Progress*, Witnesses/Reach*).
+([ProgressStalls.lean](ProgressStalls.lean), ProgressCloseCx*, Faults/Progress*, Witnesses/Reach*).
 
 A fact's close is Go's (`closeFact`, [Fact.lean](Fact.lean); Main's rulings of 2026-12-19), in the order of LEGION's
 fix of the held start (HeldReleaseFix on `infra-6532/g2-on-head`: the engine's `agent_available` after the fact's
@@ -126,12 +125,9 @@ hand-off, a `SettleStart` then `AwaitAgent`, a free agent's start then a `Settle
 `LoadContract` (`loadContract_of_inv`: `WaitersRunNothing` and `HeldStartsOwned`), which asks nothing of two held
 starts of one task (`Twin.inv_two_held_starts`).
 Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
-writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame. The
-engine's review handler and its settle of a review round are the writes `EngineWrite.reviewHandler` and `roundSettle`,
-on the engine's copy of `review.go` ([ReviewHandler.lean](ReviewHandler.lean)); every write theorem's case for them is
-proved (`Writes.ledger_reviewHandler`, `Holds.reviewHandler_unheld`, `reviewHandler_passReadHead`, and their
-`roundSettle` twins), and a rejection of a task whose own pull request merged returns nothing and tells its reviewer
-once, as the core's rejection does (`handler_cases`, case 9).
+writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame.
+The core's report event records the reviewer's verdict; its pull request event supplies observations for the round.
+Raw GitHub review events change neither. [Witnesses/Round.lean](Witnesses/Round.lean) checks all three paths.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
@@ -191,10 +187,10 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
 | same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
 | same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
-| same | `WorkNotStanding` | Review handler… / the unstood rejoin (INFRA-6532 plan task t-g1-rhb) | `Stalls.workNotStanding_stalls`, `Stalls.reviewHandler_stalls` |
-| same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
+| same | `WorkNotStanding` | The unstood rejoin | `Stalls.workNotStanding_stalls` |
+| same | `¬ HeadsRecorded` | A pass at no head | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
-| same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
+| same | `OwnAttestationStale`, `FailedAtHead` (two branches) | `SelfCovered` across core review events | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`) |
 | ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
 

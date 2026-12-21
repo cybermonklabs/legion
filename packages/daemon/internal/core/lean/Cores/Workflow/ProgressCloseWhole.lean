@@ -14,7 +14,7 @@ import Cores.Workflow.ProgressHeldBlocked
 on each stall the copy leaves (`ProgressClose.lean`), on the close's result, one predicate each (`Excluded`'s
 fields).
 Each stall branch is a `sorry` commented with its classification row, its after-cutover pull request and the control
-that reaches it (`Workflow.Progress.Stalls`, `ProgressStalls.lean` and `ProgressStallsReview.lean`); the gap's branches
+that reaches it (`Workflow.Progress.Stalls`, `ProgressStalls.lean`); the gap's branches
 name the invariant `SelfCovered`. The last branch is the reading `close_progress`. The close-shaped counterexamples of the
 stalls are `Close.Cx.CloseCx` (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, `ProgressCloseCx3.lean`: `Inv` before and
 after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `Close.Cx.factKeepsProgress_false`
@@ -757,13 +757,10 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Witnesses.ReachMergeMissing.route_stalls`
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
-  · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).
-    -- After-cutover PR: the unstood rejoin (INFRA-6532 plan task t-g1-rhb). Reached by:
-    -- `Workflow.Progress.Stalls.workNotStanding_stalls`, `Workflow.Progress.Stalls.reviewHandler_stalls`
+  · -- Control: `Workflow.Progress.Stalls.workNotStanding_stalls`.
     sorry
   by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
-  · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
-    -- an engine write (`infra-6532/review-handler`). Reached by: `Workflow.Progress.Stalls.headsUnrecorded_stalls`
+  · -- Control: `Workflow.Progress.Stalls.headsUnrecorded_stalls`.
     sorry
   by_cases h11 : MainGateWaits (closeFact step s «at» mid post)
   · -- SHARED stall: mainGate stall and the close over an unmerged head. After-cutover PR: mainGate's workflow half
