@@ -339,6 +339,8 @@ Dispatch reads it as the proof of the daemon's own token when writing an issue's
 [`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go) defines which credentials may write those records; a broker token that proves the daemon's session but holds no `legion-status` writes none of them.
 Only the proven daemon of the issue's project can call `POST /api/v2/issues/{key}/take-in`.
 The daemon names a session that holds the current architect role above the issue in the receiving tree.
+The `tree` field names the Legion root the daemon reserved for the move.
+If the new parent's chain now reaches a different Legion root, Dispatch names both roots and refuses the move before changing the issue's parent.
 The [Legion issue rules](/legion/dispatch/issues-and-projects/#statuses) describe who can change the status, parent or `legion` label on other routes.
 
 ## Project scope

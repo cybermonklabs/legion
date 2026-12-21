@@ -1311,7 +1311,7 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 		issue := rig.issue(t, nil, "", "triage")
 		before := childStatusSnapshotOf(t, rig, issue, root)
 		send := issueTakeInKeyedDaemon(t, rig)
-		requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, nil, childStatusArchitect, false)))
+		requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, nil, root, childStatusArchitect, false)))
 		requireChildStatusUnchanged(t, rig, before, issue, root)
 	},
 }

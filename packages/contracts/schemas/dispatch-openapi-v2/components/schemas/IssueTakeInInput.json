@@ -27,11 +27,15 @@
     },
     "session": {
       "type": "string"
+    },
+    "tree": {
+      "type": "string"
     }
   },
   "required": [
     "parent",
     "expected_parent",
+    "tree",
     "session",
     "operation"
   ],

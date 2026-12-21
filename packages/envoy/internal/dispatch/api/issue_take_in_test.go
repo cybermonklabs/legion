@@ -43,7 +43,7 @@ func issueTakeInTourSteps() []tourStep {
 			tour.handler.ServeHTTP(publication, request)
 			requireTaken(t, "publish the receiving architect", publication, http.StatusOK)
 			return tourRequest{
-				Path: map[string]string{"key": issue.Key}, Body: issueTakeInTestBody(parent, nil, tourSession, false),
+				Path: map[string]string{"key": issue.Key}, Body: issueTakeInTestBody(parent, nil, parent, tourSession, false),
 				As: tourCaller{Token: token, Broker: caller},
 			}
 		},
@@ -207,7 +207,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							before := childStatusSnapshotOf(t, rig, keys...)
-							body := issueTakeInTestBody(branch, nil, row.session, true)
+							body := issueTakeInTestBody(branch, nil, root, row.session, true)
 							requireChildStatusRefusal(t, row.as.send(t, http.MethodPost, path, body), "TAKE_IN_NOT_PERMITTED", row.reason)
 							requireChildStatusUnchanged(t, rig, before, keys...)
 						})
@@ -217,7 +217,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						keys := append([]string{destination}, keys...)
 						before := childStatusSnapshotOf(t, rig, keys...)
 						requireChildStatusRefusal(t, daemon.send(t, http.MethodPost, path,
-							issueTakeInTestBody(destination, nil, childStatusArchitect, true)), "TAKE_IN_NOT_PERMITTED", "legion tree")
+							issueTakeInTestBody(destination, nil, root, childStatusArchitect, true)), "TAKE_IN_NOT_PERMITTED", "legion tree")
 						requireChildStatusUnchanged(t, rig, before, keys...)
 					})
 					t.Run("parent of another project", func(t *testing.T) {
@@ -231,14 +231,14 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						keys := append([]string{destination}, keys...)
 						before := childStatusSnapshotOf(t, rig, keys...)
 						requireChildStatusRefusal(t, daemon.send(t, http.MethodPost, path,
-							issueTakeInTestBody(destination, nil, childStatusArchitect, true)), "TAKE_IN_NOT_PERMITTED", "another project")
+							issueTakeInTestBody(destination, nil, root, childStatusArchitect, true)), "TAKE_IN_NOT_PERMITTED", "another project")
 						requireChildStatusUnchanged(t, rig, before, keys...)
 					})
 					t.Run("closed issue", func(t *testing.T) {
 						closed := rig.issue(t, nil, "", "done")
 						before := childStatusSnapshotOf(t, rig, closed, root, branch)
 						requireRefused(t, daemon.send(t, http.MethodPost, "/api/v2/issues/"+closed+"/take-in",
-							issueTakeInTestBody(branch, nil, childStatusArchitect, false)), http.StatusConflict, "ISSUE_CLOSED")
+							issueTakeInTestBody(branch, nil, root, childStatusArchitect, false)), http.StatusConflict, "ISSUE_CLOSED")
 						requireChildStatusUnchanged(t, rig, before, closed, root, branch)
 					})
 					t.Run("closed receiving tree", func(t *testing.T) {
@@ -248,7 +248,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						keys := []string{issue, child, closed}
 						before := childStatusSnapshotOf(t, rig, keys...)
 						response := daemon.send(t, http.MethodPost, path,
-							issueTakeInTestBody(closed, nil, childStatusArchitect, true))
+							issueTakeInTestBody(closed, nil, closed, childStatusArchitect, true))
 						requireRefused(t, response, http.StatusConflict, "ISSUE_CLOSED")
 						if !strings.Contains(response.Body.String(), closed) {
 							t.Errorf("the refusal does not name the closed tree %s: %s", closed, response.Body.String())
@@ -256,10 +256,10 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						requireChildStatusUnchanged(t, rig, before, keys...)
 					})
 					before := childStatusSnapshotOf(t, rig, keys...)
-					response := daemon.send(t, http.MethodPost, path, issueTakeInTestBody(branch, root, childStatusArchitect, true))
+					response := daemon.send(t, http.MethodPost, path, issueTakeInTestBody(branch, root, root, childStatusArchitect, true))
 					requireRefused(t, response, http.StatusConflict, "ISSUE_CHANGED")
 					requireChildStatusUnchanged(t, rig, before, keys...)
-					response = daemon.send(t, http.MethodPost, path, issueTakeInTestBody(branch, nil, childStatusArchitect, false))
+					response = daemon.send(t, http.MethodPost, path, issueTakeInTestBody(branch, nil, root, childStatusArchitect, false))
 					requireRefused(t, response, http.StatusConflict, "TAKE_IN_CHILDREN")
 					if !strings.Contains(response.Body.String(), child) {
 						t.Errorf("open descendant %s missing from refusal: %s", child, response.Body.String())
@@ -271,7 +271,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						t.Run("holder on "+held, func(t *testing.T) {
 							rig.publishRoles(t, held, issueRoleHolder{Role: "implementer", Session: holder})
 							before := childStatusSnapshotOf(t, rig, keys...)
-							response := daemon.send(t, http.MethodPost, path, issueTakeInTestBody(branch, nil, childStatusArchitect, true))
+							response := daemon.send(t, http.MethodPost, path, issueTakeInTestBody(branch, nil, root, childStatusArchitect, true))
 							requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
 							for _, named := range []string{held, "implementer", holder} {
 								if !strings.Contains(response.Body.String(), named) {
@@ -287,7 +287,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						keys := []string{root, branch, other, member}
 						before := childStatusSnapshotOf(t, rig, keys...)
 						response := daemon.send(t, http.MethodPost, "/api/v2/issues/"+member+"/take-in",
-							issueTakeInTestBody(branch, other, childStatusArchitect, true))
+							issueTakeInTestBody(branch, other, root, childStatusArchitect, true))
 						requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
 						if !strings.Contains(response.Body.String(), foreignTakeInArchitect) || !strings.Contains(response.Body.String(), other) {
 							t.Errorf("old tree holder missing from refusal: %s", response.Body.String())
@@ -301,7 +301,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						keys := []string{root, branch, oldParent, member}
 						before := childStatusSnapshotOf(t, rig, keys...)
 						response := daemon.send(t, http.MethodPost, "/api/v2/issues/"+member+"/take-in",
-							issueTakeInTestBody(branch, oldParent, childStatusArchitect, true))
+							issueTakeInTestBody(branch, oldParent, root, childStatusArchitect, true))
 						requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
 						if !strings.Contains(response.Body.String(), foreignTakeInArchitect) || !strings.Contains(response.Body.String(), oldParent) {
 							t.Errorf("ancestor holder missing from refusal: %s", response.Body.String())
@@ -310,7 +310,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 					})
 
 					send := issueTakeInKeyedDaemon(t, rig)
-					body := issueTakeInTestBody(branch, nil, childStatusArchitect, true)
+					body := issueTakeInTestBody(branch, nil, root, childStatusArchitect, true)
 					first := send(t, path, body)
 					requireTaken(t, "take an issue and its open child", first, http.StatusOK)
 					assertIssueTakeInAnswer(t, first, issue, branch, root, body, true)
@@ -340,7 +340,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 					}
 					assertIssueTakeInAnswer(t, recovered, issue, branch, root, body, true)
 					requireChildStatusUnchanged(t, rig, after, keys...)
-					body = issueTakeInTestBody(branch, nil, childStatusArchitect, true)
+					body = issueTakeInTestBody(branch, nil, root, childStatusArchitect, true)
 					noChange := send(t, path, body)
 					requireTaken(t, "take an issue already under the parent", noChange, http.StatusOK)
 					assertIssueTakeInAnswer(t, noChange, issue, branch, root, body, false)
@@ -362,7 +362,7 @@ func TestIssueTakeInLeavesItsAgreedChecksOwed(t *testing.T) {
 		":::check{#owed surface=\"cli\" run=\"go test ./...\"}\nRun the original tests.\n:::\n")
 	before := checkOf(t, readResults(t, rig.handler, issue), "owed")
 	send := issueTakeInKeyedDaemon(t, rig)
-	response := send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, oldParent, childStatusArchitect, false))
+	response := send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, oldParent, root, childStatusArchitect, false))
 	requireTaken(t, "take the issue with a check", response, http.StatusOK)
 	(ruleRig{database: rig.database}).requireIssue(t, issue, "todo", root)
 	if count := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'child.removed' and payload->>'child_key' = $2`, oldParent, issue); count != 1 {
@@ -375,8 +375,37 @@ func TestIssueTakeInLeavesItsAgreedChecksOwed(t *testing.T) {
 	}
 }
 
-func issueTakeInTestBody(parent string, expected any, session string, include bool) map[string]any {
-	return map[string]any{"parent": parent, "expected_parent": expected, "session": session,
+func TestIssueTakeInRefusesWhenTheReceivingRootChanged(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, false, true)
+	outer := rig.issue(t, []string{"legion"}, "", "in_progress")
+	reserved := rig.issue(t, []string{"legion"}, "", "in_progress")
+	parent := rig.issue(t, nil, reserved, "todo")
+	rig.publishRoles(t, reserved, architectOf(childStatusArchitect))
+	requireTaken(t, "person reparents the reserved tree", rig.asPerson(t, http.MethodPatch,
+		"/api/v1/issues/"+reserved, map[string]any{"parent": outer}), http.StatusOK)
+
+	issue := rig.issue(t, nil, "", "todo")
+	path := "/api/v2/issues/" + issue + "/take-in"
+	keys := []string{issue, parent, reserved, outer}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	send := issueTakeInKeyedDaemon(t, rig)
+	body := issueTakeInTestBody(parent, nil, reserved, childStatusArchitect, false)
+	response := send(t, path, body)
+	requireChildStatusRefusal(t, response, "TAKE_IN_NOT_PERMITTED", strings.ToLower(reserved))
+	if !strings.Contains(response.Body.String(), outer) {
+		t.Errorf("the refusal did not name the receiving root %s: %s", outer, response.Body.String())
+	}
+	requireChildStatusUnchanged(t, rig, before, keys...)
+
+	body = issueTakeInTestBody(parent, nil, outer, childStatusArchitect, false)
+	delete(body, "tree")
+	requireRefused(t, send(t, path, body), http.StatusBadRequest, "INVALID_ISSUE")
+	requireChildStatusUnchanged(t, rig, before, keys...)
+}
+
+func issueTakeInTestBody(parent string, expected any, tree, session string, include bool) map[string]any {
+	return map[string]any{"parent": parent, "expected_parent": expected, "tree": tree, "session": session,
 		"operation": uuid.NewString(), "block_id": "taking-task-block", "include_children": include}
 }
 

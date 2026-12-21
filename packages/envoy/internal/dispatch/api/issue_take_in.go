@@ -17,6 +17,7 @@ import (
 type issueTakeInInput struct {
 	Parent          json.RawMessage `json:"parent" required:"true"`
 	ExpectedParent  json.RawMessage `json:"expected_parent" required:"true"`
+	Tree            string          `json:"tree" required:"true"`
 	Session         string          `json:"session" required:"true"`
 	Operation       string          `json:"operation" required:"true" format:"uuid"`
 	BlockID         string          `json:"block_id"`
@@ -25,6 +26,7 @@ type issueTakeInInput struct {
 
 type issueTakeInWrite struct {
 	expectedParent  *string
+	tree            string
 	session         string
 	operation       string
 	blockID         string
@@ -73,6 +75,11 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[issueTakeInInput](r)
+	tree := strings.TrimSpace(body.Tree)
+	if tree == "" {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "tree is required: name the Legion root reserved by the daemon"))
+		return
+	}
 	if len(body.Parent) == 0 || string(body.Parent) == "null" || strings.TrimSpace(body.Session) == "" || !isWriteID(body.Operation) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "take-in needs a parent key, an architect session and an operation UUID"))
 		return
@@ -88,7 +95,7 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	written, err := s.writeIssue(r.Context(), issueWriteCall{
 		key: r.PathValue("key"), writer: writer, fields: updateIssueInput{Parent: body.Parent},
-		takeIn: &issueTakeInWrite{expectedParent: expected, session: body.Session, operation: body.Operation,
+		takeIn: &issueTakeInWrite{expectedParent: expected, tree: tree, session: body.Session, operation: body.Operation,
 			blockID: body.BlockID, includeChildren: body.IncludeChildren},
 	})
 	if err != nil {
@@ -121,6 +128,10 @@ func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issue
 	}
 	if !scope.managed || scope.root == issue.Key {
 		return nil, errorf(apicode.TakeInNotPermitted, "%s cannot join %s: the parent is not in a Legion tree", issue.Key, *parent)
+	}
+	if scope.root != take.tree {
+		return nil, errorf(apicode.TakeInNotPermitted,
+			"%s cannot join %s: the reserved tree is %s, but the receiving Legion root is %s", issue.Key, *parent, take.tree, scope.root)
 	}
 	if !scope.architect {
 		return nil, errorf(apicode.TakeInNotPermitted, "session %s does not hold the current architect role on %s's parent chain in the Legion tree", take.session, *parent)

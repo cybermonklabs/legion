@@ -14,6 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Take an issue into a Legion tree in its project. Only the project's proven Legion daemon can call this route. " +
 			"Name the new parent and the current architect's session on that parent's chain. A parent outside the project or a Legion tree, " +
 			"or a session without the current role, returns 403 TAKE_IN_NOT_PERMITTED. " +
+			"Send tree as the root the daemon reserved. If the parent is under another Legion root, Dispatch refuses with 403 TAKE_IN_NOT_PERMITTED and names both roots. " +
 			"Send expected_parent as the parent you read, or null if there was none. A different parent returns 409 ISSUE_CHANGED. " +
 			"An issue already under the requested parent returns changed: false and writes nothing. " +
 			"A role holder on the issue or an open descendant, or an architect on its old tree, returns 409 TAKE_IN_HELD. " +
