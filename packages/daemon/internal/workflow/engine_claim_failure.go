@@ -140,15 +140,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
-		switch {
-		case err != nil:
+		if err != nil {
 			return intake.Result{}, err
-		case restart == ownerStopped:
-			// The architect above stopped the child's task at its acceptance (stop_task), which is
-			// how it stops an owner that fails at each start: a later failure starts nothing and
-			// tells nothing.
-			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
-			return intake.Result{}, nil
 		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)

@@ -73,17 +73,10 @@ type Walk struct {
 	// plan rows, whose place is the issue's phase alone.
 	State record.TaskState
 	Place record.TaskPlace
-	// StoppedReason is why a stopped task was stopped (record.PlanTask.StoppedReason), by its owner
-	// or by a failed step; "" for a task that is not stopped.
-	StoppedReason string
 	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim,
 	// record.HoldEscalated or record.HoldForChildren; "" for a task that is not held.
 	HoldReason record.HoldReason
-	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
-	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase
-	// (taskStanding). A new reason of the hold and a stop keep it (holdTask, stopTask); the end of
-	// the hold ends it on the walk as on the row (releaseTask, moveTask, closeMerged), and so does a
-	// walk that stands the task at another place (retroWalk). False where the run has no plan rows.
+	// HoldOriginUnknown marks a hold whose previous phase was not recorded.
 	HoldOriginUnknown bool
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
@@ -166,7 +159,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		Merges: task.Task == merging, State: task.State, Place: task.Place,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
 		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
@@ -423,7 +416,7 @@ func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bo
 			if rank := orderRank(at); running < 0 || rank < running {
 				running, runs = rank, at
 			}
-		case record.TaskHeld, record.TaskStopped:
+		case record.TaskHeld:
 			if rank := orderRank(held.From); holding < 0 || rank < holding {
 				holding, hold = rank, held
 			}
@@ -530,7 +523,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
-		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		starts := state == record.TaskRunning && w.State == record.TaskWaiting
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}

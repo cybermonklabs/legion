@@ -3329,7 +3329,7 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
+		"which moves the merge away from it. A task that has started keeps its merge.", task, named)}
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,

@@ -308,8 +308,6 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 //   - In retro or merging itself, which that role works: the caller asks the role to move it back
 //     to a step of its task before retro. A merged pull request never moves back; its issue moves
 //     on to verifying, which is not accepted.
-//   - Held from one of them for its stopped task (record.HoldTaskStopped): a later version of its
-//     plan starts the task again.
 //   - Held from one of them for any other reason, a failed claim or its escalation: no role runs a
 //     held phase (record.Issue.RolesAt reads none at phase.Held), so every move back of it is
 //     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
@@ -331,8 +329,6 @@ func childUnderAcceptedParent(child string, ancestor record.Issue, operation str
 	case ancestor.Phase != phase.Held:
 		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
 			worker, key, at, operation)
-	case record.HeldFor(ancestor, record.HoldTaskStopped):
-		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan starts the task again, then %[3]s", key, at, operation)
 	default:
 		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
 			key, at, worker, operation)
