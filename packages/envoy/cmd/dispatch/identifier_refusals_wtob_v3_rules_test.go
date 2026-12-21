@@ -24,6 +24,7 @@ import (
 func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
+	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-10a-amendment", wtobV3TestWB10a)
 	t.Run("WB-17-amendment", wtobV3TestWB17)
@@ -624,6 +625,39 @@ func wtobV3TestWB16WB17Stored(t *testing.T) {
 		tc.edit(&s)
 		wtobV3ExpectNamed(t, tc.name, tc.want, wtobFxEffects(compareWToB, s.build(), both...))
 	}
+}
+
+// wtobV3TestWB4bInFlight holds WB-4b to its state: r4/refusal/structured-exceptions' in-flight
+// repeat, as the outputs collect run 20261221T060701Z-8812c7026d56-e426 recorded it, is a 409
+// KEY_IN_FLIGHT that the keyed layer writes itself, with Vary as two lines on both sides.
+func wtobV3TestWB4bInFlight(t *testing.T) {
+	lines, merged := []string{"Accept-Encoding", "Dispatch-Trees"}, []string{"Accept-Encoding, Dispatch-Trees"}
+	repeat := wtobTestKeyed(http.MethodPost, "/api/v1/issues/{key}/status-change", "/api/v1/issues/IDRF-1/status-change", "r4-d38-status-change-key").
+		with(func(r *wtobTestRequest) { r.replay = wtobReplayBCreated })
+	build := func(code string, bVary []string) (identifierWToBCase, identifierWToBRules) {
+		answer := func(side int, vary []string) identifierObservedAnswer {
+			return wtobTestAnswer(side, http.StatusConflict, `{"code":"`+code+`","error":"the first request is still running"}`+"\n",
+				wtobTestHeaders("Vary", vary, "Retry-After", []string{"1"}))
+		}
+		c := wtobTestCase(repeat, answer(0, lines), answer(1, bVary), identifierWToBFixture{})
+		wtobTestClassify(t, &c, wtobShapeRefusal)
+		var rules identifierWToBRules
+		if err := wtobWB4bAnswer(&c, &rules); err != nil {
+			t.Fatalf("builder: %v", err)
+		}
+		return c, rules
+	}
+	c, rules := build("KEY_IN_FLIGHT", lines)
+	if len(rules.Answer) != 0 {
+		t.Fatalf("KEY_IN_FLIGHT is the keyed layer's own refusal, in no state of WB-4b, got %d rules", len(rules.Answer))
+	}
+	if res := wtobTestCompare(c.W, c.B, rules, compareWToB); !res.Equal {
+		t.Fatalf("the recorded in-flight repeat must compare equal: %v", res.Differences)
+	}
+	c, rules = build("KEY_IN_FLIGHT", merged)
+	wtobV3ExpectNamed(t, "an in-flight repeat with Vary merged on B", "Vary", wtobTestCompare(c.W, c.B, rules, compareWToB))
+	c, rules = build("CONFLICT", lines)
+	wtobV3ExpectNamed(t, "a route's own refusal with Vary as two lines on B", "WB-4b", wtobTestCompare(c.W, c.B, rules, compareWToB))
 }
 
 func wtobV3TestWB18(t *testing.T) {
