@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
@@ -190,6 +192,123 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	}
 	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
 		t.Fatalf("ReadWindow's reviews after the writers-only read = %q, want %q", got, want)
+	}
+}
+
+// An approval a review event recorded and no writers-only read has returned leaves the pull
+// request's reviews unread in what ReadWindow answers, and says so: the reviews' cause names the
+// reviewer and that no writers-only read has returned the approval, which the check run shows, so a
+// "Not judged" verdict on it names why. Fails where the reviews are marked unread with no cause.
+func TestAnUnconfirmedApprovalNamesItsCause(t *testing.T) {
+	t.Parallel()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	recordWindowApproval(t, r, "alice", 7, 1)
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range read.PullRequests {
+		if p.Head.Number != 7 {
+			continue
+		}
+		if p.Facts == nil || !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#7's facts = %+v; want its reviews unread", p.Facts)
+		}
+		if cause := p.Facts.UnreadCauses[mergewindow.UnreadReviews]; !strings.Contains(cause, "alice") || !strings.Contains(cause, "no writers-only read") {
+			t.Fatalf("#7's reviews are unread with the cause %q; want it to name alice's approval that no writers-only read has returned", cause)
+		}
+		return
+	}
+	t.Fatal("ReadWindow answered no #7")
+}
+
+// A complete pass whose list write an event fences off reads that pull request again directly, in
+// the same pass, when it holds an approval no writers-only read has answered and its reviews are
+// marked unread. Neither a refresh nor the fenced read's own ask reads such a pull request: the
+// refresh selects none whose reviews are marked unread, and a fenced read asks for no refresh then
+// (notifyFencedReviewRead). So without that direct read the mark stays until a complete pass's list
+// write of it is not fenced off. Here bob's approval of #7 arrives by event, a refresh's direct read
+// of it is refused, which marks #7's reviews unread, and then a pass's list read of #7 is fenced off
+// by a label event. Fails at the commit before this change: the list's fenced read counts as #7's
+// read of the pass, so the pass reads #7 no more, and bob's approval stays unconfirmed with #7's
+// reviews unread.
+func TestAFencedListWriteIsReadAgainDirectlyInThePass(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	recordWindowApproval(t, r, "bob", 7, 8)
+	fake.mu.Lock()
+	fake.pulls, fake.directRefused = nil, true
+	fake.mu.Unlock()
+	if err := r.Refresh(t.Context()); err == nil {
+		t.Fatal("the refresh whose direct read GitHub refused returned no error")
+	}
+	if got := factsRow(t, r, 7); !strings.Contains(got, "unread=[reviews]") {
+		t.Fatalf("#7's facts after the refused refresh = %s, want its reviews unread", got)
+	}
+	both := windowTestPull(7, "main")
+	reviews := both["latestOpinionatedReviews"].(map[string]any)
+	reviews["nodes"] = append(reviews["nodes"].([]any), map[string]any{"databaseId": 8, "state": "APPROVED", "submittedAt": "2026-01-01T00:08:00Z",
+		"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}})
+	fake.mu.Lock()
+	fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{both}, both, false
+	fake.beforeList = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass whose list read of #7 was fenced off: %v", err)
+	}
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED", "#7 bob APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the pass = %q, want %q", got, want)
+	}
+	if got := factsRow(t, r, 7); strings.Contains(got, "reviews") {
+		t.Fatalf("#7's facts after the pass = %s, want its reviews read", got)
+	}
+}
+
+// A complete pass whose list write an event fences off leaves a pull request whose reviews are not
+// marked unread to the fenced read's own ask for another refresh (notifyFencedReviewRead), and does
+// not read it again directly: a direct read that the pass then cuts would mark its reviews unread,
+// and the refresh selects none whose reviews are marked unread, so the approval would wait for the
+// next complete pass. Here bob's approval of #7 arrives by event, a pass's list read of #7 is fenced
+// off by a label event, and GitHub refuses every direct read; then the refresh reads #7 and bob's
+// approval counts. Fails where every fenced list write is read again directly: the refused direct
+// read marks #7's reviews unread, and the refresh leaves bob's approval unconfirmed.
+func TestAFencedListWriteWhoseReviewsAreReadIsLeftToTheRefresh(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	recordWindowApproval(t, r, "bob", 7, 8)
+	both := windowTestPull(7, "main")
+	reviews := both["latestOpinionatedReviews"].(map[string]any)
+	reviews["nodes"] = append(reviews["nodes"].([]any), windowReviewNode("bob", 7, 8))
+	fake.mu.Lock()
+	fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{both}, both, true
+	fake.beforeList = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	_ = r.Pass(t.Context())
+	if got := factsRow(t, r, 7); strings.Contains(got, "reviews") {
+		t.Fatalf("#7's facts after the pass whose list read of #7 was fenced off = %s, want its reviews not marked unread", got)
+	}
+	fake.mu.Lock()
+	fake.directRefused = false
+	fake.mu.Unlock()
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED", "#7 bob APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the refresh = %q, want %q", got, want)
 	}
 }
 

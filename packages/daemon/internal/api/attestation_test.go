@@ -204,9 +204,9 @@ type attestationTokenCalls struct {
 	mints atomic.Int64
 }
 
-func (c *attestationTokenCalls) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (c *attestationTokenCalls) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	c.mints.Add(1)
-	return c.handoffTokens.Token(ctx, role, owner, []string{"legion"})
+	return c.handoffTokens.Token(ctx, role, owner)
 }
 
 func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {

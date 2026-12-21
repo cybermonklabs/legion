@@ -31,6 +31,8 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
 
+- [Merge-state reads](../../../../docs/site/src/content/docs/dispatch/server/merge-state-reads.md)
+
 ## Sections that moved
 
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
@@ -253,7 +255,7 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-One `basebuild` test runs in CI: `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac` (`BASE_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`), which it prepares with `dispatch-build-prepare.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
+One `basebuild` test runs in CI: `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the base release that `packages/envoy/scripts/dispatch-build-pins.txt` pins as `BASE_COMMIT`, which Bazel builds from that commit (`//packages/envoy/scripts:dispatch_base_release`) and the runner links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it, beside this tree's server stamped `1150115011501150115011501150115011501150`, `headBuildStamp`.
 No other `basebuild` test runs in CI.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.

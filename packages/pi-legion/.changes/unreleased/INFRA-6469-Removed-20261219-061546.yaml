@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The skill scenario world `lane-queue` (W10) and its `ctl-lane` control are deleted: they graded an agent on adding `lane:` labels to a pull request, and INFRA-6469's R4 deletes those labels, since no label decides what CI runs: a pull request's run runs the fast tests the change reaches, and the merge group or train runs every test.
+time: 2026-12-19T06:15:46Z
+custom:
+    Issue: INFRA-6469

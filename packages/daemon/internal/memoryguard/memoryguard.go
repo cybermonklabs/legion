@@ -346,7 +346,13 @@
 // the guard writes a processes line that names each large process with its role, its size and its
 // executable (processesLine; lines.go): at the hour's scans, at a stay's first reading at or above
 // the band's start and then once in each bandScanEvery, after a rise's first kill and after each
-// stopped line it writes (startScans, takeScan).
+// stopped line it writes (startScans, takeScan), and as its own next line a scan line with how
+// long that scan took (scanLine).
+//
+// Beside the guard, an issue pod's launcher runs Census (census.go), which lists the processes
+// with stat-level reads alone 2 seconds after each census ends, and logs each role's new hourly
+// highs of its process count and of its largest command tree. It ends nothing and changes none of
+// the guard's decisions; it shares the launcher's log writer and the classifier with the guard.
 //
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
@@ -548,7 +554,8 @@ type Kill struct {
 }
 
 // Clock is the time a guard reads and waits on. After is called by the guard's loop alone, one
-// wait at a time, so a clock may reuse one timer for every wait.
+// wait at a time, so a clock may reuse one timer for every wait; Now is also called by the scan of
+// every process, on its own goroutine, to time the scan (scanLargest).
 type Clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
@@ -836,14 +843,17 @@ type scannedProcess struct {
 // window, and the reading it started at, at by the guard's clock, with the limit then. processes
 // are every process it read, the largest first and of equal sizes the lower pid first, so the
 // first is the largest the hour line names (takeScan), and unread counts those it could not read.
-// panicked is the off reason of a scan that panicked, which the loop turns into the guard's end at
-// its next reading (takeScan), and empty for every other scan.
+// elapsed is how long the scan took by the guard's clock, from its goroutine's start to its end,
+// which the scanLine after its processes line gives. panicked is the off reason of a scan that
+// panicked, which the loop turns into the guard's end at its next reading (takeScan), and empty for
+// every other scan.
 type processScan struct {
 	trigger        string
 	window, at     time.Time
 	reading, limit uint64
 	processes      []scannedProcess
 	unread         int
+	elapsed        time.Duration
 	panicked       string
 }
 
@@ -4954,9 +4964,10 @@ func (g *Guard) startScan(trigger string, now time.Time, reading, limit uint64) 
 	return true
 }
 
-// takeScan writes the processes line of a scan that has ended (writeProcesses) and takes its
-// result: an hour scan's first process becomes the window's largest, where the scan started in the
-// window that is still open, so a scan that ends after its hour is over is credited to no window.
+// takeScan writes the processes line of a scan that has ended (writeProcesses) and, right after
+// it, the scan's scanLine with its trigger, its at and how long it took, and takes its result: an
+// hour scan's first process becomes the window's largest, where the scan started in the window
+// that is still open, so a scan that ends after its hour is over is credited to no window.
 // Only then does it free the slot, so that no scan's result is replaced before its line is written
 // and the next scan, a pending one among them, can start after this reading's decision (startScans).
 // The loop calls it at each reading before it decides (rollWindow), and Run once more when its scans
@@ -4977,6 +4988,7 @@ func (g *Guard) takeScan() bool {
 		return false
 	}
 	g.writeProcesses(done)
+	g.logf(scanLine, done.trigger, stamp(done.at), done.elapsed.Round(time.Millisecond))
 	g.keepAgentBases(done)
 	if w := &g.window; done.trigger == triggerHour && done.window.Equal(w.start) {
 		w.largest, w.scanTaken = scannedProcess{}, true
@@ -5028,8 +5040,9 @@ func (g *Guard) writeProcesses(sc *processScan) {
 // and the hourly line's largest: those lines say what holds the memory, whatever the guard may end.
 // found is the scan as startScan started it, and shmem the Shmem of the reading that started it. It
 // sizes the processes as sizeEvery does, on its own smaps buffer and memfds, and keeps each it read
-// with its class and its name, the largest first and of equal sizes the lower pid first, and how
-// many it could not read. A panic here would end the launcher as one on the loop would (step), so
+// with its class and its name, the largest first and of equal sizes the lower pid first, how many
+// it could not read, and how long it took by the guard's clock (processScan.elapsed), which the
+// scanLine gives. A panic here would end the launcher as one on the loop would (step), so
 // the scan finishes with it as its off reason (processScan.panicked), and the loop turns the guard
 // off at its next reading, since the loop's state is the loop's own. However the scan ends, a panic
 // included, it lets go of its smaps buffer once that has grown past maxHeldFile (keepSmaps), and
@@ -5038,9 +5051,12 @@ func (g *Guard) writeProcesses(sc *processScan) {
 // them.
 func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	defer g.scans.Done()
+	began := g.clock.Now()
 	defer func() {
 		if p := recover(); p != nil {
 			found = processScan{panicked: panicReason("panic in the scan for the largest process", p)}
+		} else {
+			found.elapsed = g.clock.Now().Sub(began)
 		}
 		g.scanSmaps = keepSmaps(g.scanSmaps)
 		g.scanMu.Lock()

@@ -1,5 +1,6 @@
 load(":families/browser.bzl", "browser_targets")
 load(":families/ci_run.bzl", "ci_run_targets")
+load(":families/ci_size.bzl", "ci_size_targets")
 load(":families/github.bzl", "github_targets")
 load(":families/images.bzl", "images_targets")
 load(":families/release.bzl", "release_targets")
@@ -24,6 +25,8 @@ load(":families/workflow_limits.bzl", "workflow_limits_targets")
 browser_targets()
 
 ci_run_targets()
+
+ci_size_targets()
 
 github_targets()
 
@@ -78,7 +81,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's pull-request-lane test reads each shard lane's project selection.
+    # dispatch's full-lane and shard-split tests read the shard runner's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -92,6 +95,7 @@ exports_files(
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-graph.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",

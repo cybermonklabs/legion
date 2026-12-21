@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -839,7 +838,12 @@ func (s *server) relatedMeaningSearch(
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
+	filled := false
+	if project != "" {
+		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
@@ -1288,8 +1292,8 @@ func relatedRecordRetryable(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return true
 	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && (strings.HasPrefix(pgError.Code, "40") || strings.HasPrefix(pgError.Code, "55"))
+	s := store.ReadSQLState(err)
+	return s.TransactionRollback() || s.ObjectNotInPrerequisiteState()
 }
 
 // persistSuggestions records every item a check offered, so the outcome sweep has something to

@@ -44,7 +44,7 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 		t.Errorf("b's server answers o/s, which only a serves:\n%s", out)
 	}
 
-	repository := filepath.Join(strings.TrimPrefix(a.URL(), "file://"), "o", "r.git")
+	repository := a.Repository()
 	for key, want := range map[string]string{
 		"uploadpack.allowFilter": "true", "uploadpack.allowAnySHA1InWant": "true", "gc.auto": "0", "maintenance.auto": "false",
 	} {
@@ -101,7 +101,7 @@ func TestACommitReachesTheOriginWhetherOrNotTheOriginHeldItsParent(t *testing.T)
 func TestACloneHoldsTheOriginsBranchesAsTheyStand(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
-	repository := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
+	repository := o.Repository()
 	moved := o.SHA("p11")
 	o.Git(t, repository, "update-ref", "refs/heads/main", moved)
 	work := o.Clone(t)
