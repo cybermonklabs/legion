@@ -219,22 +219,21 @@ func (r *podUpdateRig) silenceNotices() []record.Notice {
 //
 // It runs six passes, as the idle rig's drain does, which is more than a silence's two rows
 // need: RunOnce lists what is due once, so a row that another row's finish makes claimable runs
-// on the next pass rather than that one. A notice goes through the notice core, which holds a
-// publish its holder answered until Envoy's receipt that a session took it, so the drain then
-// applies that receipt for each notice the core holds (sessionsTakeHeldNotices), which ends its
-// row.
-func (r *podUpdateRig) drain() *outboxPublisher {
+// on the next pass rather than that one. The fixture gives fallback a Dispatch and alert route
+// and applies Envoy's take for each notice it stored for a live recipient.
+func (r *podUpdateRig) drain() (*outboxPublisher, noticeTestOutputs) {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
 	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
 		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	outputs := captureNoticeOutputs(r.t, runner)
 	for range 6 {
 		if err := runner.RunOnce(r.ctx); err != nil {
 			r.t.Fatalf("run the outbox: %v", err)
 		}
 	}
 	sessionsTakeDelivered(r.t, runner, publisher.delivered(), r.clock.Now())
-	return publisher
+	return publisher, outputs
 }
 
 // aSilentPhaseWorker is the fixture every case below starts from: the issue's implementer, which
@@ -446,7 +445,7 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 		}
 	}
 
-	publisher := rig.drain()
+	publisher, _ := rig.drain()
 
 	architect := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
 	topics := publisher.topics()
@@ -924,7 +923,7 @@ func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testin
 			got, rows)
 	}
 
-	publisher := rig.drain()
+	publisher, _ := rig.drain()
 
 	architect := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
 	topics := publisher.topics()
@@ -1220,7 +1219,11 @@ func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.
 	if len(notices) != 1 || notices[0].Kind != "worker-silent" {
 		t.Fatalf("the notices of %s = %+v, want the one worker-silent notice its architect is owed", podUpdateIssue, notices)
 	}
-	rig.drain()
+	_, outputs := rig.drain()
+	messages := outputs.requireCount(t, podUpdateIssue, 1)
+	if !strings.Contains(messages[0], "worker-silent") {
+		t.Fatalf("fallback messages = %q, want the replaced worker's silence notice", messages)
+	}
 	assertPromptedWithItsPhasesTask(t, rig, conn, before)
 }
 

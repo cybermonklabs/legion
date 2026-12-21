@@ -154,3 +154,38 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 		})
 	}
 }
+
+func TestNoticeIssueCarrierOutageSurvivesUnavailableDispatch(t *testing.T) {
+	t.Parallel()
+	r := newCoreRig(t, false, false)
+	r.runner.dispatch = nil
+	const issue = "LEGION-1"
+	id := r.queue(issue, phaseFinished)
+	r.run() // The unavailable issue post contributes to the project's outage.
+	r.run() // The valid outage join is now due, but cannot call Dispatch yet.
+
+	var attempts int
+	var lastError string
+	if err := r.pool.QueryRow(t.Context(), `select attempts, last_error from outbox
+		where issue = $1 and kind = 'core_outage' and payload->>'action' = 'join'`, issue).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("read the owed outage join: %v", err)
+	}
+	if attempts != 1 || !strings.Contains(lastError, "has no Dispatch client") {
+		t.Fatalf("outage join made %d attempts with error %q, want one retried attempt naming the missing Dispatch client", attempts, lastError)
+	}
+
+	board := &refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}
+	r.runner.dispatch = board
+	r.after(time.Minute)
+	r.run()
+	if len(board.joins) != 1 || board.joins[0].Kind != "notice-issue" || board.joins[0].Subject != issue || board.joins[0].Episode != id {
+		t.Fatalf("outage joins = %+v; want one contribution for the original issue carrier of row %d", board.joins, id)
+	}
+	if len(board.ends) != 1 || board.ends[0] != board.joins[0].Item || board.postsTo(issue) != 1 || alertsKeyed(r.alerts, id) != 1 {
+		t.Fatalf("outage ends %v, %d issue posts, %d alerts; want one end for the joined item, one post, and one alert",
+			board.ends, board.postsTo(issue), alertsKeyed(r.alerts, id))
+	}
+	if left := outboxRows(t, r.pool); left != 0 {
+		t.Fatalf("after Dispatch recovered %d outbox rows remain, want none", left)
+	}
+}

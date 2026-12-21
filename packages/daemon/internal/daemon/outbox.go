@@ -1304,6 +1304,9 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 // makes for good, KEY_REUSED among them, ends the row with a line that names it (permanentRefusal,
 // finishRefused).
 func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error {
+	if r.dispatch == nil {
+		return errors.New("core outage executor has no Dispatch client")
+	}
 	if outage.Action == "end" {
 		var pending bool
 		if err := r.pool.QueryRow(ctx, `select exists (select 1 from outbox
@@ -2912,6 +2915,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	case errors.Is(err, errNoticeRowGone):
 		return nil
 	case errors.As(err, &superseded):
+		if !raised {
+			r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
+				"version", payload.Version, "approved", superseded.approved)
+			return nil
+		}
 		stale = err.Error()
 	case errors.Is(err, errNoticeUnroutable):
 		// Even if the record cannot name an architect, the issue still owns the notice.
@@ -2934,9 +2942,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				_, key := payload.Published(row.ID)
 				return r.supersededKept(ctx, tree.root.Key, row.ID, key)
 			case superseded:
+				if !raised {
+					r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it",
+						"row", row.ID, "issue", row.Issue, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
+					return nil
+				}
 				supersededCatchUp = true
 				stale = "a newer catch-up supersedes it"
 			case !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue):
+				if !raised {
+					r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow",
+						"row", row.ID, "issue", row.Issue, "status", issue.Status, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
+					return nil
+				}
 				stale = "its child is out of the workflow"
 			case recomposed != nil:
 				delivered := *payload.CatchUp
