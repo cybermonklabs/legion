@@ -1,5 +1,5 @@
--- 20261221111237_commit_id_formats.up.sql — the daemon's two remaining checks of a full commit id take an
--- id of each object format Legion works.
+-- 20261221111237_commit_id_formats.up.sql — review_assignments_head_check and
+-- submitted_reviews_head_check take a full commit id of each object format Legion works.
 --
 -- A review assignment names the head of the pull request its architect assigned
 -- (review_assignments_head_check), and a review the daemon submits the head it reviewed

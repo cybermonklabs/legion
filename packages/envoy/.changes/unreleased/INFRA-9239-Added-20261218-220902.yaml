@@ -1,10 +1,10 @@
 kind: Added
 body: |-
-  The public package `commitid` holds the form of a commit id in each object format Legion works,
-  generated from `@legion/contracts/commit-id`: `Hex`, `Pattern` and `PrefixHex`, and `Format`
-  (`Name`, `HexLength`, `EmptyTree`, `Size`, `Hash`) with `Formats`, `FormatOf`, `FormatNamed`,
-  `FormatOfSize`, `Valid` and `IsZero`, which take a 40-digit SHA-1 id and a 64-digit SHA-256 id
-  alike.
+  The public package `commitid` holds each object format Legion works, generated from
+  `@legion/contracts/commit-id`: `Hex`, `Pattern`, `PrefixHex` and `Words`, and `Format` (`Name`,
+  `HexLength`, `EmptyTree`, `Size`, `Hash`) with `Formats`, `FormatOf`, `FormatNamed`,
+  `FormatOfSize` and `SHA1`. `Valid` and `Zero` read the same table, so a new format is one row of
+  it.
 time: 2026-12-18T22:09:02Z
 custom:
   Issue: INFRA-9239

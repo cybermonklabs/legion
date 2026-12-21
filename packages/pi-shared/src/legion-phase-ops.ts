@@ -6,10 +6,7 @@ import {
 } from "@legion/contracts";
 import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
-import {
-  COMMIT_ID_PATTERN,
-  COMMIT_ID_RULE_WORDS,
-} from "@legion/contracts/dispatch-tools-constants";
+import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
@@ -131,10 +128,10 @@ const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pul
 
 /** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the
  * daemon takes it (`DEFECT_HEAD_REQUIRED`, from the sha256-defect-heads contract entry on): a
- * whole commit id, the one rule the contracts hold Dispatch and the daemon to (COMMIT_ID_PATTERN,
+ * whole commit id, the one rule the contracts hold Dispatch and the daemon to (COMMIT_ID,
  * envoy's `commitid.Valid`). A blank one is refused as missing alone (requiredString). */
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || COMMIT_ID_PATTERN.test(value),
+  (value) => value.trim() === "" || COMMIT_ID.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 

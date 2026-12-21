@@ -9,9 +9,10 @@ package api
 // refuses it below, where the daemon would answer that 400. Why: Legion records the pull requests
 // an issue links in a SHA-256 repository (theorem-labs/verified-software-internal), and a role can
 // see a defect at one of their heads. No other route, request, key or value moves: the review
-// assignment's head stays 40 digits (`400 INVALID_HEAD`, until commit-id-formats), and the
-// merged heads a workspace read is sent stay 40 digits, since the workspace read is jj's in the
-// issue's SHA-1 clone.
+// assignment's head stays 40 digits (`400 INVALID_HEAD`, until commit-id-formats), and so do the
+// merged heads a workspace read is sent, which travel on the worker shim's workspace-work frame and
+// no route of this API, until the change that makes the shim's frames take a full commit id of
+// either object format.
 const sha256DefectHeadsContract = 20261220172023
 
 func init() {
