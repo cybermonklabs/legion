@@ -224,7 +224,7 @@ func answersLeftTheMarkdown() int {
 //
 // kept for one release: stored-ask-state
 func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	if ask.State == asks.StateOpen {
+	if ask.State != asks.StateAnswered {
 		ask.State = ""
 	}
 	return rollWindowAskWrite(ask, copied, false)
