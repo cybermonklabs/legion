@@ -1,13 +1,15 @@
 # Check applicability
 
-Run `CHECK_STATES_E2E_CASES=applicability bash scripts/e2e/check-states.sh`.
+Run `LEGION_OMP_PATH=/path/to/omp CHECK_STATES_E2E_CASES=applicability bash scripts/e2e/check-states.sh`.
 The group uses the real Dispatch server, its results route, state settler and merge bot, the listener, the daemon, a run-owned database and broker, and the GitHub stand-in.
-The merge-window worker is a real process built from the checkout, with a real git origin for both fixture repositories.
-The tester is a real Oh My Pi process under `legion worker-shim`, with a scripted model stand-in.
+The merge-window worker is a real process built from the checkout, with a real git origin for both fixture repositories, and the bot's land-mode writes go through a broker and GitHub stand-in.
+The tester is a real Oh My Pi process under `legion worker-shim`, with a scripted model stand-in (the tester pane).
+When it starts, the pane checks that `LEGION_OMP_PATH` names an absolute path to an executable Oh My Pi, that `bun` is on `PATH`, and that the checkout has `node_modules`.
 The driver records results and a test handoff with the real `dispatch` command under that pane's registered session, then releases its `handoff_complete` call.
 The run does not show a tester's model recording results on its own.
+The group's project is `ACME`, and Dispatch files its issues in `acme/legion`; the pane tests `named`'s first part, `legion/<key>.a` in `acme/legion`.
 Each row has its own issue and Verification document; `k6` names the first branch, `k7` names the second branch only in `acme/infra`, and `k1` names no branch.
-Before opening an `acme/infra` pull request, the driver links its URL to the issue through Dispatch; `acme/legion` is the project's default repository.
+Before opening an `acme/infra` pull request, the driver links its URL to the issue through Dispatch.
 The daemon's record holds each issue's spec step of the design gate opened, as an issue in testing has it, since the merge bot reads that gate before it stages or lands a pull request.
 For `unnamed-gates`, the driver restarts Dispatch with the merge bot in land mode and the stand-in's branch rules requiring `merge-bot` from the bot's App.
 It first deletes the window reconcile's record of its current five-minute period (`duty_passes`), so the restarted Dispatch reads those rules at once, where a deployment reads them at its next period, and the row waits until it has.
