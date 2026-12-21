@@ -27,8 +27,8 @@ import (
 const silenceProbeWaitSlot = "implementer-2"
 
 // Two open plan steps share the same derived issue phase, which cannot identify either one.
-// Only the agent whose assignment lost its delivery is prompted again; the other agent has a
-// declared wait on its own run, not an issue-wide hold.
+// The first task's agent declares a wait on its own run. Only the second task's agent, whose
+// assignment lost its delivery, is prompted again.
 func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 	t.Parallel()
 	const silenceBound = time.Second // The deadline loop arms wall timers using this duration.
@@ -83,11 +83,13 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 		t.Fatalf("decode the wait: %v", err)
 	}
 	wait := answer.Wait
-	if wait == nil || wait.ID == "" || wait.Issue != issue || wait.Task != "wait" || wait.Position != 1 ||
+	if wait == nil || wait.ID == "" || wait.Issue != issue || wait.Task != "check" || wait.Position != 1 ||
 		wait.Claim != waiting.Token || !wait.DeclaredAt.Equal(steppedAt) || !wait.WakeAt.Equal(wakeAt) {
-		t.Fatalf("wait declaration = %+v, want the wait task's open step from %s until %s", wait, steppedAt, wakeAt)
+		t.Fatalf("wait declaration = %+v, want the first task's open step from %s until %s", wait, steppedAt, wakeAt)
 	}
 
+	// End the silent agent's turn first. In the phase-key control the waiting agent's later
+	// deadline write replaces the silent agent's row.
 	for _, worker := range []struct {
 		claim supervise.Claim
 		shim  *shim
@@ -141,7 +143,7 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 		t.Fatalf("no redelivery for %s after its open step's deadline %s", silent.Token, deadline)
 	}
 	if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, "Task: repair.") ||
-		!strings.Contains(prompt.Message, "Resume the existing phase work.") || strings.Contains(prompt.Message, "Task: wait.") {
+		!strings.Contains(prompt.Message, "Resume the existing phase work.") || strings.Contains(prompt.Message, "Task: check.") {
 		t.Fatalf("silent step received %+v, want its repair task, not the waiting task", prompt)
 	}
 	t.Logf("silent step received delivery %s at %s: %s", prompt.DeliveryID, r.clock.Now(), prompt.Message)
@@ -180,7 +182,7 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 		t.Fatalf("Envoy messages to the waiting step before %s: %+v", wakeAt, got)
 	}
 	if got := r.count(`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and (payload->>'claim' = $2 or payload->>'planTask' = 'wait')`, issue, string(waiting.Token)); got != 0 {
+		and (payload->>'claim' = $2 or payload->>'planTask' = 'check')`, issue, string(waiting.Token)); got != 0 {
 		t.Fatalf("the waiting step has %d queued starts before its named wake %s", got, wakeAt)
 	}
 	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -188,9 +190,9 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !found || run.Claim != waiting.Token || run.Ref.Task().String() != "wait" || run.Wait == nil ||
+		if !found || run.Claim != waiting.Token || run.Ref.Task().String() != "check" || run.Wait == nil ||
 			run.Wait.EndedAt != nil || !run.Wait.WakeAt.Equal(wakeAt) {
-			return fmt.Errorf("wait %s on the second agent's open step is not still standing until %s: %+v", wait.ID, wakeAt, run)
+			return fmt.Errorf("wait %s on the first task's open step is not still standing until %s: %+v", wait.ID, wakeAt, run)
 		}
 		return nil
 	}); err != nil {
@@ -206,19 +208,19 @@ func seedSilenceOpenSteps(t *testing.T, r *pauseDaemonRig, issue string, silent,
 		GivenBy: r.token(issue, claim.RoleArchitect), GivenAt: r.clock.Now()}
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	tasks := []record.PlanTask{
+		{Issue: issue, Generation: 1, Task: "check", PlanVersion: 1, BlockText: "Check the importer.", State: record.TaskRunning, Place: place},
 		{Issue: issue, Generation: 1, Task: "repair", PlanVersion: 1, BlockText: "Repair the cache.", State: record.TaskRunning, Place: place},
-		{Issue: issue, Generation: 1, Task: "wait", PlanVersion: 1, BlockText: "Check the importer.", State: record.TaskRunning, Place: place},
 	}
 	const waitAgentKey = "check-importer"
 	steps := record.NameAgents(nil, []record.KeyName{{Name: silenceProbeWaitSlot, AgentKey: waitAgentKey, Generation: 1}}, nil, []record.PlanStep{
+		{Issue: issue, Generation: 1, Task: "check", Position: 1, Role: string(waiting.Role), Type: "implementation", AgentKey: waitAgentKey},
 		{Issue: issue, Generation: 1, Task: "repair", Position: 1, Role: string(silent.Role), Type: "implementation"},
-		{Issue: issue, Generation: 1, Task: "wait", Position: 1, Role: string(waiting.Role), Type: "implementation", AgentKey: waitAgentKey},
 	})
 	entries := map[string]record.RunEntry{
-		"repair": {Entry: 1, Task: tasks[0].BlockText},
-		"wait":   {Entry: 1, Task: tasks[1].BlockText},
+		"check":  {Entry: 1, Task: tasks[0].BlockText},
+		"repair": {Entry: 1, Task: tasks[1].BlockText},
 	}
-	workers := map[string]claim.Token{"repair": silent.Token, "wait": waiting.Token}
+	workers := map[string]claim.Token{"check": waiting.Token, "repair": silent.Token}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := seedRunningPlan(ctx, tx, r.records, version, tasks, steps, entries, workers); err != nil {
 			return err
@@ -246,6 +248,9 @@ func assertSilenceOpenSteps(t *testing.T, r *pauseDaemonRig, key string, silent,
 		if issue == nil || issue.Phase != phase.Implementing || len(issue.Running) != 2 {
 			return fmt.Errorf("issue = %+v, want two running steps under the same derived implementing phase", issue)
 		}
+		if issue.Running[0].Task != "check" || issue.Running[1].Task != "repair" {
+			return fmt.Errorf("open step order = [%s, %s], want [check, repair]", issue.Running[0].Task, issue.Running[1].Task)
+		}
 		for _, step := range issue.Running {
 			if step.Phase != issue.Phase || !issue.TakesWork(step) {
 				return fmt.Errorf("step %+v of %s is not open under the shared phase %s", step, key, issue.Phase)
@@ -258,7 +263,7 @@ func assertSilenceOpenSteps(t *testing.T, r *pauseDaemonRig, key string, silent,
 		if len(runs) != 2 {
 			return fmt.Errorf("open runs = %+v, want two", runs)
 		}
-		want := map[claim.Token]string{silent: "repair", waiting: "wait"}
+		want := map[claim.Token]string{silent: "repair", waiting: "check"}
 		for _, run := range runs {
 			if task := want[run.Claim]; task == "" || run.Ref.Task().String() != task || run.Ref.Position() != 1 {
 				return fmt.Errorf("unexpected open run: %+v", run)
