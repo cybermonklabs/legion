@@ -32,7 +32,7 @@
 -- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
 -- database stopped and before the release before starts, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
--- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It touches
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). It touches
 -- only defects.carried_task, with its check, and this migration's version row, which no other way
 -- back reads or writes. The release before needs neither the drop nor the delete, since it never
 -- names the column: the delete makes the version the store reports, its highest recorded row
