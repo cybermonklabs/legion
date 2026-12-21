@@ -133,6 +133,13 @@
           "scope": "document",
           "issue_tree_creatable_since": 22
         },
+        "attests": {
+          "kind": "block[]",
+          "targets": ["plan_task"],
+          "scope": "document",
+          "since": 20,
+          "creatable_since": 22
+        },
         "steps": {
           "kind": "string",
           "since": 5,

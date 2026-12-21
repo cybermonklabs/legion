@@ -553,7 +553,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
     This build serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read.
     An omitted `size` stays absent; an empty list records no extra skills or documents.
     Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`.
-    Versions 20 and 21 preserve the value on an edit and refuse to introduce it; creation is staged for version 22.
+    Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
+    When a task has neither an implementation step nor an assigned pull request, those references select which tasks its testing or review steps attest.
+    If `attests` is absent, those steps attest every task this task needs.
+    Versions 20 and 21 preserve both attributes on an edit and refuse to introduce them; creation is staged for version 22.
 
   - The roll from 15 to 16.
     During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
@@ -582,7 +585,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
     The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
     The roll from 19 to 20 leaves the creation version at 18.
-    Both builds can edit existing documents that do not carry `pull_request`.
+    Both builds can edit existing documents that do not carry `pull_request` or `attests`.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).

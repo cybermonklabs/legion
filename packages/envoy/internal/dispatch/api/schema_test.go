@@ -206,6 +206,11 @@ func TestBlockSchemaReadsAPlanTaskPullRequestWithoutCreatingIt(t *testing.T) {
 		if !declared || attr.Kind != pmdoc.BlockAttributeString || attr.Since != 20 || attr.CreatableSince != 22 {
 			t.Fatalf("plan_task.pull_request = %+v (declared %t), want a string read from 20 and created from 22", attr, declared)
 		}
+		attests, declared := typ.Attributes.Lookup("attests")
+		if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
+			!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 22 {
+			t.Fatalf("plan_task.attests = %+v (declared %t), want same-document task pointers read from 20 and created from 22", attests, declared)
+		}
 		return
 	}
 	t.Fatal("the installed schema has no plan_task")

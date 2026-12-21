@@ -126,7 +126,6 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
-// Derive the current editor's defaults without changing the pinned main capture.
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
   return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }

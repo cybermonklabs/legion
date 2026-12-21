@@ -16,7 +16,7 @@ import {
   getIssueAtCut,
   getMessage,
 } from "./api";
-import { installedSchema } from "./block-schema";
+import { installedSchema, setTaskPullRequestCreatableSince } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
@@ -517,25 +517,36 @@ for (let group = 0; group < GROUPS; group++) {
 test("a staged task pull request survives a prose edit and cannot be pasted into a new task", async ({
   page,
 }) => {
+  const pullRequestAttribute = async () => {
+    const schema = await installedSchema();
+    return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
+  };
+  const staged = { kind: "string", since: 20, creatable_since: 22 };
   await expect
-    .poll(
-      async () => {
-        const schema = await installedSchema();
-        return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
-      },
-      { message: "Dispatch serves the staged plan task pull request attribute" }
-    )
-    .toMatchObject({ kind: "string", since: 20, creatable_since: 22 });
+    .poll(pullRequestAttribute, {
+      message: "Dispatch serves the staged plan task pull request attribute",
+    })
+    .toMatchObject(staged);
 
   await createProject({ key: "FORM", name: "Task forms" });
-  const issue = await createIssue({ project: "FORM", title: "Preserve the task's pull request" });
-  const id = issue.primary_artifact_id;
+  const title = "Preserve the task's pull request";
   const entry = fixture("plan-with-pull-request");
-  await storeVersion(id, entry.markdown, entry.yjs_update_v1_b64);
+  const issue = await (async () => {
+    await setTaskPullRequestCreatableSince(20);
+    try {
+      await expect.poll(pullRequestAttribute).toMatchObject({ ...staged, creatable_since: 20 });
+      return await createIssue({ project: "FORM", title, spec: entry.markdown });
+    } finally {
+      await setTaskPullRequestCreatableSince(22);
+      await expect.poll(pullRequestAttribute).toMatchObject(staged);
+    }
+  })();
+  const id = issue.primary_artifact_id;
   await page.goto(`/issues/${issue.key}/spec`);
   const editor = documentEditor(page);
   await expect(editor).toBeEditable();
   await expect(connectedDot(page)).toHaveText("connected");
+  await keepDocumentView(page, editor);
   const readPullRequests = async () => {
     const values: unknown[] = [];
     walk(await editorTree(page), (node) => {

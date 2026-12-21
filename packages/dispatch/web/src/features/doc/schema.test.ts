@@ -133,7 +133,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(creatableVersions.filter((creates) => creates > version)).toEqual([22]);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual([22, 22]);
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -235,9 +235,6 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
-  // At 19, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
-  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their reader order.
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);
@@ -257,10 +254,17 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   );
 });
 
-test("a task's pull request does not raise the page's creation version until schema 22", () => {
+test("task pull requests and attestation targets do not raise the page's creation version until schema 22", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
+    since: 20,
+    creatable_since: 22,
+  });
+  expect(task?.attributes.attests).toMatchObject({
+    kind: "block[]",
+    scope: "document",
+    targets: ["plan_task"],
     since: 20,
     creatable_since: 22,
   });
