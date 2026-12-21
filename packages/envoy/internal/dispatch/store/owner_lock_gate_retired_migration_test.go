@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const ownerLockGateRetiredVersion = 20261218025416
+const ownerLockGateRetiredVersion = 20261221015254
 
 func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *testing.T) {
 	t.Parallel()

@@ -66,7 +66,7 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	}
 
 	through := migrationsThrough(t, ownerLockGateRetiredVersion)
-	const migrationPath = "migrations/20261218025416_owner_lock_gate_retired.up.sql"
+	const migrationPath = "migrations/20261221015254_owner_lock_gate_retired.up.sql"
 	const drops = `
 	drop function public.owner_lock_fleet(double precision, double precision);
 	drop function public.owner_lock_fleet_read(double precision, double precision);

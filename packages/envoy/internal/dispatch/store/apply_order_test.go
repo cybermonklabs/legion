@@ -594,7 +594,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
-	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261218025416_owner_lock_gate_retired", literal: "1"},
+	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221015254_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -793,7 +793,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
-	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261218025416_owner_lock_gate_retired", literal: "1"},
+	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221015254_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {

@@ -18,7 +18,7 @@
 // document schema numbers the process reads and creates, which the document socket's admission
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
-// The database refuses registrations at protocol 0 (migration 20261218025416). The row also
+// The database refuses registrations at protocol 0 (migration 20261221015254). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
 // project's starting point (EarlierLegionIntake). Three registration tables hold
