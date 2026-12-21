@@ -184,11 +184,16 @@ def FinishWrite.isFinish : FinishWrite → Bool
   | .coreTasks writes returnDeferred => !returnDeferred && writes.any (fun w => w.2 && !w.1)
 
 /-- A move to a non-final step or a write of an already-passed task cannot finish it. -/
-def EngineFinishAgrees (finishes : FinishWrite → Bool) : Prop :=
+def EngineFinishIsFirstPass (finishes : FinishWrite → Bool) : Prop :=
   ∀ beforePassed afterPassed,
     finishes (.engineMove beforePassed afterPassed) = (!beforePassed && afterPassed)
 
-theorem engine_finish_agrees : EngineFinishAgrees FinishWrite.isFinish := by
+/-- Pins the Lean finish-input definition only. On the Go side,
+`TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge` checks for one notice on a
+first pass, including the ancestry read and later attestation settlement. The close
+comparison does not exercise this input: the Go workflow computes it before the judge,
+and the comparison's codec carries no task moves. -/
+theorem isFinish_engineMove_eq_firstPass : EngineFinishIsFirstPass FinishWrite.isFinish := by
   intro beforePassed afterPassed
   rfl
 

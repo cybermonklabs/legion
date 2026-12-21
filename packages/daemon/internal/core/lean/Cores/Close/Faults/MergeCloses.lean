@@ -149,7 +149,7 @@ private def anyEngineArrival : FinishWrite → Bool
   | .engineMove _ _ => true
   | write => write.isFinish
 
-theorem refutes_any_engine_arrival : ¬ EngineFinishAgrees anyEngineArrival := by
+theorem refutes_any_engine_arrival : ¬ EngineFinishIsFirstPass anyEngineArrival := by
   intro h
   exact (by decide : anyEngineArrival (.engineMove false false) ≠ false) (h false false)
 
