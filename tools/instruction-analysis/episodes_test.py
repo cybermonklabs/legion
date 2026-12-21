@@ -40,6 +40,22 @@ class EpisodesTest(unittest.TestCase):
             self.assertEqual(second['message']['raw_line'], 5)
             self.assertEqual(second['source'], 'transcript-store')
 
+    def test_missing_oversized_field_is_counted_before_model_selection(self):
+        from episodes import build_episodes
+
+        text = 'Look at the failed tool result.'
+        typed = Word('typed-1', '2026-01-01T00:00:05Z', text, 'typed',
+                     'example-box', 's1', 'x.jsonl', 5)
+        cells = [row(4, 'tool_result', 'a' * 270000), row(5, 'user', text)]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            receipt = build_episodes([typed], path, deliveries=[], session_rows=lambda _: cells,
+                                     raw_session=lambda *_: None)
+            [case] = read_rows(path / 'episodes.jsonl')
+            self.assertEqual(case['status'], 'redaction_context_unavailable')
+            self.assertEqual(receipt['redaction_context_unavailable'], 1)
+            self.assertEqual(case['before'][0]['text'], '[redacted oversized field]')
+
     def test_prefers_complete_normalized_calls_and_results_to_raw_journal(self):
         from episodes import build_episodes
         host = 'legion-example'

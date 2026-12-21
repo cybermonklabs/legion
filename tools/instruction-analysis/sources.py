@@ -12,17 +12,79 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 _SECRET_TEXT = re.compile(
-    r'(?i)\b(?:bearer|basic)[ \t]+[a-z0-9_.=+/\-]{16,}|'
+    r'(?i)\b(?:bearer|basic)\s+[a-z0-9_.=+/\-]{16,}|'
     r'\b(?:gh[pousr]_[a-z0-9]{25,}|github_pat_[a-z0-9_]{25,}|sk-[a-z0-9_\-]{25,}|'
     r'xox[baprs]-[a-z0-9-]{15,}|AKIA[A-Z0-9]{16})\b|'
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----')
 _PG_PASSWORD = re.compile(r'(?i)\b(postgres(?:ql)?://[^/\s:@]+:)[^/\s@]+(@)')
 
 
+FIELD_LIMIT = 256 * 1024
+# Larger than the upstream 16 KiB key envelope and all fixed-size
+# formats here. A field with no safe cut is withheld, not scanned in
+# a giant regex call or split inside an opaque value.
+FIELD_OVERLAP = 32 * 1024
+WITHHELD_FIELD = '[redacted oversized field]'
+
+
+def redact_field(text, scan, *, limit=FIELD_LIMIT, overlap=FIELD_OVERLAP):
+    if len(text) <= limit:
+        return scan(text)
+    if overlap < 1 or 4 * overlap >= limit:
+        raise ValueError('field overlap must fit inside the scan limit')
+
+    def withhold():
+        return WITHHELD_FIELD + '\n' * text.count('\n')
+
+    # A PEM envelope can extend across any number of lines, and some
+    # named values permit unbounded whitespace. Do not assume the
+    # finite overlap is a cap on those matches.
+    if '-----BEGIN ' in text:
+        return withhold()
+    core = limit - 4 * overlap
+    owned, lo = [], 0
+    while lo < len(text):
+        hi = len(text)
+        if hi - lo > core:
+            hi = text.rfind('\n', lo, lo + core) + 1
+            if hi <= lo:
+                return withhold()
+        left, right = 0, len(text)
+        if lo > 2 * overlap:
+            left = text.rfind('\n', lo - 2 * overlap, lo - overlap) + 1
+            if not left:
+                return withhold()
+        if len(text) - hi > 2 * overlap:
+            right = text.find('\n', hi + overlap, hi + 2 * overlap) + 1
+            if not right:
+                return withhold()
+        piece = text[left:right]
+        if any(len(match[0]) > overlap for match in _WHITESPACE.finditer(piece)):
+            return withhold()
+        safe = scan(piece)
+        if safe.count('\n') != piece.count('\n'):
+            return withhold()
+        prefix = text.count('\n', left, lo)
+        count = text.count('\n', lo, hi)
+        lines = safe.split('\n')
+        owned.append('\n'.join(lines[prefix:prefix + count + (hi == len(text))]))
+        if hi < len(text):
+            owned.append('\n')
+        lo = hi
+    return ''.join(owned)
+
+
+_WHITESPACE = re.compile(r'\s+')
+
+
+def _redact_text(text):
+    text = _SECRET_TEXT.sub(lambda match: '[redacted credential]' + '\n' * match[0].count('\n'), text)
+    return _PG_PASSWORD.sub(r'\1[redacted credential]\2', text)
+
+
 def redact_credentials(value):
     if isinstance(value, str):
-        value = _SECRET_TEXT.sub(lambda match: '[redacted credential]' + '\n' * match[0].count('\n'), value)
-        return _PG_PASSWORD.sub(r'\1[redacted credential]\2', value)
+        return redact_field(value, _redact_text)
     if isinstance(value, (list, tuple)):
         return [redact_credentials(item) for item in value]
     if isinstance(value, dict):

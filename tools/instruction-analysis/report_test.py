@@ -169,6 +169,53 @@ class ReportTest(unittest.TestCase):
                     self.assertNotIn(bare, text)
                     self.assertNotIn(password, text)
 
+    def test_field_redaction_masks_credentials_on_adjacent_lines(self):
+        from sources import redact_credentials
+
+        body = ('tool output remains available\n' * 40000
+                + 'authorization: Bearer\n' + 'q' * 48 + '\n'
+                + 'ordinary output after the credential\n' * 12000)
+        safe = redact_credentials(body)
+        self.assertNotIn('q' * 48, safe)
+        self.assertIn('tool output remains available', safe)
+        self.assertIn('ordinary output after the credential', safe)
+        self.assertEqual(safe.count('\n'), body.count('\n'))
+
+    def test_redaction_owns_complete_lines_and_reads_across_the_cut(self):
+        from sources import redact_credentials, redact_field
+
+        width, overlap = 512, 64
+        # Core width is 256. The second half of the credential belongs
+        # to the next chunk. The input has a preserved line on each side.
+        before, after = 'innocent log line\n' * 13, 'other useful context\n' * 30
+        separator = 'authorization: Bearer\n'
+        secret = 'q' * 48
+        body = before + separator + secret + '\n' + after
+        self.assertLessEqual(len(before + separator), width - 4 * overlap)
+        self.assertGreater(len(before + separator + secret), width - 4 * overlap)
+        scans = []
+
+        def scan(value):
+            scans.append(value)
+            return redact_credentials(value)
+
+        safe = redact_field(body, scan, limit=width, overlap=overlap)
+        self.assertGreater(len(scans), 1)
+        self.assertTrue(all(len(value) <= width for value in scans))
+        self.assertIn(separator + secret, scans[1])
+        self.assertNotIn(secret, safe)
+        self.assertTrue(safe.startswith(before))
+        self.assertTrue(safe.endswith(after))
+        self.assertEqual(safe.count('\n'), body.count('\n'))
+
+    def test_oversized_uncuttable_field_is_withheld(self):
+        from sources import redact_field
+
+        body = 'a' * 600 + '\n'
+        self.assertEqual(
+            redact_field(body, lambda _: self.fail('oversized regex scan'), limit=512, overlap=64),
+            '[redacted oversized field]\n')
+
     def test_finish_cli_reads_replayed_jev_and_runs_an_independent_audit(self):
         from classify import jev_key, questions_for
         from kinds import episode_state

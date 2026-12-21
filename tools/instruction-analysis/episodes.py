@@ -10,8 +10,8 @@ import re
 
 from pull import SCHEDULER, agent_written, direct_target, sender_needle, transcript_loads
 
-from sources import (SourceError, ch_string, ch_window, days, instant,
-                     stream_rows, tq_stream, write_json, write_rows)
+from sources import (WITHHELD_FIELD, SourceError, ch_string, ch_window, days, instant,
+                     redact_credentials, stream_rows, tq_stream, write_json, write_rows)
 
 ROW_FIELDS = "host, session_id, raw_file, raw_line, seq, toString(ts, 'UTC') AS ts, kind, role, text, tool_call_id"
 CARD = re.compile(r'^envoy:\n(?:  [^\n]*\n)*?  id: "?dispatch-(\d+)"?(?:\n|$)')
@@ -207,9 +207,19 @@ def _normalized_has_tool_evidence(case):
 
 
 
+def _withheld_evidence(value):
+    if isinstance(value, str):
+        return value.startswith(WITHHELD_FIELD)
+    if isinstance(value, dict):
+        return any(_withheld_evidence(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_withheld_evidence(item) for item in value)
+    return False
+
+
 def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, session_rows=None,
                    raw_session=None, query=tq_stream, prior_dispatch=(), typed_host=None,
-                   direct_deliveries=None):
+                   direct_deliveries=None, redact=redact_credentials):
     if deliveries is None:
         deliveries = transcript_deliveries(start, end, query)
     if raw_session is None:
@@ -235,7 +245,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
     unlinked = []
     counts = dict(unlinked_messages=0, multiple_delivery_messages=0, postgres_sessions_missing=0,
                   postgres_sessions_read=0, raw_journal_unread_episodes=0, missing_transcripts=0,
-                  incomplete_transcripts=0, no_next_turn=0, no_agent_turn=0)
+                  incomplete_transcripts=0, redaction_context_unavailable=0, no_next_turn=0, no_agent_turn=0)
     for word in words:
         if word.raw_line is not None:
             key = word.host, word.session_id, word.raw_file
@@ -283,7 +293,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
         return _traffic(list(_raw_rows(raw, key)))
 
     def episodes(raw_readers):
-        yield from unlinked
+        yield from (redact(case) for case in unlinked)
         keys = sorted(groups)
         for offset in range(0, len(keys), 32):
             batch = keys[offset:offset + 32]
@@ -310,6 +320,14 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
             for i, earlier in enumerate(earlier_typed):
                 if i not in automated:
                     boundaries[_session(earlier)][earlier['raw_line']] = ('user', earlier['text'])
+            safe_rows = {}
+
+            def read_evidence(row):
+                key = id(row)
+                if key not in safe_rows:
+                    safe_rows[key] = redact(row)
+                return safe_rows[key]
+
             pending, session_cases = {}, {}
             for key in batch:
                 rows = normalized[key]
@@ -330,6 +348,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                     pending[key] = raw_readers.submit(raw_traffic, key)
                 session_cases[key] = (legion, available, cases)
             for key, (legion, available, cases) in session_cases.items():
+                safe_rows.clear()
                 raw = pending.pop(key).result() if key in pending else None
                 if raw is not None:
                     counts['postgres_sessions_read'] += 1
@@ -352,6 +371,12 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                         counts['no_next_turn'] += case['next_turn_missing']
                         if not any(r['kind'] in TURN_START for r in case['before']):
                             counts['no_agent_turn'] += 1
+                    case['message'] = redact(case['message'])
+                    case['before'] = [read_evidence(row) for row in case['before']]
+                    case['after'] = [read_evidence(row) for row in case['after']]
+                    if case['status'] == 'linked' and _withheld_evidence(case):
+                        counts['redaction_context_unavailable'] += 1
+                        case['status'] = 'redaction_context_unavailable'
                     yield case
     with ThreadPoolExecutor(max_workers=4) as raw_readers:
         write_rows(out_dir / 'episodes.jsonl', episodes(raw_readers))

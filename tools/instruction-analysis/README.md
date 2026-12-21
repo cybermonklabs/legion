@@ -44,6 +44,10 @@ are model estimates, not Jev probabilities.
 
 The output records the authorship exclusions, episodes with recognized credential values redacted,
 versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
+Messages, tool inputs, and tool outputs pass through the credential filter as separate fields.
+The filter reads long fields in overlapping windows at line boundaries. If a field cannot be
+split safely, the output preserves its line count but withholds its text. An episode that needs
+withheld evidence is counted separately and not classified.
 Dispatch direct deliveries stay Dispatch messages even when the session represents them as user turns.
 Typed message identifiers include the transcript file as well as the session and line.
 The report refuses duplicate episode identifiers instead of silently combining cases.
