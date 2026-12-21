@@ -323,7 +323,7 @@ func (g *targetGroup) reduce(available int) (string, error) {
 		}
 	}
 	for i, summary := range g.summaries {
-		if !bazelFailed(summary.Status) {
+		if !citarget.IsFailureStatus(summary.Status) {
 			continue
 		}
 		encoded, err := json.Marshal(summary)
@@ -335,7 +335,7 @@ func (g *targetGroup) reduce(available int) (string, error) {
 			return "so only the failing summary is reported; its records and cases were omitted", nil
 		}
 	}
-	if !slices.ContainsFunc(g.records, func(record citarget.Record) bool { return bazelFailed(record.Status) }) {
+	if !slices.ContainsFunc(g.records, func(record citarget.Record) bool { return citarget.IsFailureStatus(record.Status) }) {
 		return "", nil
 	}
 	type runShard struct {
@@ -351,7 +351,7 @@ func (g *targetGroup) reduce(available int) (string, error) {
 		latest[key] = max(latest[key], record.ID.Attempt)
 	}
 	for i, record := range g.records {
-		if !bazelFailed(record.Status) || latest[keyOf(record)] != record.ID.Attempt {
+		if !citarget.IsFailureStatus(record.Status) || latest[keyOf(record)] != record.ID.Attempt {
 			continue
 		}
 		record.Cases = []citarget.Case{}
@@ -366,16 +366,6 @@ func (g *targetGroup) reduce(available int) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-// Match the statuses Dispatch treats as failures in citarget's invocationOutcome.
-func bazelFailed(status string) bool {
-	switch status {
-	case "FAILED", "TIMEOUT", "REMOTE_FAILURE", "INCOMPLETE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING":
-		return true
-	default:
-		return false
-	}
 }
 
 // The receiver requires one row per (invocation, target), so do not split a target across batches.

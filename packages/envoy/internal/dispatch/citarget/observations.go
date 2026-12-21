@@ -64,6 +64,16 @@ func (s Summary) Canonical() Summary {
 	return s
 }
 
+// IsFailureStatus classifies Bazel test statuses for both the CI report sender and
+// Dispatch's reader. An oversized report must preserve the failures the reader can prove.
+func IsFailureStatus(status string) bool {
+	switch status {
+	case "FAILED", "TIMEOUT", "REMOTE_FAILURE", "INCOMPLETE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING":
+		return true
+	}
+	return false
+}
+
 // NormalizeLabel normalizes only Bazel's main-repository canonical spelling.
 // In particular, @@rules_go+//x:y remains a different repository from //x:y.
 func NormalizeLabel(label string) string {
