@@ -203,6 +203,15 @@ func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 				o = Missing
 			}
 		}
+		if check.ID == gooseGateCheck {
+			switch {
+			case !n.Selection.selectsGooseGate() && o != Failed:
+				// The current check is a no-op without a selection; older runs had no step.
+				o = NotOwed
+			case o == NotOwed:
+				o = Missing
+			}
+		}
 		out[check.ID] = worse(out[check.ID], o)
 	}
 	if !strings.HasPrefix(job.Job, "test-") || cievidence.Conclusion(job.Conclusion).RanNothing() {
@@ -305,6 +314,9 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	if o := all["browser-rows"]; o == Failed || o == Missing {
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: browser rows %s", o))
 	}
+	if o := all[gooseGateCheck]; o == Failed || o == Missing {
+		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: Goose gate %s", o))
+	}
 	ciOk := false
 	for _, job := range n.Jobs {
 		if job.Job != "ci-ok" {
@@ -387,6 +399,27 @@ func runnerVerdict(r RunnerEvidence) Outcome {
 		}
 	}
 	return out
+}
+
+const (
+	gooseGateCheck = "goose-gate"
+	gooseGateLabel = "//packages/daemon/internal/core/goose:gate_test"
+)
+
+func (s Selection) selectsGooseGate() bool {
+	for _, leg := range s.Legs["test-arm64"] {
+		if slices.ContainsFunc(leg.Labels, func(label string) bool { return canonicalLabel(label) == gooseGateLabel }) {
+			return true
+		}
+	}
+	return false
+}
+
+func runnerGooseGate(r RunnerEvidence) Outcome {
+	if !r.Selection.selectsGooseGate() {
+		return NotOwed
+	}
+	return targetOutcome(r.Targets, gooseGateLabel, "arm64")
 }
 
 func runnerJudge(r RunnerEvidence) Outcome {

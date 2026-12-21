@@ -242,6 +242,7 @@ var RequiredChecks = func() []Check {
 		// browser-expected.json and its browser legs' evidence, as ci-ok-browser-rows.sh does, and
 		// records exit 0 as passed and exit 1 as failed; any other exit, or no record, is missing.
 		owed("browser-rows", "ci-ok", "Account for every browser target's rows", true, recorded("browser-rows")),
+		owed(gooseGateCheck, "ci-ok", "Require a passing verdict for the selected Goose gate", true, runnerGooseGate),
 		owed("untouched", "ci-ok", "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", "ci-ok", "Withhold the verdict of a group the queue no longer holds", heldReason, true),
 		owed("judge", "ci-ok", "Judge every job of this run", true, runnerJudge))

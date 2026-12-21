@@ -121,6 +121,52 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 	}
 }
 
+func TestGooseGateVerdictRequiresSelectedResult(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		selected     bool
+		step         string
+		targetStatus string
+		wantNative   Outcome
+		wantRunner   Outcome
+	}{
+		{name: "older unselected run", wantNative: NotOwed, wantRunner: NotOwed},
+		{name: "current unselected run", step: "success", wantNative: NotOwed, wantRunner: NotOwed},
+		{name: "selected passing", selected: true, step: "success", targetStatus: "PASSED", wantNative: Passed, wantRunner: Passed},
+		{name: "selected failing", selected: true, step: "failure", targetStatus: "FAILED", wantNative: Failed, wantRunner: Failed},
+		{name: "selected skipped step", selected: true, step: "skipped", wantNative: Missing, wantRunner: Missing},
+		{name: "selected missing step", selected: true, wantNative: Missing, wantRunner: Missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := load(t, greenStaging)
+			if tc.selected {
+				leg := n.Selection.Legs["test-arm64"]["1"]
+				leg.Labels = append(leg.Labels, "//packages/daemon/internal/core/goose:gate_test")
+				n.Selection.Legs["test-arm64"]["1"] = leg
+			}
+			if tc.step != "" {
+				job := jobLeg(t, &n, "ci-ok", "")
+				job.Steps = append(job.Steps, NativeStep{Label: "Require a passing verdict for the selected Goose gate", Conclusion: tc.step})
+			}
+			r := runnerFromNative(n)
+			if tc.targetStatus != "" {
+				r.Targets = append(r.Targets, TargetResult{Label: "//packages/daemon/internal/core/goose:gate_test", Arch: "arm64", Status: tc.targetStatus})
+			}
+			c := CompareGroup(n, r)
+			i := slices.IndexFunc(c.Checks, func(row CheckComparison) bool { return row.ID == "goose-gate" })
+			if i == -1 {
+				t.Fatal("no Goose gate check row")
+			}
+			if got := c.Checks[i]; !got.Owed || got.Native != tc.wantNative || got.Runner != tc.wantRunner || !got.Agree {
+				t.Fatalf("Goose check = %+v, want native %s and runner %s", got, tc.wantNative, tc.wantRunner)
+			}
+			if wantGreen := tc.wantNative == Passed || tc.wantNative == NotOwed; c.Native.Green != wantGreen {
+				t.Fatalf("native green = %t, want %t: %v", c.Native.Green, wantGreen, c.Native.Reasons)
+			}
+		})
+	}
+}
+
 func jobLeg(t *testing.T, n *NativeEvidence, job, leg string) *NativeJob {
 	t.Helper()
 	for i := range n.Jobs {
