@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestPendingGoalEventsNeverPublishToOwnerTopics(t *testing.T) {
+func TestCompatibilityOutboxLeavesGoalRowsPending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
@@ -54,9 +54,30 @@ func TestPendingGoalEventsNeverPublishToOwnerTopics(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and published_at is null`, issue).Scan(&pending); err != nil || pending != len(written) {
 		t.Fatalf("pending input count %d, want %d: %v", pending, len(written), err)
 	}
+	if _, err := db.Pool.Exec(ctx, `
+		update events set next_attempt_at = case type
+			when 'goal.wake' then now() - interval '1 hour'
+			when 'goal.future' then now() + interval '1 hour'
+		end where issue_key = $1 and type in ('goal.wake', 'goal.future')
+	`, issue); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range written[:len(written)-1] {
+		item, err := envelope(event, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if subjects := OwnerSubjects(event, item); len(subjects) != 0 {
+			t.Errorf("%s has owner destinations %v", event.Type, subjects)
+		}
+	}
 
 	sink := &recordingPublisher{}
-	holding(t, Deps{Store: db, Publisher: sink, Broker: broker}).scan(ctx, unfenced{})
+	worker := holding(t, Deps{Store: db, Publisher: sink, Broker: broker})
+	if retryAt, ok := worker.nextRetry(ctx, false); ok {
+		t.Errorf("the compatibility outbox armed a retry for a goal: %v", retryAt)
+	}
+	worker.scan(ctx, unfenced{})
 	var topics []string
 	for _, item := range sink.all() {
 		topics = append(topics, item.Topic)
@@ -70,8 +91,20 @@ func TestPendingGoalEventsNeverPublishToOwnerTopics(t *testing.T) {
 	if !slices.Equal(topics, want) {
 		t.Fatalf("published %v, want only the ordinary issue event on %v", topics, want)
 	}
-	if err := db.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and published_at is not null`, issue).Scan(&pending); err != nil || pending != len(written) {
-		t.Fatalf("outbox settled %d events, want %d: %v", pending, len(written), err)
+	for _, event := range written {
+		var settled bool
+		var attempts int
+		err := db.Pool.QueryRow(ctx, `select published_at is not null, attempt_count from events where id = $1`, event.ID).Scan(&settled, &attempts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(event.Type, "goal.") {
+			if settled || attempts != 0 {
+				t.Errorf("compatibility outbox claimed %s: settled=%v attempts=%d", event.Type, settled, attempts)
+			}
+		} else if !settled {
+			t.Errorf("compatibility outbox did not settle %s", event.Type)
+		}
 	}
 }
 

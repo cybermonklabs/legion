@@ -906,7 +906,8 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 			(select min(next_attempt_at) from events
 			 where published_at is null
 			   and next_attempt_at is not null
-			   and (payload ->> 'pending') is distinct from 'true'),
+			   and (payload ->> 'pending') is distinct from 'true'
+			   and `+compatibleEventTypes+`),
 			(select min(next_attempt_at) from comment_fallback_copies
 			 where settled_at is null and next_attempt_at is not null)
 		) - now()) * 1000000)::bigint

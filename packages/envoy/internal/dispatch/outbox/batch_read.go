@@ -96,6 +96,7 @@ const readBatchSQL = `
 		from events
 		where published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
+		  and ` + compatibleEventTypes + `
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
 		order by id
 		limit $1
@@ -104,6 +105,7 @@ const readBatchSQL = `
 		from events
 		where published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
+		  and ` + compatibleEventTypes + `
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
@@ -128,6 +130,7 @@ const readBatchSQL = `
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
+			  and ` + compatibleEventTypes + `
 			order by e.id
 			limit $1
 		) w
@@ -159,6 +162,9 @@ const readBatchSQL = `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+// Leave targeted goals for the publisher that can deliver them after the outbox lease moves.
+const compatibleEventTypes = `type not like 'goal.%'`
 
 // readBatch reads a batch (readBatchSQL), in owner order and each owner's events in id order. It
 // writes no row. stopped reports a row that failed to scan, which ends pgx's cursor: the rows after
