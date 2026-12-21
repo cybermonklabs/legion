@@ -87,9 +87,6 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
     await expect.poll(async () => (await getIssue(issue.key)).labels).toEqual(["frontend"]);
 
     const due = row(page, "Due date").getByLabel(`Due date of ${issue.key}`, { exact: true });
-    await row(page, "Due date")
-      .getByRole("button", { name: `None, Due date of ${issue.key}` })
-      .click();
     await due.fill("2026-12-31");
     await due.press("Enter");
     await expect.poll(async () => (await getIssue(issue.key)).due_date).toBe("2026-12-31");
