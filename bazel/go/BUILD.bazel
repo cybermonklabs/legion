@@ -104,9 +104,10 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The Go files of the modules go.work uses, each cut after its imports (module_proxy.bzl): the
-# input @go_module_proxy_graph runs go mod tidy and go work sync on, so an edit that changes no
-# import leaves that tree, and //.github/scripts:check_go_work_sum's key, as they were.
+# The Go files of the modules go.work uses, each cut after its imports, and their go.mod files
+# (module_proxy.bzl): the input @go_module_proxy_graph runs go mod tidy and go work sync on, so an
+# edit below a file's imports leaves that tree, and //.github/scripts:check_go_work_sum's key, as
+# they were.
 go_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [

@@ -7,7 +7,7 @@
 // A go command whose module downloads and requirement edits depend only on which packages import
 // which (go work sync and go mod tidy, .github/scripts/check-go-work-sum.sh) reads the skeleton as
 // it reads the tree, so a Bazel target that runs one takes the skeleton in place of the tree, and
-// an edit that changes no import leaves its key, and its cached result, as they were.
+// an edit below a file's imports leaves its key, and its cached result, as they were.
 //
 // Usage:
 //

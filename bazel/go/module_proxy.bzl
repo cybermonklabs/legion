@@ -36,7 +36,7 @@ no package. go work sync and go mod tidy read more: the go.mod of versions that 
 makes to one module's requirements reaches, which depends on which packages import which. So the
 action also takes skeleton, the workspace's Go files cut after their imports (go_import_skeleton),
 and runs those two commands there as the check runs them on the sources, keeping what they fetch.
-The skeleton, not the sources, is its input, so an edit that changes no import leaves its key, and
+The skeleton, not the sources, is its input, so an edit below a file's imports leaves its key, and
 the tree, as they were. That check's verdict is whether a download adds a sum or a command changes
 a go.mod, so the action keeps what go downloads whether or not the checked-in sums pin it, and
 fails only where a command fails: go still verifies each zip and .mod against those sums, or

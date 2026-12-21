@@ -372,9 +372,10 @@ def images_targets():
     # files of those modules linked in, since go work sync and go mod tidy read their packages: from
     # //bazel/go:workspace_import_skeleton, the Go files of each module's tree (//packages/envoy:tree
     # holds packages/envoy/infra) cut after their imports, with their go.mod files, which is all of
-    # a package those two commands read. So a new import reaches the check, and an edit that changes
-    # no import leaves its key as it was. In the sandbox, with no network: its go is the declared go
-    # of the go_module_graph tool, whose one module source is @go_module_proxy_graph (MODULE.bazel):
+    # a package those two commands read. So a new import reaches the check, and an edit below a
+    # file's imports leaves its key as it was. In the sandbox, with no network: its go is the
+    # declared go of the go_module_graph tool, whose one module source is @go_module_proxy_graph
+    # (MODULE.bazel):
     # every module of each build list and every go.mod those two commands read, fetched by a build
     # action keyed on //:go_work and that skeleton, with go's caches under the test's own directory;
     # its jq is the declared jq.
