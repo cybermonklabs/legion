@@ -1938,6 +1938,13 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 			return false, err
 		}
 	}
+	// An attester's report decides only for the join it read and the head its review read: where
+	// the join holds an input's head no longer, or its own pull request left its joined head and the
+	// report is no fail of work on main alone, the task joins again for a fresh review (the workflow
+	// core's settleAttestations: joinedCurrent, left, rejoinAttester).
+	if reportStale(s, task, step.place, pulls.own, goesOn) {
+		return true, e.requeueJoin(ctx, tx, s.issue, s.plan, task)
+	}
 	if step.passed() {
 		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {
 			return false, err
@@ -1956,6 +1963,20 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 		return false, err
 	}
 	return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
+}
+
+// reportStale says whether the report of the review step at place of task, an attester on a plan
+// that attests, no longer decides that step: the join holds an input's head no longer
+// (joinedCurrent), or its own pull request, own, left the head the review read (its joined head)
+// and the report is not a fail of work on main alone (mergedFailure), as the workflow core's
+// settleAttestations rejoins an attester (core/workflow/attest.go: joinedCurrent, left,
+// mayRejoinAttester). A task that implements, or a step that attests nothing, is never stale here.
+func reportStale(s TaskScope, task record.PlanTask, place int, own *record.PullRequest, mergedFailure bool) bool {
+	if !s.plan.TaskAttestations || s.plan.Implements(task.Task) || len(s.plan.AttestedInputs(task.Task, place)) == 0 {
+		return false
+	}
+	left := own != nil && task.JoinedHead != "" && own.HeadSHA != task.JoinedHead
+	return !joinedCurrent(s.plan, task) || left && !mergedFailure
 }
 
 // passAttestedByReport keeps as a pass each read of an input that step, the reviewer's attesting
