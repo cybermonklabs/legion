@@ -71,8 +71,8 @@ func (a *AgentListener) priorWorkerTurns(ctx context.Context, run *goingrun.Clai
 	return turns, nil
 }
 
-// verifyWorkerEvidence is called immediately before each prose attempt, using
-// the same leased person-bound routes as the claim and the original read.
+// verifyWorkerEvidence rechecks the current lease, grant and saved sources
+// before a prose attempt or publication of a sourced reply or block.
 func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token string) *agentwire.Error {
 	request := agentwire.CallRequest{Run: run, LeaseToken: token}
 	caller, refusal := a.authorizeCall(ctx, request)

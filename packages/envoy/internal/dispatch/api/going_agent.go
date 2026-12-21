@@ -418,21 +418,30 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	if req.Step < 1 || req.Kind == "" || !json.Valid(req.Body) || !goingFramesValid(req.Frames) {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step needs a positive number, a kind, a JSON body and valid frames")
 	}
+	var reply, block bool
+	for _, frame := range req.Frames {
+		switch frame.Name {
+		case goingReplyFrame:
+			reply = true
+		case goingBlockFrame:
+			block = true
+		}
+	}
+	var prose struct {
+		Used *agentwire.Budget `json:"sourced_prose_used"`
+	}
+	if block || (reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil) {
+		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
+			return agentwire.StepAnswer{}, refusal
+		}
+	}
 	var whole *string
 	if len(req.Whole) != 0 {
 		text := string(req.Whole)
 		whole = &text
 	}
 	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames)}
-	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool { return f.Name == goingReplyFrame }) {
-		var prose struct {
-			Used *agentwire.Budget `json:"sourced_prose_used"`
-		}
-		if req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil {
-			if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
-				return agentwire.StepAnswer{}, refusal
-			}
-		}
+	if reply {
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
@@ -452,7 +461,9 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
-	if slices.ContainsFunc(req.Frames, isWorkerDraft) {
+	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool {
+		return f.Name == goingBlockFrame || isWorkerDraft(f)
+	}) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.FramesAnswer{}, refusal
 		}
