@@ -44,7 +44,11 @@
 // minutes. That hold is kept in the sweep's bucket (hold.go), so every sweep of the hook obeys it,
 // whichever process runs it, by its own clock; a sweep that finishes clear of it clears it, and a
 // sweep that reaches the floor of the App's budget its answers name (appBudgetReserve) holds every
-// sweep until GitHub resets that budget.
+// sweep until GitHub resets that budget. A build of Dispatch that ran the sweep itself held it by
+// Dispatch's GitHub rate limits in Postgres instead, so Dispatch carries the hold between the two
+// (Hold and CarryHold; cmd/dispatch's holdCarry): a limit that build met holds this
+// sweep, and this sweep's hold holds a Dispatch rolled back to that build. A carry never shortens
+// the hold, and takes the strikes of whichever strike is later (hold.carried).
 //
 // The running sweep lists GitHub's failed attempts back to the newest one the last sweep that ran
 // whole judged, by GitHub's own id and delivered_at (the cursor's judged), less listingLookback,

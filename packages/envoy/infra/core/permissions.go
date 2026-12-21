@@ -75,8 +75,9 @@ func DispatchDurables() []string {
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
 // envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
-// lane and the CI lane open. It also holds the webhook redelivery bucket's KV calls, which no
-// Dispatch path uses, for the broker's release order (natsgrant.Dispatch says why).
+// lane and the CI lane open. It also holds the webhook redelivery bucket's KV calls, which
+// Dispatch's carry of the sweep's rate-limit hold uses, and the broker's release order needs
+// (natsgrant.Dispatch says why).
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }

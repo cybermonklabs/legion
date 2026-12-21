@@ -672,11 +672,14 @@ func DispatchDurables() []string {
 // and every session's agent stream control subject. Subscribe: every session's agent stream
 // frames.
 //
-// The webhook redelivery bucket is the webhook listener's redelivery sweep's (webhookListener), and
-// no Dispatch path of this build opens it. This grant holds its KV calls all the same because the
-// pin mover moves the broker only to a release whose Dispatch grant contains the grant of every
-// Dispatch build that may serve (see the CI lane below), and Dispatch builds that run the sweep
-// themselves may still serve. Take them off only once no such build may.
+// The webhook redelivery bucket is the webhook listener's redelivery sweep's (webhookListener).
+// Dispatch of this build opens it only to carry the sweep's rate-limit hold to and from its GitHub
+// rate limits (cmd/dispatch, redelivery_hold.go): an open of the bucket as it is, its stream's
+// info, and a get, create and update of one key. This grant holds the bucket's KV calls all the
+// same because the pin mover moves the broker only to a release whose Dispatch grant contains the
+// grant of every Dispatch build that may serve (see the CI lane below), and Dispatch builds that
+// run the sweep themselves may still serve. Take them off only once no such build may, and this
+// build's carry is gone.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every

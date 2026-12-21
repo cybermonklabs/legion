@@ -3,6 +3,7 @@ package redeliver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -144,4 +145,47 @@ func (s *Sweeper) clearHold(revision uint64) {
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.Logger.Warn("webhook redelivery rate limit not cleared", append(s.hookAttrs(), "error", bucketErr(err))...)
 	}
+}
+
+// Hold is the hook's hold (hold) as another store carries it. Until is when a sweep may send
+// GitHub a request again; Strikes counts the limits met in the current run of them, and StruckAt
+// is the last of those, zero where no strike set the hold. Dispatch carries it between this bucket
+// and the GitHub rate limits it keeps in Postgres (cmd/dispatch, redelivery_hold.go), where a build
+// of Dispatch that ran the sweep itself kept its hold, so that neither sweep asks GitHub inside a
+// limit the other met while the sweep moves from Dispatch to the listener, or back after a rollback.
+type Hold struct {
+	Until    time.Time
+	Strikes  int
+	StruckAt time.Time
+}
+
+// CarryHold carries from into hook's hold in kv (hold.carried) and answers the hold kv keeps after
+// it, and whether the carry wrote it. The write is the compare-and-set every hold write is, read
+// again at a conflict (updateHold), so a strike a sweep writes meanwhile stands. It judges no
+// deadline: its caller carries only a limit still in force.
+func CarryHold(kv bus.KeyValue, hook string, from Hold) (Hold, bool, error) {
+	wrote := false
+	kept, err := (&Sweeper{Hook: hook, state: kv}).updateHold(func(current hold) (hold, bool) {
+		next, changed := current.carried(hold(from))
+		wrote = changed
+		return next, changed
+	})
+	if err != nil {
+		return Hold{}, false, fmt.Errorf("carry the redelivery hold: %w", bucketErr(err))
+	}
+	return Hold(kept), wrote, nil
+}
+
+// carried is h with from carried into it, and whether that changed it: the later Until of the two,
+// so a carry never shortens a hold, and the Strikes and StruckAt of the later strike, so it never
+// takes a run of strikes back to an older one. A from no later in either leaves h as it is.
+func (h hold) carried(from hold) (hold, bool) {
+	next := h
+	if from.Until.After(next.Until) {
+		next.Until = from.Until
+	}
+	if from.StruckAt.After(next.StruckAt) {
+		next.Strikes, next.StruckAt = from.Strikes, from.StruckAt
+	}
+	return next, !next.Until.Equal(h.Until) || !next.StruckAt.Equal(h.StruckAt)
 }

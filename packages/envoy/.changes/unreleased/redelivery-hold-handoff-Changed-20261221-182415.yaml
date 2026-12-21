@@ -1,0 +1,31 @@
+kind: Changed
+body: |-
+  Dispatch carries the webhook redelivery sweep's rate-limit hold between its GitHub rate limits in
+  Postgres (`github_rate_limits`) and the hold the listener's sweep keeps in the bucket
+  `envoy_webhook_redelivery`, so that neither sweep asks GitHub inside a limit the other met while
+  the sweep moves from Dispatch to the listener, or back after a rollback. Each Dispatch process
+  does it at start and every 30 seconds, with no lease, for the hook `DISPATCH_REDELIVERY_HOOK`
+  names (unset, the App hook; the setting is read again, and a value that is not a valid hook
+  refuses startup naming it). A limit still in force, by the database's clock, of an earlier
+  Dispatch sweep's backoff (scope `redelivery`, or `redelivery.<hook>`) or of the App (scope
+  `app`) goes into the bucket's `hold` (`<hook>.hold` for a named hook), which the listener's sweep
+  reads before every request. The bucket's `hold`, while in force, goes into the backoff's scope
+  alone, which a Dispatch rolled back to a build that ran the sweep reads before every request of
+  that sweep; it never goes into `app`, so it holds no other call of Dispatch's as the App. Each
+  carry keeps the later deadline and the strikes and `struck_at` of the later strike, so it
+  shortens no hold and continues the run of strikes it carries, writes nothing that changes
+  nothing (a row's `updated_at` stays), and carries nothing already past. Dispatch opens the
+  bucket as it is and creates none: in a deployment no sweep has run in there is nothing to carry.
+  A carried hold or limit is logged once, at INFO (`dispatch: webhook redelivery hold carried
+  from the GitHub rate limits into the listener's bucket`, or `... from the listener's bucket into
+  the GitHub rate limits`, with `hook`, `until` and `strikes`); a carry that fails is logged at
+  WARN (`dispatch: webhook redelivery hold not carried; the next pass carries it again`).
+
+  The order of a rollout: the broker and the hub take this release; Dispatch takes it, and no pod
+  of an earlier Dispatch serves; a minute later the listener's sweep is turned on
+  (`ENVOY_WEBHOOK_REDELIVERY=on`). Of a rollback: the listener's sweep is turned off, and no
+  listener pod that ran it serves; a minute later Dispatch is rolled back. The two sweeps never run
+  at once, and the minute covers two carries.
+time: 2026-12-21T18:24:15Z
+custom:
+  Issue: INFRA-3663

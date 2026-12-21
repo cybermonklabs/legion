@@ -108,6 +108,20 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
 	}
+	// The webhook redelivery sweep runs in the Envoy listener since this release, and an earlier
+	// Dispatch build ran it with its hold in the GitHub rate limits: each process carries the hold
+	// of the hook DISPATCH_REDELIVERY_HOOK names between those limits and the listener's bucket,
+	// at start and every holdCarryInterval, with no lease (holdCarry), so neither sweep asks GitHub
+	// inside a limit the other met, the rollout's and a rollback's alike.
+	if natsClient != nil {
+		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
+		slog.Info("dispatch: carrying the webhook redelivery hold between the GitHub rate limits and the listener's bucket",
+			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
+		// Woken loop with a pass at start and a due time every interval.
+		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass})
+	} else {
+		slog.Info("dispatch: webhook redelivery hold not carried: it needs NATS")
+	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {

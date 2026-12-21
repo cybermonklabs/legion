@@ -171,3 +171,49 @@ func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 		t.Fatalf("the strike shortened a limit still in force to %s, want the hour or so it had left", again.Wait)
 	}
 }
+
+// Dispatch carries the listener's webhook redelivery hold into the sweep's backoff here (Carry,
+// cmd/dispatch's holdCarry). A carry never shortens a limit, takes the strikes of whichever strike
+// is later, and writes nothing it does not change, so updated_at stays where it was and a Clear of
+// the row as read before it still deletes it. Here a strike of ten minutes takes a carry of a
+// shorter hold from a later strike: the row keeps its ten minutes and takes the later strike's
+// count and time. The same carry again writes nothing. A hold already past writes no row.
+func TestACarryShortensNoLimitAndWritesNothingItDoesNotChange(t *testing.T) {
+	store := New(storetest.Open(t).Pool)
+	if _, err := store.Strike(t.Context(), scope, 10*time.Minute); err != nil {
+		t.Fatalf("strike %s: %v", scope, err)
+	}
+	struck, found, err := store.Get(t.Context(), scope)
+	if err != nil || !found {
+		t.Fatalf("read %s back: found=%v err=%v", scope, found, err)
+	}
+	later, shorter := struck.StruckAt.Add(time.Second), struck.Until.Add(-9*time.Minute)
+	wrote, err := store.Carry(t.Context(), scope, shorter, 4, later)
+	if err != nil || !wrote {
+		t.Fatalf("the carry of a later strike wrote %v (%v), want the row written", wrote, err)
+	}
+	carried, _, err := store.Get(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("read %s back: %v", scope, err)
+	}
+	if !carried.Until.Equal(struck.Until) || carried.Strikes != 4 || !carried.StruckAt.Equal(later) {
+		t.Fatalf("the carry left until %s, %d strikes, struck at %s; want the strike's until %s, and the carried 4 strikes at %s",
+			carried.Until, carried.Strikes, carried.StruckAt, struck.Until, later)
+	}
+	wrote, err = store.Carry(t.Context(), scope, shorter, 4, later)
+	if err != nil || wrote {
+		t.Fatalf("the same carry again wrote %v (%v), want nothing written", wrote, err)
+	}
+	if again, _, err := store.Get(t.Context(), scope); err != nil || !again.updatedAt.Equal(carried.updatedAt) {
+		t.Fatalf("the same carry again moved updated_at from %s to %s (%v)", carried.updatedAt, again.updatedAt, err)
+	}
+
+	const ended = "redelivery.ended"
+	past := time.Now().Add(-time.Minute)
+	if wrote, err := store.Carry(t.Context(), ended, past, 2, past.Add(-time.Minute)); err != nil || wrote {
+		t.Fatalf("the carry of a hold that ended wrote %v (%v), want nothing written", wrote, err)
+	}
+	if limit, found, err := store.Get(t.Context(), ended); err != nil || found {
+		t.Fatalf("the carry of a hold that ended left the row %+v (%v)", limit, err)
+	}
+}

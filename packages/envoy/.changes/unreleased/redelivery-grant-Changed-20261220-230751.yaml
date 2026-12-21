@@ -8,9 +8,10 @@ body: |-
   `natsgrant.WebhookListenerHost` and `core.WebhookListenerHostPermissions` (a `gcp:NatsHub` user
   with `listenerMachineId` and `githubWebhook`) hold them after the listener's own calls and before
   the `ENVOY_CI_EVENTS` calls. No other listener's grant, the edge listener's included, holds a
-  subject of the bucket. `natsgrant.Dispatch` and `core.DispatchPermissions` keep the same calls,
-  which no Dispatch path uses, because the pin mover moves the broker only to a release whose
-  Dispatch grant contains the grant of every Dispatch build that may serve. Upgrading a VM hub with
+  subject of the bucket. `natsgrant.Dispatch` and `core.DispatchPermissions` keep the same calls:
+  this release's Dispatch opens the bucket to carry the sweep's rate-limit hold to and from its
+  GitHub rate limits, and the pin mover moves the broker only to a release whose Dispatch grant
+  contains the grant of every Dispatch build that may serve. Upgrading a VM hub with
   a `githubWebhook` user replaces its VM once; a clustered hub reloads its users. A listener that
   runs the sweep (`ENVOY_WEBHOOK_REDELIVERY=on`) under an earlier release's grant has every call on
   the bucket refused, so the broker and the hub take this release before the sweep is turned on.
