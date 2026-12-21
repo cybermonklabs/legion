@@ -3,25 +3,23 @@
 // Pi's RPC frames to the shim on its stdin and stdout and Claude Code's stream-json to the
 // `claude -p` it runs, so the daemon's worker stream, the shim and supervision stay as they are:
 //
-//   - a `prompt` becomes a user message and starts a turn (`agent_start`); a prompt that arrives
-//     during a turn is acknowledged and then refused the way Oh My Pi refuses it ("Agent is already
-//     processing"), which the daemon takes back uncharged and sends again at the turn's end;
+//   - a task reaches Claude Code as an Envoy delivery over the inbox (below), never as a frame:
+//     between turns a delivery starts one (`agent_start`), during a turn it waits for the next
+//     step, and the card Oh My Pi writes for an Envoy card it takes is written when Claude Code
+//     takes the delivery, inside the turn that took it;
 //   - `get_state` and `negotiate_protocol` are the bridge's own to answer;
-//   - every other request that names an id, `abort` among them, is answered with a refusal naming
-//     the frame type the bridge does not support;
+//   - every other request that names an id, `prompt` and `abort` among them, is answered with a
+//     refusal naming the frame type the bridge does not support;
 //   - each user message's `result` ends one step of the turn, and the turn ends (`agent_end`) once
-//     no Envoy delivery waits or a stop is pending, with a `prompt_result` behind the `agent_end`
-//     of a turn a `prompt` started, which is what names the prompt that turn ran;
+//     no Envoy delivery waits or a stop is pending;
 //   - a turn Claude Code starts by itself, when a background task it had left running finishes, is
 //     a turn of the daemon's too: the `system` `init` line Claude Code writes at the start of every
 //     turn starts a turn (`agent_start`) between turns only outside startup hold and a command's
 //     init allowance (`systemInit`), and that turn's one `result` is `agent_end`. Claude Code's
 //     background tasks are on under either runtime (`claudelaunch.Environment`), so a role may
 //     leave work running past a turn's end and read its result in the turn it starts.
-//   - a turn the provider failed ends with an error in that `prompt_result`, and a turn that
-//     ended any other way with none (bridge.go's result). Supervise resends the task only for
-//     an error that can clear, and fails the claim on one that cannot. A turn with no error is
-//     one the daemon may retire the task on.
+//   - every turn the bridge ends is reported to the daemon, refused where the provider failed it
+//     and clean otherwise (turnoutcome.go), and that report is what the daemon judges the turn by.
 //
 // The bridge is transport: the phase-stall machine — a worker whose turn ends with its phase still
 // open is reminded — runs in the pane's `legion` MCP server
@@ -33,8 +31,8 @@
 // as user turns over the inbox socket the bridge opens and names to Claude Code, and so to its MCP
 // servers, as LEGION_CLAUDE_INBOX (inbox.go), since Claude Code's print mode delivers no channel
 // notification.
-// A resumed session starts with a transcript-neutral `initialize`; both starts hold prompts and
-// deliveries until ready.
+// A resumed session starts with a transcript-neutral `initialize`; both starts hold deliveries
+// until ready.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as

@@ -38,36 +38,18 @@ var (
 // a shim's failed enrollment, token read or workspace read. The connection is fine; the agent said
 // no.
 //
-// A refused prompt is runtime.ErrPromptRefused and a refused token request
-// runtime.ErrTokenRefused. No other refusal is either — a refused negotiation ahead of the
-// prompt, a refused get_state — so the match is on the command rather than an unconditional
-// Unwrap. OMP's refusal of a workspace read is runtime.ErrShimCannotReadWorkspace through the
-// error that wraps it (WorkspaceWork), never through the refusal itself, since the shim's own
-// refusal of that read is a refusal of the same command.
-//
-// Outcome is the member of the closed set (runtime.Outcome) this refusal is, minted here from the
-// frame that carried it, since this is where the daemon reads the far side's answer: a refused
-// prompt is PromptRefusalOutcome of its code, and every other refusal carries none. Whether it
-// charges a budget is supervise.Charges's alone.
+// A refusal of a token request is runtime.ErrTokenRefused. A workspace-read refusal from
+// Oh My Pi is wrapped as runtime.ErrShimCannotReadWorkspace only at WorkspaceWork, since the
+// shim's own refusal of a read uses the same command.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
 	Reason  string
-	Outcome runtime.Outcome
 }
 
-// refusal is the far side refusing command in reason's words, with code the machine-readable
-// reason it gave beside them ("" for none, as no shim's own answer gives one), and the outcome
-// that refusal is. Every refusal the far side words is built here. Under a pane user the far side
-// is the pane's own shim, which a pane runs and writes as long a reason as it likes, so the words
-// are cut as every error a pane-user process writes is (paneuser.CutText) before a log line, the
-// refusal's error or the claim's record reads them.
-func (c *Conn) refusal(command, reason, code string) *RefusedError {
-	refused := &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
-	if command == shimwire.TypePrompt {
-		refused.Outcome = c.promptRefusal(refused.Reason, code)
-	}
-	return refused
+// A pane can supply unbounded refusal text; cut it before it reaches a log or a claim record.
+func (c *Conn) refusal(command, reason string) *RefusedError {
+	return &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
 }
 
 func (e *RefusedError) Error() string {
@@ -80,80 +62,12 @@ func (e *RefusedError) Error() string {
 // RefusalReason is the words the far side refused with (runtime.RefusalReason).
 func (e *RefusedError) RefusalReason() string { return e.Reason }
 
-// RefusalOutcome is the outcome this refusal was minted as, which the supervisor reads from the
-// send's error rather than from its words (runtime.RefusalOutcome).
-func (e *RefusedError) RefusalOutcome() runtime.Outcome { return e.Outcome }
-
 func (e *RefusedError) Is(target error) bool {
 	switch target {
-	case runtime.ErrPromptRefused:
-		return e.Command == shimwire.TypePrompt
 	case runtime.ErrTokenRefused:
 		return e.Command == shimwire.TypeAgentSecretsToken
 	}
 	return false
-}
-
-// PromptRefusalOutcome is the outcome a refusal of a prompt is, read from the machine-readable
-// code beside it: runtime.OutcomeAgentBusy where the code is shimwire.CodeSessionBusy, the agent
-// saying it is busy (each refusal that code covers); runtime.OutcomePromptRefused for any other
-// code; and runtime.OutcomeUnrecognised for a refusal with no code, which names nothing the daemon
-// can tell apart. It reads both refusal frames of a prompt, before its acknowledgement
-// (RefusedError) and after it (LateRefusal).
-//
-// The refusal's words are never read to decide. They are a sentence for a person, free to change
-// with any release of the agent, and an outcome read from them would fail without a sound when
-// they did: a busy agent would be retired for being busy. An agent that says it is busy in words
-// alone is therefore unrecognised here, and charged (supervise.Charges) unless the daemon's own
-// record or the agent's get_state shows it in a turn (supervise's agentRefusalOutcome);
-// promptRefusal logs each such refusal so the mismatch is seen.
-func PromptRefusalOutcome(code string) runtime.Outcome {
-	switch code {
-	case shimwire.CodeSessionBusy:
-		return runtime.OutcomeAgentBusy
-	case "":
-		return runtime.OutcomeUnrecognised
-	}
-	return runtime.OutcomePromptRefused
-}
-
-// promptRefusal is PromptRefusalOutcome of a prompt refusal this connection read, after logging
-// it if it carries no code (logCodeless).
-func (c *Conn) promptRefusal(reason, code string) runtime.Outcome {
-	if code == "" {
-		c.logCodeless(reason)
-	}
-	return PromptRefusalOutcome(code)
-}
-
-// codelessEvery is how often at most a connection logs a prompt refusal or failure that carries
-// no machine-readable code. An Oh My Pi release that gives its busy refusal of a prompt no code
-// sends one for every prompt that meets a running turn, so a line for each would bury the log; the
-// first on a connection is always written, and each later line counts the ones it did not write.
-const codelessEvery = time.Minute
-
-// logCodeless writes, at warn and at most once per codelessEvery on this connection, that the
-// agent refused or failed a prompt with no code: that is charged whatever its words say, unless
-// the daemon's own record or the agent's get_state shows the agent in a turn, so an agent that
-// says it is busy in words alone and shows neither is charged for being busy. The words are logged
-// for the person who reads the line, and compared with nothing. The hello names no release of the
-// agent, so the line names what the connection knows of it: the RPC protocol it speaks.
-func (c *Conn) logCodeless(reason string) {
-	c.mu.Lock()
-	now := time.Now()
-	if !c.codelessAt.IsZero() && now.Sub(c.codelessAt) < codelessEvery {
-		c.codelessUnlogged++
-		c.mu.Unlock()
-		return
-	}
-	unlogged := c.codelessUnlogged
-	c.codelessAt, c.codelessUnlogged = now, 0
-	c.mu.Unlock()
-	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is charged unless "+
-		"the daemon's record or the agent's get_state shows it in a turn: Legion reads a busy answer from code "+
-		"session_busy and never from a refusal's words (dispatch://INFRA-3538)",
-		"claim", c.claim, "error", reason, "agent", fmt.Sprintf("RPC protocol v%d, release not named by the hello", protocolVersion),
-		"unloggedSinceLast", unlogged)
 }
 
 // The RPC protocol version the daemon speaks: v2 is the one with rpc_chunk, without which OMP
@@ -184,22 +98,9 @@ type Conn struct {
 	events      *eventQueue
 
 	mu      sync.Mutex
-	pending map[string]pendingRequest
-	// acked is the prompt OMP last answered `{success:true}` on this connection, until its turn
-	// ends or another prompt supersedes it: the only prompt a later `{success:false}` can take
-	// back (worker-rpc.ts:359-368). It is set by the reader when the answer is read, so it
-	// follows wire order rather than the order the waiting goroutine wakes in.
-	acked *ackedPrompt
-	// sent holds the request ids of the prompts this connection wrote. A prompt refusal naming one
-	// it did not write was replayed from the shim's backlog, answering a prompt an earlier
-	// connection sent (promptDelivery).
-	sent map[string]struct{}
-	// unanswered maps the request id of each prompt this connection wrote and stopped waiting on,
-	// its wait run out before any answer came, to the delivery it carried, until an answer to it
-	// comes: a refusal then is the prompt's own, late, and says it ran no turn (answer).
-	unanswered map[string]string
-	closed     bool
-	done       chan struct{}
+	pending map[string]chan shimwire.Frame
+	closed  bool
+	done    chan struct{}
 	// workspaceUnread is the error of OMP's refusal of a workspace read on this connection: the
 	// shim was built before the read (runtime.ErrShimCannotReadWorkspace). It is nil until that
 	// answer comes, and then set once. Each later read returns it and writes nothing
@@ -212,26 +113,11 @@ type Conn struct {
 	// frame; a later read then takes no slot.
 	workspaceAsking   chan struct{}
 	workspaceAnswered bool
-	// codelessAt is when this connection last logged a prompt refusal with no code, and
-	// codelessUnlogged how many it has met since then without a line (logCodeless).
-	codelessAt       time.Time
-	codelessUnlogged int
 
 	// negotiation is a one-slot semaphore rather than a mutex so a request queued behind another
 	// goroutine's negotiation still answers to its own context.
 	negotiation chan struct{}
 	negotiated  bool
-}
-
-type pendingRequest struct {
-	answer chan shimwire.Frame
-	// deliveryID is set for a prompt, and names the delivery a late refusal would take back.
-	deliveryID string
-}
-
-type ackedPrompt struct {
-	requestID  string
-	deliveryID string
 }
 
 func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
@@ -242,9 +128,7 @@ func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog
 		rpcTimeout:      rpcTimeout,
 		log:             log,
 		events:          events,
-		pending:         map[string]pendingRequest{},
-		sent:            map[string]struct{}{},
-		unanswered:      map[string]string{},
+		pending:         map[string]chan shimwire.Frame{},
 		done:            make(chan struct{}),
 		workspaceAsking: make(chan struct{}, 1),
 		negotiation:     make(chan struct{}, 1),
@@ -264,65 +148,25 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 		return nil
 	}
 	id := rand.Text()
-	if _, err := c.call(ctx, shimwire.NegotiateProtocol{ID: id, ProtocolVersion: protocolVersion}, id, ""); err != nil {
+	if _, err := c.call(ctx, shimwire.NegotiateProtocol{ID: id, ProtocolVersion: protocolVersion}, id); err != nil {
 		return err
 	}
 	c.negotiated = true
 	return nil
 }
 
-// Prompt hands OMP a task and returns on its acknowledgement — which is not delivery: OMP
-// answers `{success:true}` before the turn starts, and the turn is observed on Events(). OMP
-// refusing the prompt is a *RefusedError that is runtime.ErrPromptRefused; every other failure —
-// ErrClosed, runtime.ErrNoAnswer, the context, a refused negotiation — is transport and is not.
-// A wait that runs out after the prompt's frame was written is runtime.ErrPromptUnanswered as
-// well as its own cause: the prompt went out, and Oh My Pi may still run it. A negotiation that
-// times out comes before that write and is not. Nor is a bound that runs out while the prompt
-// waits for the writer or is written, since the request's bound covers both (request).
-func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	if deliveryID == "" {
-		return "", fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
-	}
-	if err := c.Negotiate(ctx); err != nil {
-		return "", err
-	}
-	id := deliveryID + promptIDSeparator + rand.Text()
-	_, err := c.call(ctx, shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}, id, deliveryID)
-	var written *writtenError
-	if errors.As(err, &written) && (errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)) {
-		return id, fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
-	}
-	return id, err
-}
-
 // Sequence is the order the listener registered this connection in (Listener.register).
 func (c *Conn) Sequence() uint64 { return c.seq }
 
-// promptIDSeparator ends the delivery id a prompt's request id begins with. OMP's answer carries
-// only the request id, and a refusal it gave while no daemon was connected reaches a later
-// connection, which never sent that request; the id is how that refusal still names its delivery.
-// The random suffix Prompt appends never holds the separator, and neither does either kind of
-// delivery id the daemon makes: random text, or an outbox row's `outbox:<row>`.
-const promptIDSeparator = "."
-
-// promptDelivery is the delivery a prompt's request id names, or "" for an id no prompt carried.
-// It splits at the last separator, the one Prompt put before its own suffix.
-func promptDelivery(requestID string) string {
-	at := strings.LastIndex(requestID, promptIDSeparator)
-	if at < 0 {
-		return ""
-	}
-	return requestID[:at]
-}
-
 // GetState asks OMP whether a turn is running. An answer that does not say is an error, never
-// "not streaming": a restart decides between confirming a delivery and re-sending it on this.
+// "not streaming": the supervisor ends a turn whose end it did not read on that answer
+// (supervise's askTurnOver).
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
 		return runtime.ConnState{}, err
 	}
 	id := rand.Text()
-	response, err := c.call(ctx, shimwire.GetState{ID: id}, id, "")
+	response, err := c.call(ctx, shimwire.GetState{ID: id}, id)
 	if err != nil {
 		return runtime.ConnState{}, err
 	}
@@ -340,8 +184,8 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 
 // Compact shortens Oh My Pi's session context with a handoff (shimwire.Handoff), and never with
 // Oh My Pi's `compact`, whose summary request Anthropic's classifier refuses for a long Claude
-// session (dispatch://INFRA-5798). The shim answers nothing of it and forwards it as it forwards
-// a prompt, so the answer is Oh My Pi's own `response` to the command, read by handoffResult.
+// session. The shim answers nothing of it and forwards it to Oh My Pi
+// unchanged, so the answer is Oh My Pi's own `response` to the command, read by handoffResult.
 // `success: false` is a handoff Oh My Pi refused — one asked for while a turn runs, a session with
 // nothing to hand off, a model call that failed — which is a *RefusedError carrying Oh My Pi's
 // reason (runtime.RefusalReason reads the words).
@@ -357,7 +201,7 @@ func (c *Conn) Compact(ctx context.Context, customInstructions string, bound tim
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	response, err := c.callWithin(ctx, frame, id, "", bound)
+	response, err := c.callWithin(ctx, frame, id, bound)
 	if err != nil {
 		return err
 	}
@@ -450,7 +294,7 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 	if err := frame.Validate(); err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
+	answer, err := c.request(ctx, frame, id, timeout+c.rpcTimeout)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
@@ -466,14 +310,14 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		case err != nil:
 			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		case refused != "":
-			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
+			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused)
 		}
 		return work, nil
 	case shimwire.Response:
 		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
 		// it does not know.
 		if !answer.Success {
-			refused := c.refusal(shimwire.TypeWorkspaceWork, answer.Error, answer.Code)
+			refused := c.refusal(shimwire.TypeWorkspaceWork, answer.Error)
 			c.mu.Lock()
 			if c.workspaceUnread == nil {
 				c.workspaceUnread = fmt.Errorf("%w: %w", refused, runtime.ErrShimCannotReadWorkspace)
@@ -527,7 +371,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	answer, err := c.request(ctx, frame, id, "", c.rpcTimeout)
+	answer, err := c.request(ctx, frame, id, c.rpcTimeout)
 	if err != nil {
 		return err
 	}
@@ -536,10 +380,10 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 		if answer.OK {
 			return nil
 		}
-		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, "")
+		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
-			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, answer.Code)
+			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error)
 		}
 	}
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsEnrollment, answer.FrameType())
@@ -550,7 +394,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 // it to OMP, whose unknown-command answer is a refusal like the shim's own.
 func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	id := rand.Text()
-	answer, err := c.request(ctx, shimwire.AgentSecretsToken{ID: id}, id, "", c.rpcTimeout)
+	answer, err := c.request(ctx, shimwire.AgentSecretsToken{ID: id}, id, c.rpcTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -559,10 +403,10 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 		if answer.OK {
 			return answer.PodToken, nil
 		}
-		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, "")
+		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
-			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, answer.Code)
+			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error)
 		}
 	}
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
@@ -579,7 +423,7 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
 	}
 	id := rand.Text()
-	answer, err := c.request(ctx, shimwire.ModelTotals{ID: id}, id, "", 0)
+	answer, err := c.request(ctx, shimwire.ModelTotals{ID: id}, id, 0)
 	if err != nil {
 		return runtime.LaunchTotals{}, err
 	}
@@ -589,12 +433,12 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error)
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
+			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
@@ -616,16 +460,16 @@ func cutTotals(totals shimwire.Totals) shimwire.Totals {
 
 // call is a request OMP answers with a response to the same command, successful, within the RPC
 // timeout.
-func (c *Conn) call(ctx context.Context, frame shimwire.Frame, id, deliveryID string) (shimwire.Response, error) {
-	return c.callWithin(ctx, frame, id, deliveryID, c.rpcTimeout)
+func (c *Conn) call(ctx context.Context, frame shimwire.Frame, id string) (shimwire.Response, error) {
+	return c.callWithin(ctx, frame, id, c.rpcTimeout)
 }
 
 // callWithin is call bounded by the request's own wait rather than the RPC timeout: the bound a
 // command whose work is not a frame the far side answers at once carries (Compact). The command a
 // response names is the far side's to write, so the error of a response to another command
 // quotes it cut (paneuser.CutText).
-func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Response, error) {
-	answer, err := c.request(ctx, frame, id, deliveryID, bound)
+func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Response, error) {
+	answer, err := c.request(ctx, frame, id, bound)
 	if err != nil {
 		return shimwire.Response{}, err
 	}
@@ -638,7 +482,7 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 		return shimwire.Response{}, fmt.Errorf("worker-stream: %s %s answered by a %s response", c.claim, command, paneuser.CutText(response.Command))
 	}
 	if !response.Success {
-		return shimwire.Response{}, c.refusal(command, response.Error, response.Code)
+		return shimwire.Response{}, c.refusal(command, response.Error)
 	}
 	return response, nil
 }
@@ -646,9 +490,8 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 // request writes frame and waits for the frame that answers id. One context bounds the whole
 // request: its wait for the writer, its write and its wait for the answer. That context is the
 // caller's, narrowed by bound where bound is above 0. A bound of 0 leaves the caller's context
-// alone. A wait for the answer that the context ends is a *writtenError, since only then was the
-// frame written whole.
-func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
+// alone.
+func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, bound, runtime.ErrNoAnswer)
@@ -660,12 +503,7 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		c.mu.Unlock()
 		return nil, fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), ErrClosed)
 	}
-	c.pending[id] = pendingRequest{answer: answer, deliveryID: deliveryID}
-	if deliveryID != "" {
-		c.sent[id] = struct{}{}
-		// A new prompt supersedes the last one's claim to a late refusal (worker-rpc.ts:450).
-		c.acked = nil
-	}
+	c.pending[id] = answer
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -690,30 +528,17 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		return nil, fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)
 	case <-ctx.Done():
 		// An answer the reader took at the moment the wait ran out is on its way and is the
-		// answer; with none, the prompt's later answer is recorded as late (Conn.unanswered).
+		// answer.
 		c.mu.Lock()
 		_, still := c.pending[id]
 		delete(c.pending, id)
-		if still && deliveryID != "" {
-			c.unanswered[id] = deliveryID
-		}
 		c.mu.Unlock()
 		if !still {
 			return <-answer, nil
 		}
-		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))}
+		return nil, fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))
 	}
 }
-
-// writtenError is a request's failure after its frame was written whole: the context ended the
-// wait for the answer. Its text and chain are its cause's. Prompt reads it, since only a prompt
-// whose frame was written may still run (runtime.ErrPromptUnanswered). The same bound also ends a
-// wait for the writer and a write, so the bound's error alone does not say the frame was written.
-type writtenError struct{ err error }
-
-func (e *writtenError) Error() string { return e.err.Error() }
-
-func (e *writtenError) Unwrap() error { return e.err }
 
 // write writes a frame outside a request. No context bounds it, so the RPC timeout of
 // connWriter.WriteContext bounds its write.
@@ -782,74 +607,39 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 // the fingerprint of its arguments (ToolStep), which is everything the supervisor records of
 // them and the only thing computed here: their text stops at this reader, so no queue of the
 // daemon's holds a credential a shell command carried. An assistant message's end is pushed as
-// the model that answered and nothing of its text (answeredBy). OMP's other events — message
-// updates, errors — are not facts the daemon supervises on, and are dropped, except an extension's
-// failure, which leaves the agent running without what the extension gives it (the Legion
-// plugin's tool, when its session_start fails) and is on no other record the daemon reads, so it
-// is logged.
-//
-// A prompt_result whose request id names no delivery is dropped: every prompt this daemon sends
-// carries one (Prompt), so such a frame answers a `prompt` command something else wrote.
+// the model that answered and why it stopped, and nothing of its text (answeredBy); an Envoy
+// card's end as the event id it names (CardTaken), which is how the daemon learns the agent took
+// a task it published. OMP's other events — message updates, errors, a prompt_result — are not
+// facts the daemon supervises on, and are dropped, except an extension's failure, which leaves
+// the agent running without what the extension gives it (the Legion plugin's tool, when its
+// session_start fails) and is on no other record the daemon reads, so it is logged.
 //
 // Under a pane user every frame is the pane's own shim's to write, so each text of a frame that an
-// event carries on, which the supervisor logs and the store keeps — a delivery id, a tool's name
-// and its call id, a prompt's reason and its error's provider, model and code, the model that
-// answered, the models a launch's totals name — is cut as a refusal's words are (paneuser.CutText),
-// naming the bytes it cut, before any reader of the event reads it. A cut leaves every text
-// within paneuser.LineKept as it is but for a URL's credentials and query, which it takes out
-// (redact.URLCredentials) and which no id, name or code the daemon or a real agent writes holds,
-// so none of those changes, and no comparison of one does. A text that only a line of this
-// reader's own logs is cut on that line (paneuser.CutAttrs).
+// event carries on, which the supervisor logs and the store keeps — a tool's name and its call id,
+// a card's event id, the model that answered and why it stopped, the models a launch's totals
+// name — is cut as a refusal's words are (paneuser.CutText), naming the bytes it cut, before any
+// reader of the event reads it. A cut leaves every text within paneuser.LineKept as it is but for
+// a URL's credentials and query, which it takes out (redact.URLCredentials) and which no id, name
+// or code the daemon or a real agent writes holds, so none of those changes, and no comparison of
+// one does. A text that only a line of this reader's own logs is cut on that line
+// (paneuser.CutAttrs).
 //
 // A launch's last model totals are pushed as FinalTotals. A model_totals_final frame that is not
 // valid is dropped, with one line naming the claim.
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
-		c.events.push(TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID)})
+		c.events.push(TurnStart{Claim: c.claim})
 	case shimwire.AgentEnd:
-		c.mu.Lock()
-		c.acked = nil
-		c.mu.Unlock()
-		c.events.push(TurnEnd{Claim: c.claim})
+		c.events.push(TurnEnd{Claim: c.claim, Terminal: frame.Terminal()})
 	case shimwire.ToolExecutionStart:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			ArgsBytes: len(frame.Args), ArgsHash: stepArgsHash(frame.Args), ConnSequence: c.seq})
 	case shimwire.ToolExecutionEnd:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			End: true, ConnSequence: c.seq})
-	case shimwire.PromptResult:
-		if delivery := promptDelivery(frame.ID); delivery != "" {
-			event := PromptResult{
-				Claim: c.claim, DeliveryID: paneuser.CutText(delivery), AgentInvoked: frame.AgentInvoked, Status: frame.Status, Error: paneuser.CutText(frame.Reason()),
-				TurnSequence: frame.TurnSequence, Generation: c.generation,
-			}
-			if frame.Error != nil {
-				// Oh My Pi's error object, not the message alone: the structured members are what
-				// a failure is judged on, its class (Code) among them.
-				event.Retryable = frame.Error.Retryable
-				event.HTTPStatus = frame.Error.HTTPStatus
-				event.Provider = paneuser.CutText(frame.Error.Provider)
-				event.Model = paneuser.CutText(frame.Error.Model)
-				event.Code = paneuser.CutText(frame.Error.Code)
-			}
-			if !frame.AgentInvoked {
-				// A prompt that ran no turn says why with the code a refusal would carry, the busy
-				// code among them (PromptRefusalOutcome); any other code, or none, is a prompt that
-				// ran no turn and names no turn of the agent's own. A failure with no code is
-				// logged as a refusal with none is (logCodeless).
-				event.Outcome = runtime.OutcomeNoTurnRun
-				if frame.Error != nil && event.Code == "" {
-					c.logCodeless(event.Error)
-				}
-				if PromptRefusalOutcome(event.Code) == runtime.OutcomeAgentBusy {
-					event.Outcome = runtime.OutcomeAgentBusy
-				}
-			}
-			c.events.push(event)
-		}
 	case shimwire.Response:
-		c.answer(frame)
+		c.answer(frame.ID, frame)
 	case shimwire.Raw:
 		switch frame.Type {
 		case "extension_error":
@@ -864,18 +654,18 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 			c.log.Warn("worker-stream: an extension of the worker's Oh My Pi failed", append([]any{"claim", c.claim},
 				paneuser.CutAttrs("extension", event.ExtensionPath, "event", event.Event, "error", event.Error)...)...)
 		case "message_end":
-			if answered, ok := c.answeredBy(frame.JSON); ok {
-				c.events.push(answered)
+			if event, ok := c.messageEnd(frame.JSON); ok {
+				c.events.push(event)
 			}
 		}
 	case shimwire.AgentSecretsEnrollmentResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.AgentSecretsTokenResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.WorkspaceWorkResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.ModelTotalsFinal:
 		if err := frame.Validate(); err != nil {
 			c.log.Warn("worker-stream: dropped a model_totals_final frame that is not valid", "claim", c.claim, "error", err)
@@ -898,11 +688,45 @@ func stepArgsHash(args []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// answeredBy is the Answered a message_end read on this connection makes, under the connection's
-// claim and the generation its hello was registered for: an assistant message whose message.model
-// is set and is not shimwire.SyntheticModel. A user's message, a tool's result and a message no
-// model wrote answer nothing, and neither does a frame that is not the shape Oh My Pi writes
-// (internal/testbin's omp frames, omp://rpc.md).
+// envoyCardType is the customType pi-envoy writes each Envoy card it hands its host under
+// (packages/pi-envoy's handCard), and the Claude Code bridge writes the card it takes under.
+const envoyCardType = "envoy-message"
+
+// messageEnd is the event a message_end read on this connection makes, read in one pass over the
+// frame: an Envoy card's (CardTaken), or an assistant message's (answeredBy); any other message,
+// or a frame that is not the shape Oh My Pi writes (internal/testbin's omp frames,
+// omp://rpc.md), makes none. A card names its Envoy message by message.details.event_id; one
+// that names none (a local notice pi-envoy writes under the same type) makes none.
+func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
+	var frame struct {
+		Message struct {
+			Role       string `json:"role"`
+			CustomType string `json:"customType"`
+			Details    struct {
+				EventID string `json:"event_id"`
+			} `json:"details"`
+			Provider   string `json:"provider"`
+			Model      string `json:"model"`
+			StopReason string `json:"stopReason"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(raw, &frame) != nil {
+		return nil, false
+	}
+	m := frame.Message
+	if m.Role == "custom" {
+		if m.CustomType != envoyCardType || m.Details.EventID == "" {
+			return nil, false
+		}
+		return CardTaken{Claim: c.claim, EventID: paneuser.CutText(m.Details.EventID)}, true
+	}
+	return c.answeredBy(m.Role, m.Provider, m.Model, m.StopReason)
+}
+
+// answeredBy is the Answered an assistant message_end read on this connection makes, under the
+// connection's claim and the generation its hello was registered for: an assistant message whose
+// message.model is set and is not shimwire.SyntheticModel. A user's message, a tool's result and a
+// message no model wrote answer nothing.
 //
 // A message whose provider or model holds U+0000 did answer, with a model no store can keep
 // (PostgreSQL's text and jsonb refuse that character), and the model an answer names is written
@@ -912,109 +736,39 @@ func stepArgsHash(args []byte) string {
 // with one line naming the claim and the field, never its text. So the model that answered before
 // it is not the last one, and the step's record names no model, as for an agent that named none.
 // Every other provider and model is cut as every text of a frame that an event carries on is
-// (dispatch).
-func (c *Conn) answeredBy(raw json.RawMessage) (Answered, bool) {
-	var frame struct {
-		Message struct {
-			Role     string `json:"role"`
-			Provider string `json:"provider"`
-			Model    string `json:"model"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(raw, &frame) != nil {
-		return Answered{}, false
-	}
-	m := frame.Message
-	if m.Role != "assistant" || m.Model == "" || m.Model == shimwire.SyntheticModel {
-		return Answered{}, false
+// (dispatch), and so is the stop reason.
+func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool) {
+	if role != "assistant" || model == "" || model == shimwire.SyntheticModel {
+		return nil, false
 	}
 	var unstorable []string
-	if strings.ContainsRune(m.Provider, 0) {
+	if strings.ContainsRune(provider, 0) {
 		unstorable = append(unstorable, "message.provider")
 	}
-	if strings.ContainsRune(m.Model, 0) {
+	if strings.ContainsRune(model, 0) {
 		unstorable = append(unstorable, "message.model")
 	}
-	answered := Answered{Claim: c.claim, Generation: c.generation}
+	answered := Answered{Claim: c.claim, Generation: c.generation, StopReason: paneuser.CutText(stopReason)}
 	if len(unstorable) > 0 {
 		c.log.Warn("worker-stream: dropped the model a message_end named: it holds U+0000, which no store can keep",
 			"claim", c.claim, "field", strings.Join(unstorable, " and "))
 		return answered, true
 	}
-	answered.Provider, answered.Model = paneuser.CutText(m.Provider), paneuser.CutText(m.Model)
+	answered.Provider, answered.Model = paneuser.CutText(provider), paneuser.CutText(model)
 	return answered, true
 }
 
-// answerShim hands a frame the shim answered itself to the request waiting on its id; one nobody
-// waits on any longer (its request timed out) is dropped.
-func (c *Conn) answerShim(id string, frame shimwire.Frame) {
+// answer hands a frame that answers a request — Oh My Pi's response, or a result the shim
+// answered itself — to the request waiting on its id; one nobody waits on any longer (its request
+// timed out, or an earlier connection sent it and the shim's backlog replayed the answer) is
+// dropped.
+func (c *Conn) answer(id string, frame shimwire.Frame) {
 	c.mu.Lock()
-	request, waiting := c.pending[id]
+	answer, waiting := c.pending[id]
 	delete(c.pending, id)
 	c.mu.Unlock()
 	if waiting {
-		request.answer <- frame
-	}
-}
-
-// answer routes a response to the request waiting on its id. One nobody is waiting on is either
-// a success for a request that gave up — the shim fans OMP's one answer out to every request id
-// of a retried delivery (worker-shim.ts:254-270), and a retry's earlier ids are long abandoned —
-// or a refusal. A refusal reverses the acknowledged prompt it names; one of a prompt this
-// connection sent and stopped waiting on, its wait run out before the answer came, is an
-// unanswered LateRefusal for the delivery its request id names, since it says that prompt ran no
-// turn; one of a prompt this connection never sent, replayed from the shim's backlog, is a
-// replayed LateRefusal for the delivery its request id names; any other is logged. The request
-// id, the words and the code are the far side's: each is cut before a line or an event reads it,
-// the code once its outcome is read whole (dispatch).
-func (c *Conn) answer(response shimwire.Response) {
-	c.mu.Lock()
-	request, waiting := c.pending[response.ID]
-	_, sentHere := c.sent[response.ID]
-	waitedOut, ranOut := c.unanswered[response.ID]
-	delete(c.unanswered, response.ID)
-	var late *ackedPrompt
-	var earlier, unanswered string
-	refusal := response.Command == shimwire.TypePrompt && !response.Success
-	switch {
-	case waiting:
-		delete(c.pending, response.ID)
-		if request.deliveryID != "" && response.Command == shimwire.TypePrompt && response.Success {
-			c.acked = &ackedPrompt{requestID: response.ID, deliveryID: request.deliveryID}
-		}
-	case refusal && c.acked != nil && c.acked.requestID == response.ID:
-		late, c.acked = c.acked, nil
-	case refusal && ranOut:
-		unanswered = waitedOut
-	case refusal && !sentHere:
-		earlier = promptDelivery(response.ID)
-	}
-	c.mu.Unlock()
-
-	switch {
-	case waiting:
-		request.answer <- response
-	case late != nil:
-		reason := paneuser.CutText(response.Error)
-		c.log.Warn("worker-stream: prompt refused after its acknowledgement", append([]any{
-			"claim", c.claim, "deliveryId", late.deliveryID, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq, Request: paneuser.CutText(response.ID)})
-	case earlier != "":
-		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(earlier)
-		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery", append([]any{
-			"claim", c.claim, "deliveryId", delivery, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq, Request: paneuser.CutText(response.ID)})
-	case unanswered != "":
-		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(unanswered)
-		c.log.Warn("worker-stream: prompt refused after its send's wait ran out", append([]any{
-			"claim", c.claim, "deliveryId", delivery, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), Unanswered: true, ConnSequence: c.seq, Request: paneuser.CutText(response.ID)})
-	case refusal:
-		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on", append([]any{
-			"claim", c.claim, "error", paneuser.CutText(response.Error)}, paneuser.CutAttrs("request", response.ID)...)...)
+		answer <- frame
 	}
 }
 
@@ -1023,7 +777,6 @@ func (c *Conn) answer(response shimwire.Response) {
 func (c *Conn) finish() {
 	c.mu.Lock()
 	c.closed = true
-	c.acked = nil
 	c.mu.Unlock()
 	close(c.done)
 }

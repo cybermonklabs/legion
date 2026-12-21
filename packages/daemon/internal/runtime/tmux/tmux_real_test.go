@@ -471,13 +471,16 @@ func (c *stubConn) request(ctx context.Context, build func(id string) shimwire.F
 	}
 }
 
-func (c *stubConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	var request string
+// tell hands the stand-in OMP message as a prompt frame, which the shim forwards to it unchanged:
+// the stand-in answers it and runs a turn, and a message that names one of its behaviours makes it
+// take that behaviour ("ignore SIGTERM", testdata/omp-standin.go). It is the test's way to reach
+// the stand-in through the pane, not a runtime.Conn method: the daemon hands an agent no task over
+// the worker stream.
+func (c *stubConn) tell(ctx context.Context, message string) error {
 	_, err := c.request(ctx, func(id string) shimwire.Frame {
-		request = id
-		return shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}
+		return shimwire.Prompt{ID: id, Message: message}
 	})
-	return request, err
+	return err
 }
 
 func (c *stubConn) GetState(ctx context.Context) (runtime.ConnState, error) {
@@ -1028,7 +1031,7 @@ func hasKillPane(argvs [][]string) bool {
 	return false
 }
 
-// A spawned agent's whole life on a real server: it opens, registers, is ready, answers a prompt
+// A spawned agent's whole life on a real server: it opens, registers, is ready, answers frames
 // through its pane, runs under exactly the environment the runtime promises, stops gracefully when
 // asked, resumes as the same session, and — when it will not end itself — is killed after the
 // grace.
@@ -1056,8 +1059,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 	// OMP's RPC frames reach the pane's process and come back.
 	conn := r.stream.await(t, spec.Claim)
-	if _, err := conn.Prompt(ctx, "delivery-1", "hello"); err != nil {
-		t.Fatalf("Prompt: %v", err)
+	if err := conn.tell(ctx, "hello"); err != nil {
+		t.Fatalf("tell: %v", err)
 	}
 	conn.awaitEvent(t, shimwire.TypeAgentStart)
 	if state, err := conn.GetState(ctx); err != nil || state.IsStreaming {
@@ -1204,8 +1207,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	// (shim.DefaultGrace), a real timer in another process that a loaded machine can let run out
 	// before the row moves the rig's clock, and the pane is then gone before it can be killed.
 	conn2 := r.stream.await(t, spec.Claim)
-	if _, err := conn2.Prompt(ctx, "delivery-2", "ignore SIGTERM"); err != nil {
-		t.Fatalf("Prompt: %v", err)
+	if err := conn2.tell(ctx, "ignore SIGTERM"); err != nil {
+		t.Fatalf("tell: %v", err)
 	}
 	conn2.holdShutdowns.Store(true)
 	before = len(r.recorded())

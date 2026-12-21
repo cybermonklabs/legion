@@ -732,7 +732,7 @@ func providerStatusField(info *types.Info, expr ast.Expr) (boundaryRead, bool) {
 		return boundaryRead{}, false
 	}
 	for _, row := range []struct{ pkg, name string }{
-		{"claim", "TurnOutcomeRequest"}, {"supervise", "RequestTurnOutcome"}, {"supervise", "StreamPromptResult"},
+		{"claim", "TurnOutcomeRequest"}, {"supervise", "RequestTurnOutcome"},
 	} {
 		if fieldOf(info, s, daemonModule+"/internal/"+row.pkg, row.name) {
 			return boundaryRead{s.Sel.Pos(), row.pkg + "." + row.name + ".HTTPStatus"}, true

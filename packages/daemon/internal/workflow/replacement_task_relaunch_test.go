@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -18,6 +20,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// taskRecorder is the Envoy listener as the claim's task publish reaches it: it keeps each task's
+// message and stores it for holder, the claim's own session.
+type taskRecorder struct {
+	mu       sync.Mutex
+	holder   string
+	messages []string
+}
+
+func (r *taskRecorder) PublishStored(_ context.Context, _, message string, _ any, _ string) (notify.Stored, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.messages = append(r.messages, message)
+	return notify.Stored{Holder: r.holder, EventID: fmt.Sprintf("event-%d", len(r.messages))}, nil
+}
+
+func (r *taskRecorder) published() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.messages...)
+}
 
 // A stopped task's replacing start must replace the task its worker's claim already holds, not
 // only its queued outbox start. Here the claim is working a delivered resume of t-pr-b, so that
@@ -85,8 +108,9 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 		return engine.store.FinishOutbox(ctx, tx, firstID, "")
 	})
 	conns := fake.NewConns()
+	tasks := &taskRecorder{holder: c.Session}
 	deps := supervise.Deps{
-		Runtime: rt, Conns: conns, Store: st, Specs: relaunchSpecs{}, Clock: stillClock{},
+		Runtime: rt, Conns: conns, Store: st, Specs: relaunchSpecs{}, Clock: stillClock{}, Tasks: tasks,
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
@@ -165,11 +189,11 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 	send(supervise.RequestRegister{Claim: token, Generation: generation, Session: c.Session, SessionFile: c.SessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: 1})
 	send(supervise.RequestReady{Claim: token, Generation: generation, Session: c.Session})
-	prompts := conn.Prompts()
-	if delivered != nil || len(prompts) != 1 || !strings.Contains(prompts[0].Message, "Task: t-mechanism.") ||
-		!strings.Contains(prompts[0].Message, "\nBuild the mechanism.\n") || strings.Contains(prompts[0].Message, "Task: t-pr-b.") ||
-		strings.Contains(prompts[0].Message, "\nOpen pull request B.\n") {
-		t.Fatalf("the replacing delivery answered %v; the relaunch sent %+v; want t-mechanism's Task line and block text, not t-pr-b's", delivered, prompts)
+	published := tasks.published()
+	if delivered != nil || len(published) != 1 || !strings.Contains(published[0], "Task: t-mechanism.") ||
+		!strings.Contains(published[0], "\nBuild the mechanism.\n") || strings.Contains(published[0], "Task: t-pr-b.") ||
+		strings.Contains(published[0], "\nOpen pull request B.\n") {
+		t.Fatalf("the replacing delivery answered %v; the relaunch published %q; want t-mechanism's Task line and block text, not t-pr-b's", delivered, published)
 	}
 	if c := machine.Claim(); c.Pending == nil || c.Pending.ID != replacing.ID || c.Pending.PlanTask != task.ID {
 		t.Fatalf("the relaunched claim holds %+v, want the replacing start", c.Pending)

@@ -3,7 +3,6 @@ package fake
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -17,15 +16,6 @@ var (
 	_ runtime.Conn  = (*Conn)(nil)
 	_ runtime.Conns = (*Conns)(nil)
 )
-
-// Prompt is one prompt frame the daemon sent, recorded whether the agent took it or refused it:
-// a refused send is still a send, and the budget that counts them has to see it. Request is the
-// request id the frame went out under (Conn.Prompt).
-type Prompt struct {
-	DeliveryID string
-	Message    string
-	Request    string
-}
 
 // WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make, with the
 // merged heads its frame carried (shimwire.WorkspaceWork.MergedHeads).
@@ -46,7 +36,6 @@ type Compaction struct {
 type Conn struct {
 	seq         uint64
 	mu          sync.Mutex
-	prompts     []Prompt
 	compactions []Compaction
 	compactGate chan struct{}
 	// compactsHeld is how many Compact calls wait at compactGate now (CompactsHeld).
@@ -57,7 +46,6 @@ type Conn struct {
 	podToken     string
 	tokenReads   int
 	state        runtime.ConnState
-	unresulted   string
 	failures     map[string]error
 }
 
@@ -78,34 +66,6 @@ func (c *Conn) registered(seq uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seq = seq
-}
-
-// Prompt records the prompt and answers the request id it went out under: the delivery id, the
-// stream's separator and the prompt's number on this connection, so each send of one delivery is
-// told from the others as the stream's random suffix tells them.
-func (c *Conn) Prompt(_ context.Context, deliveryID, message string) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	request := fmt.Sprintf("%s.request-%d", deliveryID, len(c.prompts)+1)
-	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, Message: message, Request: request})
-	if err := c.failures["Prompt"]; err != nil {
-		return request, err
-	}
-	c.unresulted = deliveryID
-	return request, nil
-}
-
-// TakePromptResult is the agent reporting how one prompt's work ended, which Oh My Pi writes as a
-// prompt_result frame behind the agent_end of the turn that prompt ran (shimwire.PromptResult).
-// It answers the delivery of the prompt this connection acknowledged and has not reported the end
-// of yet, once, and false when there is none: a prompt the connection refused reaches no turn and
-// reports no result, and a turn the daemon never prompted ends with none behind it.
-func (c *Conn) TakePromptResult() (string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delivery := c.unresulted
-	c.unresulted = ""
-	return delivery, delivery != ""
 }
 
 func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
@@ -283,13 +243,6 @@ func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
 }
 
-// Prompts is every prompt frame sent over this connection, in order.
-func (c *Conn) Prompts() []Prompt {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]Prompt(nil), c.prompts...)
-}
-
 // Enrollments is every enrollment id asked over this connection, in order.
 func (c *Conn) Enrollments() []string {
 	c.mu.Lock()
@@ -303,25 +256,6 @@ func (c *Conn) SetStreaming(streaming bool) {
 	defer c.mu.Unlock()
 	c.state.IsStreaming = streaming
 }
-
-// FailPrompt makes every later Prompt return err: the transport failing under the frame.
-// FailPrompt(nil) clears it, and clears a scripted refusal too.
-func (c *Conn) FailPrompt(err error) { c.fail("Prompt", err) }
-
-// RefusePrompt makes every later Prompt the agent refusing the frame with reason: an error that is
-// runtime.ErrPromptRefused and carries reason (runtime.RefusalReason), as the stream's connection
-// answers `success: false`.
-func (c *Conn) RefusePrompt(reason string) {
-	c.fail("Prompt", promptRefusal{reason: reason})
-}
-
-// promptRefusal is the fake agent's `success: false` answer to a prompt, as stream.RefusedError is
-// the real one's.
-type promptRefusal struct{ reason string }
-
-func (r promptRefusal) Error() string         { return r.reason + ": " + runtime.ErrPromptRefused.Error() }
-func (r promptRefusal) Is(target error) bool  { return target == runtime.ErrPromptRefused }
-func (r promptRefusal) RefusalReason() string { return r.reason }
 
 // FailGetState makes every later GetState return err.
 func (c *Conn) FailGetState(err error) { c.fail("GetState", err) }

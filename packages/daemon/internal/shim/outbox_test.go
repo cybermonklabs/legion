@@ -38,7 +38,7 @@ func (c *lineConn) Close() error {
 	return nil
 }
 
-// outboxShim needs no process setup: the pump's totals, dedupe and locks can start at zero,
+// outboxShim needs no process setup: the pump's totals and locks can start at zero,
 // and without a WarmCodegraph callback the pump's first line starts no warm-up.
 func outboxShim() *shim {
 	s := &shim{log: log.New(io.Discard, "", 0)}
