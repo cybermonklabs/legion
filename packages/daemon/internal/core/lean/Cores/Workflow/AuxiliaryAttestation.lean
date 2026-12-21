@@ -827,20 +827,15 @@ theorem stale_failure_keeps_return_count :
     (after.st.s.tasks.getD 1 default).pass = (before.st.s.tasks.getD 1 default).pass := by
   decide +kernel
 
-/-- A failure at B's old head leaves B alone, and the next settle owes a new entry at its
-current head. The old result contributes no coverage. -/
-theorem stale_failure_owes_current_head :
-    let before := bMovedAfterGive
-    let after := (completeAux before (reportU 2 "hu" (bAt "hb") VerdictFail)).2
-    let again := settleAux (fun _ _ _ => .give) { after with st.effects := [] }
-    after.st.s.tasks = before.st.s.tasks ∧ after.st.s.evidence = before.st.s.evidence ∧
-      after.entries.all (fun e => !e.stage.active) = true ∧
-      again.entries.any (fun e => e.run.entry == 3 && e.read.inputs == bAt "hb2" && e.stage.active) = true ∧
-      again.st.effects.map (·.kind) = [EffectOweTask, EffectOpen] := by
-  dsimp only
-  rw [completeAux_moots_stale (c := bMovedAfterGive) (r := reportU 2 "hu" (bAt "hb") VerdictFail)
-    (e := scheduled.entries.getD 0 default) (by decide +kernel) (by decide +kernel)]
-  exact ⟨rfl, rfl, by decide +kernel, by decide +kernel, by decide +kernel⟩
+-- A failure at B's old head leaves B alone and gives a fresh entry for its current head.
+#guard
+  let before := bMovedAfterGive
+  let (outcome, after) := completeAux before (reportU 2 "hu" (bAt "hb") VerdictFail)
+  let again := settleAux (fun _ _ _ => .give) { after with st.effects := [] }
+  (decide (outcome = .mooted)) && (after.st.s.tasks == before.st.s.tasks) &&
+    (after.st.s.evidence == before.st.s.evidence) && after.entries.all (fun e => !e.stage.active) &&
+    again.entries.any (fun e => e.run.entry == 3 && e.read.inputs == bAt "hb2" && e.stage.active) &&
+    (again.st.effects.map (·.kind) == [EffectOweTask, EffectOpen])
 
 /-- M merges at its gate with its work on main, so its core gate is open. N does the same. -/
 def onMainMerger (id head : String) : Task :=
@@ -896,7 +891,6 @@ end Witness
 #print axioms Witness.on_main_attester_scheduled
 #print axioms abstractCarrier_onMainMove
 #print axioms completeAux_moots_stale
-#print axioms Witness.stale_failure_owes_current_head
 
 end AuxiliaryAttestation
 
