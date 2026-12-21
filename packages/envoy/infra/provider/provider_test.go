@@ -190,7 +190,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
-		"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
+		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
@@ -203,6 +203,10 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
+	// The stream's retention is an optional plain string, "limits" or "interest", which a
+	// consumer's stack values give.
+	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
+	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
 	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", hub.InputProperties["users"].Items.Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
@@ -325,6 +329,9 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	// The stream's retention is the session listener's to switch (gcp:ClusteredNatsHub): the
+	// listener beside Dispatch holds no retention durable, so Dispatch takes no such input.
+	require.NotContains(t, dispatch.InputProperties, "notificationsRetention")
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
 	// The component renders no chat model: the command bar's model group is the consumer's own
 	// setting, so none of the answerer's old inputs is in the schema.
