@@ -590,6 +590,7 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
 	t.Helper()
 	p := parkTheWake(t, payload, role)
+	outputs := captureNoticeOutputs(t, p.runner)
 	heldForTheReceipt(t, p.runner, p.row)
 	drainAt(p.t, p.runner, parkFound+parkedWakeBound+time.Minute, "the row's attempt inside the core's bound")
 	if left := outboxRows(t, p.pool); left != 1 {
@@ -599,10 +600,7 @@ func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role cla
 	if attempts, _ := p.publisher.snapshot(); attempts != 1 {
 		t.Fatalf("the attempts while the wake waits made %d publishes, want the first attempt's one: the core holds the kept copy", attempts)
 	}
-	if posts := messagePostRows(t, p.pool); posts != 1 {
-		t.Fatalf("%d messages queued for the issue past the core's bound, want the message written there once", posts)
-	}
-	if bodies := issueMessages(t, p.pool); len(bodies) != 1 || !strings.Contains(bodies[0], string(role)) {
+	if bodies := outputs.requireCount(t, "LEGION-208", 1); !strings.Contains(bodies[0], string(role)) {
 		t.Fatalf("messages on the issue = %q, want one naming the %s", bodies, role)
 	}
 	// The wake's turn, the one timer armed for the moment the pacing gave: the resume launches.

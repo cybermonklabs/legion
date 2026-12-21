@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -38,6 +39,11 @@ func (r *outbox) noticeCarrierFailed(ctx context.Context, row record.OutboxRow, 
 
 func (r *outbox) noticeCarrierDone(ctx context.Context, row record.OutboxRow, f notice.Effect, carrier notice.Carrier) (noticeRun, error) {
 	return r.settleOwedWith(ctx, f.ID, f, nil, 0, func(ctx context.Context, tx pgx.Tx) error {
+		if carrier == notice.IssueCarrier {
+			pg.OnCommit(ctx, func() {
+				r.log.Info("outbox notice written on its issue: its recipient cannot take it, and no agent carries it", "row", row.ID, "issue", row.Issue)
+			})
+		}
 		return r.carryNoticeOutage(ctx, tx, row.Issue, row.ID, carrier, "", false)
 	})
 }

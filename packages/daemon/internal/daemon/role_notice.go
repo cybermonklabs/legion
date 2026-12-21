@@ -21,8 +21,9 @@ import (
 // agent carries it for the role, the controller included. No message to a role is dropped, kept by
 // the row for an hour, or left unpublished because it is "not worth a wake".
 type roleNotice struct {
-	token claim.Token
-	role  claim.Role
+	token       claim.Token
+	role        claim.Role
+	liveDecline bool
 	// what names the message in the row's waits and log lines.
 	what    string
 	message string
@@ -64,11 +65,15 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 	}
 	fields := append([]any{"row", row.ID, "issue", row.Issue, "role", m.role, "claim", string(m.token)}, m.fields...)
 	return r.runNotice(ctx, row, noticeJob{
-		target: notice.RoleTarget(string(m.token)),
-		kind:   notice.Plain,
-		key:    key,
-		what:   m.what,
+		target:      notice.RoleTarget(string(m.token)),
+		kind:        notice.Plain,
+		key:         key,
+		what:        m.what,
+		liveDecline: m.liveDecline,
 		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
+			if m.liveDecline && !runsNoticeSession(r.supervisedClaim(claim.Token(role))) {
+				return deliveryAnswer{published: notify.ErrNoHolder}, nil
+			}
 			if m.hold != nil {
 				if err := m.hold(ctx); err != nil {
 					return deliveryAnswer{}, err

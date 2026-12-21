@@ -864,7 +864,9 @@ func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, r
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", err
 	}
-	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, work)}, readAt)
+	message, err := record.NewOutboxRow(issue, record.RoleMessage{
+		Role: string(token), Body: declineMessage(issue, work), LeftPodDecline: payload.LeftPodClose(),
+	}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}

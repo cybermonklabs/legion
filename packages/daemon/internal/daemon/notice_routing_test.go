@@ -552,8 +552,9 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 			publisher := &holderPublisher{}
 			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			dispatch := &noticeDispatch{}
+			alertSink := &pubsubStandin{}
 			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-				dispatch: dispatch, project: "legion", now: time.Now, alerts: noticeAlertsForTest(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				dispatch: dispatch, project: "legion", now: time.Now, alerts: alertRouteTo(t, logged, alertSink), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			for run := range 2 {
 				if err := runner.RunOnce(context.Background()); err != nil {
@@ -566,7 +567,7 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 				t.Fatalf("delivered %+v, messages on %s %q, %d rows left; want no delivery, the notice written on its issue once and the row ended",
 					delivered, tc.issue, posts, outboxRows(t, pool))
 			}
-			if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
+			if alerts := alertsKeyed(alertSink, id); alerts != 1 {
 				t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
 			}
 		})
@@ -643,8 +644,9 @@ func TestANoticeForAnOperatorSuspendedRootIsWrittenOnItsIssueAtOnce(t *testing.T
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	dispatch := &noticeDispatch{}
+	alertSink := &pubsubStandin{}
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		dispatch: dispatch, project: "legion", now: func() time.Time { return clock }, alerts: noticeAlertsForTest(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+		dispatch: dispatch, project: "legion", now: func() time.Time { return clock }, alerts: alertRouteTo(t, logged, alertSink), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 
 	for tick := range 2 {
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -657,7 +659,7 @@ func TestANoticeForAnOperatorSuspendedRootIsWrittenOnItsIssueAtOnce(t *testing.T
 		t.Fatalf("while the suspended root holds no role: delivered %+v, messages on LEGION-2 %q, %d rows; want the notice written on its issue once and the row ended",
 			delivered, posts, outboxRows(t, pool))
 	}
-	if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
+	if alerts := alertsKeyed(alertSink, id); alerts != 1 {
 		t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
 	}
 	publisher.setAbsent()
@@ -1001,8 +1003,9 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 	log := slog.New(slog.NewTextHandler(logged, nil))
 	publisher := &holderPublisher{}
 	dispatch := &noticeDispatch{}
+	alertSink := &pubsubStandin{}
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		dispatch: dispatch, project: "legion", now: func() time.Time { return clock }, alerts: noticeAlertsForTest(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+		dispatch: dispatch, project: "legion", now: func() time.Time { return clock }, alerts: alertRouteTo(t, logged, alertSink), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
@@ -1024,7 +1027,7 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 		t.Fatalf("%d rows left, messages on LEGION-4x %q, log %q; want the unroutable notice written on its issue once with one line naming its issue",
 			outboxRows(t, pool), posts, logged.String())
 	}
-	if alerts := alertsKeyed(logged.String(), unroutable); alerts != 1 {
+	if alerts := alertsKeyed(alertSink, unroutable); alerts != 1 {
 		t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, unroutable, logged.String())
 	}
 }
@@ -1079,8 +1082,9 @@ func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, root))
 	dispatch := &noticeDispatch{}
+	alertSink := &pubsubStandin{}
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		dispatch: dispatch, project: "legion", now: time.Now, alerts: noticeAlertsForTest(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		dispatch: dispatch, project: "legion", now: time.Now, alerts: alertRouteTo(t, logged, alertSink), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for run := range 2 {
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run %d: %v", run, err)
@@ -1092,7 +1096,7 @@ func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 		t.Fatalf("delivered %+v with %d rows left, messages on LEGION-2 %q, log %q; want the notice written on its issue once with one WARN line",
 			delivered, outboxRows(t, pool), posts, logged.String())
 	}
-	if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
+	if alerts := alertsKeyed(alertSink, id); alerts != 1 {
 		t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
 	}
 }

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +48,7 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, topic, _ := unheldTesterRunner(t)
+	outputs := captureNoticeOutputs(t, runner)
 	startedClaim(t, sup, claim.RoleTester)
 	phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Minute))
 
@@ -57,9 +57,7 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 	if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 1 {
 		t.Fatalf("phase-ended rows left = %d, want the row waiting for a session to hold the role", left)
 	}
-	if held := heldMessages(t, pool); len(held) != 0 {
-		t.Fatalf("messages on the issue = %+v, want none inside the core's bound", held)
-	}
+	outputs.requireCount(t, "LEGION-208", 0)
 	kept := publisher.keptCopies()
 	if attempts, _ := publisher.snapshot(); attempts != 1 || len(kept) != 1 || kept[0].topic != topic {
 		t.Fatalf("%d publishes with %d kept, want the one publish, kept on %s", attempts, len(kept), topic)
@@ -81,8 +79,8 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 // and every notice its recipient cannot take is written on its issue with one alert.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	t.Parallel()
-	runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
-	runner.alerts = noticeAlertsForTest(t, runner.log)
+	runner, sup, pool, publisher, _, _ := unheldTesterRunner(t)
+	outputs := captureNoticeOutputs(t, runner)
 	startedClaim(t, sup, claim.RoleTester)
 	phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Hour-time.Minute))
 
@@ -96,14 +94,8 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
 		t.Fatalf("phase-ended rows left = %d, want the row ended at the core's bound", left)
 	}
-	held := heldMessages(t, pool)
-	if len(held) != 1 {
-		t.Fatalf("messages on the issue = %+v, want one", held)
-	}
-	requireSays(t, held[0].body, "tester", "LEGION-208", endedByTheWait.Reason)
-	if alerts := strings.Count(logs.String(), `"msg":"legion alert"`); alerts != 1 {
-		t.Fatalf("%d alerts, want one\nlog:\n%s", alerts, logs.String())
-	}
+	messages := outputs.requireCount(t, "LEGION-208", 1)
+	requireSays(t, messages[0], "tester", "LEGION-208", endedByTheWait.Reason)
 }
 
 // keptReleasedRows are two of the three kinds of kept role message, as a released-role test
@@ -158,6 +150,7 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 				publisher := &holderPublisher{}
 				logs := &syncBuffer{}
 				runner, _, pool := runnerIn(t, message.at, tc.status, publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+				outputs := captureNoticeOutputs(t, runner)
 				holdSlot(t, pool, "LEGION-208")
 				publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", message.role)))
 				machine := recordedReleasedClaim(t, runner, message.role)
@@ -174,11 +167,8 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 					if held := machine.Claim(); !held.Released() {
 						t.Fatalf("the %s is %s by %s, want it left released: the issue is out of the workflow", message.role, held.State, held.SuspendedBy)
 					}
-					held := heldMessages(t, pool)
-					if len(held) != 1 {
-						t.Fatalf("messages on the issue = %+v, want one", held)
-					}
-					requireSays(t, held[0].body, message.words)
+					messages := outputs.requireCount(t, "LEGION-208", 1)
+					requireSays(t, messages[0], message.words)
 					return
 				}
 				if left := rowsOf(t, pool, message.rows); left != 1 {
@@ -192,9 +182,7 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 				if left := rowsOf(t, pool, message.rows); left != 1 {
 					t.Fatalf("%s rows left = %d, want the row waiting for the woken session", message.rows, left)
 				}
-				if held := heldMessages(t, pool); len(held) != 0 {
-					t.Fatalf("messages on the issue = %+v, want none while the role's wake is under way", held)
-				}
+				outputs.requireCount(t, "LEGION-208", 0)
 			})
 		}
 	}
@@ -210,8 +198,8 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
-			runner.alerts = noticeAlertsForTest(t, runner.log)
+			runner, sup, pool, publisher, _, _ := unheldTesterRunner(t)
+			outputs := captureNoticeOutputs(t, runner)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
@@ -226,14 +214,8 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
-			held := heldMessages(t, pool)
-			if len(held) != 1 {
-				t.Fatalf("messages on the issue = %+v, want one", held)
-			}
-			requireSays(t, held[0].body, "tester", "LEGION-208", endedByTheWait.Reason)
-			if alerts := strings.Count(logs.String(), `"msg":"legion alert"`); alerts != 1 {
-				t.Fatalf("%d alerts, want one\nlog:\n%s", alerts, logs.String())
-			}
+			messages := outputs.requireCount(t, "LEGION-208", 1)
+			requireSays(t, messages[0], "tester", "LEGION-208", endedByTheWait.Reason)
 		})
 	}
 }

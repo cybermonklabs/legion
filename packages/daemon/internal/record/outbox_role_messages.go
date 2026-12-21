@@ -35,6 +35,9 @@ type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
 	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	// LeftPodDecline reports unpushed work on a left pod's disk to the claim that read it.
+	// It can reach that already-running claim without ever starting it.
+	LeftPodDecline bool `json:"leftPodDecline,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }

@@ -38,7 +38,11 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 // a copy. Only the decision still in force is useful when that architect next starts.
 func (r *outbox) keepIssueDecision(ctx context.Context, issue, root string, n record.Notice, key string) error {
 	decision, ok := record.SpecDecision(n.Kind)
-	if !ok || !record.PersonActor(n.Actor) {
+	if !ok {
+		return nil
+	}
+	if !record.PersonActor(n.Actor) {
+		r.log.Info("outbox spec decision not kept: it names no person", "ref", n.Ref, "root", root, "issue", issue, "key", key)
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

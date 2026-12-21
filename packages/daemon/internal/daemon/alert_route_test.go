@@ -104,6 +104,33 @@ func noticeAlertsForTest(t *testing.T, logger *slog.Logger) *alertline.Route {
 	return route
 }
 
+type noticeTestOutputs struct {
+	board  *noticeDispatch
+	alerts *pubsubStandin
+}
+
+func captureNoticeOutputs(t *testing.T, runner *outbox) noticeTestOutputs {
+	t.Helper()
+	outputs := noticeTestOutputs{board: &noticeDispatch{}, alerts: &pubsubStandin{}}
+	outputs.attach(t, runner)
+	return outputs
+}
+
+func (c noticeTestOutputs) attach(t *testing.T, runner *outbox) {
+	t.Helper()
+	runner.dispatch, runner.alerts = c.board, alertRouteTo(t, &syncBuffer{}, c.alerts)
+}
+
+func (c noticeTestOutputs) requireCount(t *testing.T, issue string, want int) []string {
+	t.Helper()
+	posts := c.board.postsOn(issue)
+	_, alerts := c.alerts.state()
+	if len(posts) != want || len(alerts) != want {
+		t.Fatalf("Dispatch accepted %q on %s, alert topic accepted %+v; want %d messages and %d alerts", posts, issue, alerts, want, want)
+	}
+	return posts
+}
+
 // A controller notice of an alert kind goes to the daemon's alert route: published once to the
 // deployment's alert topic as the alert sink's program notification, keyed by its outbox row, and
 // never to the controller. A topic that refuses the publish leaves the row to its retry, so the

@@ -22,13 +22,19 @@ go_library(
 # keep
 filegroup(
     name = "publish_capture_fixtures",
-    srcs = glob([
-        "testdata/publish/*.json",
-        "testdata/publish/*.request.json.gz",
-        "testdata/publish-kept/*.json",
-        "testdata/publish-kept/*.request.json.gz",
-        "testdata/publish-kept/listener.rev",
-    ]),
+    srcs = glob(
+        [
+            "testdata/publish/*.json",
+            "testdata/publish/*.request.json.gz",
+            "testdata/publish-kept/200-holder.json",
+            "testdata/publish-kept/202-unclaimed.json",
+            "testdata/publish-kept/403-capability.json",
+            "testdata/publish-kept/403-publish-denied.json",
+            "testdata/publish-kept/503-maybe-stored-in-process.json",
+            "testdata/publish-kept/listener.rev",
+        ],
+        allow_empty = False,
+    ),
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

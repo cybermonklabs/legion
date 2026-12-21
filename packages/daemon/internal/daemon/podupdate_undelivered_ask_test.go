@@ -298,6 +298,15 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 				rig.listener.setAbsent(rig.roleTopic(claim.RoleImplementer))
 			}
 			rig.runAsk(rows[0])
+			if tc.unheld {
+				// Try the duplicate before the first row has received a take. Declining
+				// the new row must not make the first row finish on storage alone.
+				rig.runAsk(rows[1])
+				left := rig.rows(record.OutboxKindUpdateAsk)
+				if len(left) != 1 || left[0].ID != rows[0].ID {
+					t.Fatalf("rows before Envoy's take = %+v, want only the originally kept row %d", left, rows[0].ID)
+				}
+			}
 			rig.listener.setAbsent()
 			rig.handKept(claim.RoleImplementer)
 			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)

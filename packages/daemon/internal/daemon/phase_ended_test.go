@@ -104,6 +104,7 @@ func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) 
 			t.Parallel()
 			publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the tester's topic: %w", tc.err)}
 			runner, sup, pool := hookRunner(t, publisher)
+			outputs := captureNoticeOutputs(t, runner)
 			startedClaim(t, sup, claim.RoleTester)
 			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now()))
 			err := runner.execute(context.Background(), row)
@@ -111,17 +112,13 @@ func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) 
 				if err != nil {
 					t.Fatalf("the phase-ended message answered %v = %v, want the row finished on its issue", tc.err, err)
 				}
-				if posts := messagePostRows(t, pool); posts != 1 {
-					t.Fatalf("%d messages queued for the issue, want the refused message written there once", posts)
-				}
+				outputs.requireCount(t, "LEGION-208", 1)
 				return
 			}
 			if !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the phase-ended message answered %v = %v, want the row waiting for its retry", tc.err, err)
 			}
-			if posts := messagePostRows(t, pool); posts != 0 {
-				t.Fatalf("%d messages queued for the issue, want none while the message is retried", posts)
-			}
+			outputs.requireCount(t, "LEGION-208", 0)
 		})
 	}
 }

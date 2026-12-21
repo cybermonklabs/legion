@@ -664,11 +664,39 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 			}
 			return err
 		}
+		if row.Kind == record.OutboxKindRoleMessage {
+			if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+				if errors.Is(err, record.ErrOutboxLeaseLost) {
+					return nil
+				}
+				return err
+			}
+			return r.expediteNextRoleMessage(ctx, tx, row)
+		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+// expediteNextRoleMessage brings the next ordinary message to this role due in the same
+// transaction as the older row's finish. Conflict notices do not take part in this order.
+func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return err
+	}
+	message, ok := payload.(record.RoleMessage)
+	if !ok || message.Conflict != nil {
+		return nil
+	}
+	next, found, err := r.records.OldestRoleMessage(ctx, tx, row.Issue, message.Role, row.ID)
+	if err != nil || !found {
+		return err
+	}
+	_, err = r.records.ExpediteOutbox(ctx, tx, next, r.now().UTC())
+	return err
 }
 
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
@@ -2887,6 +2915,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		stale = err.Error()
 	case errors.Is(err, errNoticeUnroutable):
 		// Even if the record cannot name an architect, the issue still owns the notice.
+		if !raised {
+			r.log.Warn("outbox notice raised to no role: it has no architect, so it is written on its issue",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue)
+		}
 	case err != nil:
 		return err
 	default:
@@ -2941,6 +2973,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	job := r.architectNoticeJob(row, payload, target, tree, withheld)
 	job.supersededCatchUp = supersededCatchUp
+	if supersededCatchUp && payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+		ended := job.ended
+		job.ended = func(ctx context.Context, how string, launch uint64) error {
+			if how == noticeToIssue {
+				// A later ready may already have sent its catch-up without the decisions
+				// this row still claimed. Hand those decisions to the current tree, only
+				// after the old wire notice can no longer take a receipt.
+				_, key := payload.Published(row.ID)
+				return r.supersededKept(ctx, tree.root.Key, row.ID, key)
+			}
+			return ended(ctx, how, launch)
+		}
+	}
 	if stale != "" && !supersededCatchUp {
 		// A producer's stale check cannot delete an already raised notice or its owed effects.
 		job.deliver = func(context.Context, string, time.Duration) (deliveryAnswer, error) {
@@ -2959,10 +3004,21 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
+	var older bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, row.ID)
+		return err
+	}); err != nil {
+		return err
+	}
+	if older {
+		return routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the same role", row.Issue, payload.Role)}
+	}
 	token := claim.Token(payload.Role)
 	return r.runRoleNotice(ctx, row, roleNotice{
 		token: token, role: r.recipientRole(token), what: "a role message for " + row.Issue,
-		message: payload.Body, wakeKind: pods.WakeRoleMessage,
+		message: payload.Body, wakeKind: pods.WakeRoleMessage, liveDecline: payload.LeftPodDecline,
 	})
 }
 
@@ -3089,12 +3145,26 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		return err
 	}
 	view := r.supervisedClaim(token)
+	topic := notify.RoleTopicPrefix + string(token)
+	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
 	if !raised && view.UpdateRound != payload.Round {
 		r.updateAskLeftRound(row, payload, token, view.UpdateRound)
 		return nil
 	}
-	if !raised && (view.UpdateSignalledAt != nil || view.PassedOverByRound()) {
-		return nil
+	if !raised {
+		switch {
+		case view.UpdateTaskedAt != nil:
+			// A different row already gave this round's ask to Envoy. A raised row is
+			// different: it must still take its own receipt or carry its fallback.
+			r.log.Info("outbox update ask finished without a publish: an earlier ask of its round reached the role", fields...)
+			return nil
+		case view.UpdateSignalledAt != nil:
+			r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
+			return nil
+		case view.PassedOverByRound():
+			r.log.Info("outbox update ask finished without a publish: the daemon suspended the claim", fields...)
+			return nil
+		}
 	}
 	key, message := record.UpdateAskKey(token, row.ID), payload.Message(row.Issue)
 	return r.runRoleNotice(ctx, row, roleNotice{
@@ -3110,11 +3180,20 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 				answer.delivery, answer.published = r.publishKeptNotice(ctx, notify.RoleTopicPrefix+role, message, message, key, keep)
 				return answer.published == nil, nil
 			})
+			if errors.Is(err, supervise.ErrMachineBusy) {
+				return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
+					payload.Round, row.Issue, payload.Role, err)
+			}
 			if err != nil {
 				return deliveryAnswer{}, fmt.Errorf("publish the ask of round %s for %s: %w", payload.Round, row.Issue, err)
 			}
 			switch outcome {
-			case supervise.UpdateAskDelivered, supervise.UpdateAskUndelivered:
+			case supervise.UpdateAskDelivered:
+				if !answer.delivery.Kept {
+					r.log.Info("outbox update ask published to the role topic", fields...)
+				}
+				return answer, nil
+			case supervise.UpdateAskUndelivered:
 				return answer, nil
 			case supervise.UpdateAskAlreadyDelivered:
 				return deliveryAnswer{published: notify.ErrAnswerLost}, nil

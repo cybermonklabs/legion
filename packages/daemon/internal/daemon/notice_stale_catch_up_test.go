@@ -21,6 +21,7 @@ func TestASupersededRaisedCatchUpFinishesAtItsOriginalBoundWithoutRepublishing(t
 	board := &postingDispatch{t: t}
 	alerts := &pubsubStandin{}
 	d.runner.dispatch, d.runner.alerts = board, alertRouteTo(t, d.logs, alerts)
+	d.runner.engine = wakeEngine(d.records, nil, d.clock.Now)
 	d.publisher.answer = notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout}
 	sent := d.clock.Now().UTC().Truncate(time.Millisecond)
 	runNoticeRuntime(t, d.runner)
@@ -53,17 +54,18 @@ func TestASupersededRaisedCatchUpFinishesAtItsOriginalBoundWithoutRepublishing(t
 	}
 
 	d.clock.advance(bound.Sub(d.clock.Now()))
-	runNoticeRuntime(t, d.runner)
+	if err := d.runner.runRow(t.Context(), d.row); err != nil {
+		t.Fatalf("run the stale catch-up at its original bound: %v", err)
+	}
 	_, accepted := alerts.state()
-	if left := outboxRows(t, d.pool); left != 0 || len(d.publisher.published()) != 0 || board.postsTo(issue) != 1 || len(accepted) != 1 {
-		t.Fatalf("at the bound: %d rows, %d accepted Envoy publishes, %d issue posts, %d alerts; want zero, zero, one, one",
+	if left := outboxRows(t, d.pool); left != 1 || len(d.publisher.published()) != 0 || board.postsTo(issue) != 1 || len(accepted) != 1 {
+		t.Fatalf("at the bound: %d rows, %d accepted Envoy publishes, %d issue posts, %d alerts; want only the successor row, zero, one, one",
 			left, len(d.publisher.published()), board.postsTo(issue), len(accepted))
 	}
-	if kept := keptDecisions(t, d.pool, d.records, issue); len(kept) != 1 || kept[0].Ref != lapsingAsk || kept[0].ClaimedBy != 0 {
-		t.Fatalf("after the stale notice: kept %+v; want its original decision available for the successor", kept)
+	if kept := keptDecisions(t, d.pool, d.records, issue); len(kept) != 1 || kept[0].Ref != lapsingAsk || kept[0].ClaimedBy == 0 || kept[0].ClaimedBy == d.row.ID {
+		t.Fatalf("after the stale notice: kept %+v; want its original decision claimed by the automatically queued successor", kept)
 	}
 
-	keptCatchUp(t, d.pool, d.records, issue, 2, d.clock.Now())
 	runNoticeRuntime(t, d.runner)
 	new := d.publisher.published()
 	if len(new) != 1 || !strings.Contains(new[0].payload.(record.Notice).CatchUp.Decided, lapsingAsk) {

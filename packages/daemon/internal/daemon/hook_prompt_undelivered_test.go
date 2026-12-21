@@ -1,15 +1,12 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -58,64 +55,15 @@ func rowsOf(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
 	return rows
 }
 
-// issueMessages is the body of every Dispatch message the outbox holds for LEGION-208, in order.
-func issueMessages(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	var bodies []string
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select payload->>'body' from outbox where issue = 'LEGION-208' and kind = $1 order by id`,
-			string(record.OutboxKindDispatchMessage))
-		if err != nil {
-			return err
-		}
-		bodies, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	}); err != nil {
-		t.Fatalf("read the Dispatch messages of LEGION-208: %v", err)
-	}
-	return bodies
-}
-
-// issueMessageRow is one Dispatch message row the outbox holds for LEGION-208: its body and when it
-// is due to post.
-type issueMessageRow struct {
-	body string
-	due  time.Time
-}
-
-// heldMessages is every Dispatch message row the outbox holds for LEGION-208, in order.
-func heldMessages(t *testing.T, pool *store.Pool) []issueMessageRow {
-	t.Helper()
-	var held []issueMessageRow
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select payload->>'body', next_at from outbox where issue = 'LEGION-208' and kind = $1 order by id`,
-			string(record.OutboxKindDispatchMessage))
-		if err != nil {
-			return err
-		}
-		held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueMessageRow, error) {
-			var message issueMessageRow
-			err := row.Scan(&message.body, &message.due)
-			return message, err
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("read the Dispatch messages of LEGION-208: %v", err)
-	}
-	return held
-}
-
-// restartedHookRunner is a runner over pool as a daemon that restarted reads it: a new outbox and a
-// new supervisor, publishing to publisher, posting to posted and logging to log, at the wall clock.
-// Nothing of an earlier runner carries over but what the database holds; a restarted daemon
-// restores its claims from that database, so a test gives the new supervisor the claims it needs.
-func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices, posted *outboxDispatch, log *slog.Logger) (*outbox, *supervisor) {
+// restartedHookRunner reopens the same database with a new outbox and supervisor. Each test
+// restores its claims and gives it a surviving Dispatch and alert sink.
+func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: record.NewStore(), supervisor: sup, trees: outboxTreeStore(t, pool),
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher, dispatch: posted,
-		now: time.Now, log: log, alerts: noticeAlertsForTest(t, log),
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
+		now: time.Now, log: log,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return runner, sup
@@ -142,16 +90,6 @@ func requireSays(t *testing.T, body string, words ...string) {
 	}
 }
 
-// loggedRunner gives runner a log that the test reads, with the alert route writing its alert
-// lines there (noTopicAlerts), and answers the buffer.
-func loggedRunner(t *testing.T, runner *outbox) *bytes.Buffer {
-	t.Helper()
-	logged := &bytes.Buffer{}
-	runner.log = slog.New(slog.NewTextHandler(logged, nil))
-	runner.alerts = noticeAlertsForTest(t, runner.log)
-	return logged
-}
-
 // hookPromptRow is the id of the one hook-prompt row the outbox holds for LEGION-208.
 func hookPromptRow(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
@@ -172,6 +110,7 @@ func hookPromptRow(t *testing.T, pool *store.Pool) int64 {
 func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, _ := unheldHookRunner(t)
+	outputs := captureNoticeOutputs(t, runner)
 	startedClaim(t, sup, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
@@ -184,9 +123,7 @@ func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 		t.Fatalf("hook-prompt rows left = %d, want the row waiting for a session to hold the role", left)
 	}
-	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none inside the core's bound", posted)
-	}
+	outputs.requireCount(t, "LEGION-208", 0)
 }
 
 // Once the core's bound has passed with no session of the role taking it, the prompt is written on
@@ -198,7 +135,7 @@ func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, _ := unheldHookRunner(t)
-	logged := loggedRunner(t, runner)
+	outputs := captureNoticeOutputs(t, runner)
 	startedClaim(t, sup, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Hour-time.Minute))
 	id := hookPromptRow(t, pool)
@@ -214,14 +151,10 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
 	}
-	held := heldMessages(t, pool)
-	if len(held) != 1 {
-		t.Fatalf("messages on the issue = %+v, want one", held)
-	}
-	t.Logf("the message on the issue: %s", held[0].body)
-	requireSays(t, held[0].body, "implementer", "LEGION-208", firedHook.Prompt)
-	if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
-		t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
+	messages := outputs.requireCount(t, "LEGION-208", 1)
+	requireSays(t, messages[0], "implementer", "LEGION-208", firedHook.Hook, string(firedHook.From), string(firedHook.To), firedHook.Prompt)
+	if count := alertsKeyed(outputs.alerts, id); count != 1 {
+		t.Fatalf("%d alerts keyed to the original hook row %d, want one", count, id)
 	}
 }
 
@@ -235,7 +168,7 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			runner, sup, pool, publisher, _ := unheldHookRunner(t)
-			logged := loggedRunner(t, runner)
+			outputs := captureNoticeOutputs(t, runner)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
@@ -254,13 +187,10 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 				t.Fatalf("hook-prompt rows left = %d, want the row finished at once", left)
 			}
-			posted := issueMessages(t, pool)
-			if len(posted) != 1 {
-				t.Fatalf("messages on the issue = %q, want one", posted)
-			}
+			posted := outputs.requireCount(t, "LEGION-208", 1)
 			requireSays(t, posted[0], "implementer", "LEGION-208", firedHook.Prompt)
-			if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
-				t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
+			if count := alertsKeyed(outputs.alerts, id); count != 1 {
+				t.Fatalf("%d alerts keyed to the original hook row %d, want one", count, id)
 			}
 		})
 	}
@@ -276,9 +206,7 @@ func TestEachHookPromptItsRoleCannotTakeIsWrittenOnItsIssueOnce(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
-	posted := &outboxDispatch{}
-	runner.dispatch = posted
-	logged := loggedRunner(t, runner)
+	outputs := captureNoticeOutputs(t, runner)
 	failedClaim(t, sup, claim.RoleImplementer)
 	failedClaim(t, sup, claim.RoleTester)
 	testerHook := firedHook
@@ -290,25 +218,21 @@ func TestEachHookPromptItsRoleCannotTakeIsWrittenOnItsIssueOnce(t *testing.T) {
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("UNKNOWN: hook-prompt rows left = %d, want both ended, so the messages test nothing", left)
 	}
-	held := heldMessages(t, pool)
-	if len(held) != 2 || !strings.Contains(held[0].body, firedHook.Prompt) || !strings.Contains(held[1].body, loopHook.Prompt) {
-		t.Fatalf("the outbox holds messages %+v, want one for each prompt, each naming its own words", held)
+	posted := outputs.requireCount(t, "LEGION-208", 2)
+	if !strings.Contains(posted[0], firedHook.Prompt) || !strings.Contains(posted[1], loopHook.Prompt) {
+		t.Fatalf("Dispatch accepted %q, want one message for each of the first two prompts", posted)
 	}
 
 	// The daemon restarts, with only the database carried over and its claims restored.
-	restarted, restartedSup := restartedHookRunner(t, pool, publisher, posted, runner.log)
+	restarted, restartedSup := restartedHookRunner(t, pool, publisher, runner.log)
+	outputs.attach(t, restarted)
 	failedClaim(t, restartedSup, claim.RoleTester)
 	hookRowMadeAt(t, restarted, pool, testerHook, time.Now())
 	drainAt(t, restarted, 20*time.Minute, "the prompt to the tester after the restart")
 	drainAt(t, restarted, 21*time.Minute, "the run that posts the messages")
-	if len(posted.messages) != 3 {
-		t.Fatalf("Dispatch was posted %d messages, want three, one for each prompt: %q", len(posted.messages), posted.messages)
-	}
-	if strings.Contains(posted.messages[2], firedHook.Prompt) || !strings.Contains(posted.messages[2], testerHook.Prompt) {
-		t.Fatalf("the tester's message names another prompt: %q", posted.messages[2])
-	}
-	if alerts := strings.Count(logged.String(), `msg="legion alert"`); alerts != 3 {
-		t.Fatalf("%d alerts, want three, one for each prompt\nlog:\n%s", alerts, logged.String())
+	posted = outputs.requireCount(t, "LEGION-208", 3)
+	if strings.Contains(posted[2], firedHook.Prompt) || !strings.Contains(posted[2], testerHook.Prompt) {
+		t.Fatalf("the tester's message names another prompt: %q", posted[2])
 	}
 }
 
@@ -324,6 +248,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	runner, _, pool, publisher, topic := unheldHookRunner(t)
+	outputs := captureNoticeOutputs(t, runner)
 	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
@@ -356,9 +281,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("hook-prompt rows left = %d after Envoy's receipt, want the row finished", left)
 	}
-	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none: the prompt was delivered", posted)
-	}
+	outputs.requireCount(t, "LEGION-208", 0)
 	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
 		t.Fatalf("recorded resumes = %d, want the one start the row's first attempt made", resumes)
 	}
@@ -374,6 +297,7 @@ func TestAnUndeliveredHookPromptTellsNoOtherAgent(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
+	outputs := captureNoticeOutputs(t, runner)
 	failedClaim(t, sup, claim.RoleImplementer)
 	failedClaim(t, sup, claim.RoleTester)
 	testerHook := firedHook
@@ -393,9 +317,7 @@ func TestAnUndeliveredHookPromptTellsNoOtherAgent(t *testing.T) {
 	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 		t.Fatalf("%d publishes with %d delivered, want none: the prompts' roles are not coming and nobody else is told", attempts, len(delivered))
 	}
-	if posted := issueMessages(t, pool); len(posted) != 3 {
-		t.Fatalf("messages on the issue = %q, want three, one for each prompt", posted)
-	}
+	outputs.requireCount(t, "LEGION-208", 3)
 }
 
 // restartRow is one row of TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour.
@@ -403,14 +325,14 @@ type restartRow struct {
 	name string
 	// after drives the restarted daemon (runner) over its database (pool) and answers why the row
 	// failed, or "" for a row that passed.
-	after func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string
+	after func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string
 }
 
 // restartRows are the three rows c-r18-daemon names for a daemon that restarts while a work-back
 // Envoy keeps for the role's next session waits inside the core's bound, which runs from the
 // work-back's raise.
 var restartRows = []restartRow{
-	{name: "a session holds the role after the restart", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
+	{name: "a session holds the role after the restart", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string {
 		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt before a session holds the role")
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 			return fmt.Sprintf("hook-prompt rows left = %d after the restart, want the restarted daemon holding the work-back", left)
@@ -424,22 +346,23 @@ var restartRows = []restartRow{
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 			return fmt.Sprintf("hook-prompt rows left = %d after Envoy's receipt, want the row finished", left)
 		}
-		if held := heldMessages(t, pool); len(held) != 0 {
-			return fmt.Sprintf("the issue holds messages %+v, want none: the work-back was delivered", held)
+		_, accepted := outputs.alerts.state()
+		if posted := outputs.board.postsOn("LEGION-208"); len(posted) != 0 || len(accepted) != 0 {
+			return fmt.Sprintf("the issue holds messages %+v and the topic took %d alerts; want neither: the work-back was delivered", posted, len(accepted))
 		}
 		return ""
 	}},
-	{name: "no session holds the role before the bound ends", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
+	{name: "no session holds the role before the bound ends", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string {
 		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt inside the bound")
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 			return fmt.Sprintf("hook-prompt rows left = %d inside the bound after the restart, want the row waiting", left)
 		}
 		drainAt(t, runner, noticeBound+time.Minute, "the restarted daemon's attempt past the bound")
-		return endedWithTheMessage(t, pool, publisher, topic)
+		return endedWithTheMessage(t, pool, publisher, topic, outputs)
 	}},
-	{name: "the daemon stays down past the bound", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
+	{name: "the daemon stays down past the bound", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string {
 		drainAt(t, runner, noticeBound+time.Minute, "the restarted daemon's first attempt, past the bound")
-		return endedWithTheMessage(t, pool, publisher, topic)
+		return endedWithTheMessage(t, pool, publisher, topic, outputs)
 	}},
 }
 
@@ -457,7 +380,7 @@ func deliveriesTo(publisher *holderPublisher, topic string) int {
 
 // endedWithTheMessage is why a work-back's row did not end undelivered with the message on the
 // issue that names it, or "" when it did.
-func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublisher, topic string) string {
+func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string {
 	t.Helper()
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		return fmt.Sprintf("hook-prompt rows left = %d past the bound, want the row ended undelivered", left)
@@ -465,9 +388,10 @@ func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublis
 	if reached := deliveriesTo(publisher, topic); reached != 0 {
 		return fmt.Sprintf("the work-back reached the role %d times, want none: no session held it", reached)
 	}
-	held := heldMessages(t, pool)
-	if len(held) != 1 || !strings.Contains(held[0].body, firedHook.Prompt) {
-		return fmt.Sprintf("the issue holds messages %+v, want one naming the work-back's words", held)
+	posted := outputs.board.postsOn("LEGION-208")
+	_, accepted := outputs.alerts.state()
+	if len(posted) != 1 || !strings.Contains(posted[0], firedHook.Prompt) || len(accepted) != 1 {
+		return fmt.Sprintf("Dispatch accepted %q and the topic took %d alerts; want one post naming the work-back and one alert", posted, len(accepted))
 	}
 	return ""
 }
@@ -508,9 +432,10 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 				if empty {
 					_, _, restartedPool = hookRunner(t, publisher)
 				}
-				restarted, restartedSup := restartedHookRunner(t, restartedPool, publisher, &outboxDispatch{}, quietLogger())
+				restarted, restartedSup := restartedHookRunner(t, restartedPool, publisher, quietLogger())
+				outputs := captureNoticeOutputs(t, restarted)
 				startedClaim(t, restartedSup, claim.RoleImplementer)
-				failure := row.after(t, restarted, restartedPool, publisher, topic)
+				failure := row.after(t, restarted, restartedPool, publisher, topic, outputs)
 				switch {
 				case !empty && failure != "":
 					t.Fatal(failure)

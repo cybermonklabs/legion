@@ -348,15 +348,15 @@ func TestAnUntakenCatchUpReleasesItsDecisionAfterOneIssueMessageAndAlert(t *test
 	}
 	publisher.answer = nil
 	now = now.Add(noticeBound + time.Second)
-	for range 2 {
-		runNoticeRuntime(t, runner)
+	if err := runner.runRow(ctx, leased); err != nil {
+		t.Fatalf("run the untaken catch-up at its original bound: %v", err)
 	}
 	_, alerts := topic.state()
-	if attempts != 1 || len(publisher.published()) != 0 || board.postsTo("LEGION-1") != 1 || len(alerts) != 1 || outboxRows(t, pool) != 0 {
-		t.Fatalf("expired catch-up: %d first attempts, %d further publishes, %d posts, %d alerts, %d rows; want one, zero, one, one, zero",
+	if attempts != 1 || len(publisher.published()) != 0 || board.postsTo("LEGION-1") != 1 || len(alerts) != 1 || outboxRows(t, pool) != 1 {
+		t.Fatalf("expired catch-up: %d first attempts, %d further publishes, %d posts, %d alerts, %d rows; want one, zero, one, one and only the successor row",
 			attempts, len(publisher.published()), board.postsTo("LEGION-1"), len(alerts), outboxRows(t, pool))
 	}
-	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].Ref != ask || left[0].ClaimedBy != 0 {
-		t.Fatalf("after the fallback: kept %+v, want %s available to a later start", left, ask)
+	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].Ref != ask || left[0].ClaimedBy == 0 || left[0].ClaimedBy == leased.ID {
+		t.Fatalf("after the fallback: kept %+v, want %s claimed by its successor only", left, ask)
 	}
 }

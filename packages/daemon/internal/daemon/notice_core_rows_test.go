@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -314,8 +313,8 @@ func (r *coreRig) onItsIssue(issue string, kind record.NoticeKind, row int64) {
 		!strings.Contains(posts[0], "so it is written here") {
 		r.t.Fatalf("messages on %s %q, want the %s notice written there once\nlog:\n%s", issue, posts, kind, r.logged.String())
 	}
-	if lines := alertsKeyed(r.logged.String(), row); lines != 1 {
-		r.t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", lines, row, r.logged.String())
+	if accepted := alertsKeyed(r.alerts, row); accepted != 1 {
+		r.t.Fatalf("%d alerts accepted for outbox/%d, want one\nlog:\n%s", accepted, row, r.logged.String())
 	}
 	r.untold(r.controllerTopic())
 }
@@ -328,13 +327,12 @@ func (r *coreRig) notOnItsIssue(issue string) {
 	}
 }
 
-// alertsKeyed counts the alerts keyed outbox/<row> in log: the route's `legion alert` line, which a
-// route with no topic follows with a line naming no recipient, keyed alike.
-func alertsKeyed(log string, row int64) int {
-	key := regexp.MustCompile(fmt.Sprintf(`key=outbox/%d(\s|$)`, row))
+func alertsKeyed(topic *pubsubStandin, row int64) int {
+	_, accepted := topic.state()
+	key := fmt.Sprintf("legion/LEGION/outbox/%d", row)
 	count := 0
-	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, `msg="legion alert"`) && key.MatchString(line) {
+	for _, alert := range accepted {
+		if alert["once_id"] == key {
 			count++
 		}
 	}
@@ -513,8 +511,8 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		if posts := r.dispatch.postsOn("LEGION-2"); len(posts) != 1 || !strings.Contains(posts[0], "held: ") {
 			t.Fatalf("messages on LEGION-2 %q at the core's bound, want the held notice written there once\nlog:\n%s", posts, r.logged.String())
 		}
-		if lines := alertsKeyed(r.logged.String(), id); lines != 1 {
-			t.Fatalf("%d alerts keyed outbox/%d, want one", lines, id)
+		if accepted := alertsKeyed(r.alerts, id); accepted != 1 {
+			t.Fatalf("%d alerts accepted for outbox/%d, want one", accepted, id)
 		}
 	})
 	t.Run("U1 a disk notice to a retired architect is written on its issue with one alert and no controller copy", func(t *testing.T) {

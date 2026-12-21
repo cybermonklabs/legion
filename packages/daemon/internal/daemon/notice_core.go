@@ -155,6 +155,7 @@ type noticeJob struct {
 	// A newer catch-up made this already-raised notice obsolete. Do not retry or start a role
 	// for its old text, but keep the core's original take-or-expiry deadline.
 	supersededCatchUp bool
+	liveDecline       bool
 	// wakeMark is the pause the row was held by, which a start of its role wakes it under
 	// (wakeForDelivery).
 	wakeMark int64
@@ -232,6 +233,14 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			if err != nil {
 				return nil, err
 			}
+			if job.liveDecline {
+				// The left-pod check may tell its already-running reader without making a
+				// parked issue eligible to start a role.
+				h.Eligible = !paused && h.State == notice.Running
+				if raise && !h.Eligible {
+					target, h = noticeNoArchitect, notice.Holder{}
+				}
+			}
 			if h != holderOf(run.State, target) {
 				events = append(events, notice.HolderEvent(target, h, at))
 			}
@@ -244,7 +253,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				}
 				run.Keys[id] = job.key
 			}
-			return append(events, notice.RaiseEvent(id, job.target, job.kind, at)), nil
+			return append(events, notice.RaiseEvent(id, target, job.kind, at)), nil
 		}
 		return append(events, notice.TickEvent(at)), nil
 	})
@@ -333,7 +342,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			outcome = &o
 		case notice.Start:
-			if job.supersededCatchUp {
+			if job.supersededCatchUp || job.liveDecline {
 				break
 			}
 			if job.startHold != nil {
@@ -795,6 +804,23 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 	}
 	var state notice.HolderState
 	held := r.supervisedClaim(token)
+	var coming bool
+	if held.State == "" || supervise.FailedOrRetired(held.State) {
+		var recorded *record.RoleClaim
+		coming, recorded, err = r.startQueued(ctx, tx, token, *issue)
+		if err != nil {
+			return notice.Holder{}, err
+		}
+		// The start commits a claim before deleting its row. A first claim read, followed by a
+		// start-row read, can otherwise miss both facts exactly when the role starts.
+		held = r.supervisedClaim(token)
+		if recorded != nil && (held.State == "" || recorded.Launch > held.Generation) {
+			switch recorded.State {
+			case supervise.StateQueued, supervise.StateLaunching, supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+				coming = true
+			}
+		}
+	}
 	if !eligible && !paused && held.State != "" && !supervise.FailedOrRetired(held.State) {
 		check, err := workflow.CheckWakeOf(ctx, r.records, tx, *issue, token, time.Time{})
 		if err != nil {
@@ -811,10 +837,6 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 	}
 	switch {
 	case held.State == "" || supervise.FailedOrRetired(held.State):
-		coming, err := r.startQueued(ctx, tx, token, *issue)
-		if err != nil {
-			return notice.Holder{}, err
-		}
 		switch {
 		case coming:
 			state = notice.Startable
@@ -827,7 +849,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		state = notice.Startable
 	case held.Stopping, held.State == supervise.StateSuspended:
 		state = notice.Suspended
-	case held.State == supervise.StateReady, held.State == supervise.StateWorking, held.State == supervise.StateIdle:
+	case runsNoticeSession(held):
 		state = notice.Running
 	default:
 		state = notice.Startable
@@ -835,20 +857,24 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 	return notice.Holder{State: state, Eligible: eligible}, nil
 }
 
-// startQueued says whether a start of token's role that brings it work is queued, read with no
-// claim (workflow.ArchitectStartPending, the question the sweep asks: is the role coming).
-func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue) (bool, error) {
+func runsNoticeSession(claim supervise.ClaimView) bool {
+	return !claim.Stopping && (claim.State == supervise.StateReady || claim.State == supervise.StateWorking || claim.State == supervise.StateIdle)
+}
+
+// startQueued reads the start rows and then the durable claim from the same RoleRun read.
+func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue) (bool, *record.RoleClaim, error) {
 	_, agent, ok := token.Cut()
 	if !ok {
-		return false, nil
+		return false, nil, nil
 	}
 	run, err := r.records.RoleRun(ctx, tx, token, issue, claim.Role(agent))
 	if err != nil {
-		return false, fmt.Errorf("read the starts of %s: %w", token, err)
+		return false, nil, fmt.Errorf("read the starts of %s: %w", token, err)
 	}
+	recorded := run.Claim
 	run.Claim = nil
 	_, coming := workflow.ArchitectStartPending(issue, 0, run)
-	return coming, nil
+	return coming, recorded, nil
 }
 
 // controllerHolder is what the core is told of the project's controller: no holder while no
@@ -969,6 +995,10 @@ func (r *outbox) noticeAlert(ctx context.Context, row record.OutboxRow, job noti
 			return fmt.Errorf("%s: make the alert route with no topic: %w", job.what, err)
 		}
 	}
-	return route.Deliver(ctx, alertline.Alert{Project: r.dispatchProject, Kind: string(job.escalation.Kind), Issue: row.Issue,
+	err := route.Deliver(ctx, alertline.Alert{Project: r.dispatchProject, Kind: string(job.escalation.Kind), Issue: row.Issue,
 		Role: string(job.escalation.Role), Key: noticeID(cmp.Or(job.origin, row.ID)), Text: alertText(job.escalation), OncePerNotice: true})
+	if errors.Is(err, alertline.ErrNoTopic) {
+		return nil // The configured fallback was the alert line, which Deliver already wrote.
+	}
+	return err
 }

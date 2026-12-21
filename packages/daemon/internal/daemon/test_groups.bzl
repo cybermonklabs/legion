@@ -1834,6 +1834,7 @@ GROUPS = [
         "TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered",
         "TestANoticeOfAnotherKindPublishesWithNoIssueRead",
         "TestANoticeThePauseHeldWakesItsArchitectWithThatPause",
+        "TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads",
         "TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks",
         "TestANumberedStepStartsOnItsOwnClaimAndSession",
         "TestAOneReadSurvivesAFailedPullRequestRecordRead",

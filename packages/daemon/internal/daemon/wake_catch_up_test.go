@@ -589,8 +589,9 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave rather than the backoff's",
 			waitedFor, float64(held))
 	}
+	sessionsTakeDelivered(t, runner, publisher.published(), now)
 	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows left, want none: the catch-up published", rows)
+		t.Fatalf("%d outbox rows left after Envoy's take, want none", rows)
 	}
 }
 
