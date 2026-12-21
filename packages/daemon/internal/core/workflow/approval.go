@@ -278,6 +278,18 @@ func rerunDelivered(s State, t Task, place int64) bool {
 	})
 }
 
+// rerunEntryRaised says whether run, the run of the highest entry at place, is the entry of t's
+// rerun there, as rerunDelivered reads a held start and a later owe: no start of the place waits for
+// its agent, which raises no entry until the agent is free, and no owe of the place names a later
+// entry than run's, whose run is not raised yet. An owe of run's own entry is that entry's start not
+// yet told delivered; its entry is raised, so it stands here, though rerunDelivered owes it again.
+func rerunEntryRaised(s State, t Task, place int64, run Run) bool {
+	return !slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == place }) &&
+		!slices.ContainsFunc(s.Owed, func(o Owed) bool {
+			return o.Task == t.ID && o.Place == place && o.Role == run.Role && o.Entry > run.Entry
+		})
+}
+
 // Withdraw only starts that were not delivered. rerunAgain decides whether the
 // first delivered run still stands; reports from later places cannot pass that step.
 func (st *stepping) supersedeReruns(t Task) {
@@ -457,8 +469,9 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	}
 	// An App review of the reviewer's rerun at the merge names the rerun's entry: one that names
 	// none, as a claim serving no task of the rerun or a replay of its submission does, cannot
-	// decide it.
-	if rv.ByApp && reviewRerun(t) && (rv.Entry == 0 || !ran) {
+	// decide it, nor can one of the run before the rerun while the rerun's start waits for its agent
+	// or a later entry is owed and not raised (rerunEntryRaised).
+	if rv.ByApp && reviewRerun(t) && (rv.Entry == 0 || !ran || !rerunEntryRaised(st.s, t, place, entry)) {
 		return
 	}
 	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
