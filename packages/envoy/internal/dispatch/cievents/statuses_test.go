@@ -231,8 +231,10 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // context body_omitted with no status, and Touched("ci/legacy") names the marker's gap; a held
 // success of a context is kept under a later marker and still touched; another context is untouched;
 // an answer with no status of the context leaves the mark, and a later delivery, or an answer begun
-// after the marker that holds the context's status, clears it. Mutant: the marker dropped (the
-// context reads whole; fails).
+// after the marker that holds the context's status, clears it. GitHub's GraphQL read of one context
+// gives no status id: such an answer at the held status's created_at, begun at the marker, is the
+// newer read and keeps the held id (plan §5). Mutants: the marker dropped (the context reads whole;
+// fails); an answer with no id ordered by id (the held success stays; fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -275,6 +277,26 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	head = readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{newer.served()}) {
 		t.Errorf("a later delivery left gap %+v (%t) and statuses %+v; want cleared and %+v", gap, ok, statusesOf(head, "ci/legacy"), newer.served())
+	}
+
+	held := testStatus{sha, "ci/legacy", "success", 33, stamp(60), accountB}
+	applyEach(t, pool, held.delivery(t, seq.take()))
+	marker := seq.take()
+	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
+	failure := testStatus{sha, "ci/legacy", "failure", 0, stamp(60), accountB}
+	noID := failure.rest()
+	delete(noID, "id")
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{noID}),
+	}, seq.take()))
+	want := failure.served()
+	want.ID = held.id
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{want}) {
+		t.Errorf("an answer with no id at the held status's created_at, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
+			gap, ok, statusesOf(head, "ci/legacy"), want)
 	}
 }
 
