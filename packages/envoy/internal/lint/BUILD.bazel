@@ -58,6 +58,7 @@ go_library(
         "//packages/envoy/internal/lint/senderlocks",
         "//packages/envoy/internal/lint/specgraphimports",
         "//packages/envoy/internal/lint/storereads",
+        "//packages/envoy/internal/lint/storesites",
         "//packages/envoy/internal/lint/storewriters",
         "//packages/envoy/internal/lint/testsleep",
         "//packages/envoy/internal/lint/threadwrites",

@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
+	"github.com/sjawhar/envoy/internal/lint/storesites"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
@@ -117,6 +118,7 @@ var Analyzers = []*analysis.Analyzer{
 	senderlocks.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
+	storesites.Analyzer,
 	storewriters.Analyzer,
 	testsleep.Analyzer,
 	threadwrites.Analyzer,
