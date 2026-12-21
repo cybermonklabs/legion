@@ -14,7 +14,7 @@ import (
 
 // backfillMergedWithin is how far back a merged pull request's head is still one the backfill
 // reads: someone can still ask about it.
-const backfillMergedWithin = 30 * 24 * time.Hour
+const backfillMergedWithin = 32 * 24 * time.Hour
 
 // backfillHead is one head the backfill lists: its repository as pull_request_heads spells it,
 // owner/name, and its commit.
