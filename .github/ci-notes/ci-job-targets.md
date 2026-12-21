@@ -20,9 +20,9 @@ github.event_name != 'workflow_dispatch'
     && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
 ```
 
-The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
-The latter placement reads the validator's route step output, not another event selector, and changes no population.
-A pull request's run whose gate did not decide `check` runs none, as it starts no test job.
+The graph checks run exactly once per admitted route: last in `build` leg 1 on a pull request whose gate decided `check`; last in `test-arm64` leg 1 wherever that job runs off a pull request; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
+The `targets` placement reads the validator's route step output, not another event selector, and changes no population.
+A pull request's run whose gate did not decide `check` runs none, as it starts no build and no test job.
 
 ## The job layout
 
@@ -220,7 +220,7 @@ It takes a leg more, within the same maximum, where the packing would still leav
 A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
-On an empty `test-arm64` leg 1 one step sets up Bazel and its Go SDK as the host go for the graph checks, which run there.
+Off a pull request, an empty `test-arm64` leg 1 sets up Bazel and its Go SDK in one step as the host go for the graph checks, which run there; on a pull request they run in `build` leg 1, after its build.
 A tiny pull request whose gate decided `check` starts 8 jobs: `gate`, `targets`, `pr-title`, one `build` leg, one leg a class and `ci-ok`; a tiny merge group starts 7: `targets`, `pr-title`, `private-names`, one leg a class and `ci-ok`.
 `.github/scripts/ci-route.test.sh` holds each route's count with every test job and `build` at its maximum (44 on a pull request, with its gate and six `build` legs, and 38 on each attempt of a merge group), so a change that starts more jobs is seen.
 
