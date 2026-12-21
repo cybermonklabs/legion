@@ -142,6 +142,7 @@ NO_DATABASE = [
     "TestEachLetterOfTheLegionLabelFoldsOnlyBetweenItsASCIICases",
     "TestEachPipelineInputChangesTheVersion",
     "TestEachSocketsAgeFallsInItsWindow",
+    "TestEachV2CodeHasAMeaning",
     "TestEmbeddingsKindsBoundReadsEachFormOfABound",
     "TestEqualPipelineInputsGiveOneVersion",
     "TestEventGapRereadCadence",

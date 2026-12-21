@@ -175,6 +175,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
@@ -426,6 +427,7 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/hosttool",

@@ -286,6 +286,8 @@ function unboundPaths(routes: RouteV2[]): string {
 
 function renderV2(routes: RouteV2[]): string {
   const unbound = unboundPaths(routes);
+  const unboundRefusals =
+    unbound === "" ? "" : `the refusals of their own that the routes at ${unbound} answer, `;
   return [
     `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and ends on the date a deployment sets: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists its routes and says how it ends.`,
     "",
@@ -293,7 +295,7 @@ function renderV2(routes: RouteV2[]): string {
     "",
     "- A list answers `{items, total, limit, offset}`. A `limit` outside the route's bounds is refused `400 INVALID_LIMIT`, and an `offset` that is not a whole number of 0 or more `400 INVALID_OFFSET`. A list whose description names an `include` that renders each listed row takes at most 20 items, whatever its own bounds, when the request names that `include`. The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting either costs more than its page.",
     "- A log reads `after` and `before` in its one position field. An `after` past the log's last position, and a value not written as that field is, are refused `400 POSITION_INVALID`, naming the parameter and the field. `GET /api/v2/me/threads` reads them only with `state=dismissed`, and refuses them `400 INVALID_QUERY` in every other state.",
-    "- A refusal holds `{code, error}`, and some codes add members beside them, such as the `candidates` of `409 TARGET_AMBIGUOUS`. Each code is one of one list the server declares, and one condition takes one code on every route.",
+    `- A refusal is a problem (RFC 9457), served as \`application/problem+json\`: \`type\`, \`title\`, \`status\` and \`detail\`, then its \`code\`, its \`error\` and the members some codes add beside them, such as the \`candidates\` of \`409 TARGET_AMBIGUOUS\`. \`detail\` equals \`error\`, and \`type\` names the code's entry in [Problem types](/legion/dispatch/reference/problems/). Some refusals keep \`{code, error}\` and those members under \`application/json\`: ${unboundRefusals}each refusal of a test hook under \`/api/v2/_test/\` and each refusal outside \`/api/v2\`. Each code is one of one list the server declares, and one condition takes one code on every route.`,
     "- A query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`, whose body also names the `key` and every key the route `declared`. A body member the route does not declare is ignored.",
     "- Every `POST`, `PATCH`, `PUT` and `DELETE` takes an `Idempotency-Key` header. A repeat under the same key of a request answered `2xx`, or `4xx` other than `401`, `408` and `429`, is marked `Idempotency-Replayed: ?1`. A request answered `5xx`, `401`, `408` or `429` keeps no answer. The mint of a personal agent token keeps no answer however it is answered, since its answer holds the token: a repeat of a mint that made one answers `409 KEY_COMMITTED`, and of one that made none runs again.",
     "- A `PUT` whose whole body equals the object's present state and fields, sent by whoever set them, answers `200` with the object and writes nothing.",

@@ -128,6 +128,9 @@ var subcommands = []subcommand{
 	{"operating-limits", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOperatingLimits(args, stdout, stderr)
 	}},
+	{"problem-types", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeProblemTypes(args, stdout, stderr)
+	}},
 	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
