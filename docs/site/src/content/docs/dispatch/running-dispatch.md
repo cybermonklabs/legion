@@ -933,6 +933,7 @@ two servers never count one issue at once, since each count takes that issue's o
   Marks notify `dispatch_issue_backlink_marks` at commit.
   Registration of a definition the process did not hold wakes the mark loop and fill immediately.
   After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts` or the end of a round of its own fill that counted an issue; if still claimed, it waits for another such commit or the fallback tick.
+  It counts an issue only once the oldest mark it owes the issue is 250 ms old, so the writer's page reads the issue again before the count runs and a burst of writes to one issue is counted once; after a pass leaves such an issue, it wakes when the youngest mark it left reaches that age.
   The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
   Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
   Unchanged parts keep their generation and `counted_at`, send no notice, and log `dispatch: backlink count unchanged` with the same fields.

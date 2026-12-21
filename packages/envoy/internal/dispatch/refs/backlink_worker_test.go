@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1279,4 +1280,112 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 	})
 	requireWokenWithin(t, "the count of ACME-3 with the write, from the release of the fill's count", released)
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+}
+
+// TestTheMarkLoopCountsAFreshMarkOnceItHasWaited holds the mark loop's wait before it counts a
+// freshly marked issue (backlinkMarkDelay), over the correctness seed settled, with the loop
+// standing in its wait and woken after each write, as the hub wakes it at the write's commit:
+//
+//   - one-write: a write that cites ACME-4 is counted, its count stored, no sooner than
+//     backlinkMarkDelay after its mark, both read on the database's clock, and no later than
+//     backlinkWokenWithin after that: the loop passes again once the mark has waited, not at its
+//     BacklinkFallbackTick;
+//   - two-marks: two marks of ACME-4 inside backlinkMarkDelay, the loop woken after each and the
+//     first taken into the definition's issue marks before the second is written, are counted by
+//     one count of ACME-4, whose oldest mark is the first.
+func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
+	// Not parallel: it holds the loop to backlinkWokenWithin and two marks to backlinkMarkDelay, wall-clock bounds the parallel tests' load could make it miss.
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	logs := &logtest.Buffer{}
+	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild())
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the process's definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process holds no definition after its registration")
+	}
+	settleBacklinks(t, database, identity.worker(definition))
+	wake := make(chan struct{}, 1)
+	signal := func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, wake) })
+	settled := func(what string) {
+		t.Helper()
+		testwait.Until(t, what, func() (string, bool) {
+			untaken, issueMarks := backlinkOwed(t, database.Pool, definition.ID)
+			return fmt.Sprintf("%d raw marks untaken, %d issue marks", untaken, issueMarks), untaken+issueMarks == 0
+		})
+	}
+
+	before := lastMark(t, database.Pool)
+	q := baseBacklinkCount(t, database.Pool, "ACME-4", nil)
+	citeFromTheComment(t, database, seed, "ACME-4")
+	marks := markIDsAbove(t, database.Pool, before)
+	if len(marks) == 0 {
+		t.Fatal("the write that cites ACME-4 left no raw mark")
+	}
+	marked := backlinkMarkAt(t, database.Pool, marks[0])
+	var woken time.Time
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&woken); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	if early := woken.Sub(marked); early >= backlinkMarkDelay {
+		t.Fatalf("the check wakes the loop %s after the write's mark, not inside backlinkMarkDelay (%s): it cannot hold the loop to the delay", early, backlinkMarkDelay)
+	}
+	signal()
+	settled("the write's marks to be counted")
+	requireBacklinkQChanged(t, database, "ACME-4", nil, q)
+	var counted time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select counted_at from issue_backlink_counts where issue_key = 'ACME-4' and definition_id = $1 and part = ''
+	`, definition.ID).Scan(&counted); err != nil {
+		t.Fatalf("read when ACME-4's count was stored: %v", err)
+	}
+	switch waited := counted.Sub(marked); {
+	case waited < backlinkMarkDelay:
+		t.Errorf("the loop stored ACME-4's count %s after the write's mark, want no sooner than backlinkMarkDelay (%s)", waited, backlinkMarkDelay)
+	case waited > backlinkMarkDelay+backlinkWokenWithin:
+		t.Errorf("the loop stored ACME-4's count %s after the write's mark, more than backlinkMarkDelay and backlinkWokenWithin (%s): it waited for its BacklinkFallbackTick (%s)",
+			waited, backlinkMarkDelay+backlinkWokenWithin, BacklinkFallbackTick)
+	default:
+		t.Logf("the loop stored ACME-4's count %s after the write's mark", waited)
+	}
+	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders, "ACME-4")
+
+	countsOfACME4 := func() []map[string]any {
+		var lines []map[string]any
+		for _, line := range logtest.JSONLines(t, logs.String()) {
+			if (line["msg"] == "dispatch: backlink count stored" || line["msg"] == "dispatch: backlink count unchanged") && line["issue"] == "ACME-4" {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	earlier := len(countsOfACME4())
+	first := markBacklinkIssue(t, database, "ACME-4")
+	signal()
+	testwait.Until(t, "the loop to take the first mark of ACME-4", func() (int64, bool) {
+		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
+		return untaken, untaken == 0
+	})
+	second := markBacklinkIssue(t, database, "ACME-4")
+	if apart := second.Sub(first); apart >= backlinkMarkDelay {
+		t.Fatalf("the two marks of ACME-4 are %s apart, not inside backlinkMarkDelay (%s): the check cannot hold them to one count", apart, backlinkMarkDelay)
+	}
+	signal()
+	settled("both marks of ACME-4 to be counted")
+	lines := countsOfACME4()[earlier:]
+	if len(lines) != 1 {
+		t.Fatalf("the loop counted ACME-4 %d times for two marks %s apart, want once: %v", len(lines), second.Sub(first), lines)
+	}
+	if oldest, err := time.Parse(time.RFC3339Nano, fmt.Sprint(lines[0]["oldest_mark_at"])); err != nil || !oldest.Equal(first) {
+		t.Errorf("the one count of ACME-4 names its oldest mark %v, want the first mark's %s (%v)", lines[0]["oldest_mark_at"], first, err)
+	}
 }

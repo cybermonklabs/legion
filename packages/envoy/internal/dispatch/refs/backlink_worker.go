@@ -84,6 +84,14 @@ const (
 	backlinkCountBatch = 500
 )
 
+// backlinkMarkDelay is how long the mark loop leaves an issue after its oldest pending mark before
+// it counts it (RunBacklinkMarks). A writer's page reads the issue again as soon as its write
+// answers, and a count of the issue beside those reads is one more run of the count statement they
+// run: a page's reads after a comment end within about 140 ms of it, so the loop counts after them,
+// with margin, and a burst of writes to one issue inside the delay is counted once. The delay is a
+// quarter of the second a stored count may trail a write by.
+const backlinkMarkDelay = 250 * time.Millisecond
+
 // backlinkDefinitionsLock is the transaction advisory lock registration and distribution share,
 // each as its transaction's first statement: a definition registered after a distribution needs
 // none of the raw marks that distribution moved, whose writes committed before its registration
@@ -135,6 +143,11 @@ type BacklinkWorker struct {
 	// a fill pass that found no free slot waits for beside its back-off; nil, as in a worker no
 	// identity made, is no wake, and such a pass waits out its back-off.
 	fillWake *backlinkBroadcast
+
+	// markDelay is how long Pass leaves an issue after its oldest pending issue mark before it
+	// counts it: backlinkMarkDelay in the mark loop's own worker (RunBacklinkMarks), and none in a
+	// worker a caller makes, whose Pass counts every issue it lists.
+	markDelay time.Duration
 
 	// at, set only by a test, is told of each point a pass reaches, with the pass's transaction
 	// where one is open there and the issue of a count; an error it answers stops the pass there as
@@ -205,6 +218,11 @@ type BacklinkPass struct {
 	// More says the pass listed a whole batch of owed issues and counted some, so more may be
 	// owed than it listed.
 	More bool
+	// Young is how many of the issues it listed it left because their oldest pending mark was
+	// younger than the worker's mark delay, and Ripe how long until the youngest of those marks
+	// is that old.
+	Young int
+	Ripe  time.Duration
 }
 
 // RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under the
@@ -220,7 +238,12 @@ type BacklinkPass struct {
 //     (BacklinkIdentity.CountCommitted) or the end of a round of this process's fill that counted
 //     an issue (RunBacklinkFill). A pass that finds the issue still claimed waits for the next such
 //     commit, so the loop passes once for each and never spins;
+//   - after a pass that left an issue whose oldest pending mark was younger than
+//     backlinkMarkDelay, and only then, the moment the youngest such mark is that old;
 //   - every BacklinkFallbackTick.
+//
+// Its passes leave each issue whose oldest pending mark is younger than backlinkMarkDelay, so an
+// issue is counted once its first mark has waited that long, with every write to it since.
 //
 // While the process holds no definition (BacklinkIdentity.Current) it moves, takes and counts
 // nothing. A failed pass is logged and tried again at the next wake, registration or tick.
@@ -234,9 +257,12 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 		identity.released.clear()
 		// The commits the loop waits for: none, unless its pass skipped a claimed issue.
 		var released <-chan struct{}
+		// The moment the youngest mark its pass left is old enough: none, unless it left one.
+		var ripe <-chan time.Time
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
+				worker.markDelay = backlinkMarkDelay
 			}
 			pass, err := worker.Pass(ctx)
 			if ctx.Err() != nil {
@@ -247,8 +273,13 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 				worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
 			case pass.More:
 				continue
-			case pass.Skipped > 0:
-				released = identity.released
+			default:
+				if pass.Skipped > 0 {
+					released = identity.released
+				}
+				if pass.Young > 0 {
+					ripe = time.After(pass.Ripe)
+				}
 			}
 		}
 		select {
@@ -257,6 +288,7 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 		case <-wake:
 		case <-identity.marksRegistered:
 		case <-released:
+		case <-ripe:
 		case <-ticker.C:
 		}
 	}
@@ -265,7 +297,8 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 // Pass moves every committed raw mark out of the inbox into the queue of every registered
 // definition, a batch per distribution, then takes every pending raw mark of the worker's own
 // definition, a batch per take pass, and then counts each issue the definition owes a count, the
-// oldest debt first, up to a batch of them, one count pass each.
+// oldest debt first, up to a batch of them, one count pass each, leaving each whose oldest pending
+// issue mark is younger than the worker's mark delay (markDelay).
 func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	var pass BacklinkPass
 	for {
@@ -287,19 +320,38 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 			break
 		}
 	}
-	// The function answers the issues in their order, which with ordinality keeps.
+	// The function answers the issues in their order, which with ordinality keeps. The oldest mark
+	// of each, and the moment it is compared with, are read on one clock, the database's, which
+	// stamped the marks; that moment is read after the statement's snapshot, so no mark the
+	// statement sees is younger than it.
 	rows, err := w.Pool.Query(ctx, `
-		select o.issue_key from public.issue_backlink_issues_owed($1, $2) with ordinality o (issue_key, place) order by o.place
+		select o.issue_key,
+			(select pg_catalog.min(m.marked_at) from public.issue_backlink_issue_marks_of($1, o.issue_key) m),
+			pg_catalog.clock_timestamp()
+		from public.issue_backlink_issues_owed($1, $2) with ordinality o (issue_key, place) order by o.place
 	`, w.Definition, backlinkCountBatch)
 	if err != nil {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
 	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type owedIssue struct {
+		key         string
+		oldest, now time.Time
+	}
+	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedIssue, error) {
+		var issue owedIssue
+		err := row.Scan(&issue.key, &issue.oldest, &issue.now)
+		return issue, err
+	})
 	if err != nil {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
 	}
 	for _, issue := range issues {
-		counted, err := w.count(ctx, issue)
+		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > 0 {
+			pass.Young++
+			pass.Ripe = max(pass.Ripe, ripe)
+			continue
+		}
+		counted, err := w.count(ctx, issue.key)
 		if err != nil {
 			return pass, err
 		}
