@@ -31,9 +31,14 @@ base=$(cd -- "$1" && pwd -P)
 head=$(cd -- "$2" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/harness-steps-pair.XXXXXX")
 work=$(cd -- "$work" && pwd -P)
+# Benchmark wrappers parse this prefix to find the retained logs.
 printf 'Pair logs and binaries: %s\n' "$work"
 mkdir "$work/barrier"
 e2e=internal/agentsession/e2e
+
+cleanup_scratch() {
+	rm -rf -- "$work/base/tmp" "$work/head/tmp"
+}
 
 build_side() (
 	local side=$1 tree=$2 out=$work/$1
@@ -47,11 +52,11 @@ build_side() (
 	local -x TMPDIR=$out/tmp
 	mkdir -p "$TMPDIR"
 	if ! (
-		go build -o "$out/legion" ./cmd/legion &&
-		go build -o "$out/legion-toolwrap" ./cmd/legion-toolwrap &&
-		go build -o "$out/mockmodel" "./$e2e/mockmodel" &&
-		go build -o "$out/historyfixture" "./$e2e/historyfixture" &&
-		go test -c -o "$out/e2e.test" "./$e2e"
+		go build -o "$TMPDIR/legion" ./cmd/legion &&
+		go build -o "$TMPDIR/legion-toolwrap" ./cmd/legion-toolwrap &&
+		go build -o "$TMPDIR/mockmodel" "./$e2e/mockmodel" &&
+		go build -o "$TMPDIR/historyfixture" "./$e2e/historyfixture" &&
+		go test -c -o "$TMPDIR/e2e.test" "./$e2e"
 	) >"$out/build.log" 2>&1; then
 		printf '%s build failed:\n' "$side" >&2
 		cat "$out/build.log" >&2
@@ -66,17 +71,18 @@ snapshot() {
 
 run_side() (
 	local side=$1 other=$2 tree=$3 out=$work/$1 status=0
+	local bin=$out/tmp
 	trap ': >"$work/barrier/$side.done"' EXIT
 	cd -- "$tree/packages/daemon/$e2e"
-	export LEGION_HARNESS_E2E_LEGION=$out/legion
-	export LEGION_HARNESS_E2E_TOOLWRAP=$out/legion-toolwrap
-	export LEGION_HARNESS_E2E_MOCKMODEL=$out/mockmodel
-	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$out/historyfixture
+	export LEGION_HARNESS_E2E_LEGION=$bin/legion
+	export LEGION_HARNESS_E2E_TOOLWRAP=$bin/legion-toolwrap
+	export LEGION_HARNESS_E2E_MOCKMODEL=$bin/mockmodel
+	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$bin/historyfixture
 	export LEGION_HARNESS_E2E_PAIR_DIR=$work/barrier
 	export LEGION_HARNESS_E2E_PAIR_SIDE=$side
 	export LEGION_HARNESS_E2E_PAIR_OTHER=$other
 	snapshot >"$out/before.log"
-	TMPDIR=$out/tmp "$out/e2e.test" -test.run "^TestStepOverhead$/^$mode\$" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
+	TMPDIR=$bin "$bin/e2e.test" -test.run "^TestStepOverhead$/^$mode\$" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
 	if ((status == 0)) && ! grep -Eq "^ +--- PASS: TestStepOverhead/$mode " "$out/test.log"; then
 		printf 'No completed TestStepOverhead/%s reading\n' "$mode" >>"$out/test.log"
 		status=1
@@ -89,8 +95,12 @@ run_side() (
 	return "$status"
 )
 
+trap cleanup_scratch EXIT
 build_side base "$base"
 build_side head "$head"
+
+# An interrupted wait may return before a worker stops using its scratch.
+trap - EXIT
 
 run_side base head "$base" &
 base_pid=$!
@@ -99,6 +109,7 @@ head_pid=$!
 status=0
 wait "$base_pid" || status=1
 wait "$head_pid" || status=1
+trap cleanup_scratch EXIT
 
 for side in base head; do
 	printf '\n%s before:\n' "$side"

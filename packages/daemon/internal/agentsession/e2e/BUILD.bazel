@@ -1,5 +1,13 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+harness_test(
+    name = "steps_pair_test",
+    size = "small",
+    src = "steps-pair.test.sh",
+    data = ["steps-pair.sh"],
+)
 
 # The long tests, each a part of its own with a deadline of its own.
 # keep
