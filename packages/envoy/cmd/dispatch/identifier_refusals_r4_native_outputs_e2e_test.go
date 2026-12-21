@@ -5281,6 +5281,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		issueByCtrl := map[string]string{}
+		documentByCtrl := map[string]string{}
 		commentByCtrl := map[string]string{}
 		earlierByCtrl := map[string]int64{}
 		commentEventByCtrl := map[string]int64{}
@@ -5288,6 +5289,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		for _, tc := range controls {
 			ikey := r4NativeCreateIssueForced(t, eph.Stack, "D36 held "+tc.name)
 			issueByCtrl[tc.name] = ikey
+			// The staged event's payload names the issue's primary document, made with the issue.
+			documentByCtrl[tc.name] = r4OutputsReadIssue(t, eph.Stack, ikey).document
 			var earlierID int64
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
 				`SELECT id FROM events WHERE issue_key = $1 ORDER BY id DESC LIMIT 1`, ikey).Scan(&earlierID); err != nil {
@@ -5410,6 +5413,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			ids["comments.id"] = append(ids["comments.id"], commentByCtrl[tc.name])
 			ids["events.id"] = append(ids["events.id"], strconv.FormatInt(earlierByCtrl[tc.name], 10), strconv.FormatInt(commentEventByCtrl[tc.name], 10))
 			ids["issues.key"] = append(ids["issues.key"], issueByCtrl[tc.name])
+			ids["artifacts.id"] = append(ids["artifacts.id"], documentByCtrl[tc.name])
 		}
 		window := identifierTimeWindow{Start: seeded, End: time.Now().UTC()}
 		metrics.Window = window
