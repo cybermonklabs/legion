@@ -335,7 +335,11 @@ VPC-only TCP load balancer on port 443, selecting the hub's `podSelector` and ta
 The component creates no load balancer. Its policy permits connections to 8080 from any source,
 including other pods in the cluster, so the load balancer works whether GKE preserves or translates
 the source. The callout authenticates those connections; the policy does not open port 4222.
-NATS closes a TLS or WebSocket upgrade that does not finish within two seconds.
+NATS closes a connection on port 8080 that sends no complete HTTP request within two seconds, but
+each request restarts that clock and a request that fails to upgrade leaves the connection open, so
+a peer that sends a failed upgrade more often than every two seconds holds a connection open for as
+long as it keeps sending. `max_connections` counts only upgraded clients, so it does not count those
+connections either.
 NATS is configured with `websocket.advertise` set to `<hostname>:443`, but
 `cluster.no_advertise` suppresses peer URLs in client INFO.
 Outside clients must reconnect to their configured `wss://<hostname>:443/` and ignore discovered
