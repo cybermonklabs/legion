@@ -16,18 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A copy that has never seen the bucket exist reads a bucket no program created as absent: no
-// project private, envoy_private_projects_absent 1 and envoy_private_projects_unknown 0, with one
-// WARN for each change into that state however many reads find it. An absent reading is no list a
-// failed read keeps: a refused read, a read with no connection, a bucket Dispatch's writer has not
-// finished and a bucket deleted after the copy saw it each leave no list, the absent gauge 0 and the
-// unknown one 1. A copy that has listed the bucket holding PRIV reads a bucket deleted since, and a
-// read its grant refuses since, as failed reads: it keeps [PRIV] while that list is within the stale
-// bound, and holds no list once it is older, the refusal's backoff refreshing nothing. A copy that
-// never listed the bucket holds no list over a refused read, through the refusal's backoff too.
+// Missing and unsynced buckets are absent until a synced listing has been seen.
+// A refused read is unknown even before that listing, and a missing or refused read after it is
+// unknown without waiting for the stale bound.
 func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
@@ -120,19 +115,19 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 2 {
 			t.Errorf("the change back into the absent state logged the absent line %d times in all, want twice", got)
 		}
-		// Dispatch's writer creates the bucket and has not finished its pass: no completion marker.
+		// The provisioned bucket has no completion marker.
 		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
-			t.Fatalf("create %s as Dispatch's writer does: %v", bus.PrivateProjectsBucket, err)
+			t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 		}
 		copied.refresh(t.Context())
-		requireNoList("a bucket with no completion marker", copied)
-		requireGauges("a bucket with no completion marker", copied, 0, 1)
+		requireList("a bucket with no completion marker", copied, nil)
+		requireGauges("a bucket with no completion marker", copied, 1, 0)
 		if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 			t.Fatal(err)
 		}
 		copied.refresh(t.Context())
-		requireNoList("a bucket deleted after the copy saw it", copied)
-		requireGauges("a bucket deleted after the copy saw it", copied, 0, 1)
+		requireList("a bucket deleted before a synced listing", copied, nil)
+		requireGauges("a bucket deleted before a synced listing", copied, 1, 0)
 		create()
 		on = refused
 		unlisted := newCopy(&on, &clock)
@@ -150,7 +145,8 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		requireList("the listing", copied, []string{"PRIV"})
 		on = refused
 		copied.refresh(t.Context())
-		requireList("a refused read within the stale bound", copied, []string{"PRIV"})
+		requireNoList("a refused read after a synced listing", copied)
+		requireGauges("a refused read after a synced listing", copied, 0, 1)
 		clock = clock.Add(privateProjectsStale + time.Second)
 		copied.refresh(t.Context())
 		requireNoList("the refusal's backoff past the stale bound", copied)
@@ -165,7 +161,8 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		copied.refresh(t.Context())
-		requireList("a missing bucket within the stale bound", copied, []string{"PRIV"})
+		requireNoList("a missing bucket after a synced listing", copied)
+		requireGauges("a missing bucket after a synced listing", copied, 0, 1)
 		clock = clock.Add(privateProjectsStale + time.Second)
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket past the stale bound", copied)
@@ -173,4 +170,47 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		copied.refresh(t.Context())
 		requireList("the bucket created again", copied, []string{"PRIV"})
 	})
+}
+
+type blockedPrivateLog struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (w *blockedPrivateLog) Write(p []byte) (int, error) {
+	select {
+	case w.entered <- struct{}{}:
+	default:
+	}
+	<-w.release
+	return len(p), nil
+}
+
+// A failed read must make the synced list unusable before its warning can block on logging.
+func TestAFailedSyncedReadInvalidatesBeforeLogging(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+		t.Fatal(err)
+	}
+	log := &blockedPrivateLog{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	rig.private.logger = logging.NewWithWriter("test", log)
+	released := false
+	defer func() {
+		if !released {
+			close(log.release)
+		}
+	}()
+	done := make(chan struct{})
+	go func() {
+		rig.private.refresh(t.Context())
+		close(done)
+	}()
+	testwait.Receive(t, "the failed-read warning to start", log.entered)
+	if got := rig.private.unknown(); got != 1 {
+		t.Errorf("unknown while the failed-read warning is blocked = %d, want 1", got)
+	}
+	close(log.release)
+	released = true
+	testwait.Receive(t, "the failed read to finish", done)
 }

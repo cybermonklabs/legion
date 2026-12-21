@@ -5276,9 +5276,7 @@ flag and this section.
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with
-ClickHouse's pull durable `clickhouse-ci`.
+The table contains `ENVOY_CI_REVISIONS` and its pull durable `dispatch-ci-revisions`, the buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with ClickHouse's pull durable `clickhouse-ci`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -6600,14 +6598,15 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-The bucket `envoy_private_projects` holds one key for each private Dispatch project, the project's key, beside the completion marker `synced` that Dispatch's writer puts after each pass, which Dispatch creates and writes and every listener reads to hold each session to the projects its broker token names.
-No set here holds a call on it, and no hub renders one for a static user: the auth service alone adds them, to its answer to a `dispatch` entry the bucket's `natsgrant.KVWrite` calls (`natsgrant.PrivateProjectsWrite`), and to its answer to a `listener` or `webhook-listener` entry its five reads (`natsgrant.PrivateProjectsRead`): `$JS.API.STREAM.INFO.KV_envoy_private_projects`, `$JS.API.STREAM.MSG.GET.KV_envoy_private_projects`, `$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>`, `$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>` and `$JS.FC.KV_envoy_private_projects.>`.
-An `edge-listener` entry gets neither, since an edge listener holds every session to its own projects already.
-Every Dispatch process writes the bucket with no lease: a write reads the private projects again after its deletes, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write, and every write that deleted the key before that read, has ended (`envoybus.PrivateProjects.Sync`).
-On a hub whose clients connect as static users, Dispatch's write and a listener's read are both refused: a static listener reads no project as private, and Dispatch logs the refusal once at INFO, asks again after a one-minute backoff (`bus.PrivateProjectsNoGrantBackoff`) and serves on.
-Any other listener reads no project as private while the bucket does not exist and it has never seen the bucket exist, as before the private projects, and reports `envoy_private_projects_absent 1`; before Dispatch writes the list there is none to enforce.
-Once the bucket exists, the listener holds no list until a read lists the bucket holding the writer's completion marker, the key `synced`, which Dispatch's writer puts after each pass whose other writes have landed: a refused read, a bucket the writer has not finished filling and a bucket missing after the listener saw it are failed reads, before that listing and after it, so the listener acts for no project a token does not name, reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` until it has read the list; after a listing it acts on its last list for 30 seconds and then the same way.
-No component here deploys Dispatch, the auth service and the listeners together (`gcp:Dispatch` deploys Dispatch and its own listener, and the auth service runs in the secrets broker, which the deployment repository deploys); they roll out in any order, and enforcement starts when Dispatch's writer puts `synced`, as `deploy/README.md` (Private projects rollout) says.
+The topology provisioner creates `envoy_private_projects`, which holds one key per private Dispatch project and the completion marker `synced`.
+Dispatch binds it and writes keys; its auth-service grant (`natsgrant.PrivateProjectsWrite`) contains the five listener reads and `$KV.envoy_private_projects.>` for puts and deletes, but no stream create or update.
+The topology service receives the stream's info, create and update calls from the table.
+The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
+Static serving users receive neither grant.
+Each Dispatch process writes without a lease and retries when the provisioned bucket is missing.
+Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown.
+After a synced listing, a missing, unsynced or refused bucket is unknown until another synced listing.
+The provisioner, Dispatch, auth service and listeners may roll out in any order; `deploy/README.md` (Private projects rollout) describes the states and checks.
 
 Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
@@ -7198,11 +7197,9 @@ either entry, as an entry of an unknown kind.
 
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
-below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
-`clickhouse-ci`. Its lists are built from that
-table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
-publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
+below): `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
+Its lists are built from `topology.Declared()`, so a store reaches the grant only through a row of the table.
+It publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
 by the stream's exact name; and for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and

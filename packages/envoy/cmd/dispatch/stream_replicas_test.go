@@ -96,10 +96,9 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	}
 }
 
-// The stream is provisioned before the witness starts. Of the server's own writes, only a single
-// creation of each bucket Dispatch writes, the redelivery bucket and the private projects', at one
-// replica is allowed.
-func TestADefaultDispatchStartCreatesOnlyItsOwnBuckets(t *testing.T) {
+// The stream is provisioned before the witness starts. Of the server's own writes, only a
+// single creation of the redelivery bucket at one replica is allowed.
+func TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
@@ -112,16 +111,13 @@ func TestADefaultDispatchStartCreatesOnlyItsOwnBuckets(t *testing.T) {
 	})
 	p.waitHealthy(t)
 	_, js := streamCheckBus(t, url)
-	streams := []string{"KV_" + bus.PrivateProjectsBucket, "KV_" + bus.WebhookRedeliveryBucket}
-	for _, stream := range streams {
-		if info := testnats.AwaitSettledStream(t, js, stream); info.Config.Replicas != 1 {
-			t.Fatalf("%s has %d replicas, want 1", stream, info.Config.Replicas)
-		}
+	stream := "KV_" + bus.WebhookRedeliveryBucket
+	if info := testnats.AwaitSettledStream(t, js, stream); info.Config.Replicas != 1 {
+		t.Fatalf("redelivery bucket has %d replicas, want 1", info.Config.Replicas)
 	}
 	p.Terminate(t)
-	p.WaitExit(t, "opening its buckets")
-	want := []string{"$JS.API.STREAM.CREATE." + streams[0], "$JS.API.STREAM.CREATE." + streams[1]}
-	if got := slices.Sorted(slices.Values(writes.Take(t))); !slices.Equal(got, want) {
+	p.WaitExit(t, "opening the redelivery bucket")
+	if got, want := writes.Take(t), []string{"$JS.API.STREAM.CREATE." + stream}; !slices.Equal(got, want) {
 		t.Fatalf("Dispatch asked NATS to write streams %v, want %v", got, want)
 	}
 }

@@ -17,12 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // rig is a database holding two projects, PRIV private and PUB public, and a NATS server on which
@@ -68,11 +70,16 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 			return seed, true
 		}
 		return "", false
-	}, 1)
+	})
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)
 	return &rig{database: database, bucket: bucket, admin: js, logs: &logtest.Buffer{}}
+}
+
+func (r *rig) provision(t *testing.T) {
+	t.Helper()
+	require.NoError(t, bustest.ProvisionPrivateProjects(r.admin, 1))
 }
 
 // writer is a Writer of the rig's bucket and database, passing each interval and on wake, its
@@ -127,14 +134,10 @@ func (r *rig) exec(t *testing.T, statement string) {
 	require.NoError(t, err, statement)
 }
 
-// A writer on a server that holds no private-projects bucket creates it, as the bucket Envoy
-// declares (file storage, one revision of a key, no TTL, at the replica count it was given), and
-// puts a key for the private project, whose value is "private", and none for the public one, and
-// logs the key it put.
-func TestAPrivateProjectGetsItsKeyInTheBucketTheWriterCreates(t *testing.T) {
+// A provisioned bucket receives the private project's key and no key for the public project.
+func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
-	_, ok := r.keys(t)
-	require.False(t, ok, "the bucket is there before the writer runs, so its create is not shown")
+	r.provision(t)
 	r.run(t, 20*time.Millisecond, nil)
 	r.awaitKeys(t, "PRIV")
 	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -157,6 +160,7 @@ func TestAPrivateProjectGetsItsKeyInTheBucketTheWriterCreates(t *testing.T) {
 // key at the writer's next timed pass.
 func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
+	r.provision(t)
 	r.run(t, 20*time.Millisecond, nil)
 	r.awaitKeys(t, "PRIV")
 	r.exec(t, `update projects set visibility = 'public' where key = 'PRIV'`)
@@ -168,7 +172,8 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 // key of one the database does not hold, and keeps the private project's.
 func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
-	kv, err := r.admin.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, History: 1, Storage: nats.FileStorage})
+	r.provision(t)
+	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
 	require.NoError(t, err)
 	for _, key := range []string{"PUB", "STRAY"} {
 		_, err := kv.Put(key, []byte("private"))
@@ -183,6 +188,7 @@ func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
 // private after the first pass gets its key on the wake that follows.
 func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
+	r.provision(t)
 	wake := make(chan struct{}, 1)
 	r.run(t, time.Hour, wake)
 	r.awaitKeys(t, "PRIV")
@@ -191,19 +197,25 @@ func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r.awaitKeys(t, "PRIV", "PUB")
 }
 
-// A bucket deleted under a running writer is made again, holding the private project's key.
-func TestABucketDeletedUnderTheWriterIsMadeAgain(t *testing.T) {
+// A deleted bucket stays missing until the provisioner creates it again.
+func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
-	r.run(t, 20*time.Millisecond, nil)
+	r.provision(t)
+	writer := r.writer(time.Hour, nil)
+	writer.pass(t.Context())
 	r.awaitKeys(t, "PRIV")
 	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	writer.pass(t.Context())
+	writer.pass(t.Context())
+	require.Equal(t, missing, writer.state, "a retry must not recreate the bucket")
+	_, exists := r.keys(t)
+	require.False(t, exists)
+	r.provision(t)
+	writer.pass(t.Context())
 	r.awaitKeys(t, "PRIV")
 }
 
-// A writer whose NATS user holds natsgrant.Dispatch alone, as a static user does, is refused the
-// bucket: it logs the refusal once, at INFO, and passes on, each pass answering the refusal with no
-// other line; the server holds no bucket. The control is the same writer granted the bucket's
-// writes, which brings the bucket up (TestAPrivateProjectGetsItsKeyInTheBucketTheWriterCreates).
+// A writer whose NATS user holds only Dispatch's static grant logs the refusal once.
 func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	r := newRig(t, natsgrant.Dispatch("example-dispatch"))
 	writer := r.writer(time.Hour, nil)
@@ -217,4 +229,35 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	require.Contains(t, r.logs.Lines(refusal), "level=INFO")
 	_, ok := r.keys(t)
 	require.False(t, ok, "a refused writer made the bucket")
+}
+
+// Missing provisioning is logged once per state change, and a later provision lets the writer run.
+func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	writer := r.writer(time.Hour, nil)
+	for range 3 {
+		writer.pass(t.Context())
+	}
+	const missing = "dispatch: the private-projects bucket waits for topology provisioning"
+	require.Equal(t, 1, strings.Count(r.logs.String(), missing))
+	_, exists := r.keys(t)
+	require.False(t, exists)
+
+	var provisioned bool
+	for _, row := range topology.Declared() {
+		if row.Name() == "KV_envoy_private_projects" {
+			config := row.Config()
+			config.Replicas = 1
+			_, err := r.admin.AddStream(&config)
+			require.NoError(t, err)
+			provisioned = true
+			break
+		}
+	}
+	require.True(t, provisioned)
+	writer.pass(t.Context())
+	r.awaitKeys(t, "PRIV")
+	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	writer.pass(t.Context())
+	require.Equal(t, 2, strings.Count(r.logs.String(), missing))
 }

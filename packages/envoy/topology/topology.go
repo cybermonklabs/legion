@@ -1,9 +1,7 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
-// state bucket, the measurement job's stream, the Legion task bucket and the CI events stream with
-// ClickHouse's durable. No serving program makes these stores for itself but the webhook listener,
-// which creates the CI events stream and ClickHouse's durable when the hub lacks them. Each call to
-// Declared returns fresh values that callers may change.
+// source of its settings (Declared). No serving program makes these stores for itself but the
+// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
+// them. Each call to Declared returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -34,6 +32,8 @@ const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -276,10 +276,9 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; and CIEventsStream with its one consumer, ClickHouseCIDurable. Every row is
-// on file storage at 3 replicas. Each call returns fresh values, so a caller may change its copy.
+// Declared is the table, in this order: CIRevisionsStream with its consumer; ListenerStateBucket;
+// MeasureStream; legiontasks.Bucket; PrivateProjectsBucket; and CIEventsStream with its consumer.
+// Every row is on file storage at 3 replicas. Each call returns fresh values callers may change.
 func Declared() []Store {
 	return []Store{
 		{
@@ -343,6 +342,16 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivateProjectsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9386",
+			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
 		},
 		{
 			Stream: &nats.StreamConfig{

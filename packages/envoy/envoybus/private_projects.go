@@ -11,6 +11,9 @@ import (
 // bucket, since only the auth service grants them.
 var ErrRefused error = bus.ErrPublishDenied
 
+// BucketMissing reports whether the provisioner has not made the bucket available.
+func BucketMissing(err error) bool { return bus.BucketMissing(err) }
+
 // PrivateProjects owns a connection dedicated to writing the private-projects bucket: one key for
 // each private Dispatch project, which every listener reads to hold each session to the projects
 // its token names. Dispatch alone writes it, through Sync.
@@ -25,10 +28,9 @@ type PrivateProjectsSync struct {
 
 // ConnectPrivateProjects opens a dedicated connection in the background using the credentials in
 // environment, such as NATS_SERVICE_TOKEN_FILE. It does not wait for the server. Pass
-// os.LookupEnv to use the process environment. replicas is the deployment's replica count
-// (ENVOY_NATS_REPLICAS), at which a Sync creates the bucket where it is missing.
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), replicas int) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, replicas, bus.WithName(name), bus.WithEnvironment(environment),
+// os.LookupEnv to use the process environment.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
+	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, err
@@ -40,10 +42,10 @@ func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }
 
 func (p *PrivateProjects) Close() { p.writer.Close() }
 
-// Sync makes the bucket hold a key for each project private answers and no other key but the
-// completion marker "synced", creating the bucket where it is missing; it puts the marker, with the
-// pass's time, once its other puts and deletes have landed, after a pass that changed the bucket or
-// found it without the marker, and a listener trusts a listing only while it holds the marker. A
+// Sync makes the provisioned bucket hold a key for each project private answers and no other key
+// but the completion marker "synced"; it puts the marker, with the pass's time, once its other
+// puts and deletes have landed, after a pass that changed the bucket or found it without the
+// marker, and a listener trusts a listing only while it holds the marker. A
 // read of private that names the marker writes no key for it. private answers the keys of the
 // projects that are private now; Sync calls it before it reads the bucket's state, after it lists
 // the bucket, and, where it deleted a key, after its deletes, putting each key of that last read

@@ -149,9 +149,8 @@ const privateProjectsUnknownLogEvery = 30 * time.Second
 // privateProjectsUnknownLine is the WARN the copy logs while it holds no list it may act on.
 const privateProjectsUnknownLine = "listener holds no list of private projects it may act on"
 
-// privateProjectsAbsentLine is the WARN the copy logs once each time it finds the bucket absent
-// where it held another state before, its first read among them (privateProjects.recordAbsent).
-const privateProjectsAbsentLine = "listener finds no bucket of private projects: it reads no project as private, as before the private projects, until Dispatch creates the bucket"
+// privateProjectsAbsentLine is logged once on each change into the absent state.
+const privateProjectsAbsentLine = "listener finds no synced list of private projects: it reads no project as private until Dispatch writes one"
 
 // privateProjectsFoundLine is the WARN the copy logs when a read lists the bucket holding the
 // writer's completion marker where the copy last found the bucket absent: from then on it holds
@@ -162,10 +161,8 @@ const privateProjectsFoundLine = "listener found the bucket of private projects:
 // read yet, or the last one older than privateProjectsStale.
 var errPrivateProjectsUnknown = errors.New("the listener cannot read which projects are private")
 
-// privateProjectsView is one reading of the private projects: their keys, sorted, and when a read
-// last confirmed them. known is false until the first read that answered. absent marks a reading
-// that found no bucket on a listener that has never seen it exist (privateProjects.recordAbsent):
-// no project is private by it, as on a hub before the private projects.
+// privateProjectsView is one reading of the private projects and when it was confirmed.
+// absent marks a missing or unsynced bucket before the listener's first synced listing.
 type privateProjectsView struct {
 	projects []string
 	readAt   time.Time
@@ -173,20 +170,10 @@ type privateProjectsView struct {
 	absent   bool
 }
 
-// privateProjects is the listener's copy of the private projects, read again on every tick of its
-// loop (run). It is in one of three states. While the bucket does not exist and this listener has
-// never seen it exist, the bucket is absent (recordAbsent): the copy reads no project as private,
-// as a listener did before the private projects, so a listener rolled out before Dispatch creates
-// the bucket acts as before for every project, and envoy_private_projects_absent reads 1. Once the
-// bucket exists - any open of it that answered, a listing whether or not it holds the writer's
-// completion marker (bus.PrivateProjectsSyncedKey) - the copy holds no list until a read lists the
-// bucket holding that marker: a bucket Dispatch's writer has not finished filling, a grant that
-// refuses the read, any other failed read, and a bucket missing after the copy saw it exist are
-// failed reads, so the copy acts for no project a token does not name until it has read the list.
-// A refused read is that failed read even where the copy has never seen the bucket, since the
-// refusal says nothing of whether it exists. After a listing, a failed read keeps the last list,
-// which the rules act on until it is older than stale; an absent reading is no list, and a failed
-// read drops it.
+// privateProjects reads the private-project list on each tick. Before its first synced listing,
+// a missing or unsynced bucket is absent and no project is private. A refused read is unknown
+// even before that first listing. After a synced listing, a missing, unsynced or refused bucket
+// is unknown until another synced listing. Other failed reads keep the last list until stale.
 // While it holds no list it may act on, it logs privateProjectsUnknownLine at WARN every
 // privateProjectsUnknownLogEvery (reportUnknown), and envoy_private_projects_unknown reads 1
 // (unknown). A listener that connects as a static user (static) asks nothing and reads no project
@@ -212,11 +199,9 @@ type privateProjects struct {
 	// listed is the stream state the last listing read, and whether a listing stands on kv.
 	listed     bus.StreamState
 	haveListed bool
-	// seen is set once an open of the bucket answered: from then on a missing bucket is a failed
-	// read, never absent.
-	seen bool
-	// leftAbsent is set when an open of the bucket dropped an absent reading, so the first list read
-	// after it logs privateProjectsFoundLine although the reading it replaces is no longer absent.
+	// seenSynced is set only by a listing that holds the completion marker.
+	seenSynced bool
+	// leftAbsent records a transition through a failed read until a synced listing arrives.
 	leftAbsent bool
 	// refusedOn is the connection the server last refused the read on, and refusedUntil when the
 	// copy asks on it again.
@@ -308,16 +293,26 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	projects, err := p.read(ctx, conn)
 	switch {
 	case err == nil:
+		p.seenSynced = true
 		p.recordRead(projects, "")
-	case bus.BucketMissing(err) && !p.seen:
-		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+	case !p.seenSynced && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+		if bus.BucketMissing(err) {
+			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+		}
 		p.recordAbsent(err)
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
-		p.failed(fmt.Errorf("the bucket is missing, though this listener has seen it exist: %w", err))
+		p.view.Store(nil)
+		p.failed(fmt.Errorf("the bucket is missing after a synced listing: %w", err))
+	case errors.Is(err, errPrivateProjectsUnsynced):
+		p.view.Store(nil)
+		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
+		if view := p.view.Swap(nil); view != nil && view.absent {
+			p.leftAbsent = true
+		}
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
@@ -325,23 +320,22 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 }
 
-// failed is a read that did not answer: a list stands as it was, and the run of failures logs
-// once. An absent reading is no list and does not stand.
+// failed records a read failure and logs it once per run. An absent reading does not survive it.
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
 	if view := p.view.Load(); view != nil && view.absent {
 		p.view.Store(nil)
+		p.leftAbsent = true
 	}
 	if !p.failing {
-		p.logger.Warn("listener could not read the private projects; it acts on the last list it read until that list is too old, and then refuses what it would do for a project the caller's token does not name",
+		p.logger.Warn("listener could not read the private projects",
 			slog.String("bucket", bus.PrivateProjectsBucket), slog.Duration("stale_after", p.stale), slog.String("error", err.Error()))
 	}
 	p.failing = true
 }
 
-// recordAbsent stores a reading that found the bucket absent on a listener that has never seen it
-// exist (privateProjectsView.absent), and logs privateProjectsAbsentLine at WARN where the last
-// reading was not one: once at the first read, and once on each later change into this state.
+// recordAbsent stores a missing or unsynced reading before the first synced listing and logs each
+// change into that state.
 func (p *privateProjects) recordAbsent(err error) {
 	last := p.view.Load()
 	p.view.Store(&privateProjectsView{readAt: p.now(), known: true, absent: true})
@@ -349,7 +343,7 @@ func (p *privateProjects) recordAbsent(err error) {
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
-			slog.String("effect", "no project is private on this listener until Dispatch creates the bucket; envoy_private_projects_absent reads 1"),
+			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
 			slog.String("error", err.Error()))
 	}
 }
@@ -398,12 +392,8 @@ func (p *privateProjects) recordRead(projects []string, none string) {
 	p.none = none
 }
 
-// read lists the bucket's keys on conn, opening the bucket there first where no handle on conn
-// stands, and lists it again only when the stream's state moved since the last listing. A listing
-// that does not hold the writer's completion marker (bus.PrivateProjectsSyncedKey) is
-// errPrivateProjectsUnsynced, a failed read: a bucket Dispatch's writer created and has not
-// finished filling may lack keys of private projects, so its keys say nothing of which projects are
-// public. The marker is no project's, and the projects answered leave it out.
+// read lists the bucket's keys on conn, reopening it as needed and listing it again only when the
+// stream moved. A listing without the completion marker is errPrivateProjectsUnsynced.
 func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
 	if conn == nil {
 		return nil, errors.New("the listener has no NATS connection")
@@ -417,13 +407,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		if err != nil {
 			return nil, err
 		}
-		p.kv, p.kvConn, p.haveListed, p.seen = kv, conn, false, true
-		// The bucket exists now, so an absent reading no longer stands: until this pass lists the
-		// bucket, the copy holds no list rather than acting on "no project private".
-		if view := p.view.Load(); view != nil && view.absent {
-			p.view.Store(nil)
-			p.leftAbsent = true
-		}
+		p.kv, p.kvConn, p.haveListed = kv, conn, false
 	}
 	state, err := p.kv.ReadStreamState(ctx)
 	if err != nil {
@@ -454,11 +438,8 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 	return slices.Compact(projects), nil
 }
 
-// errPrivateProjectsUnsynced is a listing of the private projects' bucket that holds no writer's
-// completion marker (bus.PrivateProjectsSyncedKey): Dispatch's writer has created the bucket and not
-// yet finished a pass, so the listing may lack private projects, and the copy reads it as a failed
-// read.
-var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q key: Dispatch's writer has not finished filling it", bus.PrivateProjectsSyncedKey)
+// errPrivateProjectsUnsynced is a listing that holds no completion marker.
+var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
 
 // privateHold is the rule for one request a listener that is not an edge took with a broker token:
 // the projects its token names, and the listener's copy, which each decision reads again, so a

@@ -370,38 +370,36 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 
 ### Private projects rollout
 
-The auth service, Dispatch and the listeners may roll out in any order.
-Enforcement starts when Dispatch's writer puts the completion marker, the key `synced`, in the private projects' bucket (`envoy_private_projects`); the writer puts it after each pass whose puts and deletes have all landed.
+The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes project keys and the completion marker `synced` after its writes land.
+The provisioner, auth service, Dispatch and listeners may roll out in any order.
+The topology apply must run before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.
 
 A listener that is not an edge listener is in one of three states:
 
-- **Absent**: the bucket does not exist, and this listener has never seen it exist.
+- **Absent**: the bucket is missing or has no `synced` key, and the listener has never seen a synced listing.
   The listener acts as before the private projects: no project is private, and no request gets a `503` for want of the list.
-  It reports `envoy_private_projects_absent 1` and logs `listener finds no bucket of private projects` at WARN, once at start and once on each change into this state.
+  It reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN, once at start and once on each change into this state.
 
-- **Unknown**: the bucket exists, or did once, and the listener has no list it may act on: the bucket holds no `synced` key, the server refuses the read, the read fails in another way, or the bucket was deleted after the listener saw it.
+- **Unknown**: a read is refused, or a previously synced bucket is missing or unsynced, or another failure leaves no fresh list.
   The listener answers each broker token's act for a project the token does not name `503 private_projects_unknown`, holds frames that need the list, logs `listener holds no list of private projects it may act on` at WARN every 30 seconds, and reports `envoy_private_projects_unknown 1`.
-  A refused read is this state even when the listener has never seen the bucket, since the refusal does not say whether the bucket exists.
+  A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 
 - **Enforcing**: a read lists the bucket holding `synced`, and the listener holds each broker token to the private projects it names; both gauges read 0.
 
-Absent is safe because before Dispatch writes the list there is no list to enforce, so a listener that acts as before exposes nothing it did not expose already.
-Only the store account's administrator can delete the bucket to send listeners back to that state, and that administrator already holds more power than the bucket gives.
-A listener that has seen the bucket treats a later missing bucket as unknown, not absent.
-That memory is the process's own: a listener that restarts while the bucket is missing starts absent again, and acts as before until Dispatch recreates the bucket, which its writer does on its next pass.
-
-Two writers make enforcement possible: Dispatch's writer creates the bucket and keeps it in step with its database, and the NATS auth service grants a listener's read of it (`natsgrant.PrivateProjectsRead`).
+Before Dispatch writes a complete list there is no list to enforce, so an absent listener exposes what it did before.
+A listener that has seen a synced listing treats a later missing or unsynced bucket as unknown, not absent.
+That memory is the process's own: a listener that restarts while the bucket is missing starts absent again.
+The NATS auth service grants Dispatch's key writes and the listeners' reads (`natsgrant.PrivateProjectsWrite`, `natsgrant.PrivateProjectsRead`).
 To see a hub enforce:
 
-1. Deploy the NATS auth service (the secrets broker, `cmd/cipherd`) with a build that grants the bucket's read to listeners and its writes to Dispatch.
+1. Deploy the NATS auth service with a build that grants the bucket's read to listeners and its key writes to Dispatch.
 
-2. Deploy Dispatch, and wait until its writer has finished a pass: `nats kv get envoy_private_projects synced` answers the time of that pass.
+2. Run the provisioning Job and deploy Dispatch, in either order, then wait until `nats kv get envoy_private_projects synced` answers the time of a completed pass.
 
 3. Check that each listener reports `envoy_private_projects_absent 0` and `envoy_private_projects_unknown 0`.
 
-No Pulumi program here deploys all three: `gcp:Dispatch` creates Dispatch and its own listener, and the auth service is deployed from the deployment repository.
-Between the moment Dispatch creates the bucket and the moment its writer puts `synced`, each listener answers a broker token's act for another project with the `503`; that window is one pass of the writer.
-If the auth service does not yet grant the listeners' read when the bucket appears, the `503` lasts until it does.
+No Pulumi program here deploys the provisioner, Dispatch, auth service and listeners together.
+If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 

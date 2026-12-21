@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -31,6 +32,13 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	srv, url := multiprocessNATS(t)
 	urls := []string{url}
 	_, js := streamCheckBus(t, url)
+	// The notification stream is provisioned, but Dispatch must not create a missing private bucket.
+	if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+		t.Fatalf("remove the fixture's private-projects bucket: %v", err)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
+	}
 	const shortWindow = time.Minute
 	original := bustest.SetStreamDuplicateWindow(t, js, shortWindow)
 	before := logStreamWitnessConfig(t, js, "before Dispatch starts")

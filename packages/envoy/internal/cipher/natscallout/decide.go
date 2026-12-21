@@ -203,10 +203,9 @@ func credentialKind(req Request) string {
 // grant denies GitHub's lane, and only the webhook listener's publishes it. An edge listener's
 // grant denies both lanes, as a listener's does. Dispatch's grant takes the writes of the
 // private-projects bucket (natsgrant.PrivateProjectsWrite), and a listener's and a webhook
-// listener's its reads (natsgrant.PrivateProjectsRead): this service alone grants them, so a hub
-// whose clients connect as static users refuses both, and Dispatch and the listeners each read
-// that refusal as no project being private. An edge listener's grant takes neither, since it
-// holds every session to its own projects already. An edge listener's machine id and projects were
+// listener's its reads (natsgrant.PrivateProjectsRead): static serving users receive neither.
+// An edge listener's grant takes neither, since it holds every session to its own projects already.
+// An edge listener's machine id and projects were
 // read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
 // (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge
 // refuses none of them; a list it did refuse answers its zero Permissions, no grant, which the

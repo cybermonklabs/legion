@@ -19,18 +19,15 @@ var privateProjectsReads = []string{
 	"$JS.FC.KV_envoy_private_projects.>",
 }
 
-// privateProjectsWrites are the private-projects bucket's subjects only a writer of it sends: the
-// stream's create and update, and a write to any key.
+// privateProjectsWrites are the stream changes and key write a listener must not publish.
 var privateProjectsWrites = []string{
 	"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
 	"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 	"$KV.envoy_private_projects.PRIV",
 }
 
-// The listener's read of the private-projects bucket is its five read calls and no write: no
-// entry collides, by nats-server's rule for two subjects one literal subject could both match,
-// with the stream's create or update or a key's write. The control is the bucket's write set,
-// which collides with each of those.
+// The listener's read has five calls and no stream or key write. The writer's key grant is the
+// control for the key-write collision.
 func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
 	t.Parallel()
 	read := natsgrant.PrivateProjectsRead()
@@ -46,41 +43,31 @@ func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
 			}
 		}
 		require.Equal(t, []string{
-			"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",
-			"$JS.API.STREAM.UPDATE.KV_envoy_private_projects collides with $JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 			"$KV.envoy_private_projects.> collides with $KV.envoy_private_projects.PRIV",
 		}, want)
 	})
 }
 
-// Dispatch's write of the private-projects bucket is the KV calls of that bucket alone
-// (natsgrant.KVWrite), and it holds every subject of the listener's read, so the listener beside
-// envoy-dispatch, which connects as Dispatch, reads the bucket through it.
-func TestThePrivateProjectsWriteIsTheBucketsKVCallsAndHoldsTheRead(t *testing.T) {
+// Dispatch can read and write keys, but cannot create or update the bucket's stream.
+func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *testing.T) {
 	t.Parallel()
 	write := natsgrant.PrivateProjectsWrite()
 	require.Equal(t, []string{
 		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
-		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
-		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
-		"$JS.API.DIRECT.GET.KV_envoy_private_projects.>",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
-		"$KV.envoy_private_projects.>",
 		"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
 		"$JS.FC.KV_envoy_private_projects.>",
+		"$KV.envoy_private_projects.>",
 	}, write)
 	for _, subject := range privateProjectsReads {
 		require.Contains(t, write, subject, "Dispatch's write of the bucket lacks the read %s", subject)
 	}
+	require.Empty(t, collisions(natsgrant.Permissions{Publish: write}, privateProjectsWrites[:2]), "Dispatch must not create or update the stream")
 }
 
-// No grant a hub renders for a static user, nor any other grant this package builds, reaches a
-// call on the private-projects bucket: only the auth service adds the bucket's calls, to the
-// answers of Dispatch and the listeners (internal/cipher/natscallout). The exceptions are each
-// named here with what they reach: the measurement job and the JetStream reader read every
-// stream's info, and the held operator may delete any consumer of any stream. None of them reads a
-// key. The control is a grant of the bucket's write set, which reaches each subject.
+// Static serving grants do not reach the bucket. The topology service may configure its stream,
+// and broad inspection or operator grants reach the calls named below, but none reads a key.
 func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	subjects := append(append([]string{}, privateProjectsReads...), privateProjectsWrites...)
@@ -97,10 +84,15 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 		"Measure()":      everyStreamsInfo,
 		"JSRead()":       everyStreamsInfo,
 		"Operator(held)": {"$JS.API.CONSUMER.DELETE.*.* collides with $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>"},
+		"Topology()": {
+			"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
+			"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",
+			"$JS.API.STREAM.UPDATE.KV_envoy_private_projects collides with $JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+		},
 	}, got)
-	t.Run("control: the bucket's write set reaches every subject", func(t *testing.T) {
+	t.Run("control: the writer reaches every read and a key write", func(t *testing.T) {
 		grant := natsgrant.Permissions{Publish: natsgrant.PrivateProjectsWrite()}
-		for _, subject := range subjects {
+		for _, subject := range append(append([]string{}, privateProjectsReads...), privateProjectsWrites[2]) {
 			require.NotEmpty(t, collisions(grant, []string{subject}), "the write set does not reach %s", subject)
 		}
 	})

@@ -65,9 +65,9 @@ type privateRig struct {
 
 // privateRigOptions are what a row sets on the rig's copy and relays before its routes and relays
 // take them: now, the copy's clock where it is not the wall clock's; unread, a copy the rig reads
-// nothing into, so it holds no list until the row's own read; noBucket, a hub on which Dispatch has
-// not created the private projects' bucket yet, which the row creates (createBucket), and which
-// implies unread; and nakDelay, the first wait of a frame the relay gives back, production's where
+// nothing into, so it holds no list until the row's own read; noBucket, a hub with no provisioned
+// private-projects bucket, which the row creates (createBucket), and which implies unread; and
+// nakDelay, the first wait of a frame the relay gives back, production's where
 // it is zero.
 type privateRigOptions struct {
 	now      func() time.Time
@@ -129,7 +129,7 @@ func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValu
 	t.Helper()
 	bucket, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage})
 	if err != nil {
-		t.Fatalf("create %s as Dispatch does: %v", bus.PrivateProjectsBucket, err)
+		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 	}
 	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatalf("put %s's completion marker: %v", bus.PrivateProjectsBucket, err)
@@ -701,14 +701,8 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 	})
 }
 
-// What the copy reads from each bucket a hub can hold: a bucket no program created reads as no
-// project private, as before the private projects (absent); a bucket the writer has not finished
-// and a bucket the reader's grant refuses each leave it no list it may act on, before any listing;
-// and a bucket its grant reads gives its keys. A copy that connects as a static user reads no
-// project private with no read at all. The grants are the auth service's for a listener
-// (natsgrant.Listener with natsgrant.PrivateProjectsRead, which serviceGrant adds) and a static
-// listener user's (natsgrant.Listener alone), on one server whose bucket holds PRIV, so the refused
-// read and the granted one read the same bucket.
+// Before the first synced listing, a missing or unfinished bucket reads as no project private,
+// while a refused read is unknown. A synced listing gives its keys. A static user reads no bucket.
 func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
@@ -759,8 +753,8 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
 		t.Fatal(err)
 	}
-	if projects, ok := read(writer, false); ok {
-		t.Errorf("a bucket the writer has not finished filling gives a list it may act on, %v, want none", projects)
+	if projects, ok := read(writer, false); !ok || len(projects) != 0 {
+		t.Errorf("an unfinished bucket reads as private projects %v (a list: %t), want none private", projects, ok)
 	}
 	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
@@ -782,19 +776,9 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
-// A listener that starts before Dispatch has created the private projects' bucket finds it absent
-// and acts as before the private projects: a broker token naming INFRA that claims a role of PUB
-// is served, envoy_private_projects_absent reads 1, envoy_private_projects_unknown 0, and the
-// listener logs that it finds no bucket once, however many reads find it so. Once Dispatch's writer
-// has created the bucket and not finished its pass, no completion marker in it, the listener holds
-// no list: the same token's claim of another PUB role is 503 private_projects_unknown, Retry-After
-// 1, the absent gauge reads 0 and the unknown one 1. A bucket deleted after the listener saw it
-// exist is no absent bucket but the same failed read and the same 503. Controls: the same token's
-// claim of a role of INFRA, its own project, and the shared bearer's claim of a PUB role are taken
-// while the listener holds no list; and once the writer's marker lands and the copy's next read
-// lists it, the cross-project claim is taken, both gauges read 0, and the marker reads as no
-// project.
-func TestAColdListenerActsAsBeforeUntilTheBucketExistsAndThenWaitsForItsList(t *testing.T) {
+// Before a synced listing, both an absent bucket and an empty bucket allow a cross-project claim
+// and report absent. After a synced listing, a missing or unsynced bucket refuses the claim.
+func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
 	logs := &logtest.Buffer{}
@@ -829,29 +813,25 @@ func TestAColdListenerActsAsBeforeUntilTheBucketExistsAndThenWaitsForItsList(t *
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-1-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an absent bucket")
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
-	// Dispatch's writer creates the bucket and has not finished its pass: no completion marker. The
-	// listing is no list, so the cross-project claim is the 503.
+	// The provisioner has created the bucket, but the writer has not put its completion marker.
 	if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
-		t.Fatalf("create %s as Dispatch's writer does: %v", bus.PrivateProjectsBucket, err)
+		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 	}
 	rig.private.refresh(t.Context())
-	if projects, ok := rig.private.current(); ok {
-		t.Errorf("the copy over a bucket with no completion marker holds %v, want no list", projects)
+	if projects, ok := rig.private.current(); !ok || len(projects) != 0 {
+		t.Errorf("the copy over an unsynced bucket holds %v (a list it may act on: %t), want no project private", projects, ok)
 	}
-	requireGauges("a bucket with no completion marker", 0, 1)
-	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-2-architect"), "the INFRA token's claim of a PUB role over an unfinished bucket")
+	requireGauges("a bucket with no completion marker", 1, 0)
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-2-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an unfinished bucket")
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-3-architect")), http.StatusOK, "control: the shared bearer's claim of a PUB role")
-	// The bucket is deleted after the copy saw it exist: a failed read, never absent again.
+	// A bucket removed before the first synced listing is still absent.
 	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 		t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
 	}
 	rig.private.refresh(t.Context())
-	if projects, ok := rig.private.current(); ok {
-		t.Errorf("the copy over a bucket deleted after it saw it holds %v, want no list", projects)
-	}
-	requireGauges("a bucket deleted after the copy saw it", 0, 1)
-	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-4-architect"), "the INFRA token's claim of a PUB role over a bucket deleted after the copy saw it")
+	requireGauges("a bucket deleted before a synced listing", 1, 0)
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-4-architect"), http.StatusOK, "the INFRA token's claim over a bucket deleted before a synced listing")
 	createSyncedBucket(t, rig.harness.client.JS())
 	rig.read(t)
 	requireGauges("a finished bucket", 0, 0)
@@ -859,6 +839,26 @@ func TestAColdListenerActsAsBeforeUntilTheBucketExistsAndThenWaitsForItsList(t *
 		t.Errorf("the copy reads private projects %v, want none: the completion marker is no project", projects)
 	}
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-5-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
+	bucket, err := rig.harness.client.JS().KeyValue(bus.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
+		t.Fatal(err)
+	}
+	rig.private.refresh(t.Context())
+	requireGauges("an unsynced bucket after a synced listing", 0, 1)
+	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+		t.Fatal(err)
+	}
+	rig.read(t)
+	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+		t.Fatal(err)
+	}
+	rig.private.refresh(t.Context())
+	requireGauges("a missing bucket after a synced listing", 0, 1)
+	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
 
 // The wildcard rule: a topic reaches a project's subjects where its project token is the project

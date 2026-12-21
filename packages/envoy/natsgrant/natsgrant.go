@@ -711,32 +711,33 @@ func LastSeen() []string {
 //
 // The watch's deliveries and every answer arrive on the reply inboxes listenerGrant subscribes.
 func PrivateProjectsRead() []string {
-	stream := kvStream + bus.PrivateProjectsBucket
-	return []string{
-		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "STREAM.MSG.GET." + stream,
-		jsAPI + "CONSUMER.CREATE." + stream + ".>",
-		jsAPI + "CONSUMER.DELETE." + stream + ".>",
-		jsFlow + stream + ".>",
-	}
+	return privateProjectsCalls(false)
 }
 
-// PrivateProjectsWrite is the private-projects bucket's part of the auth service's answer to
-// Dispatch: the calls nats.go's KV makes on bus.PrivateProjectsBucket (KVWrite), with which
-// Dispatch's writer (envoybus.PrivateProjects) creates the bucket and keeps a key in it for each
-// private project. They hold each call the writer makes: its open (bus.EnsureKeyValue: the
-// stream's info, create and update, the update being a raise to ENVOY_NATS_REPLICAS copies or
-// nats.go's update of a bucket another Dispatch process created first), its list of the keys
-// (KeyValue.HeldEntries, whose calls PrivateProjectsRead names) and its writes, a put and a
-// delete of a key (KeyValue.PutWithin, KeyValue.DeleteWithin), each a publish to
-// $KV.envoy_private_projects.<key>. The JetStream account info a create asks first, and the stream
-// names a write reads after a stream-not-found answer, are Dispatch's own grant's (listenerGrant).
-// Like PrivateProjectsRead it is in no static grant, so a hub with static users refuses Dispatch's
-// write as it refuses a listener's read. The listener beside envoy-dispatch, which connects as
-// Dispatch, reads the bucket through these calls, which hold every subject PrivateProjectsRead
-// names.
+// PrivateProjectsWrite grants Dispatch the listing reads and key writes it needs, but no stream
+// create or update: the topology provisioner owns the bucket's configuration.
 func PrivateProjectsWrite() []string {
-	return KVWrite(bus.PrivateProjectsBucket)
+	return privateProjectsCalls(true)
+}
+
+func privateProjectsCalls(write bool) []string {
+	const stream = kvStream + bus.PrivateProjectsBucket
+	size := 5
+	if write {
+		size++
+	}
+	calls := make([]string, 0, size)
+	calls = append(calls,
+		jsAPI+"STREAM.INFO."+stream,
+		jsAPI+"STREAM.MSG.GET."+stream,
+		jsAPI+"CONSUMER.CREATE."+stream+".>",
+		jsAPI+"CONSUMER.DELETE."+stream+".>",
+		jsFlow+stream+".>",
+	)
+	if write {
+		calls = append(calls, "$KV."+bus.PrivateProjectsBucket+".>")
+	}
+	return calls
 }
 
 // DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it

@@ -51,6 +51,13 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
 	}
+	privateProjects := listed.Stores[4]
+	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
+	require.Equal(t, "bucket", privateProjects.Kind)
+	require.Equal(t, "0s", privateProjects.MaxAge)
+	require.Equal(t, 3, privateProjects.Replicas)
+	require.NotEmpty(t, privateProjects.Owner)
+	require.Empty(t, privateProjects.Consumers)
 	ci := listed.Stores[len(listed.Stores)-1]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)

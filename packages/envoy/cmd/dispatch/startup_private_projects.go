@@ -11,15 +11,14 @@ import (
 // startPrivateProjects keeps Envoy's private-projects bucket holding the projects the database
 // holds private, where NATS is configured: a connection of its own (envoybus.PrivateProjects),
 // which connects in the background as each NATS connection of the server does, so a bus that is
-// down at boot holds nothing back, and a Writer on it, at the bucket's replica count
-// (ENVOY_NATS_REPLICAS). It answers the close of that connection, which closes nothing where NATS
-// is off. A configuration the connection refuses is the one the publisher's connect already took
-// (connectMessageBus), so its refusal here ends the boot as that one's would.
+// down at boot holds nothing back. It answers the close of that connection, which closes nothing
+// where NATS is off. A configuration the connection refuses is the one the publisher's connect
+// already took (connectMessageBus), so its refusal here ends the boot as that one's would.
 func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	if state.natsClient == nil {
 		return func() {}
 	}
-	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSReplicas)
+	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup)
 	if err != nil {
 		slog.Error("dispatch: connect the private-projects bucket's writer", "error", err)
 		os.Exit(1)

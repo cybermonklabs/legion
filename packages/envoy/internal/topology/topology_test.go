@@ -353,6 +353,7 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_envoy_private_projects"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
 	}
@@ -1525,7 +1526,7 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 }
 
 // In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the five stores and, of the declared consumers, ClickHouse's alone, which keeps
+// empty hub makes the six stores and, of the declared consumers, ClickHouse's alone, which keeps
 // its declared name in every mode; Check then owes Dispatch's durable to Dispatch on one line and
 // counts no difference. ClickHouse's durable gone is a difference, not owed.
 func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
@@ -1540,11 +1541,12 @@ func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_envoy_private_projects"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
 	}
 	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores and ClickHouse's durable %v", changes, want)
+		t.Fatalf("the fresh-mode apply returned %v, want exactly the six stores and ClickHouse's durable %v", changes, want)
 	}
 	h.settle(t, withoutFreshlyNamed(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {

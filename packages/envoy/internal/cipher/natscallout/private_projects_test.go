@@ -65,14 +65,8 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 	return reached
 }
 
-// The service answers an entry of kind dispatch with the private-projects bucket's writes after
-// natsgrant.Dispatch's list, and an entry of kind listener or webhook-listener with its reads after
-// natsgrant.Listener's or natsgrant.WebhookListener's. The static grant of each of the three, the
-// one a hub renders for a static user of that kind, reaches no call on the bucket, so a hub whose
-// clients connect as static users refuses both sides. The answer to every other client the service
-// admits (serviceAnswers), the edge listener's among them, reaches no call on the bucket either,
-// but for these, which read no key: the measurement job's and the JetStream reader's read of every
-// stream's info, and the held operator's delete of any consumer.
+// Dispatch gets the bucket's key writes and reads, listeners get its reads, and the topology
+// service gets its stream configuration calls. Static serving grants reach none of them.
 func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -94,7 +88,14 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 			require.Empty(t, reachedPrivateProjectsSubjects(row.static), "the static grant of %s reaches the bucket", row.kind)
 			reached := reachedPrivateProjectsSubjects(grant)
 			if row.reachesAll {
-				require.Equal(t, privateProjectsSubjects, reached)
+				require.Equal(t, []string{
+					"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+					"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+					"$KV.envoy_private_projects.PRIV",
+					"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.watch.$KV.envoy_private_projects.>",
+					"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch",
+					"$JS.FC.KV_envoy_private_projects.watch.1",
+				}, reached)
 				return
 			}
 			require.Equal(t, []string{
@@ -112,12 +113,17 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		listenerReads := reachedPrivateProjectsSubjects(listenerAnswer("m"))
 		everyStreamsInfo := []string{"$JS.API.STREAM.INFO.KV_envoy_private_projects"}
 		want := map[string][]string{
-			string(config.NATSDispatch):        privateProjectsSubjects,
+			string(config.NATSDispatch):        reachedPrivateProjectsSubjects(dispatchAnswer("m")),
 			string(config.NATSListener):        listenerReads,
 			string(config.NATSWebhookListener): listenerReads,
 			string(config.NATSMeasure):         everyStreamsInfo,
 			string(config.NATSJSRead):          everyStreamsInfo,
 			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch"},
+			string(config.NATSTopology): {
+				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+				"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+				"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+			},
 		}
 		got := map[string][]string{}
 		answers := serviceAnswers(t)

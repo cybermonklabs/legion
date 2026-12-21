@@ -20,14 +20,13 @@ const privateProjectMark = "private"
 // value is the time of that pass, RFC 3339 in UTC. It is no project's: a project key is upper case,
 // and the writer drops this key from what it reads as private, so no reader takes it for a project.
 // A listener trusts a listing of the bucket only while this key is in it (cmd/listener's
-// privateProjects): a bucket a writer created and has not finished filling holds none.
+// privateProjects).
 const PrivateProjectsSyncedKey = "synced"
 
 // PrivateProjects keeps PrivateProjectsBucket, on a client of its own, holding a key for each
 // private project and no other key (Sync): the writer of the bucket, which Dispatch runs.
 type PrivateProjects struct {
-	client   *Client
-	replicas int
+	client *Client
 
 	// mu holds one Sync at a time, and guards the fields below it.
 	mu sync.Mutex
@@ -52,26 +51,20 @@ type PrivateProjectsSync struct {
 	Put, Deleted []string
 }
 
-// PrivateProjectsNoGrantBackoff is how long a refused open of PrivateProjectsBucket holds off the
-// next request of it (WithCopiedBucketNoGrantBackoff), shorter than CopiedBucketNoGrantBackoff
-// because a refusal of the bucket leaves every project reading as public: once a hub's grant
-// allows the bucket, its writer and readers ask it again within a minute.
+// PrivateProjectsNoGrantBackoff bounds how long a refused bucket open holds off the next request,
+// so the writer and readers retry a changed grant within a minute.
 const PrivateProjectsNoGrantBackoff = time.Minute
 
-// ConnectPrivateProjects makes the writer of PrivateProjectsBucket, on a client of its own that
-// Connect makes with options, which creates the bucket at replicas copies (ReplicasEnvVar). The
-// client names the bucket as one it keeps (WithKeptBuckets), and it owns no stream, so no keeper
-// raises the bucket; what keeping it buys is the shared reading of a refused request of the bucket
-// (bucket_grant.go): its first refusal is logged once at WARN where every refusal would be an
-// ERROR, and a refused open of the bucket backs off for PrivateProjectsNoGrantBackoff, unless
-// options set another, through which each Sync asks the server nothing.
-func ConnectPrivateProjects(urls []string, replicas int, options ...ConnectOption) (*PrivateProjects, error) {
+// ConnectPrivateProjects makes the writer of PrivateProjectsBucket, on a client of its own.
+// The client names the bucket as one it keeps to record refused requests and their backoff; it
+// owns no stream, so no keeper raises the bucket.
+func ConnectPrivateProjects(urls []string, options ...ConnectOption) (*PrivateProjects, error) {
 	options = append([]ConnectOption{WithCopiedBucketNoGrantBackoff(PrivateProjectsNoGrantBackoff)}, options...)
 	client, err := Connect(urls, append(options, WithKeptBuckets(PrivateProjectsBucket))...)
 	if err != nil {
 		return nil, err
 	}
-	return &PrivateProjects{client: client, replicas: replicas}, nil
+	return &PrivateProjects{client: client}, nil
 }
 
 func (p *PrivateProjects) Connected() bool { return p.client.Connected() }
@@ -81,17 +74,17 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // Sync makes PrivateProjectsBucket hold a key for each project private answers and no other key,
 // beside PrivateProjectsSyncedKey, which it writes once every key it put and deleted has landed:
 // after a pass that changed the bucket, and after one that found the bucket as private reads but
-// lacking that key, as a bucket another writer created and did not finish filling, or one whose key
-// was deleted, lacks it. A pass that finds the bucket as private reads and the key present writes
+// lacking that key, as a newly provisioned bucket or one whose marker was deleted does.
+// A pass that finds the bucket as private reads and the key present writes
 // nothing, so the key's value is the time of the last pass that changed the bucket. Each project
 // key's value is privateProjectMark. private answers the keys of the projects that are private
-// now, in any order and any number of times. Sync opens the bucket, and creates it when it is
-// missing (EnsureKeyValue: file storage, one revision of a key, no TTL), then reads private and,
-// after it, the bucket's stream (KeyValue.ReadStreamState). Where neither has changed since the
-// last Sync that listed the bucket and completed, it lists nothing and writes nothing: a stream
-// with a new creation time is a bucket made again, and one with a new last sequence one a writer
-// wrote, this one's own writes among them, so the Sync after a Sync that wrote lists once more and
-// finds nothing to write. The stream is read after private, as listStanding reads it after its
+// now, in any order and any number of times. Sync opens the provisioned bucket without creating it,
+// then reads private and, after it, the bucket's stream (KeyValue.ReadStreamState). Where neither
+// has changed since the last Sync that listed the bucket and completed, it lists nothing and writes
+// nothing: a stream with a new creation time is a bucket made again, and one with a new last
+// sequence one a writer wrote, this one's own writes among them.
+// The Sync after a write lists once more and finds nothing to change.
+// The stream is read after private, as listStanding reads it after its
 // list, so a write another writer made before this read of private is a stream that moved, and
 // this Sync lists rather than keeps its last list on the strength of an older read.
 //
@@ -135,9 +128,7 @@ func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context
 			PrivateProjectsBucket, ErrPublishDenied, wait.Round(time.Second), ErrCopiedBucketGrantBackoff)
 	}
 	if p.kv.Conn() != conn {
-		kv, err := EnsureKeyValue(ctx, conn, p.client.JS(), &nats.KeyValueConfig{
-			Bucket: PrivateProjectsBucket, History: 1, Storage: nats.FileStorage, Replicas: p.replicas,
-		})
+		kv, err := OpenKeyValue(ctx, conn, p.client.JS(), PrivateProjectsBucket)
 		if err != nil {
 			return PrivateProjectsSync{}, fmt.Errorf("open KV bucket %s: %w", PrivateProjectsBucket, err)
 		}

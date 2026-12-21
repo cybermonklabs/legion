@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // MarkerStream is the stream Provision leaves on a server it provisioned, which marks the server as
@@ -45,6 +46,19 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // test takes ProvisionURL, whose waits are the test's.
 func Provision(conn *natsgo.Conn, replicas int) error {
 	return provision(context.Background(), conn, replicas, createCopied)
+}
+
+// ProvisionPrivateProjects creates the topology row at the fixture's replica count.
+func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+	for _, row := range topology.Declared() {
+		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
+			config := row.Config()
+			config.Replicas = replicas
+			_, err := js.AddStream(&config)
+			return err
+		}
+	}
+	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
 }
 
 // copiedOpen opens bucket, one a listener copies, at replicas copies on conn, creating it when it

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -31,14 +32,8 @@ func privateProjectsClient(t *testing.T, uri, seed, name string) *bus.Client {
 	return client
 }
 
-// On a real server, each user holding exactly what the auth service answers it with, Dispatch's
-// user (natsgrant.Dispatch with natsgrant.PrivateProjectsWrite) creates the private-projects bucket
-// (bus.EnsureKeyValue), puts two keys, deletes one at the revision it put it at, and lists the
-// bucket (KeyValue.HeldEntries); a listener's user (natsgrant.Listener with
-// natsgrant.PrivateProjectsRead) opens the bucket (bus.OpenKeyValue), reads its stream
-// (KeyValue.ReadStreamState), lists it and reads the remaining key from the stream's leader
-// (KeyValue.GetFromLeader), and is refused a write of a key. The same users holding the static
-// grants alone are refused the bucket's first request, its stream's info, by name.
+// On a real server, Dispatch's granted user binds the provisioned bucket, puts, deletes and lists
+// keys, while a listener reads them but cannot write. Static grants cannot open the bucket.
 func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	const machine = "private-projects-machine"
@@ -61,12 +56,13 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	require.NoError(t, err)
 	_, err = adminJS.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err, "the notification stream every bus client reads at connect")
+	require.NoError(t, bustest.ProvisionPrivateProjects(adminJS, 1))
 	ctx := testnats.Context(t)
 	info := "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket
 
 	writer := privateProjectsClient(t, server.URL(), dispatchSeed, "dispatch")
-	kv, err := bus.EnsureKeyValue(ctx, writer.Connection(), writer.JS(), &natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, History: 1, Storage: natsgo.FileStorage, Replicas: 1})
-	require.NoError(t, err, "Dispatch's answer creates the bucket")
+	kv, err := bus.OpenKeyValue(ctx, writer.Connection(), writer.JS(), bus.PrivateProjectsBucket)
+	require.NoError(t, err, "Dispatch's answer opens the provisioned bucket")
 	_, err = kv.PutWithin(ctx, "PRIV", []byte("private"))
 	require.NoError(t, err, "Dispatch's answer puts a key")
 	gone, err := kv.PutWithin(ctx, "GONE", []byte("private"))
@@ -75,6 +71,19 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	_, held, err := kv.HeldEntries(ctx, ">")
 	require.NoError(t, err, "Dispatch's answer lists the bucket")
 	require.Equal(t, []string{"PRIV"}, entryKeys(held))
+
+	// The same live grant that wrote keys must not change the provisioner's stream.
+	stream, err := adminJS.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	changed := stream.Config
+	changed.Description = "writer must not change the topology"
+	_, err = writer.JS().UpdateStream(&changed, natsgo.MaxWait(2*time.Second))
+	require.Error(t, err, "Dispatch's grant allowed a stream update")
+	unchanged, err := adminJS.StreamInfo(changed.Name)
+	require.NoError(t, err)
+	require.NotEqual(t, changed.Description, unchanged.Config.Description)
+	_, err = adminJS.UpdateStream(&changed)
+	require.NoError(t, err, "control: the administrator can make the same update")
 
 	reader := privateProjectsClient(t, server.URL(), listenerSeed, "listener")
 	read, err := bus.OpenKeyValue(ctx, reader.Connection(), reader.JS(), bus.PrivateProjectsBucket)
@@ -96,7 +105,7 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 
 	t.Run("the static grants are refused the bucket", func(t *testing.T) {
 		staticWriter := privateProjectsClient(t, server.URL(), staticDispatchSeed, "static-dispatch")
-		_, err := bus.EnsureKeyValue(ctx, staticWriter.Connection(), staticWriter.JS(), &natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, History: 1, Storage: natsgo.FileStorage, Replicas: 1})
+		_, err := bus.OpenKeyValue(ctx, staticWriter.Connection(), staticWriter.JS(), bus.PrivateProjectsBucket)
 		requireRefused(t, err, info, "natsgrant.Dispatch alone")
 		staticReader := privateProjectsClient(t, server.URL(), staticListenerSeed, "static-listener")
 		_, err = bus.OpenKeyValue(ctx, staticReader.Connection(), staticReader.JS(), bus.PrivateProjectsBucket)

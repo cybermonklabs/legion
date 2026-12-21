@@ -71,20 +71,19 @@ body: |-
   once none exists. A public project, a role or topic of no project, a GitHub topic and the token's
   own projects are served, and the shared bearer, identity tokens and open loopback, which present
   no broker token, are not held. The listener reads the private projects from
-  `envoy_private_projects`, which Dispatch keeps, once before `/v1` serves and every 2 seconds
-  after. While the bucket does not exist and the listener has never seen it exist, it reads no
-  project as private and acts as before, reports the new gauge `envoy_private_projects_absent` 1,
-  and logs `listener finds no bucket of private projects` at WARN once at start and on each change
-  into that state: before Dispatch writes the list there is none to enforce, so a listener rolled
-  out ahead of Dispatch exposes nothing it did not before. Once the bucket exists the listener holds
-  no list until a read lists it holding the writer's completion marker, the key `synced`, which
-  Dispatch's writer puts after each pass whose writes have all landed: a bucket Dispatch's writer
-  has not finished filling, a NATS grant that does not read it, any other failed read and a bucket
-  missing after the listener saw it are failed reads, so it fails closed until `synced` lands. A
-  listener that connects as a static NATS user does not read the bucket and reads no project as
-  private, and one whose read the server refused asks again a minute later, which keeps no list
-  fresh. While it holds no list it may act on, before its first read that lists the bucket and once
-  its last one is 30 seconds old, a request that would act for a project its token does not name,
+  `envoy_private_projects`, which the topology provisioner creates and Dispatch fills, once before
+  `/v1` serves and every 2 seconds after.
+  Until its first synced listing, a missing or unsynced bucket is absent: the listener reads no
+  project as private, reports `envoy_private_projects_absent` 1 and logs the state once on entry.
+  Before Dispatch writes a complete list there is no list to enforce, so exposure equals the
+  earlier listener's.
+  After a synced listing, a missing, unsynced or refused bucket leaves no list until another
+  synced listing.
+  A refused read is unknown even before the first synced listing.
+  A listener that connects as a static NATS user does not read the bucket and reads no project as
+  private, and a refused reader asks again a minute later.
+  Other failed reads keep the last list for 30 seconds.
+  While it holds no list it may act on, a request that would act for a project its token does not name,
   public or private, a list holding a row that needs the list among them, gets `503
   private_projects_unknown` with `Retry-After: 1` saying the list has not been read yet or is too
   old, a frame that needs the list is given back to the consumer and judged again, the new gauge

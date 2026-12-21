@@ -17,9 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // privateProjectsHub is a server on which the user seed signs for holds what the auth service
@@ -42,6 +44,9 @@ func startPrivateProjectsHub(t *testing.T, write bool) privateProjectsHub {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
+	if write {
+		require.NoError(t, bustest.ProvisionPrivateProjects(js, 1))
+	}
 	return privateProjectsHub{server: server, seed: seed, public: public, admin: js}
 }
 
@@ -69,7 +74,7 @@ func (h privateProjectsHub) environment(name string) (string, bool) {
 // writer is a connected envoybus.PrivateProjects of the hub, closed when t ends.
 func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
-	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment, 1)
+	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment)
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)
@@ -136,6 +141,35 @@ func (h privateProjectsHub) bucket(t *testing.T) nats.KeyValue {
 	return kv
 }
 
+// A writer must not create the bucket and must start writing once the provisioner makes it.
+func TestAWriterWaitsForTheProvisionedBucket(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	require.NoError(t, hub.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	writer := hub.writer(t, "waiting-writer")
+	_, err := writer.Sync(testnats.Context(t), privateAre("PRIV"))
+	require.Error(t, err, "an absent bucket must not be created by Dispatch")
+	_, err = hub.admin.StreamInfo("KV_envoy_private_projects")
+	require.ErrorIs(t, err, nats.ErrStreamNotFound)
+
+	var provisioned bool
+	for _, store := range topology.Declared() {
+		if store.Name() == "KV_envoy_private_projects" {
+			config := store.Config()
+			config.Replicas = 1
+			_, err = hub.admin.AddStream(&config)
+			require.NoError(t, err)
+			provisioned = true
+			break
+		}
+	}
+	require.True(t, provisioned, "topology must declare the private-projects bucket")
+	_, err = writer.Sync(testnats.Context(t), privateAre("PRIV"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"PRIV"}, hub.keys(t))
+	require.NotZero(t, hub.marked(t))
+}
+
 // A Sync that finds neither the private projects nor the bucket changed since the last Sync that
 // listed reads the private projects once and lists nothing; a change of either, another client's
 // write of the bucket among them, makes the next Sync list again and read them after its list; and
@@ -166,7 +200,7 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 // A Sync marks the bucket complete (bus.PrivateProjectsSyncedKey) only after every key it put has
 // landed: the marker of the first pass over a new bucket stands at a revision past every project
 // key's, and a pass that changes nothing leaves it at that revision. A bucket holding the projects
-// but no marker, as one another writer created and did not finish filling, is marked by the next
+// but no marker, as an unfinished pass may leave it, is marked by the next
 // pass with no project written. The marker is never a project: a read of the private projects that
 // names it, over a bucket that lacks it, writes no project key for it, so no project's write can
 // put the marker before the pass is done. Control: a pass that deletes a project marks the bucket
@@ -462,14 +496,14 @@ func TestTwoWritersConverge(t *testing.T) {
 // A writer whose user holds Dispatch's static grant alone is refused the bucket's open
 // (envoybus.ErrRefused) and, until the backoff after that refusal ends, refused again with no
 // request sent; once the hub grants the user the bucket's writes and the backoff has ended, the
-// same writer creates the bucket and writes it. The backoff is shortened here, through the bus's
+// writer binds the provisioned bucket. The backoff is shortened through the bus's
 // own constructor, whose default of a minute envoybus.ConnectPrivateProjects keeps
 // (TestARefusedWritersBackoffIsAMinute).
 func TestARefusedWriterWritesOnceItsGrantArrives(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, false)
 	const backoff = 500 * time.Millisecond
-	writer, err := bus.ConnectPrivateProjects([]string{hub.server.URL()}, 1, bus.WithName("refused"),
+	writer, err := bus.ConnectPrivateProjects([]string{hub.server.URL()}, bus.WithName("refused"),
 		bus.WithEnvironment(hub.environment), bus.WithCopiedBucketNoGrantBackoff(backoff))
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
@@ -482,6 +516,7 @@ func TestARefusedWriterWritesOnceItsGrantArrives(t *testing.T) {
 	require.ErrorIs(t, err, bus.ErrCopiedBucketGrantBackoff, "a Sync inside the backoff asked the server")
 	_, err = hub.admin.KeyValue(bus.PrivateProjectsBucket)
 	require.ErrorIs(t, err, nats.ErrBucketNotFound, "a refused writer made the bucket")
+	require.NoError(t, bustest.ProvisionPrivateProjects(hub.admin, 1))
 
 	hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: dispatchGrant(true)})
 	testwait.Eventually(t, "the granted writer to write the bucket", func() bool {

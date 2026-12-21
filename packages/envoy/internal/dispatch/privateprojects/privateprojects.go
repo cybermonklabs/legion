@@ -58,6 +58,7 @@ const (
 	unreported outcome = iota
 	synced
 	waitingForNATS
+	missing
 	refused
 	failed
 )
@@ -101,7 +102,9 @@ func (w *Writer) pass(ctx context.Context) {
 		case waitingForNATS:
 			logger.Info("dispatch: the private-projects bucket waits for NATS to connect")
 		case refused:
-			logger.Info("dispatch: the NATS hub's grant refuses Dispatch the private-projects bucket, so the listeners read no project as private; Dispatch asks again", "error", err)
+			logger.Info("dispatch: the NATS hub's grant refuses Dispatch the private-projects bucket; Dispatch asks again", "error", err)
+		case missing:
+			logger.Info("dispatch: the private-projects bucket waits for topology provisioning", "error", err)
 		case failed:
 			logger.Warn("dispatch: the private-projects bucket was not brought up to date; the next pass tries again", "error", err)
 		}
@@ -116,6 +119,8 @@ func outcomeOf(err error) outcome {
 		return waitingForNATS
 	case errors.Is(err, envoybus.ErrRefused):
 		return refused
+	case envoybus.BucketMissing(err):
+		return missing
 	}
 	return failed
 }
