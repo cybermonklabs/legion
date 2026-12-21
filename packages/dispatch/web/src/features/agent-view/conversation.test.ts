@@ -1738,10 +1738,10 @@ describe("a tool call as the thread hands it to its renderers", () => {
     });
   });
 
-  test("a call's subagents are those the slot names for it, then those its result lists", () => {
-    const child = (id: string, toolCallId: string) => ({
+  test("a call's children are those its result lists, in its order, then those the frame names for it, each drawn from the frame where it holds it, else from what the result sent", () => {
+    const child = (id: string, toolCallId: string, state = "running") => ({
       id,
-      state: "running",
+      state,
       title: id,
       toolCallId,
     });
@@ -1756,7 +1756,14 @@ describe("a tool call as the thread hands it to its renderers", () => {
           output: "Spawned",
           toolCallId: "a10-call",
           toolName: "task",
-          view: { children: ["listed"], kind: "subagent" },
+          view: {
+            children: ["listed", "dropped"],
+            kind: "subagent",
+            started: [
+              { id: "listed", state: "running", title: "Listed as sent", transcript: "c:listed" },
+              { agent: "explore", id: "dropped", state: "failed", title: "Dropped" },
+            ],
+          },
         },
         seq: 3,
         v: 1,
@@ -1764,14 +1771,23 @@ describe("a tool call as the thread hands it to its renderers", () => {
       {
         kind: "subagents",
         seq: 4,
-        subagents: [child("own", "a10-call"), child("other", "a20-call"), child("listed", "gone")],
+        subagents: [
+          child("own", "a10-call"),
+          child("other", "a20-call"),
+          child("listed", "gone", "completed"),
+        ],
         v: 1,
       },
     ]);
-    const ids = (id: string): string[] | undefined =>
-      artifactOf(state, id)?.subagents?.map((subagent: { id: string }) => subagent.id);
-    expect(ids("a10-call")).toEqual(["own", "listed"]);
-    expect(ids("a20-call")).toEqual(["other"]);
+    expect(artifactOf(state, "a10-call")?.children).toEqual([
+      { id: "listed", state: "completed", title: "listed", transcript: "c:listed" },
+      { agent: "explore", id: "dropped", state: "failed", title: "Dropped" },
+      { id: "own", state: "running", title: "own" },
+    ]);
+    expect(artifactOf(state, "a10-call")?.childrenOmitted).toBeUndefined();
+    expect(artifactOf(state, "a20-call")?.children).toEqual([
+      { id: "other", state: "running", title: "other" },
+    ]);
   });
 
   test("a call that asks the person carries the question rule once: a question call, or an older plugin's ask, waiting while pending or in progress in a turn that streams no more", () => {
@@ -1834,7 +1850,7 @@ describe("a tool call as the thread hands it to its renderers", () => {
         v: 1,
       },
     ]);
-    expect(artifactOf(state, "a10-call")).toMatchObject({ imagesOmitted: 3, subagentsOmitted: 3 });
+    expect(artifactOf(state, "a10-call")).toMatchObject({ childrenOmitted: 3, imagesOmitted: 3 });
     expect(state.subagents?.omitted).toBe(1);
   });
 
@@ -1866,6 +1882,26 @@ describe("a tool call as the thread hands it to its renderers", () => {
           type: "data",
         },
       ],
+    ]);
+  });
+
+  test("a notice about subagents carries the ids of the children its publisher names, for the view to tie it to their run by id", () => {
+    const notice = userMessage(1, "e:omp:done", "Oh My Pi background result:", "Done.");
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...notice, message: { ...notice.message, subagentIds: ["HappyGopher"] } },
+    ]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: {
+          body: "Done.",
+          code: false,
+          kind: "notice",
+          source: "Oh My Pi background result:",
+          subagentIds: ["HappyGopher"],
+        },
+        name: "agent-event",
+        type: "data",
+      },
     ]);
   });
 });

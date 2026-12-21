@@ -23,6 +23,7 @@ import {
   readAgentStreamOmitted,
   readAgentStreamPlan,
   readAgentStreamRunningOmitted,
+  readAgentStreamSubagentIds,
   readAgentStreamSubagents,
   readAgentStreamToolCallView,
   readAgentStreamToolKind,
@@ -176,16 +177,24 @@ function renderableMessage(value: unknown): AgentStreamMessage | undefined {
   }
   if (!Array.isArray(message.parts)) return undefined;
   const parts = message.parts.flatMap((part) => renderablePart(part, message.role) ?? []);
-  const { eventKind: kind, images: _images, imagesOmitted: omitted, ...rest } = message;
+  const {
+    eventKind: kind,
+    images: _images,
+    imagesOmitted: omitted,
+    subagentIds: ids,
+    ...rest
+  } = message;
   const images = readAgentStreamImages(message.images);
   const imagesOmitted = readAgentStreamOmitted(omitted);
   const eventKind = readAgentStreamEventKind(kind);
+  const subagentIds = readAgentStreamSubagentIds(ids);
   return {
     ...rest,
     parts,
     ...(images === undefined ? {} : { images }),
     ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
     ...(eventKind === undefined ? {} : { eventKind }),
+    ...(subagentIds === undefined ? {} : { subagentIds }),
   };
 }
 

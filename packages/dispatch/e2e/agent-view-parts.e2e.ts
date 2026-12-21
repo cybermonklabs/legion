@@ -3,9 +3,9 @@
  *  a session draws (`e2e/agent-view-parts.frames.ts`), streamed to the session's live view and
  *  read as DOM and accessibility facts, through the hooks `e2e/agent-view-parts.ts` names.
  *
- *  No assertion reads prose but the words this file names: the status words below, and the pinned
- *  bar's "Current: X · N left", "N of M done" and "N subagents running". The visual half of the
- *  page is the parts rows of `e2e/visual.e2e.ts`.
+ *  No assertion reads prose but the words this file names: the status words below, a to-do row's
+ *  change, a run's line, the activity pane's and the pills' counts, and the read-only bar of a
+ *  subagent's page. The visual half of the page is the parts rows of `e2e/visual.e2e.ts`.
  *
  *  @stack real the parts reach the view as a session's replay and live frames through the relay,
  *  and the `!` report is drawn over the Dispatch message the server stored */
@@ -28,7 +28,6 @@ import {
 } from "./agent-view-parts";
 import {
   CLAUDE_TASK_CALL_ID,
-  MESSAGE_IDS,
   PARTS_CALLS,
   PARTS_PLAN,
   PARTS_SESSION_ID,
@@ -36,14 +35,22 @@ import {
   type PartsConversation,
   PLAN_CALL_ID,
   partsConversation,
+  RUN_CALL_IDS,
+  RUN_MESSAGE_ID,
+  RUN_NOTICE_ID,
   SHELL_LINE,
   SHELL_REPORT,
   TASK_CALL_ID,
 } from "./agent-view-parts.frames";
+import { dragPointer } from "./agent-workspace";
 import { setLiveSessions } from "./agents";
 import { createAgentMessage, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { AXE_TAGS } from "./axe-tags";
+import { resizeTo } from "./frames";
+import { BESIDE_THE_PAGE, columnProblems } from "./page-column";
+import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
+import { centerOf } from "./touch";
 import { asUser } from "./users";
 
 /** The words a call's header shows for each status. */
@@ -55,18 +62,18 @@ const CALL_WORDS: Record<AgentStreamToolStatus, string> = {
   pending: "pending",
 };
 
-/** The words the to-do list shows for each entry status. */
+/** The words the to-do list and a to-do row show for each entry status. */
 const ENTRY_WORDS: Record<AgentStreamPlanStatus, string> = {
   abandoned: "abandoned",
   blocked: "blocked",
-  completed: "completed",
+  completed: "done",
   in_progress: "in progress",
   pending: "pending",
 };
 
-/** The words a subagent's task card and the bar show for each state. */
+/** The words a subagent's row, in the transcript or pinned, shows for each state. */
 const SUBAGENT_WORDS: Record<AgentStreamSubagentState, string> = {
-  completed: "completed",
+  completed: "done",
   failed: "failed",
   incomplete: "incomplete",
   pending: "pending",
@@ -78,14 +85,13 @@ function phrase(words: string): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}])${words.split(" ").join("\\s+")}(?![\\p{L}\\p{N}])`, "iu");
 }
 
-/** What the pinned plan counts: the entries left out of the count are the abandoned ones, and
- *  the entries left are those counted and not completed. */
+/** What the pins count: the entries left out of the count are the abandoned ones. */
 function planCounts(plan: AgentStreamPlan) {
   const counted = plan.entries.filter((entry) => entry.status !== "abandoned");
   const done = counted.filter((entry) => entry.status === "completed").length;
   const current = plan.entries.find((entry) => entry.status === "in_progress");
   if (current === undefined) throw new Error("the plan holds no entry in progress");
-  return { current: current.content, done, left: counted.length - done, total: counted.length };
+  return { current: current.content, done, total: counted.length };
 }
 
 /** A line of a call's arguments that only their raw JSON holds: its first member, as the
@@ -117,34 +123,15 @@ async function openParts(page: Page, conversation: PartsConversation): Promise<v
   await expectPartsDrawn(page, conversation);
 }
 
-/** What the header of a call that started subagents the view knows says in place of the call's
- *  status: one child's state, or how many children stand in each state, those still at work
- *  first. */
-function childWords(states: readonly AgentStreamSubagentState[]): string {
-  const [only] = states;
-  if (states.length === 1 && only !== undefined) return SUBAGENT_WORDS[only];
-  const order: readonly AgentStreamSubagentState[] = [
-    "running",
-    "pending",
-    "failed",
-    "incomplete",
-    "completed",
-  ];
-  return order
-    .flatMap((state) => {
-      const count = states.filter((each) => each === state).length;
-      return count === 0 ? [] : [`${count} ${SUBAGENT_WORDS[state]}`];
-    })
-    .join(" · ");
-}
+/** The calls drawn with a header of their own: a to-do update and a subagent's start are rows,
+ *  read by the rows below. */
+const HEADED_CALLS = PARTS_CALLS.filter((call) => call.kind !== "plan" && call.kind !== "subagent");
 
-/** Each call whose header does not show `statusOf(call)` in its words (or, for a call whose
- *  children `subagents` names, their states), shows another status's words, or holds a live
- *  region, named with what its header reads. */
+/** Each headed call whose header does not show `statusOf(call)` in its words, shows another
+ *  status's words, or holds a live region, named with what its header reads. */
 async function headersOff(
   page: Page,
-  statusOf: (call: PartsCall) => AgentStreamToolStatus,
-  subagents: PartsConversation["severalRunning"]
+  statusOf: (call: PartsCall) => AgentStreamToolStatus
 ): Promise<string[]> {
   const read = await partsView(page).evaluate(
     (view, ids) => {
@@ -160,15 +147,12 @@ async function headersOff(
         };
       });
     },
-    PARTS_CALLS.map((call) => call.id)
+    HEADED_CALLS.map((call) => call.id)
   );
-  return PARTS_CALLS.flatMap((call, index) => {
+  return HEADED_CALLS.flatMap((call, index) => {
     const { live, text } = read[index] ?? { live: false, text: null };
     if (text === null) return [`${call.id}: no header`];
-    const states = subagents.subagents
-      .filter((child) => child.toolCallId === call.id)
-      .map((child) => child.state);
-    const expected = states.length === 0 ? CALL_WORDS[statusOf(call)] : childWords(states);
+    const expected = CALL_WORDS[statusOf(call)];
     const others = Object.values(CALL_WORDS).filter(
       (words) => !phrase(words).test(expected) && phrase(words).test(text)
     );
@@ -239,6 +223,37 @@ async function expectNoAxeFinding(page: Page, what: string): Promise<void> {
   expect(findings, `axe findings in the parts view, ${what}`).toEqual([]);
 }
 
+/** Widens the page to `width`: at the projects' 1280 px the page's navigation leaves the view
+ *  under the 768 px the activity pane needs beside the transcript. */
+async function widen(page: Page, width = 1_600): Promise<void> {
+  const viewport = page.viewportSize();
+  if (viewport === null) throw new Error("the page has no viewport to widen");
+  await page.setViewportSize({ height: viewport.height, width });
+}
+
+/** The call of the matrix of `kind` drawn in `status` while the last turn runs. */
+function matrixCall(kind: PartsCall["kind"], status: AgentStreamToolStatus): PartsCall {
+  const call = PARTS_CALLS.find((each) => each.kind === kind && each.running === status);
+  if (call === undefined) throw new Error(`the fixture holds no ${status} ${kind} call`);
+  return call;
+}
+
+/** The to-do list as the pins order it: in progress first, then to do, then closed, each group
+ *  in the list's own order. */
+function pinnedOrder(plan: AgentStreamPlan): AgentStreamPlanStatus[] {
+  const rank: Record<AgentStreamPlanStatus, number> = {
+    abandoned: 2,
+    blocked: 1,
+    completed: 2,
+    in_progress: 0,
+    pending: 1,
+  };
+  return plan.entries
+    .map((entry, index) => ({ index, status: entry.status }))
+    .sort((left, right) => rank[left.status] - rank[right.status] || left.index - right.index)
+    .map((entry) => entry.status);
+}
+
 // SLOW(>=2s): a replay of about fifty calls drawn, every header opened, then the frames that end
 // the last turn published live.
 test("each call's status shows as words in its header, and no raw arguments show until a raw toggle is pressed", async ({
@@ -252,9 +267,9 @@ test("each call's status shows as words in its header, and no raw arguments show
     await expect(
       partsView(page).getByTestId("agent-thread").locator("[data-tool-call-id]"),
       "one element for each call of the replay"
-    ).toHaveCount(PARTS_CALLS.length);
+    ).toHaveCount(PARTS_CALLS.length + RUN_CALL_IDS.length);
     await expect
-      .poll(() => headersOff(page, (call) => call.running, conversation.severalRunning), {
+      .poll(() => headersOff(page, (call) => call.running), {
         message: "while the last turn runs, the calls whose headers do not read their status",
       })
       .toEqual([]);
@@ -284,7 +299,7 @@ test("each call's status shows as words in its header, and no raw arguments show
       await publishAgentStreamFrame(PARTS_SESSION_ID, { ...frame });
     await expect(partsView(page).locator('[data-message-id="u3"]')).toBeVisible();
     await expect
-      .poll(() => headersOff(page, (call) => call.ended, conversation.severalRunning), {
+      .poll(() => headersOff(page, (call) => call.ended), {
         message: "once the last turn has ended, the calls whose headers do not read their status",
       })
       .toEqual([]);
@@ -293,46 +308,239 @@ test("each call's status shows as words in its header, and no raw arguments show
   }
 });
 
-// SLOW(>=2s): a replay of about fifty calls drawn, read at the top of its thread and at its foot.
-test("the to-do list draws as a card in its turn, and the current plan stays pinned as Current: X · N left when that turn scrolls away", async ({
+// SLOW(>=2s): a replay of about fifty calls drawn, then one run of calls opened.
+test("a to-do update and a subagent's start are each a row in the transcript, never a card, and a run of subagent starts folds with the notice tied to its child", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    // At the projects' 1280 px the page's navigation leaves the view under 768 px, where the bar
-    // reads "N of M done"; the wide form needs a wider window.
-    const viewport = page.viewportSize();
-    if (viewport === null) throw new Error("the page has no viewport to widen");
-    await page.setViewportSize({ height: viewport.height, width: 1_600 });
     await openParts(page, conversation);
-    const card = partsView(page)
-      .locator(`[data-message-id="${MESSAGE_IDS.completed}"]`)
-      .locator(`[data-tool-call-id="${PLAN_CALL_ID}"]`);
-    await expect(card).toHaveCount(1);
-    for (const entry of PARTS_PLAN.entries) {
-      // The innermost item that holds the entry's words, so a phase's item around its entries is
-      // never read as one of them.
-      const item = card.getByRole("listitem").filter({ hasText: entry.content }).last();
-      await expect.soft(item, `the to-do card's item for "${entry.content}"`).toHaveCount(1);
-      await expect.soft(item).toContainText(phrase(ENTRY_WORDS[entry.status]));
-      if (entry.blocker !== undefined) await expect.soft(item).toContainText(entry.blocker);
-    }
-    const plan = PARTS_CALLS.find((call) => call.id === PLAN_CALL_ID);
-    if (plan === undefined) throw new Error("the fixture holds no plan call");
-    await expect(card).not.toContainText(rawLine(plan));
+    const thread = partsView(page).getByTestId("agent-thread");
 
+    // A to-do update says what it changed, in the pinned list's words, and draws no list.
+    const update = callOf(page, PLAN_CALL_ID);
+    await expect(update.getByTestId("agent-plan-row")).toHaveText(
+      `To-do · "Read a.txt" ${ENTRY_WORDS.completed} · "Count its letters" ${ENTRY_WORDS.in_progress}`
+    );
+    await expect(update.getByRole("listitem")).toHaveCount(0);
+    const failed = callOf(page, matrixCall("plan", "failed").id);
+    await expect(failed.getByTestId("agent-plan-row")).toContainText(phrase(CALL_WORDS.failed));
+    await failed.getByRole("button", { name: "result" }).click();
+    await expect(failed.getByTestId("agent-tool-result")).toContainText("todo: no task 7");
+
+    // A call that started two subagents: a row of its own above a row for each child, each with
+    // its title, kind and state, and its live time, tool count and activity only where pinned.
+    const task = callOf(page, TASK_CALL_ID);
+    await expect(task.getByTestId("agent-subagent-call")).toHaveText(/task · started 2 subagents/);
+    const rows = task.getByTestId("agent-subagent-row");
+    await expect
+      .poll(() => rows.evaluateAll((all) => all.map((row) => row.dataset.subagentId)))
+      .toEqual(["ChronicPerch", "DefiniteSparrow"]);
+    for (const child of conversation.severalRunning.subagents) {
+      if (child.toolCallId !== TASK_CALL_ID) continue;
+      const row = rows.and(thread.locator(`[data-subagent-id="${child.id}"]`));
+      await expect.soft(row, `${child.id}: its row`).toContainText(child.title);
+      await expect.soft(row).toContainText(child.agent ?? "");
+      await expect.soft(row).toContainText(phrase(SUBAGENT_WORDS[child.state]));
+      await expect.soft(row).not.toContainText(child.activity ?? "");
+      await expect.soft(row).not.toContainText(/tool calls?/);
+    }
+    // A call that started one is that child's row alone, its result under its own control.
+    const claude = callOf(page, CLAUDE_TASK_CALL_ID);
+    await expect(claude.getByTestId("agent-subagent-row")).toHaveCount(1);
+    await expect(claude.getByTestId("agent-subagent-call")).toHaveCount(0);
+    await expect(thread.getByTestId("agent-task-card")).toHaveCount(0);
+
+    // Two calls that each started one subagent fold into one run, and the notice that follows
+    // them at once, tied by its publisher to the second child, folds with them.
+    const runTurn = thread.locator(`[data-message-id="${RUN_MESSAGE_ID}"]`);
+    const runLine = runTurn.getByTestId("agent-tool-group-toggle");
+    await expect(runLine).toHaveText(
+      /Started 2 subagents · 1 notice from Oh My Pi background result/
+    );
+    await expect(runLine).toHaveAttribute("aria-expanded", "false");
+    const notice = thread.locator(`[data-message-id="${RUN_NOTICE_ID}"]`);
+    await expect(notice).toHaveCount(1);
+    for (const id of RUN_CALL_IDS) await expect(callOf(page, id)).toBeHidden();
+    await expect(notice.getByTestId("agent-event-source")).toBeHidden();
+    await runLine.click();
+    await expect(runLine).toHaveAttribute("aria-expanded", "true");
+    for (const id of RUN_CALL_IDS) await expect(callOf(page, id)).toBeVisible();
+    await expect(notice.getByTestId("agent-event-source")).toHaveText(
+      "Oh My Pi background result:"
+    );
+    // The notice after it, which names no child of the run, keeps its own line in its place.
+    await expect(
+      thread.locator('[data-message-id="e:hook-context-1"]').getByTestId("agent-event-source")
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a replay of about fifty calls drawn in a wide view, scrolled, then the pane closed,
+// the page reloaded, and the pane opened again.
+test("the activity pane at the right of the transcript pins the to-do list and the subagents under both counts, stays when the transcript scrolls, and stays closed once the person closes it", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await widen(page);
+    await openParts(page, conversation);
     expect(await viewWidth(page), "the view is 768 px wide or more").toBeGreaterThanOrEqual(768);
-    const { current, left } = planCounts(PARTS_PLAN);
-    const pinned = partsView(page).getByTestId("agent-pinned-plan");
-    await expect(pinned).toContainText(`Current: ${current} · ${left} left`);
+    const pane = partsView(page).getByTestId("agent-activity-pane");
+    const { current, done, total } = planCounts(PARTS_PLAN);
+    const running = conversation.severalRunning.subagents;
+    const header = pane.getByTestId("agent-activity-header");
+    await expect(header.getByRole("heading")).toHaveText("Activity");
+    await expect(header).toContainText(`${done}/${total} done · ${running.length} running`);
+
+    const entries = pane.getByTestId("agent-activity-todo").locator("[data-status]");
+    await expect
+      .poll(() => entries.evaluateAll((all) => all.map((entry) => entry.dataset.status)))
+      .toEqual(pinnedOrder(PARTS_PLAN));
+    for (const entry of PARTS_PLAN.entries) {
+      const item = entries.filter({ hasText: entry.content });
+      await expect.soft(item).toContainText(phrase(ENTRY_WORDS[entry.status]));
+    }
+
+    const pinned = pane.getByTestId("agent-pinned-subagent");
+    await expect
+      .poll(() => pinned.evaluateAll((all) => all.map((row) => row.dataset.subagentId)))
+      .toEqual(running.map((child) => child.id));
+    for (const child of running) {
+      const row = pinned.and(pane.locator(`[data-subagent-id="${child.id}"]`));
+      await expect.soft(row).toContainText(child.title);
+      await expect.soft(row).toContainText(phrase(SUBAGENT_WORDS.running));
+      await expect.soft(row).toContainText(child.activity ?? "");
+      const tools = child.toolCount ?? 0;
+      await expect.soft(row).toContainText(`${tools} ${tools === 1 ? "tool call" : "tool calls"}`);
+      await expect.soft(row).toContainText(/\d+m \d{2}s/);
+    }
+
+    const update = callOf(page, PLAN_CALL_ID);
     await partsView(page)
       .getByTestId("agent-thread")
       .evaluate((thread) => thread.scrollTo(0, thread.scrollHeight));
-    await expect(card).not.toBeInViewport();
-    await expect(pinned).toBeInViewport({ ratio: 1 });
-    await expect(pinned).toContainText(`Current: ${current} · ${left} left`);
+    await expect(update).not.toBeInViewport();
+    await expect(pane.getByTestId("agent-activity-header")).toBeInViewport({ ratio: 1 });
+
+    await pane.getByRole("button", { name: "Close the activity pane" }).click();
+    await expect(pane).toHaveCount(0);
+    const todoPill = partsView(page).getByTestId("agent-todo-pill");
+    await expect(todoPill).toHaveText(`${done}/${total} done · ${current}`);
+    await expect(partsView(page).getByTestId("agent-subagents-pill")).toHaveText(
+      `${running.length} subagents · ${running.length} running`
+    );
+    // From 768 px a pill's list opens as a popover over the pill, and Escape closes it.
+    await todoPill.getByRole("button").click();
+    const list = page.getByRole("dialog", { name: "To-do" });
+    await expect(list).toContainText(current);
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+
+    await page.reload();
+    await expectPartsDrawn(page, conversation);
+    await expect(todoPill).toBeVisible();
+    await expect(pane).toHaveCount(0);
+    await partsView(page).getByRole("button", { name: "Open the activity pane" }).click();
+    await expect(pane).toBeVisible();
+    await expect(todoPill).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a replay of about fifty calls drawn in a wide view, then the subagents' frame
+// published live.
+test("once subagents finish, the pane folds them under Finished N below those still running, and their rows in the transcript say done", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await widen(page);
+    await openParts(page, conversation);
+    const pane = partsView(page).getByTestId("agent-activity-pane");
+    await publishAgentStreamFrame(PARTS_SESSION_ID, { ...conversation.oneRunning });
+    const subagents = conversation.oneRunning.subagents;
+    const finished = subagents.filter((child) => child.state !== "running");
+    const still = subagents.filter((child) => child.state === "running");
+    await expect(pane.getByTestId("agent-activity-header")).toContainText(
+      `${still.length} running`
+    );
+    const fold = pane.getByTestId("agent-pinned-finished-toggle");
+    await expect(fold).toHaveText(`Finished ${finished.length}`);
+    const pinned = pane.getByTestId("agent-pinned-subagent");
+    await expect
+      .poll(() =>
+        pinned.evaluateAll((all) =>
+          all.filter((row) => row.checkVisibility()).map((row) => row.dataset.subagentId)
+        )
+      )
+      .toEqual(still.map((child) => child.id));
+    await fold.click();
+    for (const child of finished) {
+      const row = pinned.and(pane.locator(`[data-subagent-id="${child.id}"]`));
+      await expect.soft(row).toBeVisible();
+      await expect.soft(row).toContainText(phrase(SUBAGENT_WORDS.completed));
+      await expect
+        .soft(callOf(page, child.toolCallId).locator(`[data-subagent-id="${child.id}"]`))
+        .toContainText(phrase(SUBAGENT_WORDS.completed));
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a replay of about fifty calls drawn, a subagent's page opened twice and left.
+test("a subagent's row opens its own read-only page over the transcript, and Escape or its way back returns to the row that opened it", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await widen(page);
+    await openParts(page, conversation);
+    const child = conversation.severalRunning.subagents.find((each) => each.id === "ChronicPerch");
+    if (child === undefined) throw new Error("the fixture holds no ChronicPerch");
+    const row = callOf(page, TASK_CALL_ID)
+      .locator(`[data-subagent-id="${child.id}"]`)
+      .getByRole("button");
+    await row.click();
+
+    const opened = partsView(page).getByTestId("agent-subagent-page");
+    await expect(opened).toHaveAccessibleName(`Subagent ${child.title}`);
+    await expect(opened.getByTestId("agent-subagent-crumbs")).toContainText(child.title);
+    await expect(opened.getByTestId("agent-subagent-crumbs")).toContainText(child.agent ?? "");
+    await expect(opened).toContainText("Report the date");
+    await expect(opened.getByTestId("agent-subagent-transcript")).toContainText(
+      "Thu Dec 18 08:47:01 UTC 2026"
+    );
+    await expect(partsView(page).getByTestId("agent-composer")).toBeHidden();
+    await expect(partsView(page).getByTestId("agent-subagent-read-only")).toHaveText(
+      `Read-only: ${child.title}'s own session · Esc goes back`
+    );
+    await page.keyboard.press("Escape");
+    await expect(opened).toHaveCount(0);
+    await expect(row).toBeFocused();
+    await expect(partsView(page).getByTestId("agent-composer")).toBeVisible();
+
+    const pinned = partsView(page)
+      .getByTestId("agent-activity-pane")
+      .locator(`[data-subagent-id="${child.id}"]`)
+      .getByRole("button");
+    await pinned.click();
+    await expect(opened).toBeVisible();
+    await opened.getByTestId("agent-subagent-back").click();
+    await expect(opened).toHaveCount(0);
+    await expect(pinned).toBeFocused();
   } finally {
     await context.close();
   }
@@ -340,43 +548,23 @@ test("the to-do list draws as a card in its turn, and the current plan stays pin
 
 // SLOW(>=2s): the split view opened, its line dragged, and a replay of about fifty calls drawn in
 // the narrow pane.
-test("in a 390 px pane of a split view the pinned plan reads N of M done", async ({ browser }) => {
+test("in a 390 px pane of a split view the pills stand in the pane's place, the to-do pill reads N/M done alone, and a pill's list opens as a sheet", async ({
+  browser,
+}) => {
   const conversation = await seedWithShell("several");
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await openPartsPane(page);
     await expectPartsDrawn(page, conversation);
-    const { current, done, total } = planCounts(PARTS_PLAN);
-    const pinned = partsView(page).getByTestId("agent-pinned-plan");
-    await expect(pinned).toContainText(`${done} of ${total} done`);
-    await expect(pinned).not.toContainText("Current:");
-    await expect(pinned).not.toContainText(current);
+    await expectPillsAndSheet(page);
   } finally {
     await context.close();
   }
 });
 
 // SLOW(>=2s): a replay of about fifty calls drawn at a phone's width.
-test("on a phone the pinned plan reads N of M done @phone-only", async ({ browser }) => {
-  const conversation = await seedWithShell("several");
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await openParts(page, conversation);
-    expect(await viewWidth(page), "the view is narrower than 768 px").toBeLessThan(768);
-    const { current, done, total } = planCounts(PARTS_PLAN);
-    const pinned = partsView(page).getByTestId("agent-pinned-plan");
-    await expect(pinned).toContainText(`${done} of ${total} done`);
-    await expect(pinned).not.toContainText("Current:");
-    await expect(pinned).not.toContainText(current);
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): a replay of about fifty calls drawn, then the subagents' frame published live.
-test("the bar shows several running subagents as N subagents running and one by its title, state and activity, and each subagent has its own task card under the call that started it", async ({
+test("on a phone the to-do pill reads N/M done alone and a pill's list opens as a sheet @phone-only", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
@@ -384,63 +572,269 @@ test("the bar shows several running subagents as N subagents running and one by 
   try {
     const page = await context.newPage();
     await openParts(page, conversation);
-    const bar = partsView(page).getByTestId("agent-pinned-subagents");
-    const running = conversation.severalRunning.subagents.filter(
-      (child) => child.state === "running"
-    );
-    await expect(bar).toContainText(`${running.length} subagents running`);
-
-    await publishAgentStreamFrame(PARTS_SESSION_ID, { ...conversation.oneRunning });
-    const [only, ...more] = conversation.oneRunning.subagents.filter(
-      (child) => child.state === "running"
-    );
-    if (only === undefined || more.length > 0) {
-      throw new Error("the fixture's frame of one running subagent runs other than one");
-    }
-    await expect(bar).toContainText(only.title);
-    await expect(bar).toContainText(phrase(SUBAGENT_WORDS.running));
-    await expect(bar).toContainText(only.activity ?? "");
-    await expect(bar).not.toContainText(/\d+ subagents running/);
-
-    await expect(callOf(page, TASK_CALL_ID)).toHaveCount(1);
-    await expect(callOf(page, CLAUDE_TASK_CALL_ID)).toHaveCount(1);
-    const thread = partsView(page).getByTestId("agent-thread");
-    for (const child of conversation.oneRunning.subagents) {
-      const card = callOf(page, child.toolCallId).locator(`[data-subagent-id="${child.id}"]`);
-      await expect.soft(card, `${child.id}: its task card under its call`).toHaveCount(1);
-      await expect
-        .soft(thread.locator(`[data-subagent-id="${child.id}"]`), `${child.id}: one card`)
-        .toHaveCount(1);
-      await expect.soft(card).toContainText(child.title);
-      await expect.soft(card).toContainText(phrase(SUBAGENT_WORDS[child.state]));
-    }
+    await expectPillsAndSheet(page);
   } finally {
     await context.close();
   }
 });
 
-// SLOW(>=2s): two axe scans of a drawn replay of about fifty calls, in each state of its last turn.
-test("the parts view has no axe finding in light or dark, while the last turn runs and once it has ended", async ({
+/** Below 768 px of the view's width: no pane, the to-do pill's count alone, and its list a sheet
+ *  from the view's bottom that Escape closes, giving the focus back to the pill. */
+async function expectPillsAndSheet(page: Page): Promise<void> {
+  expect(await viewWidth(page), "the view is narrower than 768 px").toBeLessThan(768);
+  const { current, done, total } = planCounts(PARTS_PLAN);
+  await expect(partsView(page).getByTestId("agent-activity-pane")).toHaveCount(0);
+  const pill = partsView(page).getByTestId("agent-todo-pill");
+  await expect(pill).toHaveText(`${done}/${total} done`);
+  const press = pill.getByRole("button");
+  await press.click();
+  const sheet = partsView(page).getByTestId("agent-activity-sheet");
+  await expect(sheet).toHaveAccessibleName("To-do");
+  await expect(sheet).toContainText(current);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(press).toBeFocused();
+}
+
+/** The parts session's view, as the CSS selector a column reading takes. */
+const PARTS_VIEW = `[data-testid="agent-live-view"][data-session-id="${PARTS_SESSION_ID}"]`;
+
+/** What stands beside the live view in the layouts the row below reads, by the name a problem
+ *  gives each: the shell's Navigation column, and the workspace's Open agents column and the rail
+ *  it collapses to. */
+const BESIDE_THE_VIEW = {
+  Navigation: BESIDE_THE_PAGE.Navigation,
+  "Open agents": '[data-testid="open-agents-column"]',
+  "the Open agents rail": '[data-testid="open-agents-rail"]',
+} as const;
+
+/** What stands beside an issue or a document and is not drawn on the live view's route: the
+ *  shell hands Details only to the new issue page's frame, and a margin only to a route that has
+ *  one (`app.tsx`'s `detailsDrawer` and `routeHasMargin`). Drawn there, either would stand beside
+ *  the view unread by `BESIDE_THE_VIEW`, so the row fails on it. */
+const NOT_ON_THE_LIVE_ROUTE = {
+  Details: "aside[data-details]",
+  "the margin": BESIDE_THE_PAGE["the margin"],
+  "the margin's rail": BESIDE_THE_PAGE["the margin's rail"],
+} as const;
+
+/** The transcript's least width beside the 320 px pane: what a view of 768 px, the narrowest the
+ *  pane stands in, leaves it once the pane and the 16 px between them are taken. Narrower, the
+ *  pane stands where the Design says it does not fit. */
+const TRANSCRIPT_BESIDE_PANE_PX = 768 - 320 - 16;
+
+/** Each name of `NOT_ON_THE_LIVE_ROUTE` drawn now, as a problem prefixed with `cell`. */
+async function drawnOnTheLiveRoute(page: Page, cell: string): Promise<string[]> {
+  const drawn = await settledValue(`${cell}: Details and the margin`, () =>
+    page.evaluate(
+      (boxes) =>
+        Object.entries(boxes)
+          .filter(([, selector]) =>
+            [...document.querySelectorAll(selector)].some((element) => {
+              const box = element.getBoundingClientRect();
+              return box.width >= 1 && box.height >= 1;
+            })
+          )
+          .map(([name]) => name),
+      NOT_ON_THE_LIVE_ROUTE
+    )
+  );
+  return drawn.map((name) => `${cell}: ${name} is drawn on the live route`);
+}
+
+/** The problems of the pane at `cell`, in a view 768 px wide or more: the pane inside `<main>`'s
+ *  column, meeting nothing of `BESIDE_THE_VIEW` and not the machine label under the message box,
+ *  320 px wide, with the transcript beside it `TRANSCRIPT_BESIDE_PANE_PX` wide or more. `needs`
+ *  names what of `BESIDE_THE_VIEW` the layout draws. */
+async function paneProblems(page: Page, cell: string, needs: readonly string[]): Promise<string[]> {
+  await expect
+    .poll(() => viewWidth(page), { message: `${cell}: the view is 768 px wide or more` })
+    .toBeGreaterThanOrEqual(768);
+  await expect(partsView(page).getByTestId("agent-activity-pane")).toBeVisible();
+  const problems = await columnProblems(
+    page,
+    cell,
+    {
+      beside: {
+        ...BESIDE_THE_VIEW,
+        "the machine label": `${PARTS_VIEW} [data-testid="agent-footer-machine"]`,
+      },
+      column: "#main-content",
+      float: `${PARTS_VIEW} [data-testid="agent-activity-pane"]`,
+    },
+    [...needs, "the machine label"]
+  );
+  const [pane = 0, transcript = 0] = await settledValue(
+    `${cell}: the pane's and the transcript's widths`,
+    () =>
+      partsView(page).evaluate((view) =>
+        ["agent-activity-pane", "agent-thread"].map((testId) =>
+          Math.round(
+            view.querySelector(`[data-testid="${testId}"]`)?.getBoundingClientRect().width ?? 0
+          )
+        )
+      )
+  );
+  if (Math.abs(pane - 320) > 1) problems.push(`${cell}: the pane is ${pane}px wide, not 320px`);
+  if (transcript < TRANSCRIPT_BESIDE_PANE_PX) {
+    problems.push(
+      `${cell}: the transcript beside the pane is ${transcript}px wide, under ${TRANSCRIPT_BESIDE_PANE_PX}px`
+    );
+  }
+  return [...problems, ...(await drawnOnTheLiveRoute(page, cell))];
+}
+
+/** The problems of the to-do pill's sheet at `cell`, in a view narrower than 768 px, which draws
+ *  no pane: the sheet, once the pill opens it, inside `<main>`'s column and meeting nothing of
+ *  `BESIDE_THE_VIEW`. Escape closes it again. `needs` names what of `BESIDE_THE_VIEW` the layout
+ *  draws. */
+async function sheetProblems(
+  page: Page,
+  cell: string,
+  needs: readonly string[]
+): Promise<string[]> {
+  await expect
+    .poll(() => viewWidth(page), { message: `${cell}: the view is narrower than 768 px` })
+    .toBeLessThan(768);
+  await expect(
+    partsView(page).getByTestId("agent-activity-pane"),
+    `${cell}: a view narrower than 768 px draws no pane`
+  ).toHaveCount(0);
+  await partsView(page).getByTestId("agent-todo-pill").getByRole("button").click();
+  const sheet = partsView(page).getByTestId("agent-activity-sheet");
+  await expect(sheet).toBeVisible();
+  const problems = await columnProblems(
+    page,
+    cell,
+    {
+      beside: BESIDE_THE_VIEW,
+      column: "#main-content",
+      float: `${PARTS_VIEW} [data-testid="agent-activity-sheet"]`,
+    },
+    needs
+  );
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  return [...problems, ...(await drawnOnTheLiveRoute(page, cell))];
+}
+
+// The live view has a route of its own, on which the shell draws neither Details nor the margin:
+// beside the view stand the Navigation and the Open agents column, or the rail that column
+// collapses to, and the column narrows the view. The view's own width, not the window's, chooses
+// the pane or the pills, so each layout below draws one of them, and what it draws stands inside
+// `<main>`'s column and meets nothing beside the view: at 1440 px with Open agents at its 240 px,
+// the pane, and once the person closes it the to-do pill's popover; with Open agents widened to
+// its 480 px, the to-do pill's sheet; at 1280 px, the sheet; and with Open agents collapsed, the
+// pane beside the rail. The pane also meets no machine label under the message box, and leaves
+// the transcript the width a 768 px view leaves it.
+// SLOW(>=2s): a replay of about fifty calls drawn, then read in four layouts, with the pane closed
+// and opened again and the Open agents column dragged, reset and collapsed.
+test("the activity pane, the to-do pill's popover and its sheet stand inside the page's column, clear of the Navigation and the Open agents column or its rail, at 1440 and 1280 px", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1_440 });
     await openParts(page, conversation);
+    const pane = partsView(page).getByTestId("agent-activity-pane");
+    const openAgents = page.getByTestId("open-agents-column");
+    const problems: string[] = [];
+
+    const wide = "1440x900, Open agents at 240px";
+    problems.push(...(await paneProblems(page, wide, ["Navigation", "Open agents"])));
+    await pane.getByRole("button", { name: "Close the activity pane" }).click();
+    await partsView(page).getByTestId("agent-todo-pill").getByRole("button").click();
+    const popover = page.getByRole("dialog", { name: "To-do" });
+    await expect(popover).toBeVisible();
+    problems.push(
+      ...(await columnProblems(
+        page,
+        `${wide}, pane closed`,
+        {
+          beside: BESIDE_THE_VIEW,
+          column: "#main-content",
+          float: '[role="dialog"][aria-label="To-do"]',
+        },
+        ["Navigation", "Open agents"]
+      ))
+    );
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await partsView(page).getByRole("button", { name: "Open the activity pane" }).click();
+    await expect(pane).toBeVisible();
+
+    const handle = openAgents.getByRole("separator", { name: "Resize open agents" });
+    const start = await centerOf(handle);
+    await dragPointer(page, handle, { x: start.x - 300, y: start.y });
+    await expect.poll(async () => (await openAgents.boundingBox())?.width).toBe(480);
+    problems.push(
+      ...(await sheetProblems(page, "1440x900, Open agents at 480px", [
+        "Navigation",
+        "Open agents",
+      ]))
+    );
+
+    await handle.dblclick();
+    await expect.poll(async () => (await openAgents.boundingBox())?.width).toBe(240);
+    await resizeTo(page, { height: 900, width: 1_280 });
+    problems.push(
+      ...(await sheetProblems(page, "1280x900, Open agents at 240px", [
+        "Navigation",
+        "Open agents",
+      ]))
+    );
+
+    await openAgents.getByRole("button", { exact: true, name: "Collapse open agents" }).click();
+    await expect(page.getByTestId("open-agents-rail")).toBeVisible();
+    problems.push(
+      ...(await paneProblems(page, "1280x900, Open agents collapsed", [
+        "Navigation",
+        "the Open agents rail",
+      ]))
+    );
+    expect(problems).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): three axe scans of a drawn replay of about fifty calls beside the activity pane,
+// with a run of calls opened: in each state of its last turn, then with a subagent's page open.
+test("the parts view with its activity pane has no axe finding in light or dark, while the last turn runs, once it has ended, and on a subagent's page", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await widen(page);
+    await openParts(page, conversation);
+    await expect(partsView(page).getByTestId("agent-activity-pane")).toBeVisible();
+    await partsView(page)
+      .locator(`[data-message-id="${RUN_MESSAGE_ID}"]`)
+      .getByTestId("agent-tool-group-toggle")
+      .click();
     await expectNoAxeFinding(page, "while the last turn runs");
     await publishAgentStreamFrame(PARTS_SESSION_ID, { ...conversation.oneRunning });
     for (const frame of conversation.ending)
       await publishAgentStreamFrame(PARTS_SESSION_ID, { ...frame });
     await expect(partsView(page).locator('[data-message-id="u3"]')).toBeVisible();
     await expectNoAxeFinding(page, "once the last turn has ended");
+    await callOf(page, TASK_CALL_ID)
+      .locator('[data-subagent-id="ChronicPerch"]')
+      .getByRole("button")
+      .click();
+    await expect(partsView(page).getByTestId("agent-subagent-transcript")).toBeVisible();
+    await expectNoAxeFinding(page, "with a subagent's page open");
   } finally {
     await context.close();
   }
 });
 
-// SLOW(>=2s): the split view opened, its line dragged, and two axe scans of the narrow pane.
-test("the parts view in a 390 px pane of a split view has no axe finding in light or dark", async ({
+// SLOW(>=2s): the split view opened, its line dragged, and four axe scans of the narrow pane.
+test("the parts view in a 390 px pane of a split view has no axe finding in light or dark, with a pill's sheet shut and open", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
@@ -450,6 +844,9 @@ test("the parts view in a 390 px pane of a split view has no axe finding in ligh
     await openPartsPane(page);
     await expectPartsDrawn(page, conversation);
     await expectNoAxeFinding(page, "in a 390 px pane");
+    await partsView(page).getByTestId("agent-subagents-pill").getByRole("button").click();
+    await expect(partsView(page).getByTestId("agent-activity-sheet")).toBeVisible();
+    await expectNoAxeFinding(page, "in a 390 px pane with the subagents' sheet open");
   } finally {
     await context.close();
   }

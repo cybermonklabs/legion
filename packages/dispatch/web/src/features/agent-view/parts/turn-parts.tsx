@@ -13,7 +13,7 @@ import { AGENT_IMAGES_PART, type AgentImagesData } from "../conversation";
 import { useFrameCoalesced } from "../useFrameCoalesced";
 import { ImagesPart } from "./image";
 import { ReasoningRoot } from "./reasoning";
-import { groupToolRuns, isToolRun, ToolPart, ToolRun } from "./tool-parts";
+import { ToolPart } from "./tool-parts";
 
 /** A text part of a turn the session wrote, rendered as Markdown - re-parsed as the streamed
  *  text grows, so a heading or a list formats the moment its syntax closes; until then the
@@ -85,14 +85,16 @@ export const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   );
 };
 
-/** The parts of a turn the session wrote, each by its type and each call by its kind, with
- *  consecutive calls of one kind folded into a run (`groupToolRuns`): what the thread draws of
- *  the session's own turn and of a subagent's own rows. */
+/** `MessagePrimitive.GroupedParts`' grouping: none, since a run of calls spans the turns that
+ *  hold it and each call finds its run itself (`RunMemberBox`). */
+const NO_GROUPS = () => null;
+
+/** The parts of a turn the session wrote, each by its type and each call by its kind: what the
+ *  thread draws of the session's own turn and of a subagent's own rows. */
 export function SessionTurnParts(): ReactNode {
   return (
-    <MessagePrimitive.GroupedParts groupBy={groupToolRuns} indicator="never">
-      {({ part, children }) => {
-        if (isToolRun(part)) return <ToolRun group={part}>{children}</ToolRun>;
+    <MessagePrimitive.GroupedParts groupBy={NO_GROUPS} indicator="never">
+      {({ part }) => {
         switch (part.type) {
           case "text":
             return <MarkdownText {...part} />;

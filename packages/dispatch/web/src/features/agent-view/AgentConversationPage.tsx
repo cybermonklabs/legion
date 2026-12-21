@@ -36,11 +36,18 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { useUserPreference } from "../shell/userPreference";
 import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
+import {
+  ACTIVITY_PANE_FITS_PX,
+  ActivityPane,
+  ActivityPaneToggle,
+  useDrawnWidth,
+} from "./ActivityPane";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
-import { sessionCommands, sessionSettingsView } from "./conversation";
+import { type CallChild, sessionCommands, sessionSettingsView } from "./conversation";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -526,13 +533,26 @@ export function AgentConversationPage({
   // the shell's header.
   const viewRef = useRef<HTMLDivElement>(null);
   useKeyboardOverlay(viewRef, front);
+  // The activity pane stands at the right of the transcript while the person keeps it open and
+  // the view is wide enough for it; else the same lists show as pills above the message box. The
+  // choice is the person's, kept for every session they open.
+  const [paneOpen, setPaneOpen] = useUserPreference(
+    "agents.activity-pane",
+    (stored) => stored !== "closed",
+    (open) => (open ? "open" : "closed")
+  );
+  const wide = useDrawnWidth(viewRef) >= ACTIVITY_PANE_FITS_PX;
+  const paneShown = wide && paneOpen;
+  // The subagent whose own page stands over the transcript, opened from its row in the
+  // transcript or in the pins.
+  const [openedSubagent, setOpenedSubagent] = useState<CallChild>();
 
   // The shell hands this route the viewport below its header as a flex column; the page takes
   // all of it and the thread is its only scroller, so the header and composer never leave the
-  // screen and the document never scrolls.
+  // screen and the document never scrolls. The activity pane is the column beside it.
   return (
     <div
-      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
+      className={`relative flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
       data-testid="agent-conversation"
       ref={viewRef}
     >
@@ -585,166 +605,192 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
+        {wide && !paneOpen ? (
+          <ActivityPaneToggle onPress={() => setPaneOpen(true)} open={false} />
+        ) : null}
         {paneControls}
       </header>
-      {stored.isError ? (
-        <p className={`mt-2 text-sm ${dangerText}`}>
-          Could not load your messages with this session.
-        </p>
-      ) : null}
-      {status === "unavailable" ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
-          This Dispatch cannot reach the session's conversation.
-        </p>
-      ) : null}
-      {/* A line of the page, not of a send, so it stays after a send to the session fails. */}
-      {current && agent !== undefined && noDelivery !== undefined ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
-          {noDelivery}
-        </p>
-      ) : null}
-      {switchRefusal === null ? null : (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
-          {/* A switch the reader stopped, or whose key ran out, may have reached the session.
+      <div className="flex min-h-0 flex-1 gap-4">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {stored.isError ? (
+            <p className={`mt-2 text-sm ${dangerText}`}>
+              Could not load your messages with this session.
+            </p>
+          ) : null}
+          {status === "unavailable" ? (
+            <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
+              This Dispatch cannot reach the session's conversation.
+            </p>
+          ) : null}
+          {/* A line of the page, not of a send, so it stays after a send to the session fails. */}
+          {current && agent !== undefined && noDelivery !== undefined ? (
+            <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
+              {noDelivery}
+            </p>
+          ) : null}
+          {switchRefusal === null ? null : (
+            <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
+              {/* A switch the reader stopped, or whose key ran out, may have reached the session.
               The header offers no Retry of it: picking again is a switch of its own, under a
               key of its own, so the error's words - a composer's Retry - are not said here. */}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
-        </p>
-      )}
-      {/* Everything that reads a frame lives inside this boundary, in `AgentRuntimeThread`:
+              {switchRefusal instanceof SendStoppedError
+                ? stoppedWriteNote("the switch", "sent", {
+                    anew: "Picking a model or thinking level again sends a new switch.",
+                  })
+                : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+            </p>
+          )}
+          {/* Everything that reads a frame lives inside this boundary, in `AgentRuntimeThread`:
           assistant-ui converts every message while the runtime is built, so a message it
           refuses throws in the render of whichever component calls `useExternalStoreRuntime`.
           While that was this page, this boundary sat above nothing and a bad frame took the
           header and the delivery controls with the thread. The transcript has a boundary of its
           own inside `AgentThread`, which keeps the composer when the thread's own rendering is
           what failed. */}
-      <ErrorBoundary region="this conversation" resetKey={sessionId}>
-        <AgentRuntimeThread
-          announceAs={besideAnother ? label : undefined}
-          commands={commands}
-          conversation={conversation}
-          empty={texts?.empty ?? NOTHING_YET_TEXT}
-          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
-          front={front}
-          history={history}
-          modes={modes}
-          notice={texts?.notice}
-          onPickMode={setPicked}
-          onSend={onSend}
-          ownSendCount={ownSendCount}
-          sends={sends}
-          placeholder={
-            switchPending
-              ? "Waiting for the session to answer the switch…"
-              : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
-          }
-          replayCount={replays}
-          replayedIds={replayedIds}
-          resetKey={sessionId}
-          sendAgain={{ pending: sendingAgain, press: onSend }}
-          sendDisabled={switchPending}
-          sessionId={sessionId}
-          stop={{
-            control:
-              status === "live" && turn?.running === true && turn.stoppable
-                ? {
-                    busy: stopPress !== null && stopPress.result === undefined,
-                    press: () => void onStop(turn.turnId),
-                  }
-                : undefined,
-            outcome: stopOutcome,
-            unavailable: stopUnavailable,
-          }}
-          stored={stored.data}
-          storedPending={stored.isPending}
-          streamStatus={status}
-          viewer={viewer?.kind === "user" ? viewer.login : undefined}
-        />
-      </ErrorBoundary>
-      <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
-        {/* The place a dialog gives the focus back to when the ring it was opened from has gone:
+          <ErrorBoundary region="this conversation" resetKey={sessionId}>
+            <AgentRuntimeThread
+              activity={{
+                onOpenSubagent: setOpenedSubagent,
+                openedSubagent,
+                pills: !paneShown,
+                sessionName: label,
+                wide,
+              }}
+              announceAs={besideAnother ? label : undefined}
+              commands={commands}
+              conversation={conversation}
+              empty={texts?.empty ?? NOTHING_YET_TEXT}
+              firstScreenReady={
+                replays > 0 || status === "not-answering" || status === "unavailable"
+              }
+              front={front}
+              history={history}
+              modes={modes}
+              notice={texts?.notice}
+              onPickMode={setPicked}
+              onSend={onSend}
+              ownSendCount={ownSendCount}
+              sends={sends}
+              placeholder={
+                switchPending
+                  ? "Waiting for the session to answer the switch…"
+                  : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
+              }
+              replayCount={replays}
+              replayedIds={replayedIds}
+              resetKey={sessionId}
+              sendAgain={{ pending: sendingAgain, press: onSend }}
+              sendDisabled={switchPending}
+              sessionId={sessionId}
+              stop={{
+                control:
+                  status === "live" && turn?.running === true && turn.stoppable
+                    ? {
+                        busy: stopPress !== null && stopPress.result === undefined,
+                        press: () => void onStop(turn.turnId),
+                      }
+                    : undefined,
+                outcome: stopOutcome,
+                unavailable: stopUnavailable,
+              }}
+              stored={stored.data}
+              storedPending={stored.isPending}
+              streamStatus={status}
+              viewer={viewer?.kind === "user" ? viewer.login : undefined}
+            />
+          </ErrorBoundary>
+          <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
+            {/* The place a dialog gives the focus back to when the ring it was opened from has gone:
             a ring with no reading is drawn only while its panel is open, and a dialog opening
             over that panel closes it (`closeUnderDialogs`). The row takes it, not the ring's own
             group, which holds nothing once the ring has gone: the row always draws the delivery
             picker, so the focus lands on a part of the page the reader can see. */}
-        <div
-          className="mt-2 flex items-center gap-2 text-xs"
-          data-testid="agent-composer-footer"
-          tabIndex={-1}
-          {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
-        >
-          <div
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
-            data-testid="agent-composer-facts"
-          >
-            <select
-              aria-label="Delivery mode"
-              className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
-              data-testid="agent-delivery-picker"
-              onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
-              value={mode}
+            <div
+              className="mt-2 flex items-center gap-2 text-xs"
+              data-testid="agent-composer-footer"
+              tabIndex={-1}
+              {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
             >
-              {modes.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {MODE_LABELS[candidate]}
-                </option>
-              ))}
-            </select>
-            {/* A claim that the session is gone starts only from a current list. The header's
+              <div
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+                data-testid="agent-composer-facts"
+              >
+                <select
+                  aria-label="Delivery mode"
+                  className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
+                  data-testid="agent-delivery-picker"
+                  onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
+                  value={mode}
+                >
+                  {modes.map((candidate) => (
+                    <option key={candidate} value={candidate}>
+                      {MODE_LABELS[candidate]}
+                    </option>
+                  ))}
+                </select>
+                {/* A claim that the session is gone starts only from a current list. The header's
                 presence and the transcript's line keep that fact through a failed read, from the
                 kept rows of the last read that returned a list; this line waits for a current one,
                 and while the list refills or is unreachable the header names why it has none. */}
-            {agent === undefined && current ? (
-              <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
-                Not in the live session list — it may have ended.
-              </span>
-            ) : null}
-            {agent === undefined ? null : (
-              <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
-                <span
-                  className={`min-w-0 truncate ${textMutedOnCanvas}`}
-                  data-testid="agent-footer-machine"
-                  title={`The machine this session runs on: ${sessionMachineAndHost(agent)}`}
-                >
-                  {sessionMachineAndHost(agent)}
-                </span>
-                {/* The flex item the ellipsis applies to is the span inside, not this one
+                {agent === undefined && current ? (
+                  <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
+                    Not in the live session list — it may have ended.
+                  </span>
+                ) : null}
+                {agent === undefined ? null : (
+                  <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
+                    <span
+                      className={`min-w-0 truncate ${textMutedOnCanvas}`}
+                      data-testid="agent-footer-machine"
+                      title={`The machine this session runs on: ${sessionMachineAndHost(agent)}`}
+                    >
+                      {sessionMachineAndHost(agent)}
+                    </span>
+                    {/* The flex item the ellipsis applies to is the span inside, not this one
                     (`packages/dispatch/AGENTS.md`): a flex container never draws one on its own
                     text. `min-w-24` keeps a shortened directory readable: the machine gives way
                     before it does. */}
+                    <span
+                      className={`flex min-w-24 flex-1 items-center truncate ${textMutedOnCanvas}`}
+                      data-testid="agent-footer-dir"
+                    >
+                      <TruncatedText className="min-w-0 flex-1" title={agent.dir}>
+                        {agent.dir}
+                      </TruncatedText>
+                    </span>
+                  </span>
+                )}
                 <span
-                  className={`flex min-w-24 flex-1 items-center truncate ${textMutedOnCanvas}`}
-                  data-testid="agent-footer-dir"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+                  data-testid="agent-session-group"
                 >
-                  <TruncatedText className="min-w-0 flex-1" title={agent.dir}>
-                    {agent.dir}
-                  </TruncatedText>
+                  <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
                 </span>
+              </div>
+              <span className="flex shrink-0 items-center">
+                <ContextRing
+                  onOpenChange={setContextOpen}
+                  open={contextOpen}
+                  usage={conversation.context}
+                />
               </span>
-            )}
-            <span
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
-              data-testid="agent-session-group"
-            >
-              <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
-            </span>
-          </div>
-          <span className="flex shrink-0 items-center">
-            <ContextRing
-              onOpenChange={setContextOpen}
-              open={contextOpen}
-              usage={conversation.context}
-            />
-          </span>
-        </div>
-        {/* Under the row, not in it: the facts wrap as groups, and a status sentence among them
+            </div>
+            {/* Under the row, not in it: the facts wrap as groups, and a status sentence among them
             would be one more flex item that shrinks to a sliver beside the pickers
             (`SessionSwitchLines`). */}
-        <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
+            <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
+          </div>
+        </div>
+        {paneShown ? (
+          <ErrorBoundary region="the activity pane" resetKey={sessionId}>
+            <ActivityPane
+              onClose={() => setPaneOpen(false)}
+              onOpenSubagent={setOpenedSubagent}
+              plan={conversation.plan?.plan}
+              subagents={conversation.subagents}
+            />
+          </ErrorBoundary>
+        ) : null}
       </div>
     </div>
   );

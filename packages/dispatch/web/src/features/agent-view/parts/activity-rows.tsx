@@ -1,0 +1,283 @@
+import type { AgentStreamPlanChange } from "@legion/contracts";
+import { type ReactNode, useContext, useId, useState } from "react";
+
+import { DisclosureToggle } from "../../../components/DisclosureToggle";
+import { TruncatedText } from "../../../components/TruncatedText";
+import { textMutedOnCanvas } from "../../../theme/classes";
+import { dangerText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
+import type { AgentToolArtifact, CallChild } from "../conversation";
+import { progressWords } from "../plan-subagents";
+import { AgentReadsContext } from "./agent-reads";
+import { KindIcon } from "./kind-icon";
+import { LeftOut } from "./left-out";
+import { PLAN_STATUS_WORDS, TOOL_STATUS_WORDS } from "./status-words";
+import { SubagentState } from "./subagent-state";
+import { ToolFallbackOpened } from "./tool-fallback";
+
+interface CallProps {
+  readonly argsText: string;
+  readonly artifact: AgentToolArtifact;
+  readonly toolCallId: string;
+}
+
+/** What one to-do update changed, in the pinned list's status words: "Created 4 tasks" where it
+ *  only added entries, else each change in the update's order, an entry it added or removed
+ *  said so, and one whose status moved said in its new status. */
+export function planChangeWords(
+  changes: readonly AgentStreamPlanChange[],
+  omitted: number | undefined
+): string {
+  const more =
+    omitted === undefined || omitted === 0
+      ? ""
+      : ` · ${omitted} more ${omitted === 1 ? "change" : "changes"}`;
+  if (changes.length === 0) return `No change${more}`;
+  if (changes.every((change) => change.from === undefined && change.to !== undefined)) {
+    const count = changes.length + (omitted ?? 0);
+    return `Created ${count} ${count === 1 ? "task" : "tasks"}`;
+  }
+  const said = changes.map(({ content, from, to }) => {
+    if (to === undefined) return `"${content}" removed`;
+    if (from === undefined) return `"${content}" added`;
+    return `"${content}" ${PLAN_STATUS_WORDS[to]}`;
+  });
+  return `${said.join(" · ")}${more}`;
+}
+
+/** What a to-do row says: the update's changes where its publisher sent them; from an older
+ *  publisher, which sends none, how far the list stood after it; and while no result has come,
+ *  the call's status. */
+function planRowWords(artifact: AgentToolArtifact): string {
+  const result = artifact.resultView?.kind === "plan" ? artifact.resultView : undefined;
+  if (result?.changes !== undefined) return planChangeWords(result.changes, result.changesOmitted);
+  const plan = result?.plan ?? (artifact.view?.kind === "plan" ? artifact.view.plan : undefined);
+  return plan === undefined ? TOOL_STATUS_WORDS[artifact.status] : progressWords(plan);
+}
+
+/** The element a row of the transcript stands in for its call, found by the call's id as every
+ *  call's is, and drawn as a row with no box of its own. */
+function CallRowRoot({
+  artifact,
+  children,
+  toolCallId,
+}: {
+  artifact: AgentToolArtifact;
+  children: ReactNode;
+  toolCallId: string;
+}): ReactNode {
+  return (
+    <div
+      className="my-1 min-w-0"
+      data-kind={artifact.kind}
+      data-status={artifact.status}
+      data-testid="agent-tool-call"
+      data-tool-call-id={toolCallId}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** A call's result folded under a control of its own, `result`: the toggle, and what it opens. */
+function useResultFold(call: CallProps): { toggle: ReactNode; opened: ReactNode } {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return {
+    opened: open ? (
+      <ToolFallbackOpened argsText={call.argsText} artifact={call.artifact} id={id} />
+    ) : null,
+    toggle: (
+      <DisclosureToggle
+        controls={open ? id : undefined}
+        expanded={open}
+        label="result"
+        onToggle={() => setOpen((shown) => !shown)}
+        testId="agent-tool-result-toggle"
+      />
+    ),
+  };
+}
+
+/**
+ * A to-do update: one row where it happened, "To-do · "Read the notes" done", in the pinned
+ * list's words, as Paseo's timeline draws an update. A failed update says so, with what the tool
+ * answered under its `result` control.
+ */
+export function PlanRow(call: CallProps): ReactNode {
+  const { artifact, toolCallId } = call;
+  const fold = useResultFold(call);
+  const words = planRowWords(artifact);
+  return (
+    <CallRowRoot artifact={artifact} toolCallId={toolCallId}>
+      <div
+        className={`flex min-h-11 flex-wrap items-center gap-x-2 text-xs ${textSecondaryOnCanvas}`}
+        data-testid="agent-plan-row"
+      >
+        <KindIcon kind="plan" />
+        <span className="shrink-0">
+          <span className="font-semibold">To-do</span> ·
+        </span>{" "}
+        {artifact.status === "failed" ? (
+          <>
+            <span className={`shrink-0 ${dangerText}`}>{TOOL_STATUS_WORDS.failed}</span>{" "}
+            {fold.toggle}
+          </>
+        ) : (
+          <TruncatedText className="min-w-0 flex-1" title={words}>
+            {words}
+          </TruncatedText>
+        )}
+      </div>
+      {fold.opened}
+    </CallRowRoot>
+  );
+}
+
+/** A task a call asked for, while no child of it is known: its words and its kind of agent. */
+interface AskedTask {
+  readonly title: string;
+  readonly agent?: string;
+}
+
+/** What a subagent's row says: its kind, its title, its kind of agent and its state. Its live
+ *  time, tool count and latest activity show in its pinned row alone. */
+function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
+  return (
+    <>
+      <KindIcon kind="subagent" />
+      <span className="shrink-0 font-semibold">Subagent</span>{" "}
+      <TruncatedText className="min-w-0 flex-1" title={child.title}>
+        {child.title}
+      </TruncatedText>{" "}
+      {child.agent === undefined ? null : (
+        <>
+          <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
+            {child.agent}
+          </span>{" "}
+        </>
+      )}
+      {"state" in child ? <SubagentState state={child.state} /> : null}
+    </>
+  );
+}
+
+const ROW = `flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left text-sm ${textSecondaryOnCanvas}`;
+
+/** One subagent's row: a press opens its own transcript in the view's main column, and one
+ *  whose runtime records no transcript says so. `after` stands at the row's end. */
+function SubagentRow({ after, child }: { after?: ReactNode; child: CallChild }): ReactNode {
+  const reads = useContext(AgentReadsContext);
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-2"
+      data-state={child.state}
+      data-subagent-id={child.id}
+      data-testid="agent-subagent-row"
+    >
+      {child.transcript === undefined || reads === null ? (
+        <div className={ROW}>
+          <SubagentWords child={child} />{" "}
+          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>no transcript recorded</span>
+        </div>
+      ) : (
+        <button className={ROW} onClick={() => reads.openSubagent(child)} type="button">
+          <SubagentWords child={child} />{" "}
+          <span aria-hidden="true" className={`shrink-0 ${textMutedOnCanvas}`}>
+            ›
+          </span>
+        </button>
+      )}
+      {after === undefined ? null : <> {after}</>}
+    </div>
+  );
+}
+
+/**
+ * A call that starts subagents, drawn as their rows rather than as a card. A call that started
+ * one is that subagent's row, the call's result folded under its own `result` control at the
+ * row's end. A call that started several has a row of its own above its children's rows,
+ * "task · started 2 subagents", with the result folded under it, so one call's result shows once.
+ * While no child of it is known, its rows are the tasks it asked for, with no state, unless it
+ * failed or ended incomplete, since none of them will start. A call with none to draw is the
+ * generic call (`fallback`).
+ */
+export function SubagentCall({
+  call,
+  fallback,
+  toolName,
+}: {
+  call: CallProps;
+  fallback: ReactNode;
+  toolName: string;
+}): ReactNode {
+  const { artifact, toolCallId } = call;
+  const fold = useResultFold(call);
+  const asked =
+    artifact.children === undefined &&
+    artifact.view?.kind === "subagent" &&
+    artifact.status !== "failed" &&
+    artifact.status !== "incomplete"
+      ? artifact.view
+      : undefined;
+  const children = artifact.children ?? [];
+  const tasks = asked?.tasks ?? [];
+  const omitted = artifact.childrenOmitted ?? asked?.omitted ?? 0;
+  const rows = children.length + tasks.length;
+  if (rows + omitted === 0) return fallback;
+  const row = (after: ReactNode) => (each: CallChild | AskedTask, index: number) =>
+    "id" in each ? (
+      <SubagentRow after={after} child={each} key={each.id} />
+    ) : (
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-2"
+        data-testid="agent-subagent-row"
+        // A task the call asked for has no id until its runtime starts a child for it, and the
+        // call's list never changes order.
+        key={index}
+      >
+        <div className={ROW}>
+          <SubagentWords child={each} />
+        </div>
+        {after === undefined ? null : <> {after}</>}
+      </div>
+    );
+  const [only] = [...children, ...tasks];
+  if (only !== undefined && rows === 1 && omitted === 0) {
+    return (
+      <CallRowRoot artifact={artifact} toolCallId={toolCallId}>
+        {row(fold.toggle)(only, 0)}
+        {fold.opened}
+      </CallRowRoot>
+    );
+  }
+  const count = rows + omitted;
+  return (
+    <CallRowRoot artifact={artifact} toolCallId={toolCallId}>
+      <div
+        className={`flex min-h-11 flex-wrap items-center gap-x-2 text-xs ${textSecondaryOnCanvas}`}
+        data-testid="agent-subagent-call"
+      >
+        <KindIcon kind="subagent" />
+        <span className="min-w-0">
+          <span className="font-semibold">{toolName}</span> ·{" "}
+          {asked === undefined ? "started" : "asks for"} {count}{" "}
+          {count === 1 ? "subagent" : "subagents"}
+        </span>{" "}
+        {artifact.status === "failed" ? (
+          <>
+            <span className={`shrink-0 ${dangerText}`}>{TOOL_STATUS_WORDS.failed}</span>{" "}
+          </>
+        ) : null}
+        {fold.toggle}
+      </div>
+      {fold.opened}
+      <div className="flex flex-col pl-6">
+        {[...children, ...tasks].map(row(undefined))}
+        <LeftOut
+          count={omitted}
+          item={asked === undefined ? ["subagent", "subagents"] : ["task", "tasks"]}
+        />
+      </div>
+    </CallRowRoot>
+  );
+}

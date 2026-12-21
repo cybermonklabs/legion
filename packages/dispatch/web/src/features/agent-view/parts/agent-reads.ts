@@ -1,22 +1,15 @@
-import type { AgentStreamSubagent } from "@legion/contracts";
-import { type ComponentType, createContext } from "react";
+import { createContext } from "react";
+
+import type { CallChild } from "../conversation";
 
 /**
  * What a part reads beyond its message: the session the view shows, whose history requests bring
- * an image's bytes and a subagent's own rows, the subagents that session started, which those rows
- * draw under the calls that started them, and the component that draws those rows. The thread
- * supplies that component, so the task card, which a subagent's rows draw again, draws rows
- * without importing them.
+ * an image's bytes, and how a subagent's row opens that subagent's own page in the view's main
+ * column, which the page above the thread holds, since a row of the activity pane opens it too.
  */
 export interface AgentReads {
   readonly sessionId: string;
-  readonly subagents: readonly AgentStreamSubagent[] | undefined;
-  readonly Transcript: ComponentType<{
-    readonly cursor: string;
-    readonly label: string;
-    readonly sessionId: string;
-    readonly subagents: readonly AgentStreamSubagent[] | undefined;
-  }>;
+  readonly openSubagent: (child: CallChild) => void;
 }
 
 export const AgentReadsContext = createContext<AgentReads | null>(null);

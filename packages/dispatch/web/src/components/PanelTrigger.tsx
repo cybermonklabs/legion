@@ -71,6 +71,9 @@ export interface PanelTriggerProps {
    *  page's, as on every other trigger. A held trigger refuses them as it refuses a press, and an
    *  input method's arrow is the method's (`inputMethodKey`). */
   readonly openOnArrow?: boolean;
+  /** Whether the panel opens over the trigger where it fits there, before under it
+   *  (`AnchoredPanel`'s `over`). */
+  readonly over?: boolean;
   /** For a panel with a look of its own, in place of `PANEL_FRAME` and its padding: the ask
    *  card's asker popover, a wider card in the page's colours inside `NoTooltips`. */
   readonly panelClassName?: string;
@@ -136,6 +139,7 @@ export function PanelTrigger({
   onOpenChange,
   open,
   openOnArrow = false,
+  over = false,
   panelClassName,
   panelLabel,
   pressClosesToTrigger = false,
@@ -246,6 +250,7 @@ export function PanelTrigger({
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}
+          over={over}
           role="dialog"
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}

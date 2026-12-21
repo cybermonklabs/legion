@@ -181,10 +181,16 @@ function Transcript({ messages }: { messages: KeyedMessage[] }): ReactNode {
         held={false}
         initialPlace={null}
         modes={["steer"]}
+        messages={messages}
         notice={undefined}
+        onOpenSubagent={() => {}}
         onPickMode={() => {}}
         onPlace={() => {}}
+        openedSubagent={undefined}
         ownSendCount={0}
+        pills={false}
+        sessionName="session-1"
+        wide={false}
         placeholder="Message the session…"
         replayCount={0}
         resetKey="session-1"

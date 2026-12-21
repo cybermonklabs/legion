@@ -42,7 +42,6 @@ const NEVER_ADJUST = () => false;
 type WindowProps = {
   components: ComponentProps<typeof ThreadPrimitive.MessageByIndex>["components"];
   place: RefObject<LivePlace | null>;
-  target: string | undefined;
 };
 
 /**
@@ -51,10 +50,9 @@ type WindowProps = {
  * until it has been drawn) and under its turn key in `data-message-id`, so the follow hook still
  * finds every turn of the transcript in order, puts the reader's turn back after a page of
  * history, and reads the reader's place from the turn at the top of the viewport. Always drawn
- * whatever the scroll: the turn the reader's place names (`place`), the turn the view is about to
- * scroll to (`target`), and the newest turn, where a following reader is. Nothing is drawn in the
- * render before the viewport is attached, which is the first of the thread's mount: the window
- * starts from the viewport as it stands.
+ * whatever the scroll: the turn the reader's place names (`place`) and the newest turn, where a
+ * following reader is. Nothing is drawn in the render before the viewport is attached, which is
+ * the first of the thread's mount: the window starts from the viewport as it stands.
  */
 export function ThreadWindow({
   viewport,
@@ -66,7 +64,6 @@ export function ThreadWindow({
 function WindowedTurns({
   components,
   place,
-  target,
   viewport,
 }: WindowProps & { viewport: HTMLElement }): ReactNode {
   const messages = useAuiState((state) => state.thread.messages);
@@ -82,14 +79,14 @@ function WindowedTurns({
     (range: Range) => {
       const indexes = new Set(defaultRangeExtractor(range));
       const held = place.current;
-      for (const key of [held?.id, held?.dispatchTurn, target]) {
+      for (const key of [held?.id, held?.dispatchTurn]) {
         const index = key === undefined ? undefined : indexOf.get(key);
         if (index !== undefined) indexes.add(index);
       }
       if (range.count > 0) indexes.add(range.count - 1);
       return [...indexes].sort((left, right) => left - right);
     },
-    [indexOf, place, target]
+    [indexOf, place]
   );
   // The virtualizer reads its box only once it has mounted, and a box of no size draws no turn at
   // all, so its first render takes the viewport as it stands: the turns in view, and the reader's.

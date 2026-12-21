@@ -869,8 +869,8 @@ const ROWS: readonly Expected[] = [
     tools: [
       {
         args: '{\n  "message": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",\n  "fork_context": false\n}',
-        header:
-          "Subagents Run a shell command to print the current date, then report the command output briefly. Do not edit files. completed <run time>",
+        // A call that started one subagent is drawn as that subagent's row, with no header.
+        header: "",
         output: '{"agent_id":"01a28853-bd72-7e81-abef-00f93d2243c0","nickname":"Aquinas"}',
         printed: null,
       },
@@ -880,7 +880,7 @@ const ROWS: readonly Expected[] = [
     tools: [
       {
         args: '{\n  "targets": [\n    "01a28853-bd72-7e81-abef-00f93d2243c0"\n  ],\n  "timeout_ms": 120000\n}',
-        header: "Subagents wait_agent completed <run time>",
+        header: "Subagent wait_agent completed <run time>",
         output:
           '{"status":{"01a28853-bd72-7e81-abef-00f93d2243c0":{"completed":"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```"}},"timed_out":false}',
         printed: null,
@@ -891,7 +891,7 @@ const ROWS: readonly Expected[] = [
     tools: [
       {
         args: '{\n  "target": "01a28853-bd72-7e81-abef-00f93d2243c0"\n}',
-        header: "Subagents 01a28853-bd72-7e81-abef-00f93d2243c0 completed <run time>",
+        header: "Subagent 01a28853-bd72-7e81-abef-00f93d2243c0 completed <run time>",
         output:
           '{"previous_status":{"completed":"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```"}}',
         printed: null,

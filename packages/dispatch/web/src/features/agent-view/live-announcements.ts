@@ -7,9 +7,9 @@ import {
 } from "@legion/contracts";
 import { useEffect, useRef, useState } from "react";
 
-import { currentPlanEntry, planStaysPinned } from "./plan-subagents";
+import { currentPlanEntry } from "./plan-subagents";
 
-/** What the view's live region watches: the pinned plan, the subagents, the turn and the calls
+/** What the view's live region watches: the to-do list, the subagents, the turn and the calls
  *  of a question that waits for the person. A call's status is not among them: it is text in the
  *  call's header, and a region that read it would read the whole thread aloud as it streams. */
 export interface Watched {
@@ -27,7 +27,7 @@ interface Seen {
 
 function seenOf({ plan, subagents, turn }: Watched): Seen {
   return {
-    current: planStaysPinned(plan) ? currentPlanEntry(plan)?.content : undefined,
+    current: plan === undefined ? undefined : currentPlanEntry(plan)?.content,
     states: new Map(subagents?.map((subagent) => [subagent.id, subagent.state])),
     turn,
   };
@@ -41,8 +41,8 @@ const ENDED_WORDS: Readonly<Partial<Record<AgentStreamSubagentState, string>>> =
 };
 
 /**
- * What changed between two readings that the live region says: a new current entry of the pinned
- * plan, a subagent seen running that has stopped, a turn that ran and has ended, and once each a
+ * What changed between two readings that the live region says: a new current entry of the to-do
+ * list, a subagent seen running that has stopped, a turn that ran and has ended, and once each a
  * question that waits for the person. A reading of a view that has only just drawn its replay has
  * nothing before it to change from, so it says only a waiting question.
  */

@@ -1387,7 +1387,7 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
   } as const satisfies AgentStreamFrame;
 }
 
-test("runtime events and Pi cards name their senders and keep their full folded words after replay", async () => {
+test("runtime notices are one line naming their senders, Pi cards keep their words, and a notice opened to its full words stays open after replay", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");
   const eventFrame = (seq: number, id: string, ...parts: string[]) => {
     const frame = userFrame(seq, at + seq - 1, "");
@@ -1406,7 +1406,6 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   const short = eventFrame(1, "e:omp:short", shortSource, shortBody);
   const longSource = "Claude Code background result:";
   const longBody = `Opening words.\n${"  line with café and 🚀\r\n".repeat(4_000)}Final words.  `;
-  const longPreview = `${longBody.split("\n", 6).join("\n")}…`;
   const long = eventFrame(2, "e:claude:long", longSource, longBody);
   const cardSource = "Envoy message from ExpertPathReport:";
   const cardBody = "envoy:\n  from: ExpertPathReport\n  message: <script>ignored()</script>";
@@ -1434,25 +1433,26 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(thread.queryAllByRole("heading")).toEqual([]);
   expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
   expect(sourceOf(shortRow)).toBe(shortSource);
-  expect(bodyOf(shortRow).textContent).toBe(shortBody);
-  expect(shortRow.querySelector("a, img, strong")).toBeNull();
-  expect(within(shortRow).queryByRole("button")).toBeNull();
+  expect(within(shortRow).queryByTestId("agent-event-body")).toBeNull();
   expect(sourceOf(longRow)).toBe(longSource);
+  expect(within(longRow).queryByTestId("agent-event-body")).toBeNull();
   expect(sourceOf(cardRow)).toBe(cardSource);
   expect(bodyOf(cardRow).textContent).toBe(cardBody);
   expect(bodyOf(cardRow).tagName).toBe("PRE");
   expect(cardRow.querySelector("script")).toBeNull();
   expect(thread.queryByTestId("agent-message-user")).toBeNull();
 
-  const toggle = within(longRow).getByRole("button", { name: "Show full event" });
-  const targetId = bodyOf(longRow).id;
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(toggle).toHaveAttribute("aria-controls", targetId);
-  expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
-  expect(bodyOf(longRow).textContent).toBe(longPreview);
   const user = userEvent.setup();
+  await user.click(within(shortRow).getByRole("button", { name: "Show notice" }));
+  expect(bodyOf(shortRow).textContent).toBe(shortBody);
+  expect(shortRow.querySelector("a, img, strong")).toBeNull();
+
+  const toggle = within(longRow).getByRole("button", { name: "Show notice" });
+  const targetId = toggle.getAttribute("aria-controls") ?? "";
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
   expect(bodyOf(longRow).textContent).toBe(longBody);
 
   // A turn present only in the new replay proves the runtime applied the rebuilt transcript.
@@ -1461,9 +1461,8 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect((await thread.findByTestId("agent-message-user")).textContent).toBe("A human prompt.");
   expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
   expect(rows()[1]).toBe(longRow);
-  expect(within(longRow).getByRole("button", { name: "Hide full event" })).toBe(toggle);
+  expect(within(longRow).getByRole("button", { name: "Hide notice" })).toBe(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
-  expect(toggle).toHaveAttribute("aria-controls", targetId);
   expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
   expect(bodyOf(longRow).textContent).toBe(longBody);
   expect(sourceOf(shortRow)).toBe(shortSource);
@@ -1472,7 +1471,7 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(bodyOf(cardRow).textContent).toBe(cardBody);
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(bodyOf(longRow).textContent).toBe(longPreview);
+  expect(within(longRow).queryByTestId("agent-event-body")).toBeNull();
 });
 
 test("the live thread keeps the transcript's order when it merges stored messages", async () => {
@@ -3164,6 +3163,145 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
+/** Dispatch's read of a person's Send `id` to SESSION whose one attempt went out and was never
+ *  taken as a turn: the session's accept came more than a minute after Dispatch wrote the
+ *  attempt, so Dispatch refused it as stale (`ACCEPT_STALE`) and left the attempt sent. */
+function staleAcceptRead(id: string, body: string): AgentConversationRead {
+  return {
+    message: message(id, body, {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          attempt: 1,
+          created_at: "2026-09-27T21:16:15Z",
+          delivery: "steer",
+          envelope_id: `envelope-${id}`,
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: SESSION,
+          state: "sent",
+        },
+      ],
+    }),
+    replies: [],
+  };
+}
+
+/** A person's steer `body`, pressed after the replay's one turn, `history`, with its POST out. */
+async function steerOut(body: string) {
+  const { held } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const history = userFrame(1, at, "Last turn before sending");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [history],
+  });
+  const input = await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await type(user, input, body);
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+  return { at, held, history, row, view };
+}
+
+/** Draws the session's live view again on a new page, its replay `frames`, as a reload does. */
+function reloadWith(view: QueryClient, frames: readonly AgentStreamFrame[]): void {
+  cleanup();
+  liveSocketFor(view).close();
+  renderPage(newClient(), SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, frames);
+}
+
+test("a Send whose accept Dispatch refused as stale stands at its message's card, live, after a reconnect replay and after a reload", async () => {
+  const id = "stale-accept";
+  const body = "Start an agent on the cache costs";
+  const { at, held, history, row, view } = await steerOut(body);
+  const read = staleAcceptRead(id, body);
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read]);
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${id}`));
+  const before = assistantFrame(2, at + 300, "A row the session wrote before the card");
+  const card = deliveredCard(3, at + 600, id, { cardId: true, sender: "sami", words: body });
+  const after = assistantFrame(4, at + 700, "The answer to the card");
+  view.frame(before);
+  view.frame(card);
+  view.frame(after);
+  await screen.findByText("The answer to the card");
+  const live = [history.message.id, before.message.id, `dispatch:${id}`, after.message.id];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+
+  await replayAfterDrop([history, before, card, after]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+
+  reloadWith(view, [history, before, card, after]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+});
+
+// Until Dispatch names a Send's message, the view knows no id to tie a card to it, and a card of
+// another message can say the same words: that card is its own message's row, and the Send waits
+// for the card that names its message.
+test("a card of another message in a Send's words is drawn as its own row, and the Send waits for its own message's card", async () => {
+  const id = "stale-accept";
+  const body = "Start an agent on the cache costs";
+  const { at, held, history, row, view } = await steerOut(body);
+  const other = deliveredCard(2, at + 300, "another-message", {
+    cardId: true,
+    sender: "sami",
+    words: body,
+  });
+  view.frame(other);
+  const event = await screen.findByTestId("agent-message-event");
+  expect(event).toHaveAttribute("data-message-id", other.message.id);
+  expect(row).not.toContainElement(event);
+
+  const read = staleAcceptRead(id, body);
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read]);
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${id}`));
+  const later = assistantFrame(3, at + 400, "A row the session wrote after that card");
+  view.frame(later);
+  await screen.findByText("A row the session wrote after that card");
+  expect(drawnTurns()).toEqual([
+    history.message.id,
+    other.message.id,
+    later.message.id,
+    `dispatch:${id}`,
+  ]);
+
+  const card = deliveredCard(4, at + 600, id, { cardId: true, sender: "sami", words: body });
+  const after = assistantFrame(5, at + 700, "The answer to the card");
+  view.frame(card);
+  view.frame(after);
+  await screen.findByText("The answer to the card");
+  const live = [
+    history.message.id,
+    other.message.id,
+    later.message.id,
+    `dispatch:${id}`,
+    after.message.id,
+  ];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByTestId("agent-message-event")).toEqual([event]);
+  expect(within(row).getByText(body)).toBeInTheDocument();
+
+  reloadWith(view, [history, other, later, card, after]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByTestId("agent-message-event")).toHaveLength(1);
+});
+
 const ARCHITECT = {
   id: "architect-session",
   kind: "session",
@@ -3492,9 +3630,10 @@ test("a long card read whole after an edit draws the stored message once at the 
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
-// A card can deliver any stored message, so while a person's Send is out only a card in the
-// Send's own words is held for the Send's row: another author's card is drawn as its own row at
-// once, never in the Send's row.
+// A card can deliver any stored message, so it goes to a person's Send only by the Send's message
+// id: while the Send is out, the view knows none, and a card in any words is drawn as its own row,
+// never in the Send's. Once Dispatch answers with the Send's message, that message's card stands
+// as the Send's row.
 test("a card in other words that arrives while a Send is out is drawn as its own row, not in the Send's", async () => {
   const { held } = holdSends();
   const at = Date.parse("2026-09-27T21:16:16Z");
@@ -3526,10 +3665,23 @@ test("a card in other words that arrives while a Send is out is drawn as its own
   expect(row).not.toContainElement(event);
   expect(within(row).queryByText(words)).toBeNull();
 
-  view.frame(deliveredCard(3, at + 400, "the-send", { cardId: true, sender: "sami", words: body }));
+  const card = deliveredCard(3, at + 400, "the-send", {
+    cardId: true,
+    sender: "sami",
+    words: body,
+  });
+  view.frame(card);
   view.frame(assistantFrame(4, at + 500, "The answer to the Send"));
   await screen.findByText("The answer to the Send");
-  expect(screen.getAllByTestId("agent-message-event")).toEqual([event]);
+  const events = screen.getAllByTestId("agent-message-event");
+  expect(events.map((drawn) => drawn.getAttribute("data-message-id"))).toEqual([
+    event.getAttribute("data-message-id"),
+    card.message.id,
+  ]);
+  expect(row).not.toContainElement(events[1] ?? null);
+
+  await act(async () => held[0]?.resolve(message("the-send", body)));
+  await waitFor(() => expect(screen.getAllByTestId("agent-message-event")).toEqual([event]));
   expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
 });
 
@@ -4571,9 +4723,9 @@ test("the live view shows nothing for a session whose client reports no model", 
   expect(within(thread).queryByTestId("agent-message-model")).not.toBeInTheDocument();
 });
 
-// The view decides no state of its own, so a frame that counts none of the children it left out
-// as running pins none of them, though every child it holds runs.
-test("a subagents frame that left children out and counts none of them running pins only the running children it holds", async () => {
+// The view decides no state of its own: a frame's count of the children it left out is counted
+// in its pill, and only those it counts as running run.
+test("a subagents frame that left children out counts them in its pill, and only those it counts as running as running", async () => {
   const user = userEvent.setup();
   const running = (id: string) => ({
     id,
@@ -4597,10 +4749,314 @@ test("a subagents frame that left children out and counts none of them running p
     ],
   });
 
-  const bar = await screen.findByTestId("agent-pinned-subagents");
-  await user.click(within(bar).getByRole("button", { name: "2 subagents running" }));
-  expect(bar.querySelectorAll("[data-subagent-id]")).toHaveLength(2);
-  expect(bar).not.toHaveTextContent("left out");
+  const pill = await screen.findByTestId("agent-subagents-pill");
+  expect(pill.textContent).toBe("5 subagents · 2 running");
+  await user.click(within(pill).getByRole("button"));
+  const sheet = screen.getByRole("dialog", { name: "Subagents" });
+  expect(within(sheet).getAllByTestId("agent-pinned-subagent")).toHaveLength(2);
+  expect(sheet).toHaveTextContent("3 more subagents left out");
+});
+
+/** Draws the live view `width` px wide, as the page lays it out; every other box as before. */
+function drawViewAt(width: number): () => void {
+  const drawn = Element.prototype.getBoundingClientRect;
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-conversation"
+      ? new DOMRect(0, 0, width, 800)
+      : drawn.call(this);
+  });
+  return () => spy.mockRestore();
+}
+
+/** Where the browser keeps whether sami keeps the activity pane open. */
+const PANE_KEY = "dispatch.agents.activity-pane:sami";
+
+/** A session's to-do list and its subagents as their frames carry them: one entry of three done,
+ *  one running child, one that finished and one whose runtime records no transcript of it. */
+const ACTIVITY: AgentStreamFrame[] = [
+  assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Starting."),
+  {
+    kind: "plan",
+    plan: {
+      entries: [
+        { content: "Read the notes", status: "completed" },
+        { content: "Write the summary", status: "pending" },
+        { activeForm: "Counting the files", content: "Count the files", status: "in_progress" },
+      ],
+    },
+    seq: 2,
+    v: 1,
+  },
+  {
+    kind: "subagents",
+    seq: 3,
+    subagents: [
+      {
+        endedAt: 61_000,
+        id: "MinimumPuffin",
+        startedAt: 1_000,
+        state: "completed",
+        title: "echo quick",
+        toolCallId: "t1",
+        toolCount: 1,
+        transcript: "c:puffin",
+      },
+      {
+        activity: "Running sleep 2400",
+        agent: "task",
+        id: "HappyGopher",
+        state: "running",
+        title: "Sleep forty minutes",
+        toolCallId: "t1",
+        toolCount: 3,
+        transcript: "c:gopher",
+      },
+      { id: "Untracked", state: "running", title: "No record", toolCallId: "t1" },
+    ],
+    v: 1,
+  },
+];
+
+// Happy Desktop's Activity pane: at the right of the transcript from 768 px of the view's own
+// width, its header holding both counts and never scrolling, the to-do list in progress first and
+// done last, the running subagents first and those that finished folded under "Finished N", each
+// row with its live figures, and no pills while it stands.
+test("from 768 px of the view's width the activity pane stands beside the transcript with both counts in its header, the to-do list in progress first and done last, and the finished subagents folded under Finished N", async () => {
+  const user = userEvent.setup();
+  const restore = drawViewAt(1200);
+  try {
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    const pane = await screen.findByTestId("agent-activity-pane");
+    expect(pane).toHaveAccessibleName("Activity");
+    expect(within(pane).getByTestId("agent-activity-header").textContent).toBe(
+      "Activity1/3 done · 2 running"
+    );
+    expect(
+      within(within(pane).getByTestId("agent-activity-todo"))
+        .getAllByRole("listitem")
+        .map((item) => item.getAttribute("data-status"))
+    ).toEqual(["in_progress", "pending", "completed"]);
+    const subagents = within(pane).getByTestId("agent-activity-subagents");
+    const rows = () =>
+      within(subagents)
+        .getAllByTestId("agent-pinned-subagent")
+        .map((row) => (row.textContent ?? "").replace(/\s+/g, " ").trim());
+    expect(
+      within(subagents)
+        .getAllByRole("listitem")
+        .map((row) => row.dataset.subagentId)
+    ).toEqual(["HappyGopher", "Untracked"]);
+    expect(rows().slice(0, 2)).toEqual([
+      "Sleep forty minutes task running 3 tool calls Running sleep 2400",
+      "No record running no transcript recorded",
+    ]);
+    const finished = within(subagents).getByRole("button", { name: "Finished 1" });
+    expect(finished).toHaveAttribute("aria-expanded", "false");
+    await user.click(finished);
+    expect(rows()[2]).toBe("echo quick done 1m 00s 1 tool call");
+    expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+// The pane stays open until the person closes it with its own control; the choice is theirs,
+// kept for every session they open, and the view's header opens a closed pane again.
+test("the activity pane closes with its own control, the view remembers it, and the view's header opens it again", async () => {
+  const user = userEvent.setup();
+  const restore = drawViewAt(1200);
+  try {
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    const pane = await screen.findByTestId("agent-activity-pane");
+    await user.click(within(pane).getByRole("button", { name: "Close the activity pane" }));
+    expect(screen.queryByTestId("agent-activity-pane")).toBeNull();
+    expect(window.localStorage.getItem(PANE_KEY)).toBe("closed");
+    expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/3 done · Count the files");
+    const header = screen.getByTestId("agent-view-header");
+    expect(within(header).getByRole("button", { name: "Open the activity pane" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+
+    view.clear();
+    cleanup();
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    await screen.findByTestId("agent-todo-pill");
+    expect(screen.queryByTestId("agent-activity-pane")).toBeNull();
+    await user.click(
+      within(screen.getByTestId("agent-view-header")).getByRole("button", {
+        name: "Open the activity pane",
+      })
+    );
+    expect(screen.getByTestId("agent-activity-pane")).toBeTruthy();
+    expect(window.localStorage.getItem(PANE_KEY)).toBe("open");
+    expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
+  } finally {
+    restore();
+    window.localStorage.removeItem(PANE_KEY);
+  }
+});
+
+test("with no to-do list and no subagent the activity pane says so", async () => {
+  const restore = drawViewAt(1200);
+  try {
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Nothing to track.")],
+    });
+    const pane = await screen.findByTestId("agent-activity-pane");
+    expect(within(pane).getByTestId("agent-activity-empty").textContent).toBe(
+      "No to-do list and no subagents."
+    );
+    expect(within(pane).getByTestId("agent-activity-header").textContent).toBe("Activity");
+  } finally {
+    restore();
+  }
+});
+
+// The frames that end a turn come live after the replay, as the session sends them: the turn's
+// last snapshot, which sends each call with no result as incomplete (`settledCallStatus` in
+// pi-shared), the person's later message, and the turn frame that says no turn runs. Each header
+// and the line of the run the two reads fold into draw the status the last snapshot sent.
+test("each call of a turn reads incomplete in its header once the frames that end the turn come live after the replay", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const calls = [
+    ["reading", "read", "in_progress"],
+    ["reading-too", "read", "pending"],
+    ["editing", "edit", "in_progress"],
+  ] as const;
+  const turn = (seq: number, streaming: boolean, ended: boolean) =>
+    ({
+      kind: "message",
+      message: {
+        at,
+        id: "a-open",
+        parts: [
+          { text: "Counting the letters.", type: "text" },
+          ...calls.map(([toolCallId, kind, status]) => ({
+            argsText: "{}",
+            kind,
+            status: ended ? ("incomplete" as const) : status,
+            title: toolCallId,
+            toolCallId,
+            toolName: kind,
+            type: "tool-call" as const,
+          })),
+        ],
+        role: "assistant",
+        streaming,
+      },
+      seq,
+      v: 1,
+    }) as const satisfies AgentStreamFrame;
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [turn(1, true, false), RUNNING_TURN],
+  });
+  const thread = await screen.findByTestId("agent-thread");
+  const drawn = () => [
+    within(thread).getByTestId("agent-tool-group").textContent,
+    ...calls.map(([toolCallId]) => {
+      const call = thread.querySelector(`[data-tool-call-id="${toolCallId}"]`);
+      return call?.querySelector('[data-testid="agent-tool-header"]')?.textContent;
+    }),
+  ];
+  await waitFor(() =>
+    expect(drawn()).toEqual([
+      "Read 2 files 1 in progress · 1 pending",
+      "Read reading in progress",
+      "Read reading-too pending",
+      "Edit editing in progress",
+    ])
+  );
+
+  view.frame(turn(3, false, true));
+  view.frame(userFrame(4, at + 1_000, "Stop there."));
+  view.frame({ ...IDLE_TURN, seq: 5 });
+  await within(thread).findByText("Stop there.");
+  expect(drawn()).toEqual([
+    "Read 2 files 2 incomplete",
+    "Read reading incomplete",
+    "Read reading-too incomplete",
+    "Edit editing incomplete",
+  ]);
+});
+
+// A 320 px pane leaves a view under 768 px too little transcript, as in a split view's narrowest
+// pane, so the same lists show as the pills, the count alone, whatever the person chose.
+test("below 768 px of the view's width the activity pane gives way to the pills, and the header offers no control for it", async () => {
+  const restore = drawViewAt(700);
+  try {
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    expect((await screen.findByTestId("agent-todo-pill")).textContent).toBe("1/3 done");
+    expect(screen.getByTestId("agent-subagents-pill").textContent).toBe("3 subagents · 2 running");
+    expect(screen.queryByTestId("agent-activity-pane")).toBeNull();
+    expect(screen.queryByTestId("agent-activity-toggle")).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+// A pinned row opens that subagent's own page in the main column, over the transcript, and the
+// way back puts the reader on the row they pressed.
+test("a pinned subagent's row opens its own page in the main column, and the way back returns to the row", async () => {
+  const user = userEvent.setup();
+  const restore = drawViewAt(1200);
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  } as never);
+  try {
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    const pane = await screen.findByTestId("agent-activity-pane");
+    const row = within(pane).getByRole("button", { name: /^Sleep forty minutes/ });
+    await user.click(row);
+    const page = screen.getByTestId("agent-subagent-page");
+    expect(page).toHaveAccessibleName("Subagent Sleep forty minutes");
+    expect(await within(page).findByText("Its transcript holds no rows yet.")).toBeTruthy();
+    expect(read.mock.calls.map(([, before]) => before)).toEqual(["c:gopher"]);
+    // The read-only page shows no message box, and its breadcrumb's way back names the session.
+    expect(screen.getByTestId("agent-composer")).not.toBeVisible();
+    await user.click(within(page).getByTestId("agent-subagent-back"));
+    expect(screen.queryByTestId("agent-subagent-page")).toBeNull();
+    expect(document.activeElement).toBe(row);
+  } finally {
+    read.mockRestore();
+    restore();
+  }
 });
 
 // The header says what the relay is doing: connecting until the session's first answer arrives on

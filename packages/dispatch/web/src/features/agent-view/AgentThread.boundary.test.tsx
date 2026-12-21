@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -11,26 +11,29 @@ import type {
   AgentStreamImage,
   AgentStreamImagePiece,
   AgentStreamPart,
+  AgentStreamPlan,
   AgentStreamSubagent,
   AgentStreamToolResult,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import { AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES } from "@legion/contracts/agent-stream-tools";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import type { ComponentProps, ReactNode } from "react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { type ComponentProps, type ReactNode, useState } from "react";
 
 import { SIZE_CSS, sizeUnder } from "../../__tests__/control-size";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymapScope } from "../shell/keymap";
 import { AgentThread } from "./AgentThread";
 import {
+  type AgentStreamSubagentsFrame,
   applyFrames,
-  callTurns,
+  type CallChild,
   EMPTY_CONVERSATION,
   mergeReplay,
   toThreadMessages,
@@ -38,7 +41,6 @@ import {
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
 import { TOOL_TEXT_NAMES } from "./parts/tool-fallback";
-import type { EarlierTurns } from "./useAgentStream";
 
 const SESSION = "session-1";
 
@@ -87,8 +89,15 @@ const poisoned = [
 
 type ThreadProps = ComponentProps<typeof AgentThread>;
 
+/** The session's `subagents` frame of `subagents`. */
+function framed(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagentsFrame {
+  return { kind: "subagents", seq: 1, subagents, v: 1 };
+}
+
 function Harness({
   messages,
+  pills = true,
+  wide = false,
   ...thread
 }: { messages: KeyedMessage[] } & Partial<
   Pick<
@@ -96,12 +105,15 @@ function Harness({
     | "announceAs"
     | "earlierPages"
     | "earlierTurns"
+    | "gapControls"
     | "historyPages"
     | "initialPlace"
     | "onPlace"
+    | "pills"
     | "plan"
     | "subagents"
     | "turn"
+    | "wide"
   >
 >): ReactNode {
   const runtime = useExternalStoreRuntime({
@@ -110,10 +122,11 @@ function Harness({
     messages,
     onNew: async () => undefined,
   });
+  // The page above the thread holds the subagent whose own page is open (`AgentConversationPage`).
+  const [opened, setOpened] = useState<CallChild>();
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
-        callTurns={callTurns(messages)}
         commands={undefined}
         composer={runtime.thread.composer}
         contentIds={messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id))}
@@ -121,16 +134,22 @@ function Harness({
         front
         held={false}
         initialPlace={null}
+        messages={messages}
         modes={["steer"]}
         notice={undefined}
+        onOpenSubagent={setOpened}
         onPickMode={() => {}}
         onPlace={() => {}}
+        openedSubagent={opened}
         ownSendCount={0}
+        pills={pills}
         placeholder="Message the session…"
         replayCount={0}
         resetKey={SESSION}
         sends={NO_SESSION_SENDS}
         sessionId={SESSION}
+        sessionName="Planner"
+        wide={wide}
         {...thread}
       />
     </AssistantRuntimeProvider>
@@ -332,12 +351,23 @@ test("a tool call's arguments that grow in place past their box are named once t
 });
 
 /** A runtime event as the thread holds it: a user message whose one part is the `agent-event`
- *  data part `toThreadMessages` reads the event's frame into. */
-function eventTurn(id: string, body: string): KeyedMessage {
+ *  data part `toThreadMessages` reads the event's frame into, a notice unless `kind` says. */
+function eventTurn(
+  id: string,
+  body: string,
+  kind: "delivered" | "notice" = "notice",
+  subagentIds?: readonly string[]
+): KeyedMessage {
   return {
     content: [
       {
-        data: { body, code: false, kind: "notice", source: "Oh My Pi hook:" },
+        data: {
+          body,
+          code: false,
+          kind,
+          source: kind === "notice" ? "Oh My Pi hook:" : "From Planner",
+          ...(subagentIds === undefined ? {} : { subagentIds }),
+        },
         name: "agent-event",
         type: "data",
       },
@@ -355,11 +385,11 @@ test("an event row draws from its agent-event data part whatever its id, under a
     id: "e:omp:typed",
     role: "user",
   };
-  render(<Harness messages={[eventTurn("u20", "The hook ran."), typed]} />);
+  render(<Harness messages={[eventTurn("u20", "The card's words.", "delivered"), typed]} />);
   const row = screen.getByTestId("agent-message-event");
   expect(row).toHaveAttribute("data-message-id", "u20");
-  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Oh My Pi hook:");
-  expect(within(row).getByTestId("agent-event-body").textContent).toBe("The hook ran.");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("From Planner");
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe("The card's words.");
   expect(within(screen.getByTestId("agent-thread")).queryAllByRole("heading")).toEqual([]);
   expect(screen.getByTestId("agent-message-user")).toHaveAttribute(
     "data-message-id",
@@ -367,10 +397,10 @@ test("an event row draws from its agent-event data part whatever its id, under a
   );
 });
 
-test("a long event folds behind the shared fold control, which names the body it controls", async () => {
+test("a long delivered message folds behind the shared fold control, which names the body it controls", async () => {
   const user = userEvent.setup();
   const body = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].join("\n");
-  render(<Harness messages={[eventTurn("e:omp:long", body)]} />);
+  render(<Harness messages={[eventTurn("e:omp:long", body, "delivered")]} />);
   const row = screen.getByTestId("agent-message-event");
   const shown = within(row).getByTestId("agent-event-body");
   const toggle = within(row).getByTestId("agent-event-toggle");
@@ -385,7 +415,28 @@ test("a long event folds behind the shared fold control, which names the body it
   expect(shown.textContent).toBe(body);
 });
 
-test("an event frame as the wire still sends it, a version-1 user message of text parts, draws as an event row", () => {
+// A runtime notice is one muted line: what sent it and the first line of its words, cut to the
+// line, its exact words one press away, whatever their length.
+test("a runtime notice is one muted line naming its sender, with its exact words one press away", async () => {
+  const user = userEvent.setup();
+  const body =
+    "<task-notification>\n<task-id>a1</task-id>\nThe child finished.\n</task-notification>";
+  render(<Harness messages={[eventTurn("e:omp:notice", body)]} />);
+  const row = screen.getByTestId("agent-message-event");
+  expect(row).toHaveAttribute("data-event-kind", "notice");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Oh My Pi hook:");
+  expect(row.textContent).toBe("Oh My Pi hook:<task-notification>Show notice");
+  expect(within(row).queryByTestId("agent-event-body")).toBeNull();
+  const toggle = within(row).getByRole("button", { name: "Show notice" });
+  expect(toggle).toHaveAttribute("data-testid", "agent-event-toggle");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe(body);
+  expect(toggle).toHaveAttribute("aria-controls", within(row).getByTestId("agent-event-body").id);
+});
+
+test("an event frame as the wire still sends it, a version-1 user message of text parts, draws as an event row", async () => {
+  const user = userEvent.setup();
   const frame = {
     kind: "message",
     message: {
@@ -405,6 +456,7 @@ test("an event frame as the wire still sends it, a version-1 user message of tex
   const row = screen.getByTestId("agent-message-event");
   expect(row).toHaveAttribute("data-message-id", "e:claude:hook");
   expect(within(row).getByTestId("agent-event-source").textContent).toBe("Claude Code hook:");
+  await user.click(within(row).getByRole("button", { name: "Show notice" }));
   expect(within(row).getByTestId("agent-event-body").textContent).toBe("Formatted 2 files.");
 });
 
@@ -415,10 +467,15 @@ type RowRead =
   | { readonly turn: string; readonly words: string };
 
 /** Each row `frames` draw, in order, as a live view gets them, then as the replay of a reload
- *  gets them. */
-function liveAndReplayed(frames: readonly unknown[]): RowRead[][] {
-  return [applyFrames, mergeReplay].map((merge) => {
+ *  gets them, each notice opened to its words. */
+async function liveAndReplayed(frames: readonly unknown[]): Promise<RowRead[][]> {
+  const user = userEvent.setup();
+  const read: RowRead[][] = [];
+  for (const merge of [applyFrames, mergeReplay]) {
     const view = render(<Harness messages={toThreadMessages(merge(EMPTY_CONVERSATION, frames))} />);
+    for (const toggle of screen.queryAllByRole("button", { name: "Show notice" })) {
+      await user.click(toggle);
+    }
     const rows = screen
       .getAllByTestId(/^agent-message-(?:assistant|event|user|other)$/)
       .map((row): RowRead => {
@@ -432,8 +489,9 @@ function liveAndReplayed(frames: readonly unknown[]): RowRead[][] {
           : { turn, words: row.textContent ?? "" };
       });
     view.unmount();
-    return rows;
-  });
+    read.push(rows);
+  }
+  return read;
 }
 
 // What each case expects is written here, never read off the frames: the words a reply wrote
@@ -465,8 +523,8 @@ const FAILED_REPLIES = [
 ] as const;
 
 for (const reply of FAILED_REPLIES) {
-  test(`${reply.runtime}'s failed reply keeps its words and calls and draws its error after them under the runtime's name, live and after a reload, and an interrupted reply draws no error`, () => {
-    const [live, replayed] = liveAndReplayed(
+  test(`${reply.runtime}'s failed reply keeps its words and calls and draws its error after them under the runtime's name, live and after a reload, and an interrupted reply draws no error`, async () => {
+    const [live, replayed] = await liveAndReplayed(
       JSON.parse(readFileSync(join(import.meta.dir, "../../../../..", reply.frames), "utf8"))
     );
     expect(replayed).toEqual(live);
@@ -669,22 +727,22 @@ test("a call of each kind draws its element, under a header that says its status
       ])}
     />
   );
-  const ids = ["read", "edit", "search", "execute", "fetch", "other", "plan"];
+  const ids = ["read", "edit", "search", "execute", "fetch", "other"];
   for (const id of [...ids, "question", "older"]) {
     expect(within(headerOf(id)).getByText("completed")).toBeTruthy();
   }
-  // The subagent call handed its work on: its header says how its child stands, never the call's
-  // own "completed" beside a child that still runs.
-  expect(within(headerOf("subagent")).getByText("running")).toBeTruthy();
-  expect(headerOf("subagent")).not.toHaveTextContent("completed");
   expect(headerOf("question")).toHaveTextContent("Question from the agent");
   expect(headerOf("older")).toHaveTextContent("lsp");
 
-  // The to-do card and the subagents' cards stand in their turn, the rest one press away.
-  expect(within(callOf("plan")).getByTestId("agent-todo-list")).toBeTruthy();
-  expect(within(callOf("subagent")).getByTestId("agent-task-card")).toHaveTextContent(
-    "The task of Child"
-  );
+  // A to-do update and a subagent's start are each one row, never a card: the update says how
+  // far the list stood, and the start names the child and how it stands, not the call's own
+  // "completed" beside a child that still runs.
+  expect(within(callOf("plan")).getByTestId("agent-plan-row").textContent).toBe("To-do · 1/4 done");
+  expect(within(callOf("plan")).queryByTestId("agent-todo-list")).toBeNull();
+  const child = within(callOf("subagent")).getByTestId("agent-subagent-row");
+  expect(child).toHaveTextContent("The task of Child");
+  expect(within(child).getByTestId("agent-subagent-state").textContent).toBe("running");
+  expect(callOf("subagent")).not.toHaveTextContent("completed");
   for (const id of ["read", "edit", "search", "execute", "fetch", "other", "question", "older"]) {
     await user.click(headerOf(id));
   }
@@ -735,40 +793,135 @@ test("a call's header names its kind, then its title, or its tool's name where i
   );
   expect(headerWords("titled")).toEqual(["Tool", "Searching tools"]);
   expect(headerWords("untitled")).toEqual(["Tool", "mcp__legion__envoy_subscribe"]);
-  expect(headerWords("child")).toEqual(["Subagents", "wait_agent"]);
+  expect(headerWords("child")).toEqual(["Subagent", "wait_agent"]);
   expect(headerWords("kindless")).toEqual(["lsp", ""]);
 });
 
-test("a subagent call's header counts its children by state, and marks one that failed", () => {
-  render(
+/** What a subagent's row in the transcript says, its spaces closed up. */
+function rowWords(row: HTMLElement): string {
+  return (row.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+// A call that starts one subagent is that subagent's row alone, drawn from what its result sent
+// (`started`): its title, its kind of agent and its state as one mark and one word, with no live
+// figure; the call's own result folds under its own `result` control. The `subagents` frame's
+// state of the child is newer than the result's and wins.
+test("a call that starts one subagent is that subagent's row alone, its result folded under its own result control", async () => {
+  const user = userEvent.setup();
+  const started = {
+    agent: "explore",
+    id: "Child",
+    state: "running",
+    title: "Read the logs",
+    transcript: "child:latest",
+  } as const;
+  const frames = [
+    turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting one" })]),
+    resultFrame(2, "task", "Spawned 1 agent", {
+      view: { children: ["Child"], kind: "subagent", started: [started] },
+    }),
+  ];
+  const view = render(<Harness messages={threadOf(frames)} />);
+  const call = callOf("task");
+  expect(within(call).queryByTestId("agent-tool-header")).toBeNull();
+  expect(within(call).queryByTestId("agent-subagent-call")).toBeNull();
+  const row = within(call).getByTestId("agent-subagent-row");
+  expect(rowWords(row)).toBe("Subagent Read the logs explore running › result");
+  expect(row).toHaveAttribute("data-subagent-id", "Child");
+  expect(within(call).queryByTestId("agent-tool-result")).toBeNull();
+  await user.click(within(call).getByRole("button", { name: "result" }));
+  expect(within(call).getByTestId("agent-tool-result")).toHaveTextContent("Spawned 1 agent");
+
+  view.rerender(
     <Harness
       messages={threadOf([
-        turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Two children" })]),
-        resultFrame(2, "task", "Started 3"),
+        ...frames,
         {
           kind: "subagents",
           seq: 3,
           subagents: [
-            subagent("A", "task"),
-            subagent("B", "task", { state: "completed" }),
-            subagent("C", "task", { state: "failed" }),
+            subagent("Child", "task", { startedAt: 1, state: "completed", toolCount: 4 }),
           ],
           v: 1,
         },
       ])}
     />
   );
-  const header = headerOf("task");
-  expect(header).toHaveTextContent("1 running · 1 failed · 1 completed");
-  expect(callOf("task")).toHaveAttribute("data-status", "completed");
+  expect(rowWords(within(callOf("task")).getByTestId("agent-subagent-row"))).toBe(
+    "Subagent The task of Child explore done › result"
+  );
 });
 
-// Until a child of a subagent call is known, what it asked for draws as task cards with no state
-// of their own: the call's own status says nothing of its children's, on a server that relays no
+// A call that starts several children has a row of its own just above theirs, and its result
+// folds under that row, so one Oh My Pi `task` call that starts two shows its result once.
+test("a call that starts several subagents has a row of its own above its children's rows, with its result folded under it once", async () => {
+  const user = userEvent.setup();
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [
+          callPart("task", { kind: "subagent", title: "Starting two", toolName: "task" }),
+        ]),
+        resultFrame(2, "task", "Spawned 2 background agents", {
+          view: {
+            children: ["ChronicPerch", "DefiniteSparrow"],
+            kind: "subagent",
+            started: [
+              { id: "ChronicPerch", state: "completed", title: "Print the date" },
+              { id: "DefiniteSparrow", state: "running", title: "Print the hostname" },
+            ],
+          },
+        }),
+      ])}
+    />
+  );
+  const call = callOf("task");
+  expect(rowWords(within(call).getByTestId("agent-subagent-call"))).toBe(
+    "task · started 2 subagents result"
+  );
+  expect(within(call).getAllByTestId("agent-subagent-row").map(rowWords)).toEqual([
+    "Subagent Print the date done no transcript recorded",
+    "Subagent Print the hostname running no transcript recorded",
+  ]);
+  expect(within(call).getAllByRole("button", { name: "result" })).toHaveLength(1);
+  await user.click(within(call).getByRole("button", { name: "result" }));
+  expect(
+    within(call)
+      .getAllByTestId("agent-tool-result")
+      .map((box) => box.textContent)
+  ).toEqual(["Spawned 2 background agents"]);
+  expect(within(call).queryByTestId("agent-task-card")).toBeNull();
+});
+
+// The publisher drops a child from the `subagents` frame once the turn after the one that took its
+// end starts; its row keeps the title and the last state its call's result sent again at its end.
+test("a child the subagents frame no longer holds keeps the title and last state its call's result sent", () => {
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
+        resultFrame(2, "task", "Spawned 1 agent", {
+          view: {
+            children: ["Gone"],
+            kind: "subagent",
+            started: [{ id: "Gone", state: "failed", title: "Print the date" }],
+          },
+        }),
+        { kind: "subagents", seq: 3, subagents: [subagent("Other", "elsewhere")], v: 1 },
+      ])}
+    />
+  );
+  const row = within(callOf("task")).getByTestId("agent-subagent-row");
+  expect(rowWords(row)).toBe("Subagent Print the date failed no transcript recorded result");
+  expect(callOf("task")).not.toHaveTextContent("left out");
+});
+
+// Until a child of a subagent call is known, what it asked for draws as rows with no state of
+// their own: the call's own status says nothing of its children's, on a server that relays no
 // `subagents` frame no child is ever known, and a call that starts none (a message to a child)
 // never gets one. A call that failed or ended incomplete starts none of its tasks, though a child
-// the slot names for it still draws.
-test("a subagent call's requested tasks are task cards with no state while no child of it is known, with the tasks left out counted, and none where the call failed or ended incomplete", async () => {
+// the frame names for it still draws.
+test("a subagent call's requested tasks are rows with no state while no child of it is known, with the tasks left out counted, and none where the call failed or ended incomplete", async () => {
   const user = userEvent.setup();
   const view = {
     kind: "subagent",
@@ -797,24 +950,26 @@ test("a subagent call's requested tasks are task cards with no state while no ch
       ])}
     />
   );
-  const drawn = { ended: "completed", running: "in progress", sent: "completed" };
-  const dropped = { failed: "failed", interrupted: "incomplete", unanswered: "incomplete" };
-  for (const [id, words] of Object.entries(drawn)) {
-    expect(within(headerOf(id)).getByText(words)).toBeTruthy();
-    await user.click(headerOf(id));
-    const cards = within(callOf(id)).getAllByTestId("agent-task-card");
-    expect(cards.map((card) => card.getAttribute("data-state"))).toEqual([null, null]);
-    expect(cards.map((card) => card.hasAttribute("data-subagent-id"))).toEqual([false, false]);
-    expect(cards.map((card) => card.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "Read the logs explore",
-      "Count the files",
+  // Seven consecutive subagent calls are one run, folded until a press opens it.
+  await user.click(screen.getByTestId("agent-tool-group-toggle"));
+  for (const id of ["ended", "sent", "running"]) {
+    const rows = within(callOf(id)).getAllByTestId("agent-subagent-row");
+    expect(rows.map((row) => row.hasAttribute("data-state"))).toEqual([false, false]);
+    expect(rows.map(rowWords)).toEqual([
+      "Subagent Read the logs explore",
+      "Subagent Count the files",
     ]);
     expect(callOf(id)).toHaveTextContent("2 more tasks left out");
+    expect(callOf(id)).not.toHaveTextContent("pending");
   }
-  for (const [id, words] of Object.entries(dropped)) {
+  for (const [id, words] of Object.entries({
+    failed: "failed",
+    interrupted: "incomplete",
+    unanswered: "incomplete",
+  })) {
     expect(within(headerOf(id)).getByText(words)).toBeTruthy();
     await user.click(headerOf(id));
-    expect(within(callOf(id)).queryByTestId("agent-task-card")).toBeNull();
+    expect(within(callOf(id)).queryByTestId("agent-subagent-row")).toBeNull();
     expect(callOf(id)).not.toHaveTextContent("left out");
   }
   expect(within(callOf("failed")).getByTestId("agent-tool-result")).toHaveTextContent(
@@ -822,17 +977,15 @@ test("a subagent call's requested tasks are task cards with no state while no ch
   );
   expect(
     within(callOf("named"))
-      .getAllByTestId("agent-task-card")
-      .map((card) => card.getAttribute("data-subagent-id"))
+      .getAllByTestId("agent-subagent-row")
+      .map((row) => row.getAttribute("data-subagent-id"))
   ).toEqual(["Child"]);
-  for (const id of ["ended", "sent", ...Object.keys(dropped)]) {
-    expect(callOf(id)).not.toHaveTextContent("pending");
-  }
 });
 
-// A session that sends no `subagents` slot never says how a child stands, so a call that started
-// children draws none of them and counts none left out, and its header says its result's status.
-test("with no subagents slot, a call that started children draws no task card and no left-out line, and reads as its result says", async () => {
+// A session that sends no `subagents` frame, on a plugin that sends no `started`, never says how
+// a child stands, so a call that started children draws none of them and counts none left out,
+// and draws as the generic call, its header saying its result's status.
+test("with no subagents frame and no started children, a call that started children draws no row and no left-out line, and reads as its result says", async () => {
   const user = userEvent.setup();
   render(
     <Harness
@@ -851,7 +1004,7 @@ test("with no subagents slot, a call that started children draws no task card an
   expect(within(callOf("task")).getByTestId("agent-tool-result")).toHaveTextContent(
     "Spawned 2 background agents"
   );
-  expect(within(callOf("task")).queryByTestId("agent-task-card")).toBeNull();
+  expect(within(callOf("task")).queryByTestId("agent-subagent-row")).toBeNull();
   expect(callOf("task")).not.toHaveTextContent("left out");
 });
 
@@ -913,8 +1066,8 @@ test("a call whose result lists three children, one of which the subagents slot 
   );
   expect(
     within(callOf("task"))
-      .getAllByTestId("agent-task-card")
-      .map((card) => card.getAttribute("data-subagent-id"))
+      .getAllByTestId("agent-subagent-row")
+      .map((row) => row.getAttribute("data-subagent-id"))
   ).toEqual(["Held"]);
   expect(callOf("task")).toHaveTextContent("2 more subagents left out");
 });
@@ -1042,92 +1195,90 @@ test("a call whose argsText is JSON draws no field of it until the raw toggle is
   expect(within(callOf("older")).queryByText(/only-in-the-arguments\.txt/)).toBeNull();
 });
 
-test("a plan call's result draws the to-do card in its turn, each entry with its status in words", () => {
+/** The row a to-do update draws, its words as a reader meets them. */
+function planRowOf(toolCallId: string): string {
+  return within(callOf(toolCallId)).getByTestId("agent-plan-row").textContent ?? "";
+}
+
+// A to-do update is one row where it happened, as Paseo's timeline draws one, in the pinned list's
+// status words, from the change its publisher worked out against the list before it; an older
+// publisher sends no change, and its row says how far the list stood after the update.
+test("a to-do update is one row that says what changed, in the pinned list's words, and never a card", () => {
   render(
     <Harness
       messages={threadOf([
-        turnFrame(1, "a10", 10, [callPart("plan", { kind: "plan", title: "Updating the list" })]),
-        resultFrame(2, "plan", "Updated 5 tasks", { view: { kind: "plan", plan: PLAN } }),
+        turnFrame(1, "a10", 10, [
+          callPart("created", { kind: "plan" }),
+          callPart("moved", { kind: "plan" }),
+          callPart("edited", { kind: "plan" }),
+          callPart("older", { kind: "plan" }),
+          callPart("waiting", { kind: "plan" }),
+        ]),
+        resultFrame(2, "created", "Created", {
+          view: {
+            changes: PLAN.entries
+              .slice(0, 4)
+              .map(({ content }) => ({ content, to: "pending" as const })),
+            kind: "plan",
+            plan: PLAN,
+          },
+        }),
+        resultFrame(3, "moved", "Updated", {
+          view: {
+            changes: [
+              { content: "Read the notes", from: "in_progress", to: "completed" },
+              { content: "Count the files", from: "pending", to: "in_progress" },
+            ],
+            kind: "plan",
+            plan: PLAN,
+          },
+        }),
+        resultFrame(4, "edited", "Updated", {
+          view: {
+            changes: [
+              { content: "Old words", from: "pending" },
+              { content: "New words", to: "pending" },
+            ],
+            changesOmitted: 2,
+            kind: "plan",
+            plan: PLAN,
+          },
+        }),
+        resultFrame(5, "older", "Updated", { view: { kind: "plan", plan: PLAN } }),
       ])}
     />
   );
-  const card = within(callOf("plan")).getByTestId("agent-todo-list");
-  const items = within(card).getAllByRole("listitem");
-  expect(items.map((item) => item.getAttribute("data-status"))).toEqual(
-    PLAN.entries.map((entry) => entry.status)
+  expect(planRowOf("created")).toBe("To-do · Created 4 tasks");
+  expect(planRowOf("moved")).toBe('To-do · "Read the notes" done · "Count the files" in progress');
+  expect(planRowOf("edited")).toBe(
+    'To-do · "Old words" removed · "New words" added · 2 more changes'
   );
-  const words = ["completed", "in progress", "pending", "blocked", "abandoned"];
-  for (const [index, entry] of PLAN.entries.entries()) {
-    expect(items[index]).toHaveTextContent(entry.content);
-    expect(within(items[index] as HTMLElement).getByText(words[index] as string)).toBeTruthy();
-  }
-  expect(items[3]).toHaveTextContent("Waiting for the hostname");
-  expect(card).toHaveTextContent("1 of 4 done");
+  expect(planRowOf("older")).toBe("To-do · 1/4 done");
+  expect(planRowOf("waiting")).toBe("To-do · pending");
+  expect(screen.queryByTestId("agent-todo-list")).toBeNull();
+  // One line with no control of its own: nothing a press opens.
+  expect(within(callOf("moved")).queryByRole("button")).toBeNull();
 });
 
-// One Oh My Pi `task` call starts two children, another call a third: each card stands under the
-// call that started it, read from the `subagents` slot, the call's own result one press away.
-test("a subagent call draws one task card per child the subagents slot names for it", async () => {
+test("a to-do update that failed says so, with what the tool answered under its result control", async () => {
   const user = userEvent.setup();
   render(
     <Harness
       messages={threadOf([
-        turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting two" })]),
-        resultFrame(2, "task", "Spawned 2 background agents", {
-          view: { children: ["ChronicPerch", "DefiniteSparrow"], kind: "subagent" },
-        }),
-        turnFrame(3, "a20", 20, [callPart("other-task", { kind: "subagent" })]),
-        {
-          kind: "subagents",
-          seq: 4,
-          subagents: [
-            subagent("ChronicPerch", "task", {
-              endedAt: 61_000,
-              outcome: "Thu Dec 18 08:47:01 UTC 2026",
-              recentCalls: [
-                { kind: "execute", status: "failed", title: "date --bogus", toolName: "bash" },
-              ],
-              startedAt: 1_000,
-              state: "completed",
-            }),
-            subagent("DefiniteSparrow", "task", { activity: "Printing hostname" }),
-            subagent("Elsewhere", "other-task"),
-          ],
-          v: 1,
-        },
+        turnFrame(1, "a10", 10, [callPart("plan", { kind: "plan" })]),
+        resultFrame(2, "plan", "No such entry: 7", { isError: true }),
       ])}
     />
   );
-  const cards = within(callOf("task")).getAllByTestId("agent-task-card");
-  expect(cards.map((card) => card.getAttribute("data-subagent-id"))).toEqual([
-    "ChronicPerch",
-    "DefiniteSparrow",
-  ]);
-  const [done, running] = cards as [HTMLElement, HTMLElement];
-  expect(done).toHaveTextContent("The task of ChronicPerch");
-  expect(within(done).getByText("completed")).toBeTruthy();
-  expect(within(done).getByText("date --bogus")).toBeTruthy();
-  expect(within(done).getByText("failed")).toBeTruthy();
-  expect(within(running).getByText("running")).toBeTruthy();
-  expect(running).toHaveTextContent("Printing hostname");
-  expect(
-    within(callOf("other-task"))
-      .getAllByTestId("agent-task-card")
-      .map((card) => card.getAttribute("data-subagent-id"))
-  ).toEqual(["Elsewhere"]);
-
-  expect(within(done).queryByText("Thu Dec 18 08:47:01 UTC 2026")).toBeNull();
-  await user.click(within(done).getByRole("button", { name: "Show its final words" }));
-  expect(within(done).getByText("Thu Dec 18 08:47:01 UTC 2026")).toBeTruthy();
-  expect(within(callOf("task")).queryByTestId("agent-tool-result")).toBeNull();
-  await user.click(headerOf("task"));
-  expect(within(callOf("task")).getByTestId("agent-tool-result")).toHaveTextContent(
-    "Spawned 2 background agents"
+  expect(planRowOf("plan")).toBe("To-do · failed result");
+  await user.click(within(callOf("plan")).getByRole("button", { name: "result" }));
+  expect(within(callOf("plan")).getByTestId("agent-tool-result")).toHaveTextContent(
+    "No such entry: 7"
   );
 });
 
 /** What `AgentRuntimeThread` hands the thread of `frames`: its turns, and the newest to-do list
- *  and subagents the pinned bar draws. */
+ *  and subagents the pins draw. */
 function viewOf(
   frames: unknown[]
 ): Pick<ComponentProps<typeof Harness>, "messages" | "plan" | "subagents"> {
@@ -1135,23 +1286,22 @@ function viewOf(
   return {
     messages: toThreadMessages(state),
     plan: state.plan?.plan,
-    subagents: state.subagents?.subagents,
+    subagents: state.subagents,
   };
 }
 
 // A `/clear` or a branch move ends the chain before it: its turns go, and with them its to-do list
-// and its subagents, so the pinned bar draws neither, nor a frame of either sent before the clear
-// that arrives after it. A `subagents` frame sent after the clear draws its own children alone.
-test("after a clear the pinned bar draws no to-do list and no subagent of before it, and a later subagents frame draws only its own", () => {
+// and its subagents, so the pills draw neither, nor a frame of either sent before the clear that
+// arrives after it. A `subagents` frame sent after the clear draws its own children alone.
+test("after a clear the pills draw no to-do list and no subagent of before it, and a later subagents frame draws only its own", () => {
   const before = [
     turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting one" })]),
     { kind: "plan", plan: PLAN, seq: 2, v: 1 },
     { kind: "subagents", seq: 3, subagents: [subagent("Before", "task")], v: 1 },
   ];
   const view = render(<Harness {...viewOf(before)} />);
-  const bar = screen.getByTestId("agent-pinned-bar");
-  expect(within(bar).getByTestId("agent-pinned-plan")).toBeTruthy();
-  expect(within(bar).getByTestId("agent-pinned-subagents")).toHaveTextContent("The task of Before");
+  expect(screen.getByTestId("agent-todo-pill")).toHaveTextContent("1/4 done");
+  expect(screen.getByTestId("agent-subagents-pill")).toHaveTextContent("1 subagent · 1 running");
 
   const cleared = [
     ...before,
@@ -1160,8 +1310,7 @@ test("after a clear the pinned bar draws no to-do list and no subagent of before
     { kind: "subagents", seq: 5, subagents: [subagent("Before", "task")], v: 1 },
   ];
   view.rerender(<Harness {...viewOf(cleared)} />);
-  expect(within(bar).queryByTestId("agent-pinned-plan")).toBeNull();
-  expect(within(bar).queryByTestId("agent-pinned-subagents")).toBeNull();
+  expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
   expect(document.querySelector('[data-tool-call-id="task"]')).toBeNull();
 
   view.rerender(
@@ -1173,14 +1322,149 @@ test("after a clear the pinned bar draws no to-do list and no subagent of before
       ])}
     />
   );
-  expect(within(bar).queryByTestId("agent-pinned-plan")).toBeNull();
-  expect(within(bar).getByTestId("agent-pinned-subagents")).toHaveTextContent("The task of After");
+  expect(screen.queryByTestId("agent-todo-pill")).toBeNull();
+  expect(screen.getByTestId("agent-subagents-pill")).toHaveTextContent("1 subagent · 1 running");
   expect(screen.getByTestId("agent-thread")).not.toHaveTextContent("The task of Before");
   expect(
     within(callOf("again"))
-      .getAllByTestId("agent-task-card")
-      .map((card) => card.getAttribute("data-subagent-id"))
+      .getAllByTestId("agent-subagent-row")
+      .map((row) => row.getAttribute("data-subagent-id"))
   ).toEqual(["After"]);
+});
+
+const TWO_SUBAGENTS = framed([
+  subagent("ChronicPerch", "task", { state: "completed" }),
+  subagent("DefiniteSparrow", "task", { activity: "Printing hostname" }),
+]);
+
+/** A thread of one settled reply, for the rows that read the pins alone. */
+const ONE_REPLY = threadOf([turnFrame(1, "a10", 10, [{ text: "Working.", type: "text" }])]);
+
+// Below 768 px of the view's own width the to-do pill gives the count alone, as a split view's
+// narrowest pane cuts the entry's words first; each pill shows only while it has something to show.
+test("below 768 px the pills say the to-do list's count alone and how many subagents run, each only while it has something to show", () => {
+  const view = render(<Harness messages={ONE_REPLY} plan={PLAN} subagents={TWO_SUBAGENTS} />);
+  expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/4 done");
+  expect(screen.getByTestId("agent-subagents-pill").textContent).toBe("2 subagents · 1 running");
+  view.rerender(<Harness messages={ONE_REPLY} plan={{ entries: [] }} subagents={TWO_SUBAGENTS} />);
+  expect(screen.queryByTestId("agent-todo-pill")).toBeNull();
+  view.rerender(<Harness messages={ONE_REPLY} subagents={framed([])} />);
+  expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
+  // The page that draws the activity pane draws no pills.
+  view.rerender(<Harness messages={ONE_REPLY} pills={false} plan={PLAN} />);
+  expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
+});
+
+// The current entry is the first in progress, else the first pending; a blocked entry waits on
+// something else and is never the current one.
+test("from 768 px the to-do pill names the current entry: the first in progress, else the first pending, never a blocked one", () => {
+  const view = render(<Harness messages={ONE_REPLY} plan={PLAN} wide />);
+  expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/4 done · Count its letters");
+  const blockedFirst: AgentStreamPlan = {
+    entries: [
+      { blocker: "Waiting for the hostname", content: "Add the hostname", status: "blocked" },
+      { content: "Write the report", status: "pending" },
+    ],
+  };
+  view.rerender(<Harness messages={ONE_REPLY} plan={blockedFirst} wide />);
+  expect(screen.getByTestId("agent-todo-pill").textContent).toBe("0/2 done · Write the report");
+  const closed: AgentStreamPlan = {
+    entries: [
+      { content: "Read a.txt", status: "completed" },
+      { blocker: "Waiting for the hostname", content: "Add the hostname", status: "blocked" },
+    ],
+  };
+  view.rerender(<Harness messages={ONE_REPLY} plan={closed} wide />);
+  expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/2 done");
+});
+
+// Paseo's popover: over its pill, closed by Escape, a press outside it or a second press of the
+// pill, and never by a frame.
+test("from 768 px a pill's list opens in a popover over the pill, which closes on Escape, a press outside it and a second press of the pill, never on a frame", async () => {
+  const user = userEvent.setup();
+  const view = render(<Harness messages={ONE_REPLY} plan={PLAN} wide />);
+  const pill = within(screen.getByTestId("agent-todo-pill")).getByRole("button");
+  expect(pill).toHaveAttribute("aria-haspopup", "dialog");
+  await user.click(pill);
+  const list = screen.getByRole("dialog", { name: "To-do" });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((item) => item.getAttribute("data-status"))
+  ).toEqual(["in_progress", "pending", "blocked", "completed", "abandoned"]);
+  const moved = {
+    entries: PLAN.entries.map((entry) =>
+      entry.content === "Count its letters" ? { ...entry, status: "completed" as const } : entry
+    ),
+  };
+  view.rerender(<Harness messages={ONE_REPLY} plan={moved} wide />);
+  expect(screen.getByRole("dialog", { name: "To-do" })).toHaveTextContent("2/4 done");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(pill);
+  await user.click(screen.getByTestId("agent-thread"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(pill);
+  expect(pill).toHaveAttribute("aria-expanded", "true");
+  await user.click(pill);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// Below 768 px the list opens as Paseo's phone sheet from the bottom of the view: its ×, Escape or
+// a press outside it close it.
+test("below 768 px a pill's list opens in a sheet from the bottom of the view, which closes on its ×, on Escape and on a press outside it", async () => {
+  const user = userEvent.setup();
+  render(<Harness messages={ONE_REPLY} subagents={TWO_SUBAGENTS} />);
+  const pill = within(screen.getByTestId("agent-subagents-pill")).getByRole("button");
+  await user.click(pill);
+  const sheet = screen.getByRole("dialog", { name: "Subagents" });
+  expect(sheet).toHaveAttribute("data-testid", "agent-activity-sheet");
+  expect(pill).toHaveAttribute("aria-controls", sheet.id);
+  // Open in the sheet, the running ones first, then those that finished.
+  expect(
+    within(sheet)
+      .getAllByTestId("agent-pinned-subagent")
+      .map((row) => row.getAttribute("data-subagent-id"))
+  ).toEqual(["DefiniteSparrow", "ChronicPerch"]);
+  const close = within(sheet).getByRole("button", { name: "Close Subagents" });
+  expect(document.activeElement).toBe(close);
+  await user.click(close);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(pill);
+  await user.click(pill);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(pill);
+  await user.click(screen.getByTestId("agent-thread"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// The publisher drops a done list from the `plan` frame, and ended children from the `subagents`
+// frame, when the next turn starts; a list the person holds open keeps its rows until they close
+// it, and only then does its pill leave.
+test("an open list keeps its rows when the next turn's frames drop them, until the person closes it, and only then does its pill leave", async () => {
+  const user = userEvent.setup();
+  const done: AgentStreamPlan = { entries: [{ content: "Read a.txt", status: "completed" }] };
+  const ended = framed([subagent("ChronicPerch", "task", { state: "completed" })]);
+  const view = render(<Harness messages={ONE_REPLY} plan={done} subagents={ended} wide />);
+  await user.click(within(screen.getByTestId("agent-todo-pill")).getByRole("button"));
+  view.rerender(
+    <Harness messages={ONE_REPLY} plan={{ entries: [] }} subagents={framed([])} wide />
+  );
+  expect(screen.getByRole("dialog", { name: "To-do" })).toHaveTextContent("Read a.txt");
+  expect(screen.getByTestId("agent-todo-pill")).toHaveTextContent("1/1 done");
+  expect(screen.queryByTestId("agent-subagents-pill")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByTestId("agent-todo-pill")).toBeNull();
+
+  view.rerender(<Harness messages={ONE_REPLY} subagents={ended} wide />);
+  await user.click(within(screen.getByTestId("agent-subagents-pill")).getByRole("button"));
+  view.rerender(<Harness messages={ONE_REPLY} subagents={framed([])} wide />);
+  expect(
+    within(screen.getByRole("dialog", { name: "Subagents" })).getByTestId("agent-pinned-subagent")
+  ).toHaveAttribute("data-subagent-id", "ChronicPerch");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
 });
 
 // An older Oh My Pi plugin's `ask` sends no kind: while it waits, its question is read from its
@@ -1242,35 +1526,195 @@ test("a compaction draws as a divider naming its sender that opens to its summar
   expect(first.getByTestId("agent-event-body")).toHaveTextContent("a.txt holds 10 letters.");
 });
 
-// Consecutive calls of one kind fold into one run, which keeps them in the page while folded; a
-// to-do update stays in view on its own.
-test("consecutive calls of one kind fold into one run named by its kind and count", async () => {
-  const user = userEvent.setup();
-  render(
-    <Harness
-      messages={threadOf([
-        turnFrame(1, "a10", 10, [
-          callPart("r1", { kind: "read" }),
-          callPart("r2", { kind: "read", status: "in_progress" }),
-          callPart("e1", { kind: "edit" }),
-          callPart("p1", { kind: "plan" }),
-          callPart("p2", { kind: "plan" }),
-        ]),
-        resultFrame(2, "r1", "one"),
-      ])}
-    />
+/** The ids of the turns the thread holds an element for, in its order. */
+function turnIds(): string[] {
+  return [...screen.getByTestId("agent-thread").querySelectorAll("[data-message-id]")].map(
+    (turn) => turn.getAttribute("data-message-id") ?? ""
   );
+}
+
+/** Three turns that each read a file, the third then editing one. */
+const READS = [
+  turnFrame(1, "a10", 10, [callPart("r1", { kind: "read", title: "Read a.txt" })]),
+  resultFrame(2, "r1", "one"),
+  turnFrame(3, "a20", 20, [callPart("r2", { kind: "read", status: "in_progress" })]),
+  turnFrame(4, "a30", 30, [callPart("r3", { kind: "read" }), callPart("e1", { kind: "edit" })]),
+  resultFrame(5, "r3", "three"),
+];
+
+// Consecutive calls of one kind fold into one line that says what they did, as Paseo, Cursor and
+// OpenCode fold them, across the turns that hold them: each turn keeps its own element and its
+// key in its place, folded or open, and a folded call stays in the page.
+test("consecutive calls of one kind fold into one line across the turns that hold them, every turn keeping its element and its place", async () => {
+  const user = userEvent.setup();
+  render(<Harness messages={threadOf(READS)} />);
   const runs = screen.getAllByTestId("agent-tool-group");
   expect(runs).toHaveLength(1);
   const [run] = runs as [HTMLElement];
-  const toggle = within(run).getByRole("button", { name: "Read ×2" });
-  expect(run).toHaveTextContent("1 in progress · 1 completed");
-  expect([callOf("r1"), callOf("r2")].every((call) => run.contains(call))).toBe(true);
-  expect(run.contains(callOf("e1"))).toBe(false);
-  const content = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-  expect(content?.hidden).toBe(true);
+  const toggle = within(run).getByRole("button", { name: "Read 3 files" });
+  expect(run.textContent).toBe("Read 3 files 1 in progress · 2 completed");
+  expect(run.closest("[data-message-id]")).toHaveAttribute("data-message-id", "a10");
+  const boxes = (toggle.getAttribute("aria-controls") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id));
+  expect(boxes.map((box, index) => box?.contains(callOf(`r${index + 1}`)))).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  expect(boxes.map((box) => box?.hidden)).toEqual([true, true, true]);
+  expect(boxes[2]?.contains(callOf("e1"))).toBe(false);
+  const folded = turnIds();
+  expect(folded).toEqual(["a10", "a20", "a30"]);
+  // A turn of later members only draws inside the run, with no gap of its own above it.
+  expect(
+    screen.getAllByTestId("agent-message-assistant").map((turn) => turn.className.includes("mt-4"))
+  ).toEqual([true, false, true]);
   await user.click(toggle);
-  expect(content?.hidden).toBe(false);
+  expect(boxes.map((box) => box?.hidden)).toEqual([false, false, false]);
+  expect(turnIds()).toEqual(folded);
+});
+
+// The one control axe and a screen reader meet for a folded run is its line: each member's own
+// header is in no accessibility tree until the run opens.
+test("a folded run is one control in the accessibility tree, its members out of it until it opens", async () => {
+  const user = userEvent.setup();
+  render(<Harness messages={threadOf(READS)} />);
+  const thread = within(screen.getByTestId("agent-thread"));
+  expect(thread.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "Read 3 files",
+    expect.stringContaining("Edit"),
+  ]);
+  await user.click(thread.getByRole("button", { name: "Read 3 files" }));
+  expect(
+    thread.getAllByRole("button", { name: /^Read/ }).map((button) => button.textContent)
+  ).toEqual([
+    "Read 3 files",
+    expect.stringContaining("Read a.txt"),
+    expect.stringContaining("in progress"),
+    expect.stringContaining("completed"),
+  ]);
+});
+
+// A run the person opened stays open as calls join it and as an earlier page adds calls before
+// it, its line moving to its new first call: the view never folds it again by itself.
+test("a run a person opened stays open as it grows at either end", async () => {
+  const user = userEvent.setup();
+  const view = render(<Harness messages={threadOf(READS.slice(0, 3))} />);
+  await user.click(screen.getByRole("button", { name: "Read 2 files" }));
+  view.rerender(<Harness messages={threadOf(READS)} />);
+  const grown = screen.getByTestId("agent-tool-group-toggle");
+  expect(grown).toHaveTextContent("Read 3 files");
+  expect(grown).toHaveAttribute("aria-expanded", "true");
+  const earlier = turnFrame(9, "a5", 5, [callPart("r0", { kind: "read" })]);
+  view.rerender(<Harness messages={threadOf([earlier, ...READS])} />);
+  const moved = screen.getByTestId("agent-tool-group-toggle");
+  expect(moved).toHaveTextContent("Read 4 files");
+  expect(moved).toHaveAttribute("aria-expanded", "true");
+  expect(moved.closest("[data-message-id]")).toHaveAttribute("data-message-id", "a5");
+  expect(callOf("r1").closest("[hidden]")).toBeNull();
+});
+
+// A missing-turns line between two turns is a row of its own, and ends the run before it.
+test("a missing-turns line between two turns ends the run of calls before it", () => {
+  const gaps = new Map([["a20", { beforeMessageId: "a20", kind: "unavailable" as const }]]);
+  render(<Harness gapControls={gaps} messages={threadOf(READS)} />);
+  expect(screen.getByTestId("agent-tool-group-toggle")).toHaveTextContent("Read 2 files");
+  expect(callOf("r1").closest("[hidden]")).toBeNull();
+  expect(callOf("r2").closest("[hidden]")).not.toBeNull();
+});
+
+/** A runtime notice the publisher ties to the subagents `ids`, as its frame carries it. */
+function noticeFrame(
+  seq: number,
+  id: string,
+  at: number,
+  ids?: readonly string[]
+): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id,
+      parts: [
+        { text: "Oh My Pi background result:", type: "text" },
+        { text: "The child finished.", type: "text" },
+      ],
+      role: "user",
+      streaming: false,
+      ...(ids === undefined ? {} : { subagentIds: ids }),
+    },
+    seq,
+    v: 1,
+  };
+}
+
+/** A turn whose one call started the subagent `id`, as the call's result names it. */
+function startedOne(
+  seq: number,
+  turn: string,
+  at: number,
+  call: string,
+  id: string
+): AgentStreamFrame[] {
+  return [
+    turnFrame(seq, turn, at, [callPart(call, { kind: "subagent" })]),
+    resultFrame(seq + 1, call, "Spawned", {
+      view: { children: [id], kind: "subagent", started: [{ id, state: "running", title: id }] },
+    }),
+  ];
+}
+
+// A runtime notice that follows a run of subagent starts at once folds into it, in its order,
+// where its publisher ties it to a child of the run by id, and the line names it; one that names
+// no child of the run keeps its own place as one muted line.
+test("a notice that follows a run of subagent starts at once and names a child of it folds into the run, and the line names it and what sent it", async () => {
+  const user = userEvent.setup();
+  const starts = [
+    ...startedOne(1, "a10", 10, "t1", "HappyGopher"),
+    ...startedOne(3, "a20", 20, "t2", "MinimumPuffin"),
+  ];
+  const view = render(
+    <Harness messages={threadOf([...starts, noticeFrame(5, "e:omp:n1", 30, ["MinimumPuffin"])])} />
+  );
+  const toggle = screen.getByTestId("agent-tool-group-toggle");
+  expect(toggle).toHaveTextContent(
+    "Started 2 subagents · 1 notice from Oh My Pi background result"
+  );
+  const notice = screen.getByTestId("agent-message-event");
+  expect(notice).toHaveAttribute("data-message-id", "e:omp:n1");
+  expect(notice.querySelector("[hidden]")).not.toBeNull();
+  expect((toggle.getAttribute("aria-controls") ?? "").split(" ")).toHaveLength(3);
+  await user.click(toggle);
+  expect(notice.querySelector("[hidden]")).toBeNull();
+  expect(turnIds()).toEqual(["a10", "a20", "e:omp:n1"]);
+
+  // A notice that names no child of the run, or none, keeps its own place.
+  view.rerender(
+    <Harness messages={threadOf([...starts, noticeFrame(5, "e:omp:n1", 30, ["Elsewhere"])])} />
+  );
+  expect(screen.getByTestId("agent-tool-group-toggle")).toHaveTextContent("Started 2 subagents");
+  expect(screen.getByTestId("agent-tool-group-toggle")).not.toHaveTextContent("notice");
+  expect(screen.getByTestId("agent-message-event").querySelector("[hidden]")).toBeNull();
+  view.rerender(<Harness messages={threadOf([...starts, noticeFrame(5, "e:omp:n1", 30)])} />);
+  expect(screen.getByTestId("agent-tool-group-toggle")).not.toHaveTextContent("notice");
+});
+
+// A run of subagent calls says how many subagents they started, so a call about them that starts
+// none, as a wait for them or a close does, joins no run and keeps its own header.
+test("a call about subagents that starts none, such as a wait for them, joins no run of subagent starts", () => {
+  render(
+    <Harness
+      messages={threadOf([
+        ...startedOne(1, "a10", 10, "t1", "HappyGopher"),
+        turnFrame(3, "a20", 20, [callPart("w1", { kind: "subagent", title: "wait_agent" })]),
+        turnFrame(4, "a30", 30, [callPart("c1", { kind: "subagent", title: "close_agent" })]),
+      ])}
+    />
+  );
+  expect(screen.queryByTestId("agent-tool-group-toggle")).toBeNull();
+  expect(headerWords("w1")).toEqual(["Subagent", "wait_agent"]);
+  expect(headerWords("c1")).toEqual(["Subagent", "close_agent"]);
 });
 
 /** A person's turn that holds `images`, with the placeholder its text carries for each, as the
@@ -1474,7 +1918,40 @@ function childRow(id: string, at: number, role: "user" | "assistant", text: stri
   } satisfies AgentStreamFrame;
 }
 
-test("a task card opens its subagent's own rows through its transcript cursor, a page at a time, oldest first, drawn read-only in the card, behind a Load earlier rows 44 px tall on a phone and 28 px from sm", async () => {
+/** The session's turn `turn` whose one call started `child`, as the call's result names it. */
+function startedChild(child: AgentStreamSubagent, turn = "a10", at = 10, seq = 1): KeyedMessage[] {
+  return threadOf([
+    turnFrame(seq, turn, at, [callPart("task", { kind: "subagent" })]),
+    resultFrame(seq + 1, "task", "Spawned 1 agent", {
+      view: {
+        children: [child.id],
+        kind: "subagent",
+        started: [
+          {
+            id: child.id,
+            state: child.state,
+            title: child.title,
+            ...(child.transcript === undefined ? {} : { transcript: child.transcript }),
+          },
+        ],
+      },
+    }),
+  ]);
+}
+
+/** Opens the subagent `id`'s own page from its row. */
+async function openPage(user: UserEvent, id: string): Promise<HTMLElement> {
+  const row = [
+    ...document.querySelectorAll<HTMLElement>('[data-testid="agent-subagent-row"]'),
+  ].find((each) => each.dataset.subagentId === id);
+  if (row === undefined) throw new Error(`no row draws the subagent ${id}`);
+  await user.click(within(row).getByRole("button", { name: /^Subagent/ }));
+  return screen.getByTestId("agent-subagent-page");
+}
+
+// A subagent's row opens its own transcript in the view's main column, read-only, as Paseo opens a
+// child; the session's transcript stays under it as it was, out of reach until the page closes.
+test("a subagent's row opens its own transcript in the main column, read-only, a page at a time, with a way back to the session", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
     async (_session, before) =>
@@ -1495,22 +1972,22 @@ test("a task card opens its subagent's own rows through its transcript cursor, a
   );
   try {
     render(
-      <Harness
-        messages={threadOf([
-          turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
-          {
-            kind: "subagents",
-            seq: 2,
-            subagents: [subagent("Child", "task", { transcript: "child:latest" })],
-            v: 1,
-          },
-        ])}
-      />
+      <Harness messages={startedChild(subagent("Child", "task", { transcript: "child:latest" }))} />
     );
-    const card = within(callOf("task")).getByTestId("agent-task-card");
-    expect(within(card).queryByTestId("agent-subagent-transcript")).toBeNull();
-    await user.click(within(card).getByRole("button", { name: "Show its transcript" }));
-    const rows = within(card).getByTestId("agent-subagent-transcript");
+    const thread = screen.getByTestId("agent-thread");
+    const page = await openPage(user, "Child");
+    expect(page).toHaveAccessibleName("Subagent The task of Child");
+    expect(within(page).getByTestId("agent-subagent-crumbs")).toHaveTextContent(
+      "← Planner › The task of Child running"
+    );
+    expect(thread).toHaveAttribute("inert");
+    // No message box while the child's page is open: words typed there would go to a session
+    // the reader is not looking at. A read-only line stands in its place.
+    expect(screen.queryByRole("textbox", { name: "Message the session…" })).toBeNull();
+    expect(screen.getByTestId("agent-subagent-read-only").textContent?.trim()).toBe(
+      "Read-only: The task of Child's own session · Esc goes back"
+    );
+    const rows = within(page).getByTestId("agent-subagent-transcript");
     expect(await within(rows).findByText("Printing the hostname now.")).toBeTruthy();
     // The child's rows are none of the thread's turns, which the follow hook finds by this key.
     expect(rows.querySelector("[data-message-id]")).toBeNull();
@@ -1522,48 +1999,112 @@ test("a task card opens its subagent's own rows through its transcript cursor, a
     expect(await within(rows).findByText("Print the hostname using bash.")).toBeTruthy();
     const drawn = [...rows.querySelectorAll('[data-slot="task-transcript-message"]')];
     expect(drawn.map((row) => row.getAttribute("data-role"))).toEqual(["user", "assistant"]);
-    expect(within(rows).queryByRole("button", { name: "Load earlier rows" })).toBeNull();
     expect(read.mock.calls.map(([session, before]) => [session, before])).toEqual([
       [SESSION, "child:latest"],
       [SESSION, "child:older"],
     ]);
+
+    await user.click(within(page).getByRole("button", { name: "Back to Planner" }));
+    expect(screen.queryByTestId("agent-subagent-page")).toBeNull();
+    expect(thread).not.toHaveAttribute("inert");
+    expect(screen.queryByTestId("agent-subagent-read-only")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message the session…" })).toBeTruthy();
   } finally {
     read.mockRestore();
   }
 });
 
-test("a task card whose transcript cursor is answered by an image's piece says it could not load the transcript", async () => {
+/** Pushes the live view's key scope, as the shell does for the view in front. */
+function LiveKeys({ children }: { children: ReactNode }): ReactNode {
+  useKeymapScope("agent-live");
+  return children;
+}
+
+// Escape goes back from a subagent's page as its way back does: to the session's transcript as
+// the reader left it, with the focus on the row that opened the page.
+test("Escape on a subagent's page goes back to the session at the same place, with the focus on the row that opened it", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  } as never);
+  try {
+    render(
+      <KeymapProvider>
+        <LiveKeys>
+          <Harness
+            messages={startedChild(subagent("Child", "task", { transcript: "child:latest" }))}
+          />
+        </LiveKeys>
+      </KeymapProvider>
+    );
+    const row = within(callOf("task")).getByRole("button", { name: /^Subagent/ });
+    await user.click(row);
+    const page = screen.getByTestId("agent-subagent-page");
+    expect(document.activeElement).toBe(within(page).getByTestId("agent-subagent-back"));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("agent-subagent-page")).toBeNull();
+    expect(screen.getByTestId("agent-thread")).not.toHaveAttribute("inert");
+    expect(document.activeElement).toBe(row);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a subagent's page whose transcript cursor is answered by an image's piece says it could not load the transcript", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue(
     imagePiece(Uint8Array.from([137, 80, 78, 71])) as never
   );
   try {
     render(
-      <Harness
-        messages={threadOf([
-          turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
-          {
-            kind: "subagents",
-            seq: 2,
-            subagents: [subagent("Child", "task", { transcript: "child:latest" })],
-            v: 1,
-          },
-        ])}
-      />
+      <Harness messages={startedChild(subagent("Child", "task", { transcript: "child:latest" }))} />
     );
-    const card = within(callOf("task")).getByTestId("agent-task-card");
-    await user.click(within(card).getByRole("button", { name: "Show its transcript" }));
-    const rows = within(card).getByTestId("agent-subagent-transcript");
-    expect(await within(rows).findByText("Could not load its transcript.")).toBeTruthy();
+    const page = await openPage(user, "Child");
+    expect(await within(page).findByText("Could not load its transcript.")).toBeTruthy();
     expect(read.mock.calls.map(([, before]) => before)).toEqual(["child:latest"]);
   } finally {
     read.mockRestore();
   }
 });
 
+// While the child runs its page reads its newest rows again each time its entry in the
+// `subagents` frame changes, and not at a frame that leaves its entry as it was.
+test("a subagent's page reads its newest page again each time its entry in the subagents frame changes", async () => {
+  const user = userEvent.setup();
+  let rows = 0;
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async () => {
+    rows += 1;
+    return {
+      frames: [childRow(`c${rows}`, rows, "assistant", `Row ${rows}.`)],
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    } as never;
+  });
+  const child = subagent("Child", "task", { activity: "Reading", transcript: "child:latest" });
+  const messages = startedChild(child);
+  try {
+    const view = render(<Harness messages={messages} subagents={framed([child])} />);
+    const page = await openPage(user, "Child");
+    expect(await within(page).findByText("Row 1.")).toBeTruthy();
+    view.rerender(<Harness messages={messages} subagents={framed([{ ...child }])} />);
+    view.rerender(
+      <Harness messages={messages} subagents={framed([{ ...child, activity: "Writing" }])} />
+    );
+    expect(await within(page).findByText("Row 2.")).toBeTruthy();
+    expect(read.mock.calls.map(([, before]) => before)).toEqual(["child:latest", "child:latest"]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 // A subagent's own subagent is listed in the session's list under the subagent's call that started
-// it, which only that subagent's own page holds, so its page draws the card under that call.
-test("a subagent's page draws its own subagent's card under its call, with the state and the transcript the session's list gives it", async () => {
+// it, which only that subagent's own page holds, so its page draws its row under that call, and
+// the row opens the grandchild's page in its place.
+test("a subagent's page draws its own subagent's row under its call, with the state and the transcript the session's list gives it", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
     async (_session, before) =>
@@ -1596,27 +2137,19 @@ test("a subagent's page draws its own subagent's card under its call, with the s
     transcript: "grandchild:latest",
   });
   try {
-    render(
-      <Harness
-        {...viewOf([
-          turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
-          { kind: "subagents", seq: 2, subagents: [child, grandchild], v: 1 },
-        ])}
-      />
-    );
-    const card = within(callOf("task")).getByTestId("agent-task-card");
-    await user.click(within(card).getByRole("button", { name: "Show its transcript" }));
-    const rows = within(card).getByTestId("agent-subagent-transcript");
+    render(<Harness messages={startedChild(child)} subagents={framed([child, grandchild])} />);
+    const page = await openPage(user, "Child");
     const call = await waitFor(() => {
-      const drawn = rows.querySelector<HTMLElement>('[data-tool-call-id="child-agent"]');
+      const drawn = page.querySelector<HTMLElement>('[data-tool-call-id="child-agent"]');
       if (drawn === null) throw new Error("the child's page draws no call of its own");
       return drawn;
     });
-    const helper = within(call).getByTestId("agent-task-card");
+    const helper = within(call).getByTestId("agent-subagent-row");
     expect(helper).toHaveAttribute("data-subagent-id", "Grandchild");
     expect(helper).toHaveAttribute("data-state", "completed");
-    await user.click(within(helper).getByRole("button", { name: "Show its transcript" }));
-    expect(await within(helper).findByText("The logs are clean.")).toBeTruthy();
+    const next = await openPage(user, "Grandchild");
+    expect(next).toHaveAccessibleName("Subagent Read the logs");
+    expect(await within(next).findByText("The logs are clean.")).toBeTruthy();
     expect(read.mock.calls.map(([, before]) => before)).toEqual([
       "child:latest",
       "grandchild:latest",
@@ -1626,91 +2159,29 @@ test("a subagent's page draws its own subagent's card under its call, with the s
   }
 });
 
-// The follow hook keeps the reader's place in the thread, so the page's own scroll there is
-// recorded as the page's (`placeInView`, `features/doc/readers-place.ts`), not as the reader's.
-test("selecting a subagent in the bar whose starting call a loaded turn holds brings its task card to the middle of the thread, as the page's own move", async () => {
+// The runs a person opened are held above the subagent's page, so coming back finds them open.
+test("a run a person opened is still open after a subagent's page opened over the thread closes again", async () => {
   const user = userEvent.setup();
-  const geometry = layOutThread();
-  // The live view fills the window, so the page itself has nothing to scroll.
-  const pagePort = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
-  Object.defineProperty(document.documentElement, "clientHeight", {
-    configurable: true,
-    get: () => VIEW_PX,
-  });
-  const CARD_PX = 40;
-  const child = subagent("Child", "task", { activity: "Printing hostname" });
-  try {
-    render(
-      <Harness
-        messages={threadOf([
-          ...turns(5),
-          turnFrame(6, "a5", 1_005, [callPart("task", { kind: "subagent" })]),
-          ...turns(5, 6),
-          { kind: "subagents", seq: 12, subagents: [child], v: 1 },
-        ])}
-        subagents={[child]}
-      />
-    );
-    const thread = screen.getByTestId("agent-thread");
-    const card = within(callOf("task")).getByTestId("agent-task-card");
-    const turn = card.closest<HTMLElement>("[data-message-id]");
-    if (turn === null) throw new Error("no turn holds the task card");
-    // The card is the top of its turn, so centring the turn would leave the card off centre.
-    card.getBoundingClientRect = () =>
-      new DOMRect(0, turn.getBoundingClientRect().top, 800, CARD_PX);
-    await waitFor(() => expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(0));
-
-    await user.click(within(screen.getByTestId("agent-pinned-subagents")).getByRole("button"));
-
-    const shown = card.getBoundingClientRect();
-    expect((shown.top + shown.bottom) / 2).toBe(VIEW_PX / 2);
-    expect(thePageLeftItThere(thread)).toBe(true);
-  } finally {
-    cleanup();
-    geometry.restore();
-    if (pagePort === undefined) {
-      Reflect.deleteProperty(document.documentElement, "clientHeight");
-    } else {
-      Object.defineProperty(document.documentElement, "clientHeight", pagePort);
-    }
-  }
-});
-
-test("selecting a subagent whose starting call no loaded turn holds loads earlier turns one page at a time, and opens its own rows once the history ends without the call, beside a Close 44 px tall on a phone and 28 px from sm", async () => {
-  const user = userEvent.setup();
-  const load = mock(async (_keepPlace: () => void) => {});
-  const page: EarlierTurns = { disabled: false, error: false, kind: "page", load };
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
-    frames: [childRow("c1", 10, "assistant", "Reading report.md first.")],
+    frames: [childRow("c1", 10, "assistant", "Done.")],
     kind: "history",
     session_id: SESSION,
     v: 1,
   } as never);
-  const messages = threadOf([turnFrame(1, "a10", 10, [{ text: "Working on it.", type: "text" }])]);
-  const child = subagent("Elsewhere", "task-in-an-earlier-turn", { transcript: "child:latest" });
   try {
-    const view = render(<Harness earlierTurns={page} messages={messages} subagents={[child]} />);
-    const entry = within(screen.getByTestId("agent-pinned-subagents")).getByRole("button");
-    await user.click(entry);
-    expect(load).toHaveBeenCalledTimes(1);
-    expect(typeof load.mock.calls[0]?.[0]).toBe("function");
-    expect(entry).toHaveTextContent("Loading earlier turns…");
-
-    // The page held no such call, and the control offers the next.
-    view.rerender(<Harness earlierTurns={{ ...page }} messages={messages} subagents={[child]} />);
-    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
-
-    // The history ends without it.
-    view.rerender(<Harness earlierTurns={undefined} messages={messages} subagents={[child]} />);
-    const bar = screen.getByTestId("agent-pinned-bar");
-    const rows = await within(bar).findByTestId("agent-subagent-transcript");
-    expect(await within(rows).findByText("Reading report.md first.")).toBeTruthy();
-    const close = within(bar).getByRole("button", { name: "Close" });
-    expect(sizeUnder(close, SIZE_CSS).minHeight).toBe("44px");
-    expect(sizeUnder(close, `${SIZE_CSS}${FROM_SM_CSS}`).minHeight).toBe("28px");
-    expect(entry).not.toHaveTextContent("Loading earlier turns…");
-    expect(read.mock.calls.map(([, before]) => before)).toEqual(["child:latest"]);
-    expect(load).toHaveBeenCalledTimes(2);
+    render(
+      <Harness
+        messages={[
+          ...threadOf(READS),
+          ...startedChild(subagent("Child", "task", { transcript: "child:latest" }), "a40", 40, 6),
+        ]}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Read 3 files" }));
+    const page = await openPage(user, "Child");
+    await user.click(within(page).getByRole("button", { name: "Back to Planner" }));
+    expect(screen.getByTestId("agent-tool-group-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(callOf("r2").closest("[hidden]")).toBeNull();
   } finally {
     read.mockRestore();
   }
@@ -1734,7 +2205,7 @@ const ENDED: AgentStreamTurnFrame = {
   v: 1,
 };
 
-test("the live region says the pinned plan's new current entry, a subagent that stopped, a turn that ended, and once a question that waits, and nothing of a call's status", () => {
+test("the live region says the to-do list's new current entry, a subagent that stopped, a turn that ended, and once a question that waits, and nothing of a call's status", () => {
   const reading = turnFrame(1, "a10", 10, [
     callPart("c1", { kind: "read", status: "in_progress" }),
   ]);
@@ -1745,16 +2216,16 @@ test("the live region says the pinned plan's new current entry, a subagent that 
       view: { kind: "question", question: { choices: ["Yes", "No"], question: "Ship it?" } },
     }),
   ]);
-  const child = subagent("Child", "task");
+  const child = framed([subagent("Child", "task")]);
   const view = render(
-    <Harness messages={threadOf([reading])} plan={PLAN} subagents={[child]} turn={RUNNING} />
+    <Harness messages={threadOf([reading])} plan={PLAN} subagents={child} turn={RUNNING} />
   );
   const region = screen.getByTestId("agent-live-announcer");
   expect(region).toHaveAttribute("aria-live", "polite");
   expect(region.textContent).toBe("");
 
   const read = threadOf([reading, resultFrame(2, "c1", "hello")]);
-  view.rerender(<Harness messages={read} plan={PLAN} subagents={[child]} turn={RUNNING} />);
+  view.rerender(<Harness messages={read} plan={PLAN} subagents={child} turn={RUNNING} />);
   expect(region.textContent).toBe("");
 
   const moved = {
@@ -1766,10 +2237,18 @@ test("the live region says the pinned plan's new current entry, a subagent that 
           : entry
     ),
   };
-  view.rerender(<Harness messages={read} plan={moved} subagents={[child]} turn={RUNNING} />);
+  view.rerender(<Harness messages={read} plan={moved} subagents={child} turn={RUNNING} />);
+  expect(region.textContent).toBe("Current to-do: Write the report.");
+  // A blocked entry waits on something else: it never becomes the current one.
+  const blockedLeft = {
+    entries: moved.entries.map((entry) =>
+      entry.content === "Write the report" ? { ...entry, status: "completed" as const } : entry
+    ),
+  };
+  view.rerender(<Harness messages={read} plan={blockedLeft} subagents={child} turn={RUNNING} />);
   expect(region.textContent).toBe("Current to-do: Write the report.");
 
-  const finished = [subagent("Child", "task", { state: "completed" })];
+  const finished = framed([subagent("Child", "task", { state: "completed" })]);
   view.rerender(<Harness messages={read} plan={moved} subagents={finished} turn={RUNNING} />);
   expect(region.textContent).toBe("Subagent The task of Child finished.");
 
@@ -1781,9 +2260,9 @@ test("the live region says the pinned plan's new current entry, a subagent that 
   expect(region.textContent).toBe("The agent is waiting for your answer");
 
   // The question still waits at the next change, which the region says alone.
-  const failed = [subagent("Child", "task", { state: "running" })];
+  const failed = framed([subagent("Child", "task", { state: "running" })]);
   view.rerender(<Harness messages={waiting} plan={moved} subagents={failed} turn={ENDED} />);
-  const stopped = [subagent("Child", "task", { state: "failed" })];
+  const stopped = framed([subagent("Child", "task", { state: "failed" })]);
   view.rerender(<Harness messages={waiting} plan={moved} subagents={stopped} turn={ENDED} />);
   expect(region.textContent).toBe("Subagent The task of Child failed.");
 });

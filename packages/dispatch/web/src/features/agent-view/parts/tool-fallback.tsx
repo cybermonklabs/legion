@@ -54,11 +54,10 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import type { AgentToolArtifact } from "../conversation";
-import { childStates } from "../plan-subagents";
 import { formatDuration } from "./duration";
 import { AgentImages } from "./image";
 import { KindIcon } from "./kind-icon";
-import { headerFailed, TOOL_STATUS_WORDS } from "./status-words";
+import { TOOL_STATUS_WORDS } from "./status-words";
 
 /** What a call's two boxes of text are called while each runs past its 16 rem and scrolls: the
  *  arguments the session called the tool with, and what the tool answered. */
@@ -96,9 +95,8 @@ function ToolFallbackRoot({
 }
 
 /** The call's header and its fold: the kind's glyph, what the call is, its one-line title, its
- *  status in words, or its subagents' states where it started any that the view knows, and, once
- *  it ended, how long it ran. The status is plain text: a live region per call would read the
- *  whole thread aloud as it streams. */
+ *  status in words and, once it ended, how long it ran. The status is plain text: a live region
+ *  per call would read the whole thread aloud as it streams. */
 function ToolFallbackTrigger({
   artifact,
   controls,
@@ -114,9 +112,8 @@ function ToolFallbackTrigger({
   open: boolean;
   title: string | undefined;
 }): ReactNode {
-  const { endedAt, startedAt, status, subagents } = artifact;
+  const { endedAt, startedAt, status } = artifact;
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
-  const failed = headerFailed(artifact);
   return (
     <button
       aria-controls={controls}
@@ -133,19 +130,9 @@ function ToolFallbackTrigger({
       <TruncatedText className="min-w-0 flex-1" title={title}>
         {title}
       </TruncatedText>{" "}
-      {subagents === undefined ? (
-        <span className={`shrink-0 ${failed ? dangerText : textMutedOnCanvas}`}>
-          {TOOL_STATUS_WORDS[status]}
-        </span>
-      ) : (
-        // A call's children can be many states long; they take a line of their own under the
-        // title, so neither is cut on a phone's row.
-        <span
-          className={`order-last basis-full pb-2 pl-6 ${failed ? dangerText : textMutedOnCanvas}`}
-        >
-          {childStates(subagents)}
-        </span>
-      )}
+      <span className={`shrink-0 ${status === "failed" ? dangerText : textMutedOnCanvas}`}>
+        {TOOL_STATUS_WORDS[status]}
+      </span>
       {ran === undefined ? null : (
         <>
           {" "}
@@ -209,59 +196,70 @@ export function ToolFallbackResult({ output }: { output: string | undefined }): 
   );
 }
 
-/**
- * One call drawn as the generic tool view: its header, and, once the reader opens it, `body`
- * (what the tool answered, by default) and the raw toggle. `title` is the header's one line after
- * `label`. `notice` stands under the header whether the call is open or not; `after` stands under
- * the whole call. A call whose `body` is its point, as a to-do list is, opens by default; the
- * reader's press wins once they make one.
- */
-export function ToolFallback({
-  after,
+/** What an opened call shows: `body`, what the tool answered where none is given, the result's
+ *  images and the raw toggle. A row that folds a call's result under a control of its own, as a
+ *  subagent's row does, draws it too. */
+export function ToolFallbackOpened({
   argsText,
   artifact,
   body,
-  defaultOpen = false,
+  id,
+}: {
+  argsText: string;
+  artifact: AgentToolArtifact;
+  body?: ReactNode;
+  id: string;
+}): ReactNode {
+  const { images = [], imagesOmitted } = artifact;
+  return (
+    <ToolFallbackContent id={id}>
+      {body ?? <ToolFallbackResult output={artifact.output} />}
+      {images.length === 0 && imagesOmitted === undefined ? null : (
+        <AgentImages images={images} omitted={imagesOmitted} />
+      )}
+      <ToolFallbackArgs argsText={argsText} />
+    </ToolFallbackContent>
+  );
+}
+
+/**
+ * One call drawn as the generic tool view: its header, and, once the reader opens it, `body`
+ * (what the tool answered, by default) and the raw toggle. `title` is the header's one line after
+ * `label`. `notice` stands under the header whether the call is open or not.
+ */
+export function ToolFallback({
+  argsText,
+  artifact,
+  body,
   label,
   notice,
   title,
   toolCallId,
 }: {
-  after?: ReactNode;
   argsText: string;
   artifact: AgentToolArtifact;
   body?: ReactNode;
-  defaultOpen?: boolean;
   label: string;
   notice?: ReactNode;
   title: string | undefined;
   toolCallId: string;
 }): ReactNode {
-  const [pressed, setPressed] = useState<boolean>();
+  const [open, setOpen] = useState(false);
   const contentId = useId();
-  const open = pressed ?? defaultOpen;
-  const { images = [], imagesOmitted } = artifact;
   return (
     <ToolFallbackRoot kind={artifact.kind} status={artifact.status} toolCallId={toolCallId}>
       <ToolFallbackTrigger
         artifact={artifact}
         controls={open ? contentId : undefined}
         label={label}
-        onToggle={() => setPressed(!open)}
+        onToggle={() => setOpen(!open)}
         open={open}
         title={title}
       />
       {notice}
       {open ? (
-        <ToolFallbackContent id={contentId}>
-          {body ?? <ToolFallbackResult output={artifact.output} />}
-          {images.length === 0 && imagesOmitted === undefined ? null : (
-            <AgentImages images={images} omitted={imagesOmitted} />
-          )}
-          <ToolFallbackArgs argsText={argsText} />
-        </ToolFallbackContent>
+        <ToolFallbackOpened argsText={argsText} artifact={artifact} body={body} id={contentId} />
       ) : null}
-      {after}
     </ToolFallbackRoot>
   );
 }

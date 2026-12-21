@@ -276,6 +276,7 @@ export function AnchoredPanel({
   id,
   label,
   onDismiss,
+  over = false,
   overflowAnchor,
   returnFocusRef,
   role,
@@ -291,6 +292,10 @@ export function AnchoredPanel({
   /** The panel's accessible name, for a panel that names itself. */
   label?: string;
   onDismiss: (how: PanelDismissal) => void;
+  /** Whether the panel goes over its anchor where it fits there before it tries under it: the
+   *  live view's pills, whose lists open above them as Paseo's do, since the message box is
+   *  under them. */
+  over?: boolean;
   /** The browser's scroll anchoring of the panel box itself. Defaults to the browser's own. */
   overflowAnchor?: CSSProperties["overflowAnchor"];
   /** The element that takes the focus back when the panel closes by Escape or by Tab out of it.
@@ -392,15 +397,19 @@ export function AnchoredPanel({
       const height = panel
         ? Math.min(panel.scrollHeight + panel.offsetHeight - panel.clientHeight, classMax.current)
         : 200;
-      // Under the anchor where it fits, else over it where it fits there, else on the side with
-      // more room and cut to that room, though never below `floor` - never over the anchor
-      // itself, so the control that opened a panel is always there to press again and close it:
-      // a list low in a filter panel, or a filter panel under a trigger low on a phone, goes up
-      // rather than over it. `short` is how far `floor` runs past that room: past the window's
-      // bottom margin as a count over 0, past its top margin as one under 0.
+      // Under the anchor where it fits, else over it where it fits there (over first where the
+      // host asks it, `over`), else on the side with more room and cut to that room, though
+      // never below `floor` - never over the anchor itself, so the control that opened a panel is
+      // always there to press again and close it: a list low in a filter panel, or a filter panel
+      // under a trigger low on a phone, goes up rather than over it. `short` is how far `floor`
+      // runs past that room: past the window's bottom margin as a count over 0, past its top
+      // margin as one under 0.
       const placed = (at: DOMRect, floor: number): { short: number; spot: Placement } => {
         const below = window.innerHeight - 8 - (at.bottom + 4);
         const above = at.top - 4 - 8;
+        if (over && height <= above) {
+          return { short: 0, spot: { left, top: at.top - 4 - height } };
+        }
         if (height <= below) return { short: 0, spot: { left, top: Math.max(8, at.bottom + 4) } };
         if (below >= above) {
           const room = Math.max(below, 0);

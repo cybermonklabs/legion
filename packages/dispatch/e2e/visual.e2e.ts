@@ -498,9 +498,10 @@ for (const route of phoneShotRoutes) {
 
 /**
  * The live view's parts page (`e2e/agent-view-parts.frames.ts`): every part kind in each state, in
- * a 390 px pane of a split view on the desktop project and on the phone project's screen, shot in
- * each state of its conversation - its last turn running, with several subagents running, and that
- * turn ended by the person's later message, with one subagent left running - in light and dark.
+ * a 390 px pane of a split view on the desktop project, in a view wide enough for its activity
+ * pane, and on the phone project's screen, shot in each state of its conversation - its last turn
+ * running, with several subagents running, and that turn ended by the person's later message,
+ * with one subagent left running - in light and dark.
  *
  * It is no page of the shot set: its content reaches the page as a session's frames, which a row
  * publishes, and not from the corpus, so it writes none of the corpus and needs no guard. The `!`
@@ -510,7 +511,7 @@ for (const route of phoneShotRoutes) {
  * The view and its thread fill the viewport and the thread scrolls inside it, so the viewport is
  * grown until the thread holds its whole height, and the picture is of the parts view's pane.
  */
-async function shootParts(browser: Browser, layout: "pane" | "phone"): Promise<void> {
+async function shootParts(browser: Browser, layout: PartsLayout): Promise<void> {
   if (seedPath === undefined) {
     test.skip(true, SKIP_REASON);
     return;
@@ -521,8 +522,18 @@ async function shootParts(browser: Browser, layout: "pane" | "phone"): Promise<v
   try {
     await withAlice(browser, async (page) => {
       await page.clock.setFixedTime(now);
-      if (layout === "pane") await openPartsPane(page);
-      else await page.goto(`/agents/${PARTS_SESSION_ID}/live`);
+      if (layout === "pane") {
+        await openPartsPane(page);
+      } else {
+        if (layout === "wide") {
+          // At the project's 1280 px the page's navigation leaves the view under the 768 px the
+          // activity pane needs beside the transcript.
+          const viewport = page.viewportSize();
+          if (viewport === null) throw new Error("the page has no viewport to widen");
+          await page.setViewportSize({ height: viewport.height, width: 1_600 });
+        }
+        await page.goto(`/agents/${PARTS_SESSION_ID}/live`);
+      }
       await expectPartsDrawn(page, conversation);
       await shootPartsState(page, layout, "running");
       await publishAgentStreamFrame(PARTS_SESSION_ID, { ...conversation.oneRunning });
@@ -537,9 +548,13 @@ async function shootParts(browser: Browser, layout: "pane" | "phone"): Promise<v
   }
 }
 
+/** Where the parts page is shot: a 390 px pane of a split view, a view wide enough for the
+ *  activity pane, or a phone's screen. */
+type PartsLayout = "pane" | "wide" | "phone";
+
 async function shootPartsState(
   page: Page,
-  layout: "pane" | "phone",
+  layout: PartsLayout,
   state: "running" | "ended"
 ): Promise<void> {
   await fitWholeThread(page);
@@ -547,7 +562,7 @@ async function shootPartsState(
     await page.emulateMedia({ colorScheme });
     const name = `agent-view-parts-${layout}-${state}-${colorScheme}.png`;
     const options = { ...PIXEL_BOUNDS, stylePath: TIME_PAINT };
-    if (layout === "pane") {
+    if (layout !== "phone") {
       await expect.soft(partsView(page)).toHaveScreenshot(name, options);
     } else {
       await expect
@@ -562,6 +577,13 @@ test("agent-view-parts in a 390 px pane matches its baselines in light and dark"
   browser,
 }) => {
   await shootParts(browser, "pane");
+});
+
+// SLOW(>=2s): a view 1600 px wide with its activity pane, two states shot in each of two schemes.
+test("agent-view-parts with its activity pane matches its baselines in light and dark", async ({
+  browser,
+}) => {
+  await shootParts(browser, "wide");
 });
 
 // SLOW(>=2s): two states of the parts page shot in each of two schemes at a phone's width.

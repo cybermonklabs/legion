@@ -143,10 +143,16 @@ function Harness({
         held={false}
         initialPlace={null}
         modes={[]}
+        messages={[]}
         notice={undefined}
+        onOpenSubagent={() => {}}
         onPickMode={() => {}}
         onPlace={() => {}}
+        openedSubagent={undefined}
         ownSendCount={0}
+        pills={false}
+        sessionName="session-1"
+        wide={false}
         placeholder="Message the session…"
         replayCount={0}
         resetKey="session-1"

@@ -35,7 +35,7 @@ import type { SessionSends } from "../conversation/useSessionSends";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
-  callTurns,
+  type CallChild,
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
@@ -143,8 +143,7 @@ function turnSource(turn: DispatchTurn, rows: ReconciledRows): Message | undefin
  * The cards whose stored message no read holds, while the view has no stored read yet: with
  * `hold`, they are left out of `stream`, so each is drawn once, in the form that read gives it;
  * once the wait for the read has passed its bound or failed, they are drawn under their sender
- * and named in `kept`, so each keeps that form when its stored message comes later. A frame a
- * Send row holds back (`ReconciledRows.deferred`) is that row's, never a waiting card.
+ * and named in `kept`, so each keeps that form when its stored message comes later.
  */
 function waitingCards(
   stream: readonly StreamMessage[],
@@ -158,9 +157,7 @@ function waitingCards(
 } {
   const waiting = (frame: StreamMessage) => {
     const turn = turns.get(frame.id);
-    return (
-      !rows.deferred.has(frame.id) && turn?.via === "card" && turnSource(turn, rows) === undefined
-    );
+    return turn?.via === "card" && turnSource(turn, rows) === undefined;
   };
   if (!hold) return { heldCard: false, kept: stream.filter(waiting).map(({ id }) => id), stream };
   const shown = stream.filter((frame) => !waiting(frame));
@@ -486,6 +483,7 @@ const NO_KEPT_CARDS: ReadonlySet<string> = new Set();
  * component does catch it, and the page's own render never touches a frame.
  */
 export function AgentRuntimeThread({
+  activity,
   announceAs,
   commands,
   conversation,
@@ -512,6 +510,16 @@ export function AgentRuntimeThread({
   streamStatus,
   viewer,
 }: {
+  /** How the page shows the session's to-do list and subagents: whether it draws the pills, at
+   *  which width, the subagent whose own page stands over the transcript, and the session's
+   *  name that page goes back to (`AgentThread`). */
+  activity: {
+    readonly onOpenSubagent: (child: CallChild | undefined) => void;
+    readonly openedSubagent: CallChild | undefined;
+    readonly pills: boolean;
+    readonly sessionName: string;
+    readonly wide: boolean;
+  };
   /** The name the live region's announcements begin with, where the page shows more than one
    *  live view (`AgentThread`). */
   announceAs?: string | undefined;
@@ -634,7 +642,6 @@ export function AgentRuntimeThread({
   }, [heldCard]);
   const { slots } = rows;
   const { messages } = transcript;
-  const calls = useMemo(() => callTurns(messages), [messages]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is
@@ -754,8 +761,8 @@ export function AgentRuntimeThread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
+        {...activity}
         announceAs={announceAs}
-        callTurns={calls}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}
@@ -769,6 +776,7 @@ export function AgentRuntimeThread({
         held={sendDisabled}
         historyPages={history.pages}
         initialPlace={initialPlace}
+        messages={messages}
         modes={modes}
         notice={notice}
         onPickMode={onPickMode}
@@ -783,8 +791,7 @@ export function AgentRuntimeThread({
         sessionId={sessionId}
         stop={stop}
         storedPending={storedPending}
-        subagents={subagents?.subagents}
-        subagentsRunningOmitted={subagents?.runningOmitted}
+        subagents={subagents}
         submittedAt={submittedAt}
         turn={turn}
       />

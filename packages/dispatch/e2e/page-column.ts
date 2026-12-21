@@ -3,7 +3,8 @@
  *  corner and the chord indicator are fixed to the window, and each must stand inside that column
  *  - the bar centred on it - meet none of the boxes beside the page, and be drawn under a dialog
  *  over it. The rows that read it are in `e2e/table-controls-interactions.e2e.ts`,
- *  `e2e/conversation.e2e.ts` and `e2e/issue-page-p.e2e.ts`. */
+ *  `e2e/conversation.e2e.ts` and `e2e/issue-page-p.e2e.ts`, and `e2e/agent-view-parts.e2e.ts`
+ *  reads the live view's activity pane and its pills' lists against the same column. */
 import { settledValue } from "./settled";
 import type { Page } from "./test";
 

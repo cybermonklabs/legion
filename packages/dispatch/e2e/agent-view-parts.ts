@@ -8,10 +8,15 @@
  *
  *  What the page draws is read through these hooks, which the view gives each part:
  *  - `[data-tool-call-id="<toolCallId>"]`: the element that draws one call, of any kind, and
- *    inside it the call's header, `[data-testid="agent-tool-header"]`, and the task card of each
- *    subagent the call started, `[data-subagent-id="<id>"]`;
- *  - `[data-testid="agent-pinned-plan"]` and `[data-testid="agent-pinned-subagents"]`: the two
- *    halves of the bar the view pins above its composer. */
+ *    inside it the call's header, `[data-testid="agent-tool-header"]`, or its row: a to-do
+ *    update's `[data-testid="agent-plan-row"]`, and each subagent's
+ *    `[data-testid="agent-subagent-row"][data-subagent-id="<id>"]`;
+ *  - `[data-testid="agent-tool-group-toggle"]`: the line a run of calls folds under;
+ *  - `[data-testid="agent-activity-pane"]`, and the pills `[data-testid="agent-todo-pill"]` and
+ *    `[data-testid="agent-subagents-pill"]` with the sheet `[data-testid="agent-activity-sheet"]`
+ *    they open below 768 px: where the view pins the to-do list and the subagents;
+ *  - `[data-testid="agent-subagent-page"]` and `[data-testid="agent-subagent-read-only"]`: a
+ *    subagent's own page and the bar in the message box's place while it is open. */
 
 import {
   AGENT_STREAM_PROTOCOL,
@@ -22,13 +27,15 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { MIN_PANE_WIDTH } from "../web/src/features/agent-view/workspace-width";
 import {
   BESIDE_SESSION_ID,
+  CHILD_ROWS,
+  CHILD_TRANSCRIPT,
   PARTS_IMAGE,
   PARTS_PICTURE,
   PARTS_SESSION_ID,
   type PartsConversation,
 } from "./agent-view-parts.frames";
 import { type FakeSession, setLiveSessions } from "./agents";
-import { baseUrl, publishAgentStreamFrame, userHeaders } from "./api";
+import { baseUrl, publishAgentStreamFrame, publishAgentStreamHistory, userHeaders } from "./api";
 import { settledValue } from "./settled";
 
 /** The tallest viewport a picture of the whole thread takes, under Chromium's capture limit. */
@@ -91,8 +98,9 @@ const BESIDE_FRAMES: readonly AgentStreamFrame[] = [
 /**
  * Lists both sessions (beside `others`, which a caller keeps listed) and sets what each answers
  * its replay with: the parts session the first state of `conversation`, with its `turn`, `plan`
- * and `subagents` frames in the replay's tail, as a publisher keeps them; and the image's one
- * piece, answered on a history request for its cursor.
+ * and `subagents` frames in the replay's tail, as a publisher keeps them; the image's one piece,
+ * answered on a history request for its cursor; and ChronicPerch's own rows, on one for its
+ * transcript's.
  */
 export async function seedParts(
   conversation: PartsConversation,
@@ -115,6 +123,7 @@ export async function seedParts(
     replayOf(BESIDE_SESSION_ID, BESIDE_FRAMES),
     "replay"
   );
+  await publishAgentStreamHistory(PARTS_SESSION_ID, CHILD_TRANSCRIPT, CHILD_ROWS);
   const piece: AgentStreamImagePiece = {
     frames: [],
     image: { data: PARTS_PICTURE },

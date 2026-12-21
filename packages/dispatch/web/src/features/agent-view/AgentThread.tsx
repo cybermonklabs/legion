@@ -15,7 +15,6 @@ import {
 import type {
   AgentStreamCommand,
   AgentStreamPlan,
-  AgentStreamSubagent,
   AgentStreamTurnFrame,
   MessageDeliveryMode,
 } from "@legion/contracts";
@@ -93,27 +92,31 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { ActivityPills } from "./ActivityPills";
 import {
   AGENT_EVENT_PART,
   AGENT_IMAGES_PART,
   type AgentEventData,
   type AgentEventKind,
+  type AgentStreamSubagentsFrame,
   type AgentToolArtifact,
+  type CallChild,
 } from "./conversation";
 import {
   DISPATCH_MESSAGE_PART,
   type DispatchMessageData,
+  type KeyedMessage,
   readDispatchMarks,
   turnKey,
 } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { PinnedBar } from "./PinnedBar";
 import { type AgentReads, AgentReadsContext } from "./parts/agent-reads";
 import { ImagesPart } from "./parts/image";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./parts/shell-output";
-import { SubagentTranscript } from "./parts/task-transcript";
+import { SubagentPage, SubagentReadOnlyBar } from "./parts/task-transcript";
+import { RunMemberBox, RunsProvider, useContinuedTurn } from "./parts/tool-group";
 import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { settleDraftAttachment } from "./settle-draft-attachment";
@@ -183,27 +186,18 @@ function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): Reac
  *  a message Dispatch holds (`StoredMessagePart`). */
 const SENDER_LINE = `mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`;
 
-/** A message delivered to the agent, or a runtime notice (`AgentEventData`): its sender, and its
- *  body, which folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS`
- *  characters. A delivered message reads as a card, a notice as a muted line. */
-function FoldedEvent({ data: { body, code, kind, source } }: { data: AgentEventData }): ReactNode {
+/** A message delivered to the agent (`AgentEventData`): its sender, and its body, which folds to
+ *  a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters, in a card. */
+function FoldedEvent({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const previewEnd = eventPreviewEnd(body);
   const foldable = previewEnd < body.length;
   const EventBodyTag = code ? "pre" : "div";
-  const delivered = kind === "delivered";
   return (
     <>
       <ReferenceHostIs host="diff">
-        <p
-          className={
-            delivered
-              ? SENDER_LINE
-              : "mb-1 text-xs font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
-          }
-          data-testid="agent-event-source"
-        >
+        <p className={SENDER_LINE} data-testid="agent-event-source">
           <EventWords cut={false} markdown={source} />
         </p>
         {body === "" ? null : (
@@ -226,10 +220,54 @@ function FoldedEvent({ data: { body, code, kind, source } }: { data: AgentEventD
           label={expanded ? "Hide full event" : "Show full event"}
           onToggle={() => setExpanded((open) => !open)}
           testId="agent-event-toggle"
-          textClassName={delivered ? textSecondaryOnSurface : textMutedOnCanvas}
+          textClassName={textSecondaryOnSurface}
         />
       ) : null}
     </>
+  );
+}
+
+/** A runtime notice (`AgentEventData`): one muted line that names what sent it, with the first
+ *  line of its words cut to the line, and its exact words one press away. */
+function NoticeLine({ data: { body, source } }: { data: AgentEventData }): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const first = body.split("\n").find((line) => line.trim() !== "") ?? "";
+  return (
+    <ReferenceHostIs host="diff">
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          className="shrink-0 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
+          data-testid="agent-event-source"
+        >
+          <EventWords cut={false} markdown={source} />
+        </span>
+        {expanded ? null : (
+          <TruncatedText className="min-w-0 flex-1" title={first}>
+            {first}
+          </TruncatedText>
+        )}
+        {body === "" ? null : (
+          <DisclosureToggle
+            controls={bodyId}
+            expanded={expanded}
+            label={expanded ? "Hide notice" : "Show notice"}
+            onToggle={() => setExpanded((open) => !open)}
+            testId="agent-event-toggle"
+            textClassName={textMutedOnCanvas}
+          />
+        )}
+      </div>
+      {body === "" ? null : (
+        <div
+          className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+          data-testid={expanded ? "agent-event-body" : undefined}
+          id={bodyId}
+        >
+          {expanded ? <EventWords cut={false} markdown={body} /> : null}
+        </div>
+      )}
+    </ReferenceHostIs>
   );
 }
 
@@ -276,8 +314,16 @@ function CompactionEvent({ data: { body, source } }: { data: AgentEventData }): 
 }
 
 /** A runtime event's or an Envoy card's words (`AgentEventData`), drawn by its kind. */
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
-  data.kind === "compaction" ? <CompactionEvent data={data} /> : <FoldedEvent data={data} />;
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) => {
+  switch (data.kind) {
+    case "compaction":
+      return <CompactionEvent data={data} />;
+    case "notice":
+      return <NoticeLine data={data} />;
+    default:
+      return <FoldedEvent data={data} />;
+  }
+};
 
 /** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
  *  given is a new object. */
@@ -297,15 +343,20 @@ const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
   notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,
 };
 
+/** An event row. A notice that a run of subagent calls holds (`thread-runs.ts`) draws in the
+ *  run's box, with no gap of its own above it. */
 function EventMessage({ kind, turn }: { kind: AgentEventKind; turn: string }): ReactNode {
+  const inRun = useContinuedTurn(turn);
   return (
     <div
-      className={EVENT_ROW[kind]}
+      className={inRun ? `min-w-0 text-xs ${textMutedOnCanvas}` : EVENT_ROW[kind]}
       data-event-kind={kind}
       data-message-id={turn}
       data-testid="agent-message-event"
     >
-      <MessagePrimitive.Parts components={EVENT_PARTS} />
+      <RunMemberBox member={`turn:${turn}`}>
+        <MessagePrimitive.Parts components={EVENT_PARTS} />
+      </RunMemberBox>
     </div>
   );
 }
@@ -501,6 +552,9 @@ function AssistantMessage(): ReactNode {
   // turn has, including one that writes nothing but prose.
   const running = useAuiState((state) => state.message.status?.type === "running");
   const turn = useTurnKey();
+  // A turn whose parts all carry on a run of calls draws inside the run's block: no gap, model or
+  // writing mark of its own, so a folded run stays one line (`thread-runs.ts`).
+  const continued = useContinuedTurn(turn);
   if (fromDispatch) {
     return (
       <div className="mt-4" data-message-id={turn} data-testid="agent-dispatch-reply">
@@ -512,12 +566,12 @@ function AssistantMessage(): ReactNode {
   }
   return (
     <div
-      className={`mt-4 text-sm ${textPrimaryOnCanvas}`}
+      className={`${continued ? "" : "mt-4"} text-sm ${textPrimaryOnCanvas}`}
       data-agent-turn="assistant"
       data-message-id={turn}
       data-testid="agent-message-assistant"
     >
-      {model === undefined ? null : (
+      {model === undefined || continued ? null : (
         <p
           className={`mb-1 truncate text-xs ${textMutedOnCanvas}`}
           data-testid="agent-message-model"
@@ -526,7 +580,7 @@ function AssistantMessage(): ReactNode {
           <TruncatedText>{model}</TruncatedText>
         </p>
       )}
-      {running ? (
+      {running && !continued ? (
         <p className={`mb-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-message-running">
           writing…
         </p>
@@ -1089,10 +1143,13 @@ export interface StopPresentation {
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
  *
- * Above the composer stands the pinned bar (`PinnedBar`): the session's current plan and the
- * subagents still running. Beside it is the view's one polite live region, which says a change of
- * the pinned plan's current entry, a subagent that has stopped, a turn that has ended and, once, a
- * question that waits for the person (`useLiveAnnouncement`).
+ * Above the composer stand the activity pills (`ActivityPills`) while the page draws no activity
+ * pane (`pills`): the session's to-do list and its subagents. Beside them is the view's one polite
+ * live region, which says a change of the to-do list's current entry, a subagent that has
+ * stopped, a turn that has ended and, once, a question that waits for the person
+ * (`useLiveAnnouncement`). A subagent's row opens that subagent's own page over the transcript
+ * (`openedSubagent`), which leaves the transcript, its place and the runs a person opened as they
+ * were, for the page's control back to them.
  *
  * The composer's groups are the message field, then Attach, the phone keyboard control, Send
  * and optional Stop, in that order. With the keyboard up the field owns a full-width row and
@@ -1106,7 +1163,6 @@ export interface StopPresentation {
  */
 export function AgentThread({
   announceAs,
-  callTurns,
   commands,
   composer,
   contentIds,
@@ -1120,11 +1176,15 @@ export function AgentThread({
   held,
   historyPages,
   initialPlace,
+  messages,
   modes,
   notice,
+  onOpenSubagent,
   onPickMode,
   onPlace,
+  openedSubagent,
   ownSendCount,
+  pills,
   placeholder,
   plan,
   replayCount,
@@ -1135,16 +1195,14 @@ export function AgentThread({
   stop,
   storedPending,
   subagents,
-  subagentsRunningOmitted,
   submittedAt,
   turn,
+  sessionName,
+  wide,
 }: {
   /** The name each announcement of the live region begins with, where the page shows more than
    *  one live view: the session's, as its pane's header shows it. */
   announceAs?: string | undefined;
-  /** The turn that holds each tool call, by call id (`callTurns` in `conversation.ts`), read
-   *  from the transcript the history controls were made with. */
-  callTurns?: ReadonlyMap<string, string> | undefined;
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
   commands: readonly AgentStreamCommand[] | undefined;
@@ -1203,13 +1261,26 @@ export function AgentThread({
   stop?: StopPresentation;
   storedPending?: boolean;
   /** The subagents the session started, from its newest `subagents` frame. */
-  subagents?: readonly AgentStreamSubagent[] | undefined;
-  /** The children that frame left out that have no recorded end, as it counts them. */
-  subagentsRunningOmitted?: number | undefined;
+  subagents?: AgentStreamSubagentsFrame | undefined;
   /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
   submittedAt?: RefObject<Event | undefined>;
   /** The session's newest report of whether a turn runs. */
   turn?: AgentStreamTurnFrame | undefined;
+  /** The thread as the runtime holds it, which the runs of calls are read from
+   *  (`RunsProvider`). */
+  messages: readonly KeyedMessage[];
+  /** The subagent whose own page stands over the transcript, if any. */
+  openedSubagent: CallChild | undefined;
+  /** Opens a subagent's own page, or, given none, closes it. */
+  onOpenSubagent: (child: CallChild | undefined) => void;
+  /** Whether the page draws the activity pills: while its activity pane is closed, or the view
+   *  is too narrow for it. */
+  pills: boolean;
+  /** Whether the view is 768 px wide or wider (`ACTIVITY_PANE_FITS_PX`): its pills then name the
+   *  current entry and open their lists as popovers, rather than as sheets. */
+  wide: boolean;
+  /** The session's name as the view's header shows it: what a subagent's page goes back to. */
+  sessionName: string;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -1237,73 +1308,6 @@ export function AgentThread({
     storedPending,
     viewport,
   });
-  // The turn whose card the view scrolls to once the turns hold it, the subagent whose starting
-  // call it reads earlier turns for, and the subagent whose own rows the bar shows because no turn
-  // of the history holds that call.
-  const [target, setTarget] = useState<{ subagent: string; turn: string } | null>(null);
-  const [seeking, setSeeking] = useState<AgentStreamSubagent | null>(null);
-  const [transcriptOf, setTranscriptOf] = useState<string | undefined>(undefined);
-  const selectSubagent = (subagent: AgentStreamSubagent) => {
-    setTranscriptOf(undefined);
-    const turn = callTurns?.get(subagent.toolCallId);
-    if (turn === undefined) {
-      setSeeking(subagent);
-    } else {
-      setSeeking(null);
-      setTarget({ subagent: subagent.id, turn });
-    }
-  };
-  // One read at a time, as a press of "Load earlier turns" makes it, each keeping the reader's
-  // place, until the turns hold the call or the history ends. A failed read ends the walk at its
-  // error line, which offers the retry, unless it failed before the walk read anything.
-  const seekReads = useRef({ inFlight: false, made: 0 });
-  useEffect(() => {
-    if (seeking === null) {
-      seekReads.current.made = 0;
-      return;
-    }
-    const turn = callTurns?.get(seeking.toolCallId);
-    if (turn !== undefined) {
-      setSeeking(null);
-      setTarget({ subagent: seeking.id, turn });
-      return;
-    }
-    if (earlierTurns?.kind === "waiting" || seekReads.current.inFlight) return;
-    if (earlierTurns?.kind !== "page") {
-      setSeeking(null);
-      setTranscriptOf(seeking.id);
-      return;
-    }
-    if (earlierTurns.error && seekReads.current.made > 0) {
-      setSeeking(null);
-      return;
-    }
-    if (earlierTurns.disabled) return;
-    const walk = seekReads.current;
-    walk.inFlight = true;
-    walk.made += 1;
-    void earlierTurns.load(follow.keepPlaceForPrepend).finally(() => {
-      walk.inFlight = false;
-    });
-  }, [callTurns, earlierTurns, follow.keepPlaceForPrepend, seeking]);
-  // The target's card, or its turn where the card is not drawn, once the thread draws the turn:
-  // assistant-ui holds a turn a commit after the transcript that named it, so while a target
-  // waits the view renders again as the turns it holds change.
-  useAuiState((state) => (target === null ? 0 : state.thread.messages.length));
-  useEffect(() => {
-    if (target === null || viewport === null) return;
-    const card = [...viewport.querySelectorAll<HTMLElement>("[data-subagent-id]")].find(
-      (element) => element.dataset.subagentId === target.subagent
-    );
-    // A turn the thread's window holds without drawing is an empty element of its height.
-    const turn = [...viewport.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-      (element) => element.dataset.messageId === target.turn && element.childElementCount > 0
-    );
-    const shown = card ?? turn;
-    if (shown === undefined) return;
-    placeInView(shown, { block: "center" });
-    setTarget(null);
-  });
   // The calls of a question waiting for the person (`AgentToolArtifact.question`), one string so
   // the selector compares by value.
   const asking = useAuiState((state) => {
@@ -1319,11 +1323,16 @@ export function AgentThread({
     return ids.join("\n");
   });
   const questions = useMemo(() => (asking === "" ? [] : asking.split("\n")), [asking]);
-  const announcement = useLiveAnnouncement({ plan, questions, subagents, turn }, announceAs);
-  const reads = useMemo<AgentReads>(
-    () => ({ sessionId, subagents, Transcript: SubagentTranscript }),
-    [sessionId, subagents]
+  const announcement = useLiveAnnouncement(
+    { plan, questions, subagents: subagents?.subagents, turn },
+    announceAs
   );
+  const reads = useMemo<AgentReads>(
+    () => ({ openSubagent: onOpenSubagent, sessionId }),
+    [onOpenSubagent, sessionId]
+  );
+  // A missing-turns line between two turns ends a run of calls, as any other row does.
+  const runBreaks = useMemo(() => new Set(gapControls?.keys()), [gapControls]);
   const windowed = useAuiState((state) =>
     windowsThread(state.thread.messages.length, earlierPages ?? 0)
   );
@@ -1399,21 +1408,24 @@ export function AgentThread({
         <ErrorBoundary region="this conversation" resetKey={resetKey}>
           {/* `relative` for the control below, which is the viewport's sibling and out of flow, so
             it changes neither `scrollHeight` nor `scrollTop`, the composer does not move, and it
-            can never cover the composer's controls. */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            {/* Above the scroller and outside it, so it stays in view however far the reader
+            can never cover the composer's controls; and for a subagent's own page, which stands
+            over the transcript and leaves it as it was. The runs are held here, above that
+            page, so a run a person opened is still open when they come back. */}
+          <RunsProvider breaks={runBreaks} messages={messages}>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              {/* Above the scroller and outside it, so it stays in view however far the reader
               scrolls, and the viewport's first element child is still the transcript the follow
               hook measures. assistant-ui's own `thread.isEmpty` decides it, as it decides the
               empty slot below, so exactly one of the two says why while the session does not
               answer. `contentIds` would not do: they carry a transcript one commit before
               assistant-ui applies it in a passive effect (`useExternalStoreRuntime`), and for that
               commit the line showed beside the empty slot. */}
-            {notice === undefined || threadEmpty ? null : (
-              <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
-                {notice}
-              </p>
-            )}
-            {/* `mt-3`: the scroller clips a turn at its top edge, and without a gap that clipped
+              {notice === undefined || threadEmpty ? null : (
+                <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
+                  {notice}
+                </p>
+              )}
+              {/* `mt-3`: the scroller clips a turn at its top edge, and without a gap that clipped
               line sat against the page's note above it and read as overlapping text. `pl-1`
               matches `pr-1` for the same reason on the left: a turn's numbered list hangs its
               marker outside the list's content box, and the scroller clipped its first digit.
@@ -1437,111 +1449,132 @@ export function AgentThread({
               Firefox's for any such box, and every engine's where the turns hold no control - and
               that stop is how a keyboard reader scrolls turns of prose with no control among
               them. */}
-            <ThreadPrimitive.Viewport
-              aria-label="Transcript"
-              autoScroll={false}
-              className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
-              // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
-              data-live-thread=""
-              data-testid="agent-thread"
-              // iOS Safari takes no focus from a text box on a tap of plain text, so the box keeps
-              // the keyboard up until the tap blurs it.
-              onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-              ref={setViewport}
-              role="region"
-              scrollToBottomOnInitialize={false}
-              scrollToBottomOnRunStart={false}
-              scrollToBottomOnThreadSwitch={false}
-            >
-              {/* The flow root contains the turns' margins. The viewport's reserve is not part
+              <ThreadPrimitive.Viewport
+                inert={openedSubagent === undefined ? undefined : true}
+                aria-label="Transcript"
+                autoScroll={false}
+                className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
+                // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
+                data-live-thread=""
+                data-testid="agent-thread"
+                // iOS Safari takes no focus from a text box on a tap of plain text, so the box keeps
+                // the keyboard up until the tap blurs it.
+                onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+                ref={setViewport}
+                role="region"
+                scrollToBottomOnInitialize={false}
+                scrollToBottomOnRunStart={false}
+                scrollToBottomOnThreadSwitch={false}
+              >
+                {/* The flow root contains the turns' margins. The viewport's reserve is not part
                 of the transcript, so it stays outside this wrapper.
                 `atLiveEnd` needs the fractional box difference to match the transcript's
                 `scrollTop` range. Do not add vertical padding, a border or a horizontal
                 scrollbar to the viewport. Do not apply a scale transform to the viewport
                 or its ancestors. */}
-              <div className="flow-root">
-                {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
-                  <EarlierTurnsControl
-                    control={earlierTurns}
-                    keepPlace={follow.keepPlaceForPrepend}
-                  />
-                ) : earlierTurns?.kind === "unavailable" ? (
-                  <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
-                    This session cannot send earlier turns.
-                  </p>
-                ) : null}
-                <ThreadPrimitive.Empty>
-                  {/* Why there is nothing here is the page's to say: a session that cannot stream
+                <div className="flow-root">
+                  {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+                    <EarlierTurnsControl
+                      control={earlierTurns}
+                      keepPlace={follow.keepPlaceForPrepend}
+                    />
+                  ) : earlierTurns?.kind === "unavailable" ? (
+                    <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                      This session cannot send earlier turns.
+                    </p>
+                  ) : null}
+                  <ThreadPrimitive.Empty>
+                    {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
                     promise. */}
-                  <p
-                    className={`mt-6 text-sm ${textMutedOnCanvas}`}
-                    data-testid="agent-thread-empty"
-                    {...{
-                      elementtiming:
-                        firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
-                    }}
-                  >
-                    {empty}
-                  </p>
-                </ThreadPrimitive.Empty>
-                <SendControls.Provider value={sends}>
-                  <SendAgainContext.Provider
-                    value={sendAgain === undefined ? null : { ...sendAgain, held }}
-                  >
-                    <GapLines.Provider value={gapControls}>
-                      {windowed ? (
-                        <ThreadWindow
-                          components={TURN_COMPONENTS}
-                          place={heldPlace}
-                          target={target?.turn}
-                          viewport={viewport}
-                        />
-                      ) : (
-                        <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
-                      )}
-                    </GapLines.Provider>
-                  </SendAgainContext.Provider>
-                </SendControls.Provider>
-              </div>
-            </ThreadPrimitive.Viewport>
-            {follow.atEnd ? null : (
-              <button
-                className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-                data-testid="jump-to-latest"
-                onClick={follow.jumpToEnd}
-                ref={jumpRef}
-                type="button"
-              >
-                Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-              </button>
-            )}
-          </div>
+                    <p
+                      className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                      data-testid="agent-thread-empty"
+                      {...{
+                        elementtiming:
+                          firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                      }}
+                    >
+                      {empty}
+                    </p>
+                  </ThreadPrimitive.Empty>
+                  <SendControls.Provider value={sends}>
+                    <SendAgainContext.Provider
+                      value={sendAgain === undefined ? null : { ...sendAgain, held }}
+                    >
+                      <GapLines.Provider value={gapControls}>
+                        {windowed ? (
+                          <ThreadWindow
+                            components={TURN_COMPONENTS}
+                            place={heldPlace}
+                            viewport={viewport}
+                          />
+                        ) : (
+                          <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
+                        )}
+                      </GapLines.Provider>
+                    </SendAgainContext.Provider>
+                  </SendControls.Provider>
+                </div>
+              </ThreadPrimitive.Viewport>
+              {follow.atEnd || openedSubagent !== undefined ? null : (
+                <button
+                  className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+                  data-testid="jump-to-latest"
+                  onClick={follow.jumpToEnd}
+                  ref={jumpRef}
+                  type="button"
+                >
+                  Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
+                </button>
+              )}
+              {openedSubagent === undefined ? null : (
+                <SubagentPage
+                  child={openedSubagent}
+                  front={front}
+                  key={openedSubagent.id}
+                  live={subagents?.subagents.find((each) => each.id === openedSubagent.id)}
+                  onBack={() => onOpenSubagent(undefined)}
+                  parentName={sessionName}
+                  sessionId={sessionId}
+                  subagents={subagents?.subagents}
+                />
+              )}
+            </div>
+          </RunsProvider>
         </ErrorBoundary>
         {/* Outside the transcript's boundary and with one of its own, so neither takes the
             other, nor the composer, with it. */}
-        <ErrorBoundary region="the pinned plan and subagents" resetKey={resetKey}>
-          <PinnedBar
-            loading={seeking?.id}
-            onCloseTranscript={() => setTranscriptOf(undefined)}
-            onSelect={selectSubagent}
-            plan={plan}
-            sessionId={sessionId}
-            subagents={subagents}
-            subagentsRunningOmitted={subagentsRunningOmitted}
-            transcriptOf={transcriptOf}
-          />
-        </ErrorBoundary>
+        {pills ? (
+          <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
+            <ActivityPills
+              onOpenSubagent={onOpenSubagent}
+              plan={plan}
+              subagents={subagents}
+              wide={wide}
+            />
+          </ErrorBoundary>
+        ) : null}
         <p aria-live="polite" className="sr-only" data-testid="agent-live-announcer" role="status">
           {announcement}
         </p>
+        {openedSubagent === undefined ? null : (
+          <SubagentReadOnlyBar
+            title={
+              subagents?.subagents.find((each) => each.id === openedSubagent.id)?.title ??
+              openedSubagent.title
+            }
+          />
+        )}
         {/* The trigger root always wraps the composer, so commands arriving or going never
           remounts the input under the person's caret. The form stays the composer's one box,
           `relative`, so the command list is anchored to it and the whole composer is what a
-          layout measures. */}
+          layout measures. While a subagent's own page is open the composer is hidden, kept with
+          its draft: what is typed there goes to this session, not the one the reader looks at. */}
         <ComposerPrimitive.Unstable_TriggerPopoverRoot>
           <ComposerPrimitive.Root
             className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
+            hidden={openedSubagent !== undefined}
             data-testid="agent-composer"
             onClickCapture={sendPress.onClickCapture}
             // The input is assistant-ui's own, so the paste and the drop are taken here, where

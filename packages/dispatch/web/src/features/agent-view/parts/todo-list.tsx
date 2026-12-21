@@ -43,7 +43,7 @@ import type { ReactNode } from "react";
 
 import { inlineWarningText, textMutedOnCanvas } from "../../../theme/classes";
 import { textPrimaryOnCanvas } from "../../../theme/shell-classes";
-import { planProgress } from "../plan-subagents";
+import { progressWords } from "../plan-subagents";
 import { LeftOut } from "./left-out";
 import { PLAN_STATUS_WORDS } from "./status-words";
 
@@ -119,20 +119,31 @@ function phaseRuns(entries: readonly AgentStreamPlanEntry[]): PhaseRun[] {
 }
 
 /** A to-do list whole: under `title`, where it has one, how many of its counted entries are done
- *  (an abandoned one is not counted), and each entry with its status in words, under its phase
- *  where it has one. */
-export function TodoList({ plan, title }: { plan: AgentStreamPlan; title?: string }): ReactNode {
-  const { counted, done } = planProgress(plan);
+ *  (an abandoned one is not counted), unless the place it stands says that already
+ *  (`progress`), and each entry with its status in words, under its phase where it has one. */
+export function TodoList({
+  plan,
+  progress = true,
+  title,
+}: {
+  plan: AgentStreamPlan;
+  progress?: boolean;
+  title?: string;
+}): ReactNode {
   return (
     <div className="flex w-full flex-col gap-2" data-slot="todo-list" data-testid="agent-todo-list">
-      <div className="flex items-start justify-between gap-3">
-        {title === undefined ? null : (
-          <span className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{title}</span>
-        )}
-        <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
-          {done} of {counted} done
-        </span>
-      </div>
+      {title === undefined && !progress ? null : (
+        <div className="flex items-start justify-between gap-3">
+          {title === undefined ? null : (
+            <span className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{title}</span>
+          )}
+          {progress ? (
+            <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
+              {progressWords(plan)}
+            </span>
+          ) : null}
+        </div>
+      )}
       <ul className="flex flex-col gap-1">
         {phaseRuns(plan.entries).map((run, index) =>
           // An entry is keyed by the id its runtime keeps for it (Claude Code's task id); Oh My

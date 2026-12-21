@@ -1,40 +1,29 @@
-import {
-  type MessagePrimitive,
-  type ToolCallMessagePartProps,
-  useAuiState,
-} from "@assistant-ui/react";
-import type {
-  AgentStreamQuestion,
-  AgentStreamToolKind,
-  AgentStreamToolStatus,
-} from "@legion/contracts";
+import type { ToolCallMessagePartProps } from "@assistant-ui/react";
+import type { AgentStreamQuestion, AgentStreamToolKind } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 
 import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions, type QuestionForm } from "../native-question";
+import { PlanRow, SubagentCall } from "./activity-rows";
 import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
-import { TOOL_STATUS_WORDS } from "./status-words";
-import { SubagentList } from "./subagent-list";
-import { TaskCard } from "./task-card";
 import { TerminalBlock } from "./terminal-block";
-import { TodoList } from "./todo-list";
 import { ToolFallback, ToolFallbackResult } from "./tool-fallback";
-import { ToolGroup } from "./tool-group";
+import { RunMemberBox } from "./tool-group";
 
-/** What each kind is called in a call's header and in a run of calls. */
+/** What each kind is called in a call's header. */
 export const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
   edit: "Edit",
   execute: "Run",
   fetch: "Fetch",
   other: "Tool",
-  plan: "To-do list",
+  plan: "To-do",
   question: "Question from the agent",
   read: "Read",
   search: "Search",
-  subagent: "Subagents",
+  subagent: "Subagent",
 };
 
 /** What a part that `toThreadMessages` did not make carries: no kind and no status known. */
@@ -45,71 +34,6 @@ function artifactOf(artifact: unknown): AgentToolArtifact {
   return (artifact as AgentToolArtifact | undefined) ?? NO_ARTIFACT;
 }
 
-/** The kinds whose consecutive calls fold into one run. A to-do list, the subagents a call
- *  starts and a question waiting for the person each stay in view on their own. */
-const RUN_KINDS = ["read", "edit", "search", "execute", "fetch", "other"] as const;
-
-type ToolRunKey = `group-${(typeof RUN_KINDS)[number]}`;
-
-/** `MessagePrimitive.GroupedParts`' grouping: consecutive calls of one kind of `RUN_KINDS` form a
- *  run, and every other part stands on its own. */
-export const groupToolRuns: MessagePrimitive.GroupedParts.Props<ToolRunKey>["groupBy"] = (part) => {
-  if (part.type !== "tool-call") return null;
-  const { kind } = artifactOf(part.artifact);
-  const run = RUN_KINDS.find((known) => known === kind);
-  return run === undefined ? null : [`group-${run}`];
-};
-
-export function isToolRun(part: {
-  readonly type: string;
-}): part is MessagePrimitive.GroupedParts.GroupPart<ToolRunKey> {
-  return RUN_KINDS.some((kind) => part.type === `group-${kind}`);
-}
-
-/** The order a run's statuses are counted in. */
-const SUMMARY_ORDER: readonly AgentStreamToolStatus[] = [
-  "failed",
-  "in_progress",
-  "pending",
-  "incomplete",
-  "completed",
-];
-
-/** A run of calls of one kind (`groupToolRuns`): `Read ×4` and how many of them stand in each
- *  status, in words. */
-export function ToolRun({
-  children,
-  group,
-}: {
-  children: ReactNode;
-  group: MessagePrimitive.GroupedParts.GroupPart<ToolRunKey>;
-}): ReactNode {
-  const kind = RUN_KINDS.find((known) => group.type === `group-${known}`) ?? "other";
-  // One string, for `useAuiState`'s `Object.is`: the run's statuses in its order.
-  const statuses = useAuiState((state) =>
-    group.indices
-      .map((index) => {
-        const part = state.message.parts[index];
-        return part?.type === "tool-call" ? artifactOf(part.artifact).status : "pending";
-      })
-      .join(" ")
-  );
-  const counted = statuses.split(" ");
-  const summary = SUMMARY_ORDER.flatMap((status) => {
-    const count = counted.filter((each) => each === status).length;
-    return count === 0 ? [] : [`${count} ${TOOL_STATUS_WORDS[status]}`];
-  }).join(" · ");
-  return (
-    <ToolGroup
-      count={group.indices.length}
-      label={`${KIND_WORDS[kind]} ×${group.indices.length}`}
-      summary={summary}
-    >
-      {children}
-    </ToolGroup>
-  );
-}
-
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
   return (
     <>
@@ -117,7 +41,6 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       {question.choices.length === 0 ? null : (
         <ul className="list-disc pl-6">
           {question.choices.map((choice, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a choice has no id and may repeat another's words; the question's list never changes order.
             <li key={index}>{choice}</li>
           ))}
         </ul>
@@ -132,7 +55,6 @@ function FormWords({ form }: { form: QuestionForm }): ReactNode {
   return (
     <>
       {form.questions.map((question, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a question has no id and may repeat another's words; the form's list never changes order.
         <QuestionWords key={index} question={question} />
       ))}
       <LeftOut count={form.omitted} item={["question", "questions"]} />
@@ -228,48 +150,27 @@ function EditBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
   );
 }
 
-/** What a subagent call asked for, where no subagent of it is known, each task in a task card
- *  with no state, then how many tasks its publisher left out: the call's own status says nothing
- *  of its children's, and a page whose server relays no `subagents` frame never learns one. A call
- *  that failed or ended incomplete draws neither, since none of its tasks will start. Then what
- *  it answered. */
-function SubagentBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
-  const view =
-    artifact.subagents === undefined &&
-    artifact.view?.kind === "subagent" &&
-    artifact.status !== "failed" &&
-    artifact.status !== "incomplete"
-      ? artifact.view
-      : undefined;
+/**
+ * One call, drawn by its kind (`AgentToolArtifact.kind`), never by its tool's name: the terminal
+ * for execute, the diff for edit, a to-do row for plan, its subagents' rows for subagent, the
+ * question for question, and the generic tool view for every other kind and for a call with
+ * none. Its header names the kind and then the call's title, or its tool's name where an older
+ * publisher sent no title; a call with no kind is headed by its tool's name. The one name read
+ * for what to draw is `ask`, an older Oh My Pi plugin's question, which sends no kind
+ * (`AgentToolArtifact.question`). A call that is a member of a run draws in the run's box
+ * (`RunMemberBox`).
+ */
+export function ToolPart(
+  props: Pick<ToolCallMessagePartProps, "argsText" | "artifact" | "toolCallId" | "toolName">
+): ReactNode {
   return (
-    <>
-      {view === undefined || view.tasks.length === 0 ? null : (
-        <div className="flex w-full flex-col gap-2" data-slot="subagent-list">
-          {view.tasks.map((task, index) => (
-            <TaskCard
-              // biome-ignore lint/suspicious/noArrayIndexKey: a task the call asked for has no id until its runtime starts a child for it, and the call's list never changes order.
-              key={index}
-              subagent={task}
-            />
-          ))}
-        </div>
-      )}
-      <LeftOut count={view?.omitted} item={["task", "tasks"]} />
-      <ToolFallbackResult output={artifact.output} />
-    </>
+    <RunMemberBox member={`call:${props.toolCallId}`}>
+      <ToolCall {...props} />
+    </RunMemberBox>
   );
 }
 
-/**
- * One call, drawn by its kind (`AgentToolArtifact.kind`), never by its tool's name: the terminal
- * for execute, the diff for edit, the to-do card for plan, the subagents' task cards for
- * subagent, the question for question, and the generic tool view for every other kind and for a
- * call with none. Its header names the kind and then the call's title, or its tool's name where
- * an older publisher sent no title; a call with no kind is headed by its tool's name. The one
- * name read for what to draw is `ask`, an older Oh My Pi plugin's question, which sends no kind
- * (`AgentToolArtifact.question`).
- */
-export function ToolPart({
+function ToolCall({
   argsText,
   artifact: raw,
   toolCallId,
@@ -299,36 +200,14 @@ export function ToolPart({
       return (
         <ToolFallback {...call} body={<EditBody artifact={artifact} />} label={KIND_WORDS.edit} />
       );
-    case "plan": {
-      const plan =
-        artifact.resultView?.kind === "plan"
-          ? artifact.resultView.plan
-          : artifact.view?.kind === "plan"
-            ? artifact.view.plan
-            : undefined;
-      return (
-        <ToolFallback
-          {...call}
-          body={plan === undefined ? undefined : <TodoList plan={plan} />}
-          defaultOpen={plan !== undefined}
-          label={KIND_WORDS.plan}
-        />
-      );
-    }
+    case "plan":
+      return <PlanRow argsText={argsText} artifact={artifact} toolCallId={toolCallId} />;
     case "subagent":
       return (
-        <ToolFallback
-          {...call}
-          after={
-            <>
-              {artifact.subagents === undefined ? null : (
-                <SubagentList subagents={artifact.subagents} />
-              )}
-              <LeftOut count={artifact.subagentsOmitted} item={["subagent", "subagents"]} />
-            </>
-          }
-          body={<SubagentBody artifact={artifact} />}
-          label={KIND_WORDS.subagent}
+        <SubagentCall
+          call={{ argsText, artifact, toolCallId }}
+          fallback={<ToolFallback {...call} label={KIND_WORDS.subagent} />}
+          toolName={toolName}
         />
       );
     case undefined:

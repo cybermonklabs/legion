@@ -1011,7 +1011,7 @@ test("a control the focus reaches in a panel opened from inside a panel stands w
 /** A panel cut to the window as the shared list's is: a text box stuck to its top, twelve rows
  *  and a foot stuck to its bottom, or with `parts` false the twelve rows alone. It opens with the
  *  focus left where it is: nothing here reads where the focus goes. */
-function FlooredPanel({ parts }: { parts: boolean }) {
+function FlooredPanel({ over = false, parts }: { over?: boolean; parts: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
@@ -1026,6 +1026,7 @@ function FlooredPanel({ parts }: { parts: boolean }) {
           focusOnOpen={false}
           label="Labels"
           onDismiss={() => setOpen(false)}
+          over={over}
           role="dialog"
         >
           {parts ? (
@@ -1137,9 +1138,13 @@ function layOutWindow(
 
 /** Opens `FlooredPanel` in the window `layout` lays out, and answers where its panel stands: its
  *  top, the height it is cut to ("none" where it is not cut), and how far the page scrolled. */
-async function openFloored(layout: WindowLayout, parts = true): Promise<[string, string, number]> {
+async function openFloored(
+  layout: WindowLayout,
+  parts = true,
+  over = false
+): Promise<[string, string, number]> {
   const user = userEvent.setup();
-  const view = render(<FlooredPanel parts={parts} />);
+  const view = render(<FlooredPanel over={over} parts={parts} />);
   const trigger = screen.getByRole("button", { name: "Labels" });
   const laid = layOutWindow(trigger, layout, parts);
   try {
@@ -1250,6 +1255,21 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     ["148px", "444px", 0],
     // Cut to the room over it, from the window's 8 px margin.
     ["8px", "388px", 0],
+  ]);
+});
+
+// The live view's pills stand just above the message box, so their lists open over them, as
+// Paseo's do, wherever there is room over the pill, and fall back to the usual sides where not.
+test("a panel that asks to open over its anchor does so where the room over it holds it, and goes under it where it does not", async () => {
+  const placed = [
+    // 744 px under the trigger and 92 over it: no room over it for all 652 px.
+    await openFloored({ height: 900, pageEnd: 400, top: 100 }, true, true),
+    // 444 px under it and 688 over it: room over it.
+    await openFloored({ height: 1200, pageEnd: 400, top: 700 }, true, true),
+  ];
+  expect(placed).toEqual([
+    ["148px", "none", 0],
+    ["44px", "none", 0],
   ]);
 });
 

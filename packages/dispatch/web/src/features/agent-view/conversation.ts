@@ -6,6 +6,7 @@ import type {
   AgentStreamMessage,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamStartedChild,
   AgentStreamSubagent,
   AgentStreamToolCallView,
   AgentStreamToolKind,
@@ -24,7 +25,7 @@ import {
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules";
-import { dispatchMetadata, type KeyedMessage, messageKey } from "./dispatch-marks";
+import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { type RenderableFrame, readRenderableFrame } from "./renderable-frame";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make
@@ -429,13 +430,14 @@ export const AGENT_EVENT_PART = "agent-event";
 export type AgentEventKind = "delivered" | "notice" | "compaction";
 
 /** A runtime event or an Envoy card, read once from its frame: what kind of row it draws as, the
- *  sender heading, the body under it, and whether that body is a card's fenced block, which draws
- *  as code. */
+ *  sender heading, the body under it, whether that body is a card's fenced block, which draws
+ *  as code, and, on a notice about subagents, the ids of the children it is about. */
 export interface AgentEventData {
   readonly kind: AgentEventKind;
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
+  readonly subagentIds?: readonly string[];
 }
 
 /** The name of the data part a message's images become (`AgentImagesData`), after its other
@@ -464,12 +466,11 @@ export interface AgentToolArtifact {
   readonly isError: boolean;
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
-  /** The subagents the call started, from the conversation's `subagents` slot: those that name
-   *  the call, then those its result lists that name another. */
-  readonly subagents?: readonly AgentStreamSubagent[];
-  /** The children its result lists that the view was not sent: those the `subagents` slot does
-   *  not hold, and those the result itself left out. */
-  readonly subagentsOmitted?: number;
+  /** The children the call started, each as its row draws it (`callChildren`). */
+  readonly children?: readonly CallChild[];
+  /** The children its result lists that the view was sent nothing of, and those the result
+   *  itself left out. */
+  readonly childrenOmitted?: number;
   /** Set on a call that puts a question to the person: a `question` call, or an older Oh My Pi
    *  plugin's `ask` call (`byName`), which sends no kind and is the one call the view knows by its
    *  tool's name. `waiting` while it waits for the person: its status is pending or in progress
@@ -517,7 +518,7 @@ function toolArtifact(
   result: AgentStreamToolResult | undefined,
   turnEnded: boolean,
   streaming: boolean,
-  children: CallSubagents | undefined
+  children: CallChildren | undefined
 ): AgentToolArtifact {
   const status = callStatus(part, result, turnEnded);
   const byName = part.kind === undefined && part.toolName === "ask";
@@ -533,12 +534,12 @@ function toolArtifact(
     ...(result?.view === undefined ? {} : { resultView: result.view }),
     ...(result?.images === undefined ? {} : { images: result.images }),
     ...(result?.imagesOmitted === undefined ? {} : { imagesOmitted: result.imagesOmitted }),
-    ...(children === undefined || children.subagents.length === 0
+    ...(children === undefined || children.children.length === 0
       ? {}
-      : { subagents: children.subagents }),
+      : { children: children.children }),
     ...(children === undefined || children.omitted === 0
       ? {}
-      : { subagentsOmitted: children.omitted }),
+      : { childrenOmitted: children.omitted }),
     ...(part.kind === "question" || byName
       ? {
           question: {
@@ -550,32 +551,66 @@ function toolArtifact(
   };
 }
 
-interface CallSubagents {
-  readonly subagents: readonly AgentStreamSubagent[];
+/** A child a subagent call started, as its row draws it: its title, its kind of agent, its state
+ *  and the cursor of its own transcript, where its runtime records one. */
+export type CallChild = AgentStreamStartedChild;
+
+interface CallChildren {
+  readonly children: readonly CallChild[];
   readonly omitted: number;
 }
 
-/** The subagents of the call `toolCallId`: those that name it, then those `result` lists by id
- *  that name another call. Its count of children left out compares the ids `result` lists with the
- *  ids the slot holds, and adds those the result itself left out: it counts what the frames hold,
- *  not whether a child runs. Undefined where the session sent no `subagents` slot, whose children
- *  the view never draws. */
-function callSubagents(
+/** A child as the `subagents` frame holds it, with the kind and cursor its call's result sent
+ *  where the frame's entry lacks them: the frame's state is the newer one. */
+function liveChild(
+  live: AgentStreamSubagent,
+  sent: AgentStreamStartedChild | undefined
+): CallChild {
+  const agent = live.agent ?? sent?.agent;
+  const transcript = live.transcript ?? sent?.transcript;
+  return {
+    id: live.id,
+    state: live.state,
+    title: live.title,
+    ...(agent === undefined ? {} : { agent }),
+    ...(transcript === undefined ? {} : { transcript }),
+  };
+}
+
+/**
+ * The children of the call `toolCallId`, in the order its result lists them, then those of the
+ * `subagents` frame that name the call and the result does not list. Each listed child is drawn
+ * from the frame where the frame holds it, else from the entry the result sent for it
+ * (`started`), which keeps its title and last state once the frame has dropped it; a listed child
+ * neither holds is counted as left out, with those the result itself left out. Undefined where
+ * the view was sent neither a frame nor a result that names a child, whose rows are then the
+ * tasks the call asked for.
+ */
+function callChildren(
   toolCallId: string,
   result: AgentStreamToolResult | undefined,
   slot: readonly AgentStreamSubagent[] | undefined
-): CallSubagents | undefined {
-  if (slot === undefined) return undefined;
-  const own = slot.filter((child) => child.toolCallId === toolCallId);
-  if (result?.view?.kind !== "subagent") return { omitted: 0, subagents: own };
-  const listed = new Set(result.view.children);
-  const others = slot.filter((child) => child.toolCallId !== toolCallId && listed.has(child.id));
-  const held = new Set(slot.map((child) => child.id));
-  const missing = result.view.children.filter((id) => !held.has(id)).length;
-  return {
-    omitted: missing + (result.view.omitted ?? 0),
-    subagents: others.length === 0 ? own : [...own, ...others],
-  };
+): CallChildren | undefined {
+  const view = result?.view?.kind === "subagent" ? result.view : undefined;
+  if (slot === undefined && view?.started === undefined) return undefined;
+  const live = new Map(slot?.map((child) => [child.id, child]));
+  const sent = new Map(view?.started?.map((child) => [child.id, child]));
+  const children: CallChild[] = [];
+  let omitted = view?.omitted ?? 0;
+  for (const id of view?.children ?? []) {
+    const held = live.get(id);
+    const started = sent.get(id);
+    if (held !== undefined) children.push(liveChild(held, started));
+    else if (started !== undefined) children.push(started);
+    else omitted += 1;
+  }
+  const listed = new Set(view?.children);
+  for (const child of slot ?? []) {
+    if (child.toolCallId === toolCallId && !listed.has(child.id)) {
+      children.push(liveChild(child, undefined));
+    }
+  }
+  return { children, omitted };
 }
 
 /** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
@@ -646,6 +681,7 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
         code: false,
         kind: message.eventKind === "compaction" ? "compaction" : "notice",
         source: first || "Conversation event:",
+        ...(message.subagentIds === undefined ? {} : { subagentIds: message.subagentIds }),
       };
     }
   }
@@ -733,7 +769,7 @@ export function toThreadMessages(
                   result,
                   noTurnRuns || later[index] === true,
                   message.streaming === true,
-                  callSubagents(part.toolCallId, result, slot)
+                  callChildren(part.toolCallId, result, slot)
                 ),
                 toolCallId: part.toolCallId,
                 toolName: part.toolName,
@@ -763,21 +799,6 @@ export function toThreadMessages(
         : {}),
     };
   });
-}
-
-/** The turn each tool call stands in, by call id: the key (`messageKey`) of the message whose
- *  part it is. What the pinned bar asks whether a subagent's starting call is loaded. */
-export function callTurns(messages: readonly KeyedMessage[]): ReadonlyMap<string, string> {
-  const turns = new Map<string, string>();
-  for (const message of messages) {
-    if (typeof message.content === "string") continue;
-    for (const part of message.content) {
-      if (part.type === "tool-call" && part.toolCallId !== undefined) {
-        turns.set(part.toolCallId, messageKey(message));
-      }
-    }
-  }
-  return turns;
 }
 
 /**

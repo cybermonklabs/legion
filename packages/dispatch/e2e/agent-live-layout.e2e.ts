@@ -201,8 +201,10 @@ test("the live view's header holds the back link, the name, the live state and a
 
 // One row under the message box holds its parts, and at a laptop width it is one line:
 // every part of it shares that line, and the directory - the one part that stretches - is what
-// gives way when there is not room for all of it. The width is set here for every project, so
-// this row reads the same claim wherever it runs and carries no phone tag.
+// gives way when there is not room for all of it. The box has that width with the activity pane
+// closed: open, the pane takes 320 px of the view beside the box as well as the transcript (the
+// row after this one reads the row there). The width is set here for every project, so this row
+// reads the same claim wherever it runs and carries no phone tag.
 // SLOW(>=2s): a live view opened on the session's replay, then every part of the row measured
 // on screen.
 test("the row under the message box holds the facts and the controls on one line at 1440, shortening the directory first", async ({
@@ -217,6 +219,8 @@ test("the row under the message box holds the facts and the controls on one line
     await page.goto(livePath(ROW_ID));
     const row = footer(page);
     await expect(row).toBeVisible();
+    await frontLiveView(page).getByRole("button", { name: "Close the activity pane" }).click();
+    await expect(frontLiveView(page).getByTestId("agent-activity-pane")).toHaveCount(0);
 
     const parts = {
       delivery: row.getByTestId("agent-delivery-picker"),
@@ -250,6 +254,57 @@ test("the row under the message box holds the facts and the controls on one line
     for (const part of [parts.machine, parts.delivery, parts.model, parts.thinking]) {
       expect(await clipped(part), `${await part.getAttribute("data-testid")} was cut`).toBe(false);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// Beside the open activity pane the box is narrower than a laptop's, and the row may need two
+// lines: the directory still gives way first, every other part keeps its whole words, and a part
+// wraps only with the whole group it belongs to (the machine with its directory, the model with
+// its thinking), never one of a group's parts alone.
+// SLOW(>=2s): a live view opened on the session's replay, then every part of the row measured
+// on screen beside the pane.
+test("beside the activity pane at 1440, the row under the message box shortens the directory first and wraps only whole groups", async ({
+  browser,
+}) => {
+  await setLiveSessions([session(ROW_ID, "Builder")]);
+  await publishAgentStreamFrame(ROW_ID, replayOf(ROW_ID), "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(livePath(ROW_ID));
+    await expect(frontLiveView(page).getByTestId("agent-activity-pane")).toBeVisible();
+    const row = footer(page);
+    const parts = {
+      delivery: row.getByTestId("agent-delivery-picker"),
+      dir: row.getByTestId("agent-footer-dir"),
+      machine: row.getByTestId("agent-footer-machine"),
+      model: row.getByTestId("agent-model-picker"),
+      ring: row.getByTestId("agent-context-ring"),
+      thinking: row.getByTestId("agent-thinking-picker"),
+    };
+    for (const part of Object.values(parts)) {
+      await expect(part).toBeVisible();
+    }
+
+    const sameLine = (a: Box, b: Box) => Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+    const [machine, dir, model, thinking] = await Promise.all(
+      [parts.machine, parts.dir, parts.model, parts.thinking].map(boxOf)
+    );
+    expect(sameLine(machine, dir), "the machine and its directory split across lines").toBe(true);
+    expect(sameLine(model, thinking), "the model and its thinking split across lines").toBe(true);
+
+    const dirText = parts.dir.locator("span").first();
+    expect(await clipped(dirText)).toBe(true);
+    await expect(dirText).toHaveAttribute("title", LONG_DIR);
+    for (const part of [parts.machine, parts.delivery, parts.model, parts.thinking]) {
+      expect(await clipped(part), `${await part.getAttribute("data-testid")} was cut`).toBe(false);
+    }
+    const rowBox = await boxOf(row);
+    const paneBox = await boxOf(frontLiveView(page).getByTestId("agent-activity-pane"));
+    expect(rowBox.right, "the row runs under the pane").toBeLessThanOrEqual(paneBox.left);
   } finally {
     await context.close();
   }

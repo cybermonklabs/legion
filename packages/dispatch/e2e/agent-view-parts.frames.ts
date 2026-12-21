@@ -8,8 +8,10 @@
  *  DefiniteSparrow), beside one Claude Code subagent (`general-purpose`, keyed by its agent id).
  *
  *  The conversation stands in two states. In the first the last turn runs: its calls are pending
- *  or in progress. In the second the person has sent a later message and the `turn` frame says no
- *  turn runs, so each call of that turn that has no result has become incomplete.
+ *  or in progress. In the second the turn has ended: its last snapshot sends each of its calls
+ *  that has no result as incomplete, as every publisher sends a call with no result once its turn
+ *  ended (`settledCallStatus`, `packages/pi-shared/src/call-status.ts`), and the person's later
+ *  message and the `turn` frame that says no turn runs follow it.
  *
  *  Only types and the constants `main`'s contracts already export are imported, so a checkout of
  *  `main` can run the spec beside this file as the instrument's control. */
@@ -91,13 +93,17 @@ export const PARTS_PLAN: AgentStreamPlan = {
   ],
 };
 
-/** A subagent's own list, inside its task card. */
+/** A subagent's own list, pinned on its own page. */
 const CHILD_PLAN: AgentStreamPlan = {
   entries: [
     { content: "Run date", status: "completed" },
     { content: "Report the date", status: "in_progress" },
   ],
 };
+
+/** The history cursor of ChronicPerch's own transcript, which the page answers with its rows
+ *  (`seedParts`); DefiniteSparrow's runtime records none. */
+export const CHILD_TRANSCRIPT = "c:ChronicPerch";
 
 const READ_LINES = Array.from({ length: 30 }, (_, index) => `build step ${index + 1}: ok`);
 const LONG_COMMAND =
@@ -227,7 +233,16 @@ function sample(kind: AgentStreamToolKind, outcome: "completed" | "failed" | "op
       return {
         args: { i: title, op: "update", task: "Count its letters" },
         output: ok ? "Updated 5 tasks" : "todo: no task 7",
-        resultView: ok ? { kind: "plan", plan: PARTS_PLAN } : undefined,
+        resultView: ok
+          ? {
+              changes: [
+                { content: "Read a.txt", from: "in_progress", to: "completed" },
+                { content: "Count its letters", from: "pending", to: "in_progress" },
+              ],
+              kind: "plan",
+              plan: PARTS_PLAN,
+            }
+          : undefined,
         title,
         toolName: "todo",
         view: { kind: "plan" },
@@ -244,7 +259,25 @@ function sample(kind: AgentStreamToolKind, outcome: "completed" | "failed" | "op
         },
         output: ok ? "Spawned 2 background agents" : "task: the agent pool is full",
         resultView: ok
-          ? { children: ["ChronicPerch", "DefiniteSparrow"], kind: "subagent" }
+          ? {
+              children: ["ChronicPerch", "DefiniteSparrow"],
+              kind: "subagent",
+              started: [
+                {
+                  agent: "task",
+                  id: "ChronicPerch",
+                  state: "running",
+                  title: "Print the current date using bash",
+                  transcript: CHILD_TRANSCRIPT,
+                },
+                {
+                  agent: "task",
+                  id: "DefiniteSparrow",
+                  state: "running",
+                  title: "Print the hostname using bash",
+                },
+              ],
+            }
           : undefined,
         title,
         toolName: "task",
@@ -387,6 +420,47 @@ const SUBAGENT_IDS = {
   hostname: "DefiniteSparrow",
 } as const;
 
+/** ChronicPerch's own rows, as a page of its transcript holds them. */
+export const CHILD_ROWS: readonly AgentStreamFrame[] = [
+  {
+    kind: "message",
+    message: {
+      at: 1,
+      id: "c1",
+      parts: [{ text: "Print the current date using bash.", type: "text" }],
+      role: "user",
+      streaming: false,
+    },
+    seq: 1,
+    v: AGENT_STREAM_PROTOCOL,
+  },
+  {
+    kind: "message",
+    message: {
+      at: 2,
+      id: "c2",
+      parts: [{ text: "Thu Dec 18 08:47:01 UTC 2026", type: "text" }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 2,
+    v: AGENT_STREAM_PROTOCOL,
+  },
+];
+
+/** Two earlier `task` calls, in a turn of their own, each of which started one subagent that has
+ *  since ended and left the `subagents` frame: a run of subagent starts, which the notice of the
+ *  second one's end, tied to it by id, folds into. */
+export const RUN_CALL_IDS = ["run-task-1", "run-task-2"] as const;
+const RUN_CHILDREN = [
+  { id: "QuietLark", state: "completed", title: "Count the words of a.txt" },
+  { id: "BoldHeron", state: "completed", title: "Count the lines of a.txt" },
+] as const;
+
+/** The ids of the turn that holds the run, and of the notice that folds into it. */
+export const RUN_MESSAGE_ID = "a1b";
+export const RUN_NOTICE_ID = "e:async-result-1";
+
 /** The conversation's place in time: a turn every minute or so, the last one about three minutes
  *  before `now`, which is the moment the page's clock reads. */
 function timeline(now: number) {
@@ -394,12 +468,18 @@ function timeline(now: number) {
   return (minutes: number, seconds = 0) => start + minutes * 60_000 + seconds * 1_000;
 }
 
-function toolPart(call: (typeof ALL_CALLS)[number], startedAt?: number): ToolCallPart {
+/** The part of `call`, saying `status` where one is given: a call whose result has come says
+ *  none, since its result holds its status. */
+function toolPart(
+  call: (typeof ALL_CALLS)[number],
+  status?: AgentStreamToolStatus,
+  startedAt?: number
+): ToolCallPart {
   const { sample: sampled } = call;
   return {
     argsText: call.argsText,
     kind: call.kind,
-    ...(call.running === "completed" || call.running === "failed" ? {} : { status: call.running }),
+    ...(status === undefined ? {} : { status }),
     ...(startedAt === undefined ? {} : { startedAt }),
     title: sampled.title,
     toolCallId: call.id,
@@ -524,11 +604,54 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
     parts: [
       { text: REASONING, type: "reasoning" },
       { text: "I'll set up the to-do list first, then read the file.", type: "text" },
-      ...completed.map((call, index) => toolPart(call, at(0, 11 + index))),
+      ...completed.map((call, index) => toolPart(call, undefined, at(0, 11 + index))),
     ],
     role: "assistant",
   });
   const firstResults = completed.map((call, index) => resultOf(next(), call, at(0, 30 + index)));
+  const run = message(next(), {
+    at: at(1),
+    id: RUN_MESSAGE_ID,
+    model: "anthropic/claude-haiku-4-5",
+    parts: RUN_CALL_IDS.map((toolCallId, index) => ({
+      argsText: JSON.stringify({ tasks: [{ task: RUN_CHILDREN[index]?.title }] }, null, 2),
+      kind: "subagent",
+      title: "Starting a counter",
+      toolCallId,
+      toolName: "task",
+      type: "tool-call",
+    })),
+    role: "assistant",
+  });
+  const runResults: ResultFrame[] = RUN_CALL_IDS.map((toolCallId, index) => {
+    const started = RUN_CHILDREN[index];
+    if (started === undefined) throw new Error(`no child for ${toolCallId}`);
+    return {
+      kind: "tool-result",
+      result: {
+        at: at(1, 5 + index),
+        endedAt: at(1, 5 + index),
+        isError: false,
+        output: "Spawned 1 background agent",
+        status: "completed",
+        toolCallId,
+        toolName: "task",
+        view: { children: [started.id], kind: "subagent", started: [started] },
+      },
+      seq: next(),
+      v: AGENT_STREAM_PROTOCOL,
+    };
+  });
+  const runNotice = message(next(), {
+    at: at(1, 30),
+    id: RUN_NOTICE_ID,
+    parts: [
+      { text: "Oh My Pi background result:", type: "text" },
+      { text: "BoldHeron finished: a.txt holds 1 line.", type: "text" },
+    ],
+    role: "user",
+    subagentIds: [RUN_CHILDREN[1].id],
+  });
   const hook = message(next(), {
     at: at(2),
     id: "e:hook-context-1",
@@ -544,7 +667,7 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
     model: "anthropic/claude-haiku-4-5",
     parts: [
       { text: "Retrying with the paths the person named.", type: "text" },
-      ...failed.map((call, index) => toolPart(call, at(3, 1 + index))),
+      ...failed.map((call, index) => toolPart(call, undefined, at(3, 1 + index))),
     ],
     role: "assistant",
   });
@@ -603,7 +726,11 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
       parts: [
         { text: "Counting while the subagents run.", type: "text" },
         ...open.map((call, index) =>
-          toolPart(call, call.running === "in_progress" ? at(9, 1 + index) : undefined)
+          toolPart(
+            call,
+            streaming ? call.running : call.ended,
+            call.running === "in_progress" ? at(9, 1 + index) : undefined
+          )
         ),
       ],
       role: "assistant",
@@ -635,31 +762,16 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
       activity: "Printing current date",
       agent: "task",
       plan: CHILD_PLAN,
-      recentCalls: [
-        { kind: "read", status: "completed", title: "Reading the assignment", toolName: "read" },
-        { kind: "execute", status: "completed", title: "date", toolName: "bash" },
-        {
-          kind: "execute",
-          status: state === "running" ? "in_progress" : "completed",
-          title: "date -u",
-          toolName: "bash",
-        },
-      ],
       startedAt: at(0, 40),
       state,
       title: "Print the current date using bash",
       toolCount: 3,
-      ...(state === "completed"
-        ? { endedAt: at(1, 10), outcome: "Thu Dec 18 08:47:01 UTC 2026" }
-        : {}),
+      transcript: CHILD_TRANSCRIPT,
+      ...(state === "completed" ? { endedAt: at(1, 10) } : {}),
     });
   const hostname = child(SUBAGENT_IDS.hostname, TASK_CALL_ID, {
     activity: "Printing hostname",
     agent: "task",
-    recentCalls: [
-      { kind: "read", status: "completed", title: "Reading the assignment", toolName: "read" },
-      { kind: "execute", status: "in_progress", title: "hostname", toolName: "bash" },
-    ],
     startedAt: at(0, 41),
     state: "running",
     title: "Print the hostname using bash",
@@ -669,16 +781,11 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
     child(SUBAGENT_IDS.claude, CLAUDE_TASK_CALL_ID, {
       activity: "Reading report.md",
       agent: "general-purpose",
-      recentCalls: [
-        { kind: "read", status: "completed", title: "Reading report.md", toolName: "Read" },
-      ],
       startedAt: at(9, 30),
       state,
       title: "Check the date format in the report",
       toolCount: 1,
-      ...(state === "completed"
-        ? { endedAt: at(10), outcome: "The report's date is ISO 8601." }
-        : {}),
+      ...(state === "completed" ? { endedAt: at(10) } : {}),
     });
   const severalRunning: SubagentsFrame = {
     kind: "subagents",
@@ -717,6 +824,9 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
       person,
       first,
       ...firstResults,
+      run,
+      ...runResults,
+      runNotice,
       hook,
       second,
       ...secondResults,
@@ -726,7 +836,7 @@ export function partsConversation(now: number, shellMessageId?: string): PartsCo
       picture,
       running,
     ],
-    rowIds: [person, first, hook, second, compaction, card, picture, running].map(
+    rowIds: [person, first, run, runNotice, hook, second, compaction, card, picture, running].map(
       (frame) => frame.message.id
     ),
     severalRunning,

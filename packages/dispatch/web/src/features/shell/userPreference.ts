@@ -11,6 +11,8 @@ import { whoAmIQuery } from "../../api/queries";
  *  between the Inbox and what they have dismissed out of it are in the address instead, so a
  *  link carries them. */
 export type UserPreference =
+  /** Whether this reader keeps an agent's live view's activity pane open. */
+  | "agents.activity-pane"
   | "inbox.folded-groups"
   | "inbox.pane-width"
   | "inbox.thread-order"
