@@ -84,8 +84,8 @@ func (c *holdCarry) pass(ctx context.Context) time.Time {
 	return time.Now().Add(holdCarryInterval)
 }
 
-// carry carries the hold both ways once: the ledger's into the bucket, then the hold the bucket
-// keeps after that into the ledger, so the two stores end the pass holding the same deadline.
+// carry carries the hold both ways once through the bucket as it is (carryWith), and nothing where
+// no sweep has made the bucket.
 func (c *holdCarry) carry(ctx context.Context) error {
 	kv, err := c.open(ctx)
 	if bus.BucketMissing(err) {
@@ -94,25 +94,33 @@ func (c *holdCarry) carry(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	_, err = c.carryWith(ctx, kv)
+	return err
+}
+
+// carryWith carries the hold both ways once through kv: the ledger's into the bucket, then the
+// hold the bucket keeps after that into the ledger, so the two stores end the pass holding the
+// same deadline. It answers the hold the bucket keeps after the carry.
+func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.Hold, error) {
 	scope := ratelimit.RedeliveryScope(c.hook)
 	var from redeliver.Hold
 	backoff, found, err := c.limits.InForce(ctx, scope)
 	if err != nil {
-		return err
+		return redeliver.Hold{}, err
 	}
 	if found {
 		from = redeliver.Hold{Until: backoff.Until, Strikes: backoff.Strikes, StruckAt: backoff.StruckAt}
 	}
 	app, found, err := c.limits.InForce(ctx, githubapp.AppScope)
 	if err != nil {
-		return err
+		return redeliver.Hold{}, err
 	}
 	if found && app.Until.After(from.Until) {
 		from.Until = app.Until
 	}
 	held, wrote, err := redeliver.CarryHold(kv, c.hook, from)
 	if err != nil {
-		return err
+		return redeliver.Hold{}, err
 	}
 	if wrote {
 		c.logger.Info("dispatch: webhook redelivery hold carried from the GitHub rate limits into the listener's bucket",
@@ -120,13 +128,13 @@ func (c *holdCarry) carry(ctx context.Context) error {
 	}
 	wrote, err = c.limits.Carry(ctx, scope, held.Until, held.Strikes, held.StruckAt)
 	if err != nil {
-		return err
+		return redeliver.Hold{}, err
 	}
 	if wrote {
 		c.logger.Info("dispatch: webhook redelivery hold carried from the listener's bucket into the GitHub rate limits",
 			"hook", c.hook, "scope", scope, "until", held.Until.Format(time.RFC3339Nano), "strikes", held.Strikes)
 	}
-	return nil
+	return held, nil
 }
 
 // redeliveryHook reads DISPATCH_REDELIVERY_HOOK, the hook whose hold Dispatch carries (holdCarry):

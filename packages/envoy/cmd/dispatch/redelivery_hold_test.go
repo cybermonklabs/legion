@@ -70,6 +70,8 @@ type handoff struct {
 	// under the App's scope (githubapp.AppScope), whatever call of the App's key met it.
 	app  *githubapp.Client
 	hook string
+	// natsURL is the NATS server the bucket is on, for a subcommand's NATS_URLS.
+	natsURL string
 }
 
 func newHandoff(t *testing.T, hook string) *handoff {
@@ -101,7 +103,7 @@ func newHandoff(t *testing.T, hook string) *handoff {
 		t.Fatalf("Dispatch's App client: %v", err)
 	}
 	h := &handoff{
-		t: t, pool: database.Pool, limits: limits, state: state, webhook: webhook, clock: fake, app: dispatchApp, hook: hook,
+		t: t, pool: database.Pool, limits: limits, state: state, webhook: webhook, clock: fake, app: dispatchApp, hook: hook, natsURL: url,
 		carry: newHoldCarry(connectSettingsBus(t, url), limits, hook),
 		listener: &redeliver.Sweeper{
 			GitHub: listenerApp, Hook: hook, Clock: fake, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),

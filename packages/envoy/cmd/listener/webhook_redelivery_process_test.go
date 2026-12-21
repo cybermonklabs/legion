@@ -21,18 +21,20 @@ import (
 
 // A listener started with ENVOY_WEBHOOK_REDELIVERY=on sweeps the App webhook's deliveries on
 // GitHub (the githubtest stand-in, which takes only an App JWT of the configured client ID and
-// key): it asks GitHub once to redeliver a delivery whose attempt failed, a later sweep reads
-// GitHub's OK redelivery and closes the delivery's record in envoy_webhook_redelivery, a sweep that
-// starts after that writes the cursor and asks nothing more, /metrics counts the one redelivery
-// request and the listings, and its start line names the App's client ID, the interval and the
-// hook, and its output no part of the key. The prompt build waits 250 ms between sweeps
-// (webhookRedeliveryIntervalBuild); the row waits for the record and the cursor it reads, never
-// for a span.
+// key), and sends GitHub nothing until a Dispatch of this release opens the sweep's gate
+// (redeliver.Sweeper.Gate): with no gate in the bucket its sweeps log the closed gate and list
+// nothing. Once the gate is open it asks GitHub once to redeliver a delivery whose attempt failed,
+// a later sweep reads GitHub's OK redelivery and closes the delivery's record in
+// envoy_webhook_redelivery, a sweep that starts after that writes the cursor and asks nothing more,
+// /metrics counts the one redelivery request and the listings, and its start line names the App's
+// client ID, the interval and the hook, and its output no part of the key. The prompt build waits
+// 250 ms between sweeps (webhookRedeliveryIntervalBuild); the row waits for the record and the
+// cursor it reads, never for a span.
 //
-// Fails if main starts no sweep with the setting on, signs with another client ID or key, reads the
-// API base from anywhere but the setting, keeps state in another bucket or under a hook nobody
-// set, asks GitHub for one delivery twice, counts the sweep's requests on no registry the listener
-// serves, or logs the key.
+// Fails if main starts no sweep with the setting on, sends GitHub anything before the gate opens,
+// signs with another client ID or key, reads the API base from anywhere but the setting, keeps
+// state in another bucket or under a hook nobody set, asks GitHub for one delivery twice, counts the
+// sweep's requests on no registry the listener serves, or logs the key.
 func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(t *testing.T) {
 	t.Parallel()
 	const clientID = "Iv1.listener-sweep"
@@ -79,6 +81,25 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 			t.Fatalf("decode %s of %s: %v: %s", key, bus.WebhookRedeliveryBucket, err, entry.Value())
 		}
 		return string(entry.Value()), true
+	}
+	// Until a Dispatch of this release opens the gate, each sweep logs the closed gate and sends
+	// GitHub nothing. The gate is then opened for an hour in the bucket the listener's sweeps made,
+	// as Dispatch writes it: the key gate, whose until the sweep reads.
+	const closedGate = `"msg":"webhook redelivery gate closed: no Dispatch of the release that moved the sweep here holds the lease of the sweep Dispatch ran before, so this sweep sends GitHub nothing"`
+	testwait.Until(t, "two sweeps to find the gate closed", func() (string, bool) {
+		output := listener.Output.String()
+		return output, strings.Count(output, closedGate) >= 2
+	})
+	if got := github.Requests(); len(got) != 0 || github.Listings() != 0 {
+		t.Fatalf("with the gate closed the listener sent GitHub %d listings and the redelivery requests %v; want none", github.Listings(), got)
+	}
+	state, err := js.KeyValue(bus.WebhookRedeliveryBucket)
+	if err != nil {
+		t.Fatalf("look up the redelivery bucket the listener made: %v", err)
+	}
+	gate := fmt.Sprintf(`{"until":%q,"holder":"listener-test","epoch":1}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano))
+	if _, err := state.Put("gate", []byte(gate)); err != nil {
+		t.Fatalf("open the gate: %v", err)
 	}
 
 	// With no hook set, the sweep keeps legion-envoy's state under the bucket's unprefixed keys.

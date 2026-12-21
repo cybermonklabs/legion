@@ -128,6 +128,7 @@ type startupLeases struct {
 	blockIndex              duty.Leases
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
+	redeliveryGate          duty.Leases
 	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases

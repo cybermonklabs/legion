@@ -49,10 +49,17 @@ func (h hold) struck(now time.Time, wait time.Duration) hold {
 	return next
 }
 
-// heldLimit is a request the hold kept the sweep from sending.
-type heldLimit struct{ until time.Time }
+// heldLimit is a request the hold kept the sweep from sending, or, with gateClosed, one the gate
+// (gateKey) kept back, which names no time it opens again.
+type heldLimit struct {
+	until      time.Time
+	gateClosed bool
+}
 
 func (e *heldLimit) Error() string {
+	if e.gateClosed {
+		return "the webhook redelivery gate is closed until a Dispatch of the release that moved the sweep to the listener opens it"
+	}
 	return "GitHub rate-limited the App until " + e.until.Format(time.RFC3339)
 }
 
@@ -60,10 +67,23 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 	return readState[hold](s.state, s.key(holdKey), "hold")
 }
 
-// limitHeld reads the hold right before every request to GitHub, since another sweep may have
-// struck it after this one started. It is a *heldLimit while the hold is in force by the
-// sweeper's clock. A request already sent when another sweep strikes is not recalled.
+// limitHeld reads the gate, for a sweeper that waits for it (Sweeper.Gate), and the hold right
+// before every request to GitHub, since Dispatch may have closed the gate, or another sweep struck
+// the hold, after this sweep started. It is a *heldLimit while the gate does not stay open for more
+// than gateSendBound, or while the hold is in force, by the sweeper's clock. A request already sent
+// when the gate closes or another sweep strikes is not recalled.
 func (s *Sweeper) limitHeld(context.Context) error {
+	if s.Gate {
+		gate, _, err := readState[GateState](s.state, s.key(gateKey), "gate")
+		if err != nil {
+			return err
+		}
+		if !s.now().Add(gateSendBound()).Before(gate.Until) {
+			s.Logger.Info("webhook redelivery gate closed: no Dispatch of the release that moved the sweep here holds the lease of the sweep Dispatch ran before, so this sweep sends GitHub nothing",
+				append(s.hookAttrs(), "gate_until", gate.Until.Format(time.RFC3339Nano), "gate_holder", gate.Holder)...)
+			return &heldLimit{gateClosed: true}
+		}
+	}
 	current, _, err := s.readHold()
 	if err != nil {
 		return err
@@ -72,6 +92,55 @@ func (s *Sweeper) limitHeld(context.Context) error {
 		return &heldLimit{until: current.Until}
 	}
 	return nil
+}
+
+// gateKey keeps the hook's gate (GateState), beside its hold. A Dispatch of the release that moved
+// the sweep from Dispatch to the listener writes it (cmd/dispatch, redelivery_gate.go) while it
+// holds the lease every sweep of a Dispatch before that release took, so that while a sweep that
+// waits for the gate (Sweeper.Gate) sends GitHub requests, no Dispatch before that release sweeps,
+// and every limit such a Dispatch met has been carried into the hold. No sweep writes it.
+const gateKey = "gate"
+
+// GateState is the hook's gate as Dispatch writes it: Until is when the gate closes, the zero time
+// for a gate Dispatch closed; Holder names the Dispatch process that wrote it; and Epoch is the
+// Postgres transaction id that process drew when it took the lease, which grows with every take,
+// so a writer that finds a later Epoch knows another process took the lease after it and writes
+// nothing. A sweep reads Until alone.
+type GateState struct {
+	Until  time.Time `json:"until"`
+	Holder string    `json:"holder"`
+	Epoch  int64     `json:"epoch"`
+}
+
+// gateSendBound is how far ahead of the gate's Until a sweep that waits for the gate stops
+// sending: githubapp.RequestTimeout bounds one request and the read of its answer, and five
+// seconds more cover the hold that answer may strike and the offset between Dispatch's clock and
+// the sweeper's. So every request sent under a gate has ended, and struck the hold it was going to,
+// before the gate's Until.
+func gateSendBound() time.Duration {
+	return githubapp.RequestTimeout + 5*time.Second
+}
+
+// ReadGate answers hook's gate in kv and the revision it was read at, the zero GateState at
+// revision zero where kv holds none.
+func ReadGate(kv bus.KeyValue, hook string) (GateState, uint64, error) {
+	gate, revision, err := readState[GateState](kv, (&Sweeper{Hook: hook}).key(gateKey), "gate")
+	if err != nil {
+		return GateState{}, 0, fmt.Errorf("read the redelivery gate: %w", bucketErr(err))
+	}
+	return gate, revision, nil
+}
+
+// WriteGate writes gate as hook's gate in kv over revision, the compare-and-set every write of
+// the sweep's state is (writeState): revision zero creates the key. A write that another writer
+// beat answers an error bus.IsCASConflict reads true of, so a Dispatch that lost the lease cannot
+// open a gate its successor wrote after it. It answers the revision written.
+func WriteGate(kv bus.KeyValue, hook string, gate GateState, revision uint64) (uint64, error) {
+	written, err := writeState(kv, (&Sweeper{Hook: hook}).key(gateKey), gate, revision)
+	if err != nil {
+		return 0, fmt.Errorf("write the redelivery gate: %w", bucketErr(err))
+	}
+	return written, nil
 }
 
 // rateLimited ends a sweep at a rate-limited answer and strikes the hold (hold.struck), keeping a

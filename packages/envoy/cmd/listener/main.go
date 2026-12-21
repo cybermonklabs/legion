@@ -2672,9 +2672,10 @@ func main() {
 	// that receives it (ENVOY_WEBHOOK_REDELIVERY=on): a sweep at once, then one every two minutes,
 	// jittered, for the listener's life (startWebhookRedelivery). It takes no lease: a claim on each
 	// delivery's record in envoy_webhook_redelivery keeps two pods that sweep at once, as a rollout
-	// makes for a moment, from asking GitHub for one delivery twice. Its index reads watch that
-	// bucket, so it stops with the KV loops and the shutdown waits for a sweep in flight before NATS
-	// drains.
+	// makes for a moment, from asking GitHub for one delivery twice. It sends GitHub nothing while
+	// the gate a Dispatch of this release opens is closed (newWebhookRedeliverySweeper). Its index
+	// reads watch that bucket, so it stops with the KV loops and the shutdown waits for a sweep in
+	// flight before NATS drains.
 	if redelivery != nil {
 		kvLoopsDone = append(kvLoopsDone, startWebhookRedelivery(kvLoopsCtx, redelivery, client, cfg.NATSReplicas, logger))
 	} else {
