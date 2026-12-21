@@ -159,11 +159,12 @@ The wakes are these:
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
   One head can settle more than once as its checks finish, and each settlement wakes a released pod at most once;
 
-- a message an agent sends to a role of the pod. The Envoy listener reports it to the daemon,
-  including when the sender sets `keep: false`.
+- a message an agent sends to a role of the pod.
+  The Envoy listener reports it to the daemon, including when the sender sets `keep: false`.
   A message that Envoy kept for the role reaches the woken role, for one hour after Envoy kept it: until the `kept_until` its publish answers with.
   If the role is not back inside that hour, Envoy drops the message, and when the publish named a sender session, Envoy sends that session a message that names it, unless it dropped it more than an hour late.
-  A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept: Envoy answers it `404`, since nothing could tell its sender if the copy expired, and it still wakes the role.
+  A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept:
+  Envoy answers it `404`, since nothing could tell its sender if the copy expired, and it still wakes the role.
   Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.
   While a kept message has at least 20 minutes of its hour left and no live session holds the role, the listener's sweep reports it again every five minutes.
   A message that Envoy did not keep, such as one sent with `keep: false`, does not reach the woken role, and its sender must send it again.
@@ -180,41 +181,37 @@ The wakes are these:
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
-- a notice the daemon has for one role, including a hook prompt, a phase-ended message, a kept
-  prompt to an agent of a task, a merge-forward message or a merge-queue removal message.
-  The daemon uses `POST /v1/messages/publish` on `notifications.role.<claim>` with `keep: true`,
-  its own `source_session` and the remaining `keep_for`. Use an Envoy listener that supports that
-  keep and sends the daemon take receipts and expiry reports.
+- a notice the daemon has for one role, including a hook prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-forward message or a merge-queue removal message.
+  The daemon uses `POST /v1/messages/publish` on `notifications.role.<claim>` with `keep: true`, its own `source_session` and the remaining `keep_for`.
+  Use an Envoy listener that supports that keep and sends the daemon take receipts and expiry reports.
 
-  For example, Envoy can keep a hook prompt for a released implementer while Legion resumes the
-  implementer's existing claim. The daemon can publish before the launch starts; a launch waiting
-  for its turn does not extend the keep. If the role comes back in time, its session can take the
-  original copy. A notice cannot wake a role while its project is paused, and a launch still
-  needs to pass its usual gates. The project pause holds role delivery rows from running until
-  resume; it does not extend a keep already in Envoy.
+  For example, Envoy can keep a hook prompt for a released implementer while Legion resumes the implementer's existing claim.
+  The daemon can publish before the launch starts; a launch waiting for its turn does not extend the keep.
+  If the role comes back in time, its session can take the original copy.
+  A notice cannot wake a role while its project is paused, and a launch still needs to pass its usual gates.
+  The project pause holds role delivery rows from running until resume; it does not extend a keep already in Envoy.
 
-  - `200` means Envoy stored the notice for a live holder; `202` means Envoy kept it for the
-    next holder. For either a hook prompt or a phase-ended message, the daemon logs
-    `outbox message to a role stored by the listener` for `200` and
-    `outbox message to a role kept by the listener for the role's next session` for `202`.
+  - `200` means Envoy stored the notice for a live holder; `202` means Envoy kept it for the next holder.
+    For either a hook prompt or a phase-ended message, the daemon logs `outbox message to a role stored by the listener` for `200` and `outbox message to a role kept by the listener for the role's next session` for `202`.
     Only Envoy's receipt for the original notice confirms a take.
-  - If the daemon cannot connect to the listener, it retries the publish under the same key
-    while there is time left to keep it. If it connects but loses the answer, Envoy may have
-    stored the notice. The daemon waits for the original copy's receipt or expiry instead of
-    publishing again, just as it does after `200` or `202`. A normal wait for the role or its
-    receipt does not add to the project's outage. Failed publish and wake operations share one
-    project outage record. The daemon records each operation's recovery once.
-  - The daemon allows one hour from the first publish for the keep, then up to one more hour
-    for Envoy's expiry report. A retry uses the time left, not a new hour. If Envoy reports
-    expiry, the recipient becomes ineligible, or the listener refuses the notice for good,
-    the daemon need not wait for that deadline. If the role cannot take the notice, or the
-    deadline passes without a receipt, Legion posts one Dispatch message on its issue and
-    raises one alert. If there is no issue page or Dispatch permanently refuses the post,
-    look for the alert only.
+
+  - If the daemon cannot connect to the listener, it retries the publish under the same key while there is time left to keep it.
+    If it connects but loses the answer, Envoy may have stored the notice.
+    The daemon waits for the original copy's receipt or expiry instead of publishing again, just as it does after `200` or `202`.
+    A normal wait for the role or its receipt does not add to the project's outage.
+    Failed publish and wake operations share one project outage record.
+    The daemon records each operation's recovery once.
+
+  - The daemon allows one hour from the first publish for the keep, then up to one more hour for Envoy's expiry report.
+    A retry uses the time left, not a new hour.
+    If Envoy reports expiry, the recipient becomes ineligible, or the listener refuses the notice for good, the daemon need not wait for that deadline.
+    If the role cannot take the notice, or the deadline passes without a receipt, Legion posts one Dispatch message on its issue and raises one alert.
+    If there is no issue page or Dispatch permanently refuses the post, look for the alert only.
+
   - A phase-ended message tells the parent's worker that the admission pass ended its phase.
-    A kept prompt to an agent of a task can carry an input task's attested head or a rejected
-    review. It goes to the claim named when the prompt was queued, even if another role's
-    agent works that step. A later run of the role does not change that claim.
+    A kept prompt to an agent of a task can carry an input task's attested head or a rejected review.
+    It goes to the claim named when the prompt was queued, even if another role's agent works that step.
+    A later run of the role does not change that claim.
 
 - a message sent to the agent subject of a released session: an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued on that subject itself because no store of the listener's held the session.
   A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.
