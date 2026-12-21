@@ -166,14 +166,15 @@ export interface RenderedMarkdown {
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
 /** Replaces a live body in slices, once `prepare` has readied the built body's portals off the
- *  page, restoring the previous body if interrupted during attachment. */
+ *  page and answered the outlets they mount into, restoring the previous body if interrupted
+ *  during attachment. */
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
   taskComments: TaskCommentScope,
   identifier: string | undefined,
-  prepare: (built: HTMLElement) => void
+  prepare: (built: HTMLElement) => PaintOutlets
 ) => Generator<SliceYield>;
 
 /** Builds a detached body in slices without touching the live element, tagging each text holder
@@ -1419,6 +1420,7 @@ export function useRenderedMarkdown(
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, engine, taskComments, inboxOpenTiming, (built) => {
             prepared = prepare(built);
+            return paintOutlets(prepared);
           }),
           layoutBatch,
           () => {

@@ -13,6 +13,7 @@ import {
   leadsWithWholeHolder,
   nodeCount,
   opensForAttach,
+  type PaintOutlets,
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -133,21 +134,27 @@ function* buildBlockInSlices(
   return element;
 }
 
-/** Attach a small subtree whole, and a text holder whole however large, in a task of its own with
- *  the shells it leads (`leadsWithWholeHolder`). Attach a larger block container's shell first,
- *  then its children (`opensForAttach`). */
+/** Attach a small subtree whole, and a text holder or a portal's outlet whole however large, in a
+ *  task of its own with the shells it leads (`leadsWithWholeHolder`): React mounted an outlet's
+ *  children and removes them from it itself. Attach a larger block container's shell first, then
+ *  its children (`opens`). */
 function* attachNode(
   parent: Node,
   node: Node,
   batch: { left: number },
+  opens: (node: Node) => boolean,
   intoEmptyShell = false
 ): Generator<SliceYield> {
-  if (!intoEmptyShell && batch.left < ATTACH_BATCH && leadsWithWholeHolder(node, ATTACH_BATCH)) {
+  if (
+    !intoEmptyShell &&
+    batch.left < ATTACH_BATCH &&
+    leadsWithWholeHolder(node, ATTACH_BATCH, opens)
+  ) {
     batch.left = ATTACH_BATCH;
     yield "page";
   }
   const size = nodeCount(node, ATTACH_BATCH + 1);
-  if (size <= ATTACH_BATCH || !opensForAttach(node)) {
+  if (size <= ATTACH_BATCH || !opens(node)) {
     parent.appendChild(node);
     batch.left -= size;
     if (batch.left <= 0) {
@@ -168,34 +175,37 @@ function* attachNode(
   }
   let first = true;
   while (waiting.firstChild !== null) {
-    yield* attachNode(node, waiting.firstChild, batch, first);
+    yield* attachNode(node, waiting.firstChild, batch, opens, first);
     first = false;
   }
 }
 
 /** Replace the body in batches, after `prepare` has readied the built body's portals off the
- *  page. If a newer paint interrupts the attach, restore the whole body that was there before
- *  it, not the partially attached replacement. */
+ *  page and answered the outlets they mount into. If a newer paint interrupts the attach, restore
+ *  the whole body that was there before it, not the partially attached replacement. */
 function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
   taskComments: TaskCommentScope,
   identifier: string | undefined,
-  prepare: (built: HTMLElement) => void
+  prepare: (built: HTMLElement) => PaintOutlets
 ): Generator<SliceYield> {
   const built = yield* buildBlockInSlices(parsed, engine, taskComments, identifier);
-  prepare(built);
+  const outlets = prepare(built);
   yield;
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
     held.appendChild(element.firstChild);
   }
+  /** Whether the attach fills `node` a block at a time; a portal's outlet goes in whole. */
+  const opens = (node: Node): boolean =>
+    node instanceof HTMLElement && !outlets.has(node) && opensForAttach(node);
   let landed = false;
   try {
     const batch = { left: ATTACH_BATCH };
     while (built.firstChild !== null) {
-      yield* attachNode(element, built.firstChild, batch);
+      yield* attachNode(element, built.firstChild, batch, opens);
     }
     landed = true;
   } finally {
