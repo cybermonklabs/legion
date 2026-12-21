@@ -511,6 +511,43 @@ func TestRelatedChecksReportCountsTheOffersOfOneProject(t *testing.T) {
 		"so the filter read the project through each owner in turn", fixture.issue, fixture.document)
 }
 
+func TestASuggestionChecksItsTarget(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	source := rig.issue(t, brokerTestProject, "Suggestion source", nil)
+	publicTarget := rig.issue(t, brokerTestProject, "Visible suggested issue", nil)
+	privateTarget := createProjectDocument(t, rig.handler, privateTestProject, "Actual target", "# Hidden target\n").ID
+	publicAsk := createSearchAsk(t, rig.handler, source, "Read the visible issue?", "Yes", "No")
+	privateAsk := createSearchAsk(t, rig.handler, source, "Read the hidden document?", "Yes", "No")
+
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into public.write_suggestions
+		    (source_kind, source_issue_key, source_ask_id, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
+		values ('ask', $1, $2, 'user', $6, 'other_project', 0, 'issue', $3),
+		       ('ask', $1, $4, 'user', $6, 'other_project', 0, 'document', $5)
+	`, source, publicAsk, publicTarget, privateAsk, privateTarget, brokerTestPerson); err != nil {
+		t.Fatalf("seed one suggestion to each project: %v", err)
+	}
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	rig.makePrivate(t)
+
+	for _, row := range []struct {
+		login string
+		want  int
+	}{
+		{brokerTestPerson, 2},
+		{unlistedPerson, 1},
+	} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/related-checks?project="+brokerTestProject, nil, row.login)
+		requireTaken(t, "read suggestion offer report", response, http.StatusOK)
+		report := decodeBody[model.RelatedChecksReport](t, response)
+		if report.OtherProjectOffers != row.want {
+			t.Errorf("%s reads %d offers, want %d (the private document's offer is counted only for its reader)",
+				row.login, report.OtherProjectOffers, row.want)
+		}
+	}
+}
+
 // Only an ask create records a row of the role, so the count is zero under every other source
 // kind, though the same window holds three such writes under the kind ask.
 func TestRelatedChecksReportCountsNoOfferUnderASourceKindThatHoldsNone(t *testing.T) {

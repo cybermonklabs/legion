@@ -106,9 +106,17 @@ func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead)
 		if !strongETag(tag) {
 			t.Errorf("%s: read %d carries ETag %q, want a strong tag: quoted, with no W/", name, index+1, tag)
 		}
-		if !ownValidator && tag != bodyETag(answer.Body.Bytes()) {
-			t.Errorf("%s: read %d carries ETag %s, want %s, the SHA-256 of the %d bytes it sent", name, index+1, tag,
-				bodyETag(answer.Body.Bytes()), answer.Body.Len())
+		want := bodyETag(answer.Body.Bytes())
+		switch name {
+		case "GET /api/v2/issues", "GET /api/v2/projects/{key}/issues":
+			prefix := strings.TrimSuffix(want, `"`) + "-"
+			if !strings.HasPrefix(tag, prefix) || len(tag) != len(prefix)+sha256.Size*2+1 {
+				t.Errorf("%s: read %d carries ETag %s, want the body hash and viewer digest", name, index+1, tag)
+			}
+		default:
+			if !ownValidator && tag != want {
+				t.Errorf("%s: read %d carries ETag %s, want %s, the SHA-256 of the %d bytes it sent", name, index+1, tag, want, answer.Body.Len())
+			}
 		}
 		if got := answer.Header().Get("Cache-Control"); got != wantCacheControl {
 			t.Errorf("%s: read %d carries Cache-Control %q, want %q", name, index+1, got, wantCacheControl)

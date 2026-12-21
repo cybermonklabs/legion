@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The first and the last of issue_resolved's migrations: the table with its triggers on issues,
@@ -152,4 +154,52 @@ func TestAnIssueDeleteTakesItsIssueResolvedRow(t *testing.T) {
 	if got := rows(); !slices.Equal(got, []string{"IRDL-1"}) {
 		t.Fatalf("issue_resolved holds rows %v after IRDL-2's delete, want IRDL-1 alone", got)
 	}
+}
+
+func TestAVisibleParentWriteRecomputesItsHiddenChild(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	keyExec(t, ctx, database.Pool, "seed the parent and child",
+		`insert into public.projects (key, name, default_assignee, visibility)
+		 values ('PUB', 'Public', 'alice@example.com', 'public'), ('PRIV', 'Private', 'alice@example.com', 'private')`,
+		`insert into public.issues (key, project_key, number, title, parent_key, priority, created_by, rank)
+		 values ('PUB-1', 'PUB', 1, 'Parent', null, 2, '{"kind":"user","id":"alice"}', 'U0001'),
+		        ('PRIV-1', 'PRIV', 1, 'Child', 'PUB-1', null, '{"kind":"user","id":"alice"}', 'U0002')`)
+
+	readChild := func(want int16) {
+		t.Helper()
+		var priority int16
+		var source string
+		if err := database.Pool.QueryRow(ctx, `select priority, priority_source from public.issue_resolved where issue_key = 'PRIV-1'`).
+			Scan(&priority, &source); err != nil {
+			t.Fatalf("read the hidden child's resolved row as table owner: %v", err)
+		}
+		if priority != want || source != "PUB-1" {
+			t.Fatalf("hidden child's resolved priority = %d from %q, want %d from PUB-1", priority, source, want)
+		}
+	}
+	readChild(2)
+
+	viewer := model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true, Sees: []string{"PUB"}, Hidden: []string{"PRIV"}}
+	tx, err := BeginViewed(ctx, database.Pool, viewer, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var visible []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(key order by key), '{}') from public.issues where key in ('PUB-1', 'PRIV-1')`).Scan(&visible); err != nil {
+		t.Fatalf("read visible issues: %v", err)
+	}
+	if !slices.Equal(visible, []string{"PUB-1"}) {
+		t.Fatalf("request sees %q, want PUB-1 and not its child", visible)
+	}
+	tag, err := tx.Exec(ctx, `update public.issues set priority = 1 where key = 'PUB-1'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("update visible parent: %v, %v; want exactly one row", tag, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit visible parent's write: %v", err)
+	}
+	readChild(1)
 }

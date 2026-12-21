@@ -12,8 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+var resultOwnerRules = []store.OwnerRule{store.OwnerIssueAncestors}
 
 // results_settled_check.go reads the checks of Verification documents with what the block index
 // (document_blocks) holds of each: the one check a result names (resolveCheck), and every check of

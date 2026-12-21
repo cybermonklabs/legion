@@ -425,7 +425,16 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// A row a policy refused is one the caller does not see, answered as a missing row; any other
 	// 42501 is a grant the request role lacks, the server's fault.
 	refusal := privilegeRefusal(err)
-	if errors.Is(err, pgx.ErrNoRows) || refusal == refusedByRowSecurity {
+	if refusal == refusedByRowSecurity {
+		var issueLink *unreadIssueLink
+		if errors.As(err, &issueLink) {
+			s.writeHandlerError(w, r, issueLink.waits.notFound(issueLink.target))
+		} else {
+			writeError(w, r, apicode.NotFound, "not found")
+		}
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}

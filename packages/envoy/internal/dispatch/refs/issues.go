@@ -48,7 +48,9 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerIssueAncestors, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors)
+	}); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
@@ -251,11 +253,15 @@ func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statemen
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
-	rows, err := q.Query(ctx, statement, key)
-	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
-	}
-	descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+	var descendants []IssueDescendant
+	err := store.AsOwnerIn(ctx, q, store.OwnerIssueDescendants, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, statement, key)
+		if err != nil {
+			return err
+		}
+		descendants, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
 	}

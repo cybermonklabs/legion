@@ -287,7 +287,11 @@ func readStatusChange(ctx context.Context, q queryer, key string, change statusC
 		if err != nil {
 			return statusChangeRead{}, err
 		}
-		rows, err := readIssueWriteRows(ctx, q, above)
+		var rows map[string]issueWriteRow
+		err = store.AsOwnerIn(ctx, q, store.OwnerStatusCascade, func(q store.Queryer) error {
+			rows, err = readIssueWriteRows(ctx, q, above)
+			return err
+		})
 		if err != nil {
 			return statusChangeRead{}, err
 		}
@@ -540,7 +544,11 @@ func (s *server) planStatusChangeUnderLocks(
 			keys = append(keys, step.key)
 		}
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	var rows map[string]issueWriteRow
+	err = store.AsOwner(ctx, tx, store.OwnerStatusCascade, func(tx pgx.Tx) error {
+		rows, err = readIssueWriteRows(ctx, tx, keys)
+		return err
+	})
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}

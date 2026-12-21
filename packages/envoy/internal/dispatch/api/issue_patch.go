@@ -419,14 +419,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// writeNeedsChange or validateIssueParent under them. A status change asks the same about
 	// each issue a step of it writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
+	closes := input.Status != nil && status == "done"
 	if (callerProject != "" || viewerHidesRows(ctx)) && (parentKey != "" || len(targets.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
+		policyChecksLinks := callerProject == "" && !closes
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey, policyChecksLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
-	// Whether the write closes the issue (closing) waits for the issue's owner lock; whether it
-	// asks to is known now.
-	closes := input.Status != nil && status == "done"
 	// The two fields of the write that its p0 checks judge (p0_scope.go): the issue's own priority
 	// and its parent.
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}

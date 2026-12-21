@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -284,10 +285,12 @@ var issuePriorityStandingQuery = `
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private, &standing.provenSessions,
-	)
+	err := store.AsOwnerIn(ctx, q, store.OwnerIssuePriorityStanding, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+			&standing.own, &standing.parent, &standing.resolved, &standing.from,
+			&standing.project, &standing.private, &standing.provenSessions,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
 	}
@@ -431,6 +434,9 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 		return "", err
 	}
 	if writer.callerProject != "" && !access.CredentialCovers(listedCredential(ctx, writer.callerProject), standing.project, standing.private) {
+		return "", nil
+	}
+	if !projectSeen(ctx)(standing.project) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

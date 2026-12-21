@@ -13,6 +13,29 @@ import (
 // server's own work, checks nothing.
 type OwnerRule string
 
+const (
+	// OwnerCreateProject covers the one new project that the request's earlier viewer cannot name.
+	OwnerCreateProject OwnerRule = "create-project-and-rank"
+	// OwnerIssueAncestors keeps cycles and rules about a parent from missing hidden ancestors.
+	OwnerIssueAncestors OwnerRule = "issue-ancestors"
+	// OwnerIssueDescendants keeps a write's repairs and events from missing hidden descendants.
+	OwnerIssueDescendants OwnerRule = "issue-descendants"
+	// OwnerIssueParentDepth counts links through projects the caller does not see.
+	OwnerIssueParentDepth OwnerRule = "issue-parent-depth"
+	// OwnerIssueWaitPath rejects dependency cycles that cross a hidden issue.
+	OwnerIssueWaitPath OwnerRule = "issue-wait-path"
+	// OwnerForeignChildren keeps an open child from being closed over merely because it is hidden.
+	OwnerForeignChildren OwnerRule = "issue-open-foreign-children"
+	// OwnerIssueParentStatus judges a status change against every affected parent-child pair.
+	OwnerIssueParentStatus OwnerRule = "issue-parent-status"
+	// OwnerIssueOpenChildren keeps the close rule aware of open children of hidden projects.
+	OwnerIssueOpenChildren OwnerRule = "issue-open-children"
+	// OwnerIssuePriorityStanding reads an inherited priority even through an unreadable ancestor.
+	OwnerIssuePriorityStanding OwnerRule = "issue-priority-standing"
+	// OwnerStatusCascade sees the full ancestry before dropping moves through an unreadable issue.
+	OwnerStatusCascade OwnerRule = "issue-status-cascade"
+)
+
 type ownerRulesKey struct{}
 
 type ownerRules struct {

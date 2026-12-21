@@ -239,17 +239,13 @@ from checks`
 // role holds that ask, because only an ask create records one (persistSuggestions), and
 // count(distinct) passes over a null, so a source kind no row of the role carries counts zero.
 //
-// A row names its source by the issue or the project document it sits on, never by a project, so
-// the project filter reads the project of that owner: issues.project_key for a row with a
-// source_issue_key, artifacts.project_key for one with a source_artifact_id. The row's own
-// created_at is when it was recorded, which is the window the report's other counts read too.
+// The stored key is the project of the suggestion's source. created_at is when the offer was
+// recorded, the same window the report's other counts read.
 const relatedChecksOffersQuery = `
 select count(distinct ws.source_ask_id)
   from write_suggestions ws
-  left join issues i on i.key = ws.source_issue_key
-  left join artifacts a on a.id = ws.source_artifact_id
  where ws.role = 'other_project'
-   and ($1::text[] is null or coalesce(i.project_key, a.project_key) = any($1))
+   and ($1::text[] is null or ws.project_key = any((select $1::text[])))
    and ($2::timestamptz is null or ws.created_at >= $2)
    and ($3::timestamptz is null or ws.created_at < $3)
    and ($4::text is null or ws.source_kind = $4)`

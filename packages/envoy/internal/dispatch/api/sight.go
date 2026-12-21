@@ -472,6 +472,9 @@ func (s *server) viewRequest(handler http.HandlerFunc) http.HandlerFunc {
 		if err != nil || !resolved {
 			r = r.WithContext(store.WithViewer(r.Context(), viewer))
 		}
+		if answer, ok := r.Context().Value(issueListTagKey{}).(*taggingWriter); ok {
+			answer.viewerDigest = viewerSettingsKey(r.Context())
+		}
 		handler(w, r)
 	}
 }

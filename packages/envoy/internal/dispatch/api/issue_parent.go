@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,6 +19,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var issueCreateOwnerRules = []store.OwnerRule{
+	store.OwnerIssueAncestors, store.OwnerIssueParentDepth, store.OwnerIssueWaitPath, store.OwnerIssuePriorityStanding,
+}
+
+var issuePatchOwnerRules = []store.OwnerRule{
+	store.OwnerIssueAncestors, store.OwnerIssueDescendants, store.OwnerIssueParentDepth,
+	store.OwnerIssueWaitPath, store.OwnerForeignChildren, store.OwnerIssueParentStatus,
+	store.OwnerIssueOpenChildren, store.OwnerIssuePriorityStanding, store.OwnerStatusCascade,
+}
 
 // parseIssueParent decodes the tri-state `parent` field of an issue PATCH. Absent →
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. A string → its trimmed
@@ -254,7 +265,7 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
 // create's own read for the parent.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
-	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
+	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent, caller == "")
 	if err != nil {
 		return err
 	}
@@ -290,7 +301,7 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 // key that no issue holds, inside the transaction. The lock step, a create's check before its
 // near-copy gate and a PATCH's check before a close's settlement all run it, so each refuses the
 // same key in the same words.
-func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
+func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string, policyChecksLinks bool) ([]dependencyKey, error) {
 	keys := waits.targets
 	if parent != "" {
 		keys = append([]string{parent}, waits.targets...)
@@ -316,7 +327,7 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 		}
 	}
 	for _, target := range namedTargets {
-		if unseen(target) {
+		if !policyChecksLinks && unseen(target) {
 			return nil, waits.notFound(target.key)
 		}
 	}
@@ -490,7 +501,8 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 // cap, so a chain that loops or is already too deep ends them.
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := store.AsOwner(ctx, tx, store.OwnerIssueParentDepth, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -505,7 +517,8 @@ func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) e
 			where d.depth <= $3
 		)
 		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, parentDepthCap).Scan(&above, &below); err != nil {
+		`, parent, child, parentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= parentDepthCap {
@@ -584,20 +597,24 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 // with a parent and every reparent takes, so no child is filed under key, or moved under it,
 // between this read and the status the write sets.
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
-	rows, err := tx.Query(ctx, `
-		select i.key, i.project_key, i.status, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
-		order by i.key
-	`, key, project)
-	if err != nil {
+	var children []foreignChildOpen
+	err := store.AsOwner(ctx, tx, store.OwnerForeignChildren, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select i.key, i.project_key, i.status, p.visibility = 'private'
+			from issues i
+			join projects p on p.key = i.project_key
+			where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
+			order by i.key
+		`, key, project)
+		if err != nil {
+			return err
+		}
+		children, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
+			var child foreignChildOpen
+			err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
+			return child, err
+		})
 		return err
-	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
-		var child foreignChildOpen
-		err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
-		return child, err
 	})
 	if err != nil {
 		return err
@@ -693,7 +710,10 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 			return err
 		}
 		if targetProject == "" {
-			return waits.notFound(target)
+			if caller != "" {
+				return waits.notFound(target)
+			}
+			return insertUnreadIssueLink(ctx, tx, issue, waits, target)
 		}
 		if targetProject != project && caller != "" &&
 			!access.CredentialCovers(listedCredential(ctx, caller), targetProject, targetPrivate) {
@@ -701,6 +721,29 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 		}
 	}
 	return nil
+}
+
+type unreadIssueLink struct {
+	err     error
+	waits   issueWaitsInput
+	target  string
+}
+
+func (e *unreadIssueLink) Error() string { return e.err.Error() }
+func (e *unreadIssueLink) Unwrap() error { return e.err }
+
+// PostgreSQL checks both keys on the actual insert. It gets the target's true project
+// through the key trigger even when the writer's read found no row.
+func insertUnreadIssueLink(ctx context.Context, tx pgx.Tx, issue string, waits issueWaitsInput, target string) error {
+	_, err := tx.Exec(ctx, `insert into public.issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, issue, target)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23502" && pgErr.TableName == "issue_links" && pgErr.ColumnName == "target_project_key" {
+		return waits.notFound(target)
+	}
+	if err == nil {
+		return errors.New("issue_links admitted a target that request SQL did not read")
+	}
+	return &unreadIssueLink{err: err, waits: waits, target: target}
 }
 
 // assertBlockersLeaveNoWaitPath refuses links from issue to targets that would make issue wait on
@@ -787,6 +830,12 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
 // The caller serializes blocker and parent changes, so traversal needs only plain reads.
 func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+	return store.AsOwner(ctx, tx, store.OwnerIssueWaitPath, func(tx pgx.Tx) error {
+		return refuseWaitCycle(ctx, tx, from, goal)
+	})
+}
+
+func refuseWaitCycle(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
 	seen := map[waitNode]bool{}
 	frontier := from
 	for depth := 0; len(frontier) > 0; depth++ {

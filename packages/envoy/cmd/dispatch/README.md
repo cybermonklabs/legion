@@ -6429,6 +6429,14 @@ The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration
 It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
 The cost is `0066`'s: a transaction that holds `issues` or the child past 500 ms on every attempt within the runner's retry budget fails that boot, and the next boot applies the migration.
 
+### Project and issue visibility
+
+The issue lists, project lists, and rows owned by issues read through row-level security. A limited member can see a project's issues through either a direct listing or a listed group. A credential's project list narrows what its person can see; listing a project does not give the credential access its person lacks.
+
+An issue list filtered to a project the caller cannot see answers `404 PROJECT_NOT_FOUND`, the same as for an unknown project. A parent close still checks every open child. Its refusal lists only the children the caller can read.
+
+Before deploying the first release that turns on these policies, verify the issue-key release is running and its fills are complete with `envoy-dispatch key-census`. Roll back by restoring the earlier policies before serving the earlier image; do not roll back to a release without row security while any project is private.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:

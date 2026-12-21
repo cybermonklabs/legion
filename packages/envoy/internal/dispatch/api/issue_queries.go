@@ -1411,6 +1411,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if project != "" && !s.checkIssueListProjects(w, r, []string{project}) {
+		return
+	}
 	routeStatus, err := parseRouteStatusFilter(query.Get("route_status"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1511,6 +1514,27 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, issues)
+}
+
+func (s *server) checkIssueListProjects(w http.ResponseWriter, r *http.Request, projects []string) bool {
+	if len(projects) == 0 {
+		return true
+	}
+	var missing bool
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select exists (
+			select 1 from unnest($1::text[]) as requested(key)
+			where not exists (select 1 from public.projects p where p.key = requested.key)
+		)`, projects).Scan(&missing)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if missing {
+		writeError(w, r, apicode.ProjectNotFound, "project not found")
+		return false
+	}
+	return true
 }
 
 // readIssueListing is the listing both versions of GET issues read once each has parsed its

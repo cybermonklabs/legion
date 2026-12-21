@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -51,6 +53,22 @@ func ViewerFrom(ctx context.Context) (Viewer, bool) {
 		return nil, false
 	}
 	return viewed.viewer, true
+}
+
+// ViewerSettingsDigest identifies the six values sent to PostgreSQL. An unresolved or invalid
+// viewer yields no digest.
+func ViewerSettingsDigest(ctx context.Context) (string, bool) {
+	viewed, ok := ctx.Value(viewerKey{}).(*viewerContext)
+	if !ok || viewed.err != nil {
+		return "", false
+	}
+	hash := sha256.New()
+	for _, value := range viewed.settings[asRequestRole].values {
+		hash.Write([]byte(value))
+		hash.Write([]byte{0})
+	}
+	var digest [sha256.Size]byte
+	return hex.EncodeToString(hash.Sum(digest[:0])), true
 }
 
 // WithSystemWork marks ctx as the server's own work: under it, with no viewer, a request pool runs
@@ -702,12 +720,12 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(tx pgx.Tx) 
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
-	return asOwner(ctx, tx, fn)
+	return asOwner(ctx, tx, rule, fn)
 }
 
 // asOwner is AsOwner once its rule is checked: the switch to the owner, fn, and the switch back.
-func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
-	switches, err := switchesToOwner(ctx, tx)
+func asOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(tx pgx.Tx) error) error {
+	switches, err := switchesToOwner(ctx, tx, rule == OwnerCreateProject)
 	if err != nil {
 		return err
 	}
@@ -740,9 +758,11 @@ func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 // switchesToOwner reports whether tx runs as RequestRole under a viewer that does not read every
 // row, outside a rule already run as the owner. A transaction the pool tracks answers from its
 // settings, sending nothing; any other is asked for current_user.
-func switchesToOwner(ctx context.Context, tx pgx.Tx) (bool, error) {
+func switchesToOwner(ctx context.Context, tx pgx.Tx, includeEveryRow bool) (bool, error) {
 	if tracked := trackedOf(tx); tracked != nil {
-		return !tracked.inOwner && tracked.settings.needsOwnerSwitch(), nil
+		settings := tracked.settings
+		return !tracked.inOwner && settings != nil && settings.form == asRequestRole &&
+			(includeEveryRow || settings.needsOwnerSwitch()), nil
 	}
 	var user string
 	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {
@@ -764,7 +784,7 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(q Queryer
 	}
 	switch q := q.(type) {
 	case pgx.Tx:
-		return asOwner(ctx, q, func(tx pgx.Tx) error { return fn(tx) })
+		return asOwner(ctx, q, rule, func(tx pgx.Tx) error { return fn(tx) })
 	case *Pool:
 		owner := &ownerStatements{pool: q}
 		defer owner.ended.Store(true)
@@ -773,7 +793,7 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(q Queryer
 		Begin(context.Context) (pgx.Tx, error)
 	}:
 		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
-			return asOwner(ctx, tx, func(tx pgx.Tx) error { return fn(tx) })
+			return asOwner(ctx, tx, rule, func(tx pgx.Tx) error { return fn(tx) })
 		})
 	}
 	return fmt.Errorf("store: a rule read as the owner runs on a pool or in a transaction, and %T is neither and opens none", q)

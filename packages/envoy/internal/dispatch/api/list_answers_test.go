@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -631,6 +632,25 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 					what, answered.Body.Len(), first.Body.Len())
 			}
 		})
+	}
+}
+
+func TestIdenticalProjectSetsDoNotShareAListCacheEntry(t *testing.T) {
+	t.Parallel()
+	alice := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PUB"}, EveryProject: true}
+	bob := alice
+	bob.Person = "bob@example.com"
+	key := func(viewer model.Viewer) listAnswerKey {
+		r := httptest.NewRequestWithContext(store.WithViewer(t.Context(), viewer), http.MethodGet, "/api/v1/issues/PUB-1/comments", nil)
+		return listAnswerKeyFor(r, "/api/v1/issues/{key}/comments", "PUB-1", `"same-validator"`)
+	}
+	cache := newListAnswerCache(4096)
+	cache.keep(key(alice), listAnswerBytes(`[{"id":"visible-to-alice"}]`))
+	if _, ok := cache.Get(key(alice)); !ok {
+		t.Fatal("Alice cannot read her own cache entry")
+	}
+	if got, ok := cache.Get(key(bob)); ok {
+		t.Errorf("Bob reads Alice's cached bytes %q despite having a different viewer", got)
 	}
 }
 

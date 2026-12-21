@@ -600,6 +600,9 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
+	if !s.checkIssueListProjects(w, r, projects) {
+		return
+	}
 	var keys []string
 	if query.Ref != nil {
 		named, err := s.issueRefKeys(r.Context(), *query.Ref)

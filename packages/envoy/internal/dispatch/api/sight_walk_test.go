@@ -297,13 +297,8 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 // leak the list does not name, and on a listed field it no longer sees leak, so the list only
 // shrinks.
 var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
 	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
 }
 
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control

@@ -43,6 +43,10 @@ type keySeed struct {
 // keyNull is how a keySeed writes a key it wants null.
 const keyNull = "<null>"
 
+// The old-writer and fill probes need the expand schema: the flip forbids
+// writing the deliberately unfilled rows these probes use.
+const issueKeyExpandVersion = 20261221093107
+
 // keyTablesWithoutRowKey are the tables of keyFills whose rows the key tests write no seed of, each
 // with the reason: their fill places rows rather than keying rows from a parent.
 var keyTablesWithoutRowKey = map[string]string{
@@ -407,7 +411,7 @@ func unkeySeededRows(t *testing.T, ctx context.Context, database *Store) map[str
 func TestTheKeyFillFillsEveryStoredRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := openMigratedTestStore(t, issueKeyExpandVersion)
 	checkEveryFillHasASeed(t)
 	seedKeyWorld(t, ctx, database)
 	unkeyed := unkeySeededRows(t, ctx, database)
@@ -457,7 +461,7 @@ func TestTheKeyFillFillsEveryStoredRow(t *testing.T) {
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := openMigratedTestStore(t, issueKeyExpandVersion)
 	checkEveryFillHasASeed(t)
 	seedKeyWorld(t, ctx, database)
 	// Children first: a parent's child step replaces the child row a child table's own step reads.
@@ -660,7 +664,7 @@ func TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom(t *testing.T) {
 func TestTheIssueSessionsFillAndAnIssueMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openMigratedTestStore(t, latestVersion)
+	database := openMigratedTestStore(t, issueKeyExpandVersion)
 	keyExec(t, ctx, database.Pool, "seed the projects, the issue and its events",
 		`insert into projects (key, name, default_assignee) values ('LOCK', 'Locked', 'alice'), ('MOVE', 'Moved', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('LOCK-1', 'LOCK', 1, 'Locked', '{"kind":"user","id":"alice"}', 'U0001')`,
@@ -822,7 +826,7 @@ const keyFillTestMarker = "key_fill_test_marker"
 func TestTheKeyFillChangesNothingElse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
+	database := openMigratedTestStore(t, issueKeyExpandVersion)
 	seedKeyWorld(t, ctx, database)
 	keyExec(t, ctx, database.Pool, "give the mirrored session holder a claim",
 		`update issue_role_session_holders set claim = 'held', works_step = true where session = 'ses_holder'`)

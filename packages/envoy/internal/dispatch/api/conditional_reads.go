@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -132,6 +133,17 @@ func cutEntityTag(field string) (opaque, rest string, ok bool) {
 	return "", "", false
 }
 
+type issueListTagKey struct{}
+
+func issueListTagIsViewerScoped(route string) bool {
+	switch route {
+	case "GET /api/v1/issues", "GET /api/v2/issues", "GET /api/v2/projects/{key}/issues":
+		return true
+	default:
+		return false
+	}
+}
+
 // tagAnswers serves one route so that its answer is a conditional read: a 200 whose media type is
 // application/json is held whole, tagged with the hash of its bytes, and answered 304 with no body
 // where the request's If-None-Match names that tag, and every other answer passes as its handler
@@ -139,6 +151,9 @@ func cutEntityTag(field string) (opaque, rest string, ok bool) {
 func tagAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &taggingWriter{ResponseWriter: w}
+		if issueListTagIsViewerScoped(routeName(r.Context())) {
+			r = r.WithContext(context.WithValue(r.Context(), issueListTagKey{}, answer))
+		}
 		handler(answer, r)
 		// Only a handler that returned has an answer to tag, as compressAnswers ends only a handler
 		// that returned: one that panics sends none of what it held, and its connection is dropped.
@@ -168,6 +183,7 @@ type taggingWriter struct {
 	// and nil otherwise. A handler that panics never reaches finish, so its buffer is left to the
 	// GC.
 	held *bytes.Buffer
+	viewerDigest string
 }
 
 // heldAnswers keeps the buffers held answers are gathered in between answers: a gzip answer
@@ -338,6 +354,9 @@ func (w *taggingWriter) finish(ifNoneMatch []string) {
 	body := w.held.Bytes()
 	sum := sha256.Sum256(body)
 	tag := quotedTag(sum[:])
+	if w.viewerDigest != "" {
+		tag = tag[:len(tag)-1] + "-" + w.viewerDigest + `"`
+	}
 	header := w.Header()
 	header.Set("ETag", tag)
 	revalidateEachUse(header)

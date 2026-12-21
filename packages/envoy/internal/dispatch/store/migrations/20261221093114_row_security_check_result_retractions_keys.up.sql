@@ -1,0 +1,4 @@
+-- Validate the keys before the policy uses them.
+alter table public.check_result_retractions validate constraint check_result_retractions_result_projects_fkey;
+alter table public.check_result_retractions validate constraint check_result_retractions_project_key_present;
+alter table public.check_result_retractions validate constraint check_result_retractions_target_project_key_present;

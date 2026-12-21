@@ -311,20 +311,24 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 		return nil, nil
 	}
 	keys := issueWriteLocks(judged)
-	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.parent_key, i.project_key, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.key = any($1) or i.parent_key = any($2)
-		order by i.project_key, i.number
-	`, keys, parentsOfChildren)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues of a write's parent-status pairs: %w", err)
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
-		var issue plannedIssue
-		err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
-		return &issue, err
+	var read []*plannedIssue
+	err := store.AsOwner(ctx, q, store.OwnerIssueParentStatus, func(q pgx.Tx) error {
+		rows, err := q.Query(ctx, `
+			select i.key, i.title, i.status, i.parent_key, i.project_key, p.visibility = 'private'
+			from issues i
+			join projects p on p.key = i.project_key
+			where i.key = any($1) or i.parent_key = any($2)
+			order by i.project_key, i.number
+		`, keys, parentsOfChildren)
+		if err != nil {
+			return err
+		}
+		read, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
+			var issue plannedIssue
+			err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
+			return &issue, err
+		})
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of a write's parent-status pairs: %w", err)
@@ -438,20 +442,24 @@ func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func
 // the request's credential names, empty for one that names none: the answer leaves out each child
 // that caller cannot see (seenConflictIssues).
 func openChildrenOfAClose(ctx context.Context, tx pgx.Tx, key, caller string) (*parentStatusConflict, error) {
-	rows, err := tx.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.parent_key = $1 and i.status <> 'done'
-		order by i.project_key, i.number
-	`, key)
-	if err != nil {
-		return nil, fmt.Errorf("read the open children of a close: %w", err)
-	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusConflictIssue, error) {
-		child := parentStatusConflictIssue{Relation: relationChild, of: key, reason: childReason("done")}
-		err := row.Scan(&child.Key, &child.Title, &child.Status, &child.project, &child.private)
-		return child, err
+	var children []parentStatusConflictIssue
+	err := store.AsOwner(ctx, tx, store.OwnerIssueOpenChildren, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select i.key, i.title, i.status, i.project_key, p.visibility = 'private'
+			from issues i
+			join projects p on p.key = i.project_key
+			where i.parent_key = $1 and i.status <> 'done'
+			order by i.project_key, i.number
+		`, key)
+		if err != nil {
+			return err
+		}
+		children, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusConflictIssue, error) {
+			child := parentStatusConflictIssue{Relation: relationChild, of: key, reason: childReason("done")}
+			err := row.Scan(&child.Key, &child.Title, &child.Status, &child.project, &child.private)
+			return child, err
+		})
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the open children of a close: %w", err)

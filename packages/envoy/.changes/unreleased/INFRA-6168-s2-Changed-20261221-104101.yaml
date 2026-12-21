@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  Dispatch filters issues and their project-owned records in PostgreSQL. A limited member listed through a group's project access can read the project, just as a directly listed member can. A close still stops when a child in another project is open, but the refusal does not name children the caller cannot read.

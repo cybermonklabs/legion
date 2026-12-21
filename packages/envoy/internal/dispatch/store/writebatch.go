@@ -265,7 +265,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	}
 	var owned *ownedSections
 	if len(sections) > 0 {
-		switches, err := switchesToOwner(ctx, tx)
+		switches, err := switchesToOwner(ctx, tx, false)
 		if err != nil {
 			return err
 		}

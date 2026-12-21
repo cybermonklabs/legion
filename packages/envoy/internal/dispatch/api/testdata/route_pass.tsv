@@ -41,11 +41,11 @@ pattern	reads	checked	leak
 /api/v1/going/capability	D	yes	
 /api/v1/going/catalogue	D	yes	
 /api/v1/going/requests/{id}/stream	P	no	
-/api/v1/handoffs/{id}	P	no	
+/api/v1/handoffs/{id}	P	yes	
 /api/v1/inbox	P	no	
 /api/v1/issues	P	no	
-/api/v1/issues/resolve	P	no	
-/api/v1/issues/{key}	P	yes	blocked_by[], children[].key, children[].title, needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v1/issues/resolve	P	yes	
+/api/v1/issues/{key}	P	yes	
 /api/v1/issues/{key}/artifacts	P	yes	
 /api/v1/issues/{key}/artifacts/{slug}	P	yes	
 /api/v1/issues/{key}/artifacts/{slug}/blocks	P	yes	
@@ -86,8 +86,8 @@ pattern	reads	checked	leak
 /api/v1/messages/{id}	P	yes	
 /api/v1/messages/{id}/blocks	P	yes	
 /api/v1/messages/{id}/history	P	yes	
-/api/v1/near-copy-checks	P	no	
-/api/v1/near-copy-checks/{id}	P	no	
+/api/v1/near-copy-checks	P	yes	
+/api/v1/near-copy-checks/{id}	P	yes	
 /api/v1/people	D	yes	
 /api/v1/people/{login}/nodes	P	no	
 /api/v1/priorities	P	no	
@@ -103,20 +103,20 @@ pattern	reads	checked	leak
 /api/v1/projects/{key}/artifacts/{slug}/text	P	yes	
 /api/v1/projects/{key}/artifacts/{slug}/versions/{number}	P	yes	
 /api/v1/projects/{key}/plans	P	yes	
-/api/v1/projects/{key}/related	P	yes	exclude_issue answers 400 'exclude_issue issue X not found' and 'exclude_issue X is not an issue of project P' apart, which tells an unread project's issue exists (api/related_routes.go:163,169)
+/api/v1/projects/{key}/related	P	yes	
 /api/v1/projects/{key}/results	P	yes	
 /api/v1/projects/{key}/spec-sources	P	yes	
 /api/v1/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
 /api/v1/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
 /api/v1/references/questions	P	yes	a copy block in a readable document answers the copied ask's ref, the issue key of its own possibly unread project, held to its author alone (refs/question_map.go)
-/api/v1/related-checks	P	no	
+/api/v1/related-checks	P	yes	
 /api/v1/schema/blocks	D	no	
 /api/v1/search	P	yes	
 /api/v1/search/coverage	P	yes	
 /api/v1/search/results	P	yes	
 /api/v1/settings/architecture-sources	P	no	
 /api/v1/settings/new-issue	D	yes	
-/api/v1/settings/project-default-assignees	P	no	
+/api/v1/settings/project-default-assignees	P	yes	
 /api/v1/signins	D	yes	
 /api/v1/users	D	yes	
 /api/v1/whoami	D	yes	
@@ -174,9 +174,9 @@ pattern	reads	checked	leak
 /api/v2/events/pages	P	no	
 /api/v2/going-actions	D	yes	
 /api/v2/going-requests/{id}/stream	P	no	
-/api/v2/handoffs/{id}	P	no	
+/api/v2/handoffs/{id}	P	yes	
 /api/v2/issues	P	no	
-/api/v2/issues/{key}	P	yes	blocked_by[], needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v2/issues/{key}	P	yes	
 /api/v2/issues/{key}/artifacts	P	yes	
 /api/v2/issues/{key}/asks	P	yes	
 /api/v2/issues/{key}/checks	P	yes	
@@ -186,8 +186,8 @@ pattern	reads	checked	leak
 /api/v2/issues/{key}/decisions	P	yes	
 /api/v2/issues/{key}/events	P	yes	items[].payload.blocked_by[], items[].payload.needs[], items[].payload.references_changed[].id still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
 /api/v2/issues/{key}/handoffs	P	yes	
-/api/v1/issues/{key}/map	P	yes	lanes[].cards[].key, lanes[].cards[].title still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
-/api/v2/issues/{key}/map	P	yes	lanes[].cards[].key, lanes[].cards[].title still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v1/issues/{key}/map	P	yes	
+/api/v2/issues/{key}/map	P	yes	
 /api/v2/issues/{key}/messages	P	yes	
 /api/v2/issues/{key}/references	P	yes	
 /api/v2/issues/{key}/role-holder-session-set	P	yes	
@@ -213,7 +213,7 @@ pattern	reads	checked	leak
 /api/v1/me/github-account	D	no	
 /api/v2/me/github-account	D	no	
 /api/v2/me/marks	S	no	
-/api/v2/me/marks/{kind}/{id}	P	yes	for a kind other than document, requireMarkTarget reads bare existence over every project: 200 for an unread project's target, 404 for none (api/v2_me.go)
+/api/v2/me/marks/{kind}/{id}	P	yes	
 /api/v2/me/signins	D	yes	
 /api/v2/me/threads	P	no	
 /api/v2/merge-bot/groups	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go)
@@ -223,7 +223,7 @@ pattern	reads	checked	leak
 /api/v2/merge-bot/tree-checks	D	yes	
 /api/v2/messages/{id}	P	yes	
 /api/v2/messages/{id}/corrections	P	yes	
-/api/v2/near-copy-checks/{id}	P	no	
+/api/v2/near-copy-checks/{id}	P	yes	
 /api/v2/nodes	P	no	
 /api/v2/openapi	D	yes	
 /api/v2/priorities	P	no	
@@ -236,7 +236,7 @@ pattern	reads	checked	leak
 /api/v2/projects/{key}/asks/waiting-count	P	yes	
 /api/v1/projects/{key}/controller	P	yes	
 /api/v2/projects/{key}/controller	P	yes	
-/api/v2/projects/{key}/issues	P	yes	items[].blocked_by[], items[].needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v2/projects/{key}/issues	P	yes	
 /api/v1/projects/{key}/legion/board	P	yes	
 /api/v2/projects/{key}/legion/board	P	yes	
 /api/v1/projects/{key}/legion/daemon	P	yes	
@@ -249,7 +249,7 @@ pattern	reads	checked	leak
 /api/v2/reference-reads	M	no	
 /api/v2/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
 /api/v2/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
-/api/v2/related-check-stats	P	no	
+/api/v2/related-check-stats	P	yes	
 /api/v2/repositories/{owner}/{repo}/app-installation	D	yes	
 /api/v2/repositories/{owner}/{repo}/forward-merge	D	yes	
 /api/v1/repositories/{owner}/{repo}/snippet	P	yes	

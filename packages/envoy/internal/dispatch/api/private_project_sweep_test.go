@@ -30,7 +30,10 @@ package api
 // and files nothing for a route that answers so.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +45,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -359,6 +364,63 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
 	if refused.Load() == 0 {
 		t.Fatal("the walk reached no route's project check")
+	}
+
+	t.Run("seeded_issue_link_policy_refusal", func(t *testing.T) {
+		probe := &issueLinkRefusalTrace{}
+		rig := newPrivateProjectRig(t, testServerOptions{tracer: probe})
+		source := rig.issue(t, brokerTestProject, "The visible link source", nil)
+		const target = "PRIV-900"
+		ctx := context.Background()
+		send := func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+source,
+				map[string]any{"blocked_by": []string{target}}, "bob")
+		}
+		before := rig.written(t, source)
+		missing := send()
+		if missing.Code != http.StatusBadRequest ||
+			!strings.Contains(missing.Body.String(), "blocked_by issue "+target+" not found") {
+			t.Fatalf("missing target: %d %s, want the existing blocked_by refusal", missing.Code, missing.Body)
+		}
+		if _, err := rig.database.Pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('PRIV-900', 'PRIV', 900, 'Hidden link target', '{"kind":"user","id":"alice"}', 'U0001')
+		`); err != nil {
+			t.Fatalf("seed the hidden link target: %v", err)
+		}
+		rig.makePrivate(t)
+		if control := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+target, nil, brokerTestPerson); control.Code != http.StatusOK {
+			t.Fatalf("the private project's owner cannot read the seeded target: %d %s", control.Code, control.Body)
+		}
+		unchanged := rig.written(t, source)
+		hidden := send()
+		if hidden.Code != missing.Code || !bytes.Equal(hidden.Body.Bytes(), missing.Body.Bytes()) {
+			t.Errorf("hidden issue link refusal is not byte-equal to the missing target: hidden %d %q; missing %d %q",
+				hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		if probe.denials.Load() != 1 {
+			t.Errorf("hidden issue link insert did not encounter exactly one issue_links SQLSTATE 42501 policy refusal: got %d", probe.denials.Load())
+		}
+		if got := rig.written(t, source); got != unchanged {
+			t.Errorf("hidden link write changed %q to %q", unchanged, got)
+		}
+		if !strings.Contains(before, "; issue_links 0") {
+			t.Fatalf("the link fixture was not empty before the requests: %s", before)
+		}
+	})
+}
+
+type issueLinkRefusalTrace struct{ denials atomic.Int64 }
+
+func (*issueLinkRefusalTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (p *issueLinkRefusalTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	var pgErr *pgconn.PgError
+	if errors.As(data.Err, &pgErr) && pgErr.Code == "42501" &&
+		strings.Contains(pgErr.Message, "row-level security policy") && strings.Contains(pgErr.Message, `"issue_links"`) {
+		p.denials.Add(1)
 	}
 }
 

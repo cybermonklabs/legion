@@ -72,22 +72,19 @@ func personalToken(login string, projects ...string) model.Actor {
 	return model.Actor{Kind: "session", Owner: new(login), Credential: &model.Credential{Scopes: model.Scopes, TokenID: "token-of-" + login, Projects: projects}}
 }
 
-// seededCallers are the callers of the seed and what the rule answers each. A full member's token
-// sees each public project its person sees whatever it lists, and the private projects it lists
-// that its person sees, as an open viewer: carol's token naming PRIV sees PRIV and PUB, and alice's
-// sees PUB alone, since alice does not see PRIV. bob's token naming PRIV, a restricted member's, is
-// held to its list. A credential of no person sees each public project and the private projects it
-// lists (R3).
+// A limited member sees listed projects, whether named directly or through a group.
 func seededCallers() []seededCaller {
 	return []seededCaller{
 		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true}},
+		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
 		{"carol", cookie(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"bob's token naming PRIV and OTHER", personalToken(bob, "PRIV", "OTHER"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
+		{"dave's token naming OTHER and PRIV", personalToken(dave, "OTHER", "PRIV"), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true, Lists: []string{"OTHER", "PRIV"}}},
 		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"a service-account token naming PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
@@ -96,21 +93,18 @@ func seededCallers() []seededCaller {
 	}
 }
 
-// TestTheRuleOverTheSeededCallers holds Resolve to the rule for every caller of verification v15:
-// a person sees a project its access list names or that is public to a full member; a full
-// member's credential sees the public part of its person's and the listed part of its person's
-// private projects; a restricted member's credential sees its list within its person's; a
-// credential with no person sees public projects and the private ones it lists.
 func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	database := seedAccess(t)
 	for _, caller := range seededCallers() {
-		got, err := Resolve(context.Background(), database.Pool, caller.actor)
-		if err != nil {
-			t.Fatalf("%s: Resolve: %v", caller.name, err)
-		}
-		if !viewersEqual(got, caller.want) {
-			t.Errorf("%s: Resolve = %+v, want %+v", caller.name, got, caller.want)
-		}
+		t.Run(caller.name, func(t *testing.T) {
+			got, err := Resolve(context.Background(), database.Pool, caller.actor)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if !viewersEqual(got, caller.want) {
+				t.Errorf("Resolve = %+v, want %+v", got, caller.want)
+			}
+		})
 	}
 }
 
@@ -246,15 +240,13 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 	}
 }
 
-// TestARestrictedMemberIsNeverAdmittedByAGroup (v24 R2): bob, restricted, is a member of the group
-// OTHER lists and sees nothing of OTHER, while dave, a full member of the same group, sees it.
-func TestARestrictedMemberIsNeverAdmittedByAGroup(t *testing.T) {
+func TestALimitedMemberIsAdmittedThroughAGroup(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	for _, test := range []struct {
 		person string
 		sees   bool
-	}{{bob, false}, {dave, true}} {
+	}{{bob, true}, {dave, true}} {
 		viewer, err := Resolve(ctx, database.Pool, cookie(test.person))
 		if err != nil {
 			t.Fatalf("Resolve(%s): %v", test.person, err)
@@ -487,7 +479,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"SessionClause ses_priv", SessionClause("$2", "$1"), "ses_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_pub", SessionClause("$2", "$1"), "ses_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"SessionClause ses_both", SessionClause("$2", "$1"), "ses_both", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
-		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(), openAnd(byBob, byBobPriv)},
+		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(byBob), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd()},
 		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(byCarol, byCarolPriv), openAnd()},

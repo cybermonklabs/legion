@@ -7,10 +7,8 @@ package store
 // public, which admits every statement that is not the request role's (`not
 // dispatch_request_role()`), so the owner and the release before read and write as they did; and
 // limited_reader, a restrictive select policy to dispatch_row_limited, the role the read login is a
-// member of. viewer calls its class's wrapper dispatch_rule_<letter> (or its table's own,
-// RowSecurityTable.Rule), and limited_reader dispatch_limited_rule_<letter>; every wrapper's body is
-// `select true` (migrations/20261216193502_viewer_functions.up.sql), so in this slice every policy
-// admits every row and no answer changes.
+// member of. A viewer policy with no Live predicate calls its class or table wrapper while that
+// wrapper admits every row. The limited-reader wrappers remain separate.
 //
 // A class's flip slice alters its tables' viewer policies, one table per migration, to a check on
 // the stored key the key slice before it adds: project_key = any(the viewer's projects), the owner
@@ -117,8 +115,7 @@ const (
 // the policy its flip slice gives it: Rule is the wrapper's suffix where the table's own predicate
 // differs from its class's, empty where the class's wrapper holds it; Args is the columns its
 // policies pass to that wrapper, as the migration writes them, empty where the wrapper takes none;
-// and Live is the viewer policy its flip slice gives it, nil while the table holds slice 1a's
-// viewer policy, which calls the wrapper. Every Live is nil in slice 1a.
+// and Live describes the inlined viewer policy, or is nil while the viewer still calls a wrapper.
 type RowSecurityTable struct {
 	Class  RowSecurityClass
 	Reason string
@@ -134,6 +131,27 @@ type RowSecurityTable struct {
 // TestEachTableHoldsItsSlicesPolicy hold the table's viewer policy to Predicate.
 type RowSecurityPolicy struct {
 	Form, Columns, Predicate string
+}
+
+const viewerProjectArray = `(( SELECT dispatch_viewer_projects() AS dispatch_viewer_projects)::text[])`
+
+var (
+	liveProjectColumn = &RowSecurityPolicy{"keyed", "project_key", `project_key = ANY ` + viewerProjectArray}
+	liveProjectKey    = &RowSecurityPolicy{"keyed", "key", `key = ANY ` + viewerProjectArray}
+	liveProject       = &RowSecurityPolicy{"keyed", "project", `project = ANY ` + viewerProjectArray}
+	liveIssueLink     = &RowSecurityPolicy{"keyed link", "project_key, target_project_key",
+		`((project_key = ANY ` + viewerProjectArray + `) AND ((target_project_key IS NULL) OR (target_project_key = ANY ` + viewerProjectArray + `)))`}
+	liveWordQuestion = &RowSecurityPolicy{"owner", "project, parties",
+		`((project = ANY ` + viewerProjectArray + `) OR ((project IS NULL) AND (( SELECT dispatch_viewer_open() AS dispatch_viewer_open) OR (parties && ( SELECT dispatch_viewer_parties() AS dispatch_viewer_parties)))))`}
+)
+
+func RowSecurityClassLive(class RowSecurityClass) bool {
+	switch class {
+	case RowSecurityProject, RowSecurityIssue, RowSecurityTwoIssues, RowSecurityCheckResults, RowSecurityFastPath:
+		return true
+	default:
+		return false
+	}
 }
 
 // RowSecurityClassLetters is each class's wrapper suffix: a table of class C whose Rule is empty
@@ -281,7 +299,6 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_rule_a":                                      "4",
 	"dispatch_rule_b":                                      "6",
 	"dispatch_rule_c":                                      "5",
-	"dispatch_rule_cr":                                     "2",
 	"dispatch_rule_d":                                      "4",
 	"dispatch_rule_definitions":                            "5",
 	"dispatch_rule_delivery_changes":                       "8",
@@ -290,23 +307,18 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_rule_ec":                                     "3",
 	"dispatch_rule_em":                                     "10",
 	"dispatch_rule_embedding_window_states":                "10",
-	"dispatch_rule_fp":                                     "2",
 	"dispatch_rule_g":                                      "9",
 	"dispatch_rule_going_requests":                         "10",
 	"dispatch_rule_gr":                                     "10",
 	"dispatch_rule_gt":                                     "9",
-	"dispatch_rule_i":                                      "2",
 	"dispatch_rule_k":                                      "5",
-	"dispatch_rule_l":                                      "2",
 	"dispatch_rule_m":                                      "6",
 	"dispatch_rule_mc":                                     "6",
 	"dispatch_rule_o":                                      "5",
-	"dispatch_rule_p":                                      "2",
 	"dispatch_rule_pb":                                     "6",
 	"dispatch_rule_post_body_history":                      "6",
 	"dispatch_rule_pr":                                     "9",
 	"dispatch_rule_priority_tuples":                        "9",
-	"dispatch_rule_projects":                               "2",
 	"dispatch_rule_pull_request_attribution_moves":         "8",
 	"dispatch_rule_pull_request_former_heads":              "8",
 	"dispatch_rule_pull_request_heads":                     "8",
@@ -322,9 +334,7 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_rule_sr":                                     "10",
 	"dispatch_rule_w":                                      "",
 	"dispatch_rule_wf":                                     "9",
-	"dispatch_rule_word_questions":                         "2",
 	"dispatch_rule_workflow_tuples":                        "9",
-	"dispatch_rule_write_suggestions":                      "2",
 	"dispatch_rule_x":                                      "",
 }
 
@@ -349,63 +359,63 @@ const (
 // reason starts with UNREVIEWED is a table no review has classed yet, and the test fails on it.
 var RowSecurityClasses = map[string]RowSecurityTable{
 	// P: a project's own rows.
-	"architecture_snapshots":     {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"architecture_sources":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"component_depends":          {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by FK to components (project_key, id) (main)", "", "project_key", nil},
-	"component_facts":            {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"components":                 {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
+	"architecture_snapshots":     {RowSecurityProject, "the snapshot's project", "", "project_key", liveProjectColumn},
+	"architecture_sources":       {RowSecurityProject, "the source's project", "", "project_key", liveProjectColumn},
+	"component_depends":          {RowSecurityProject, "the source component's project", "", "project_key", liveProjectColumn},
+	"component_facts":            {RowSecurityProject, "the component's project", "", "project_key", liveProjectColumn},
+	"components":                 {RowSecurityProject, "the component's project", "", "project_key", liveProjectColumn},
 	"going_requests":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project (main), plus new owner, parties for '', held by check (project = '') = (owner is not null)", "going_requests", "project, author", nil},
-	"issue_component_members":    {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by new FK (issue_key, project_key) to issues (key, project_key)", "", "project_key", nil},
-	"issue_facts":                {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"issue_filings":              {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"issues":                     {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by FK to projects (main); immutable: no route moves an issue (api/issue_patch.go:747-801)", "", "project_key", nil},
-	"legion_current":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project", nil},
-	"legion_event_cursors":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project", nil},
-	"legion_event_parts":         {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by FK to legion_event_cursors (project) (main)", "", "project", nil},
-	"legion_observations":        {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project", nil},
-	"legion_reads":               {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project", nil},
-	"legion_settings":            {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects (main)", "", "project", nil},
-	"near_copy_checks":           {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"project_access":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"project_controllers":        {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"project_rank_orders":        {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"project_role_holder_marks":  {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"projects":                   {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by key (main), held by \u2014", "projects", "key, visibility", nil},
-	"question_project_revisions": {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"related_checks":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"repo_projects":              {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main), held by its FK to projects; filled from projects.default_repo and kept by the administrator route (slice 8k)", "", "project", nil},
-	"search_term_stats":          {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"search_term_totals":         {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"search_text_versions":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"spec_check_results":         {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"spec_check_run_reads":       {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"spec_sources":               {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"user_threads":               {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
-	"word_questions":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project (main) as its key, and new owner, parties, held by check num_nonnulls(project, owner) = 1", "word_questions", "project", nil},
+	"issue_component_members":    {RowSecurityProject, "the member issue's project", "", "project_key", liveProjectColumn},
+	"issue_facts":                {RowSecurityProject, "the issue's project", "", "project_key", liveProjectColumn},
+	"issue_filings":              {RowSecurityProject, "the filed issue's project", "", "project_key", liveProjectColumn},
+	"issues":                     {RowSecurityProject, "the issue's project", "", "project_key", liveProjectColumn},
+	"legion_current":             {RowSecurityProject, "the daemon's project", "", "project", liveProject},
+	"legion_event_cursors":       {RowSecurityProject, "the daemon's project", "", "project", liveProject},
+	"legion_event_parts":         {RowSecurityProject, "the cursor's project", "", "project", liveProject},
+	"legion_observations":        {RowSecurityProject, "the daemon's project", "", "project", liveProject},
+	"legion_reads":               {RowSecurityProject, "the daemon's project", "", "project", liveProject},
+	"legion_settings":            {RowSecurityProject, "the daemon's project", "", "project", liveProject},
+	"near_copy_checks":           {RowSecurityProject, "the checked issue's project", "", "project_key", liveProjectColumn},
+	"project_access":             {RowSecurityProject, "the listed project", "", "project_key", liveProjectColumn},
+	"project_controllers":        {RowSecurityProject, "the controlled project", "", "project_key", liveProjectColumn},
+	"project_rank_orders":        {RowSecurityProject, "the configured project", "", "project_key", liveProjectColumn},
+	"project_role_holder_marks":  {RowSecurityProject, "the role's project", "", "project_key", liveProjectColumn},
+	"projects":                   {RowSecurityProject, "the project's own key", "projects", "key, visibility", liveProjectKey},
+	"question_project_revisions": {RowSecurityProject, "the question's project", "", "project_key", liveProjectColumn},
+	"related_checks":             {RowSecurityProject, "the checked project's key", "", "project_key", liveProjectColumn},
+	"repo_projects":              {RowSecurityProject, "the project's repository mapping", "", "project", liveProject},
+	"search_term_stats":          {RowSecurityProject, "the indexed project", "", "project_key", liveProjectColumn},
+	"search_term_totals":         {RowSecurityProject, "the indexed project", "", "project_key", liveProjectColumn},
+	"search_text_versions":       {RowSecurityProject, "the indexed project", "", "project_key", liveProjectColumn},
+	"spec_check_results":         {RowSecurityProject, "the spec's project", "", "project_key", liveProjectColumn},
+	"spec_check_run_reads":       {RowSecurityProject, "the spec's project", "", "project_key", liveProjectColumn},
+	"spec_sources":               {RowSecurityProject, "the indexed project", "", "project_key", liveProjectColumn},
+	"user_threads":               {RowSecurityProject, "the issue or document's project", "", "project_key", liveProjectColumn},
+	"word_questions":             {RowSecurityProject, "the named project, or the asking person or deployment", "word_questions", "project", liveWordQuestion},
 
 	// I: rows an issue owns.
-	"check_results":              {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key", nil},
-	"check_state_serials":        {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"check_state_sets":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"check_states":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"design_gate_publications":   {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue", nil},
-	"design_gates":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue", nil},
-	"embedding_issue_sources":    {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "key", nil},
-	"handoffs":                   {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"issue_components":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"issue_external_links":       {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"issue_role_holders":         {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"issue_role_session_holders": {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"issue_sessions":             {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "issue_key", nil},
-	"issue_task_progress_rules":  {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "issue_key", nil},
+	"check_results":              {RowSecurityIssue, "the checked issue's and Verification's projects", "", "issue_key", liveIssueLink},
+	"check_state_serials":        {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"check_state_sets":           {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"check_states":               {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"design_gate_publications":   {RowSecurityIssue, "the gate's issue project", "", "issue", liveProjectColumn},
+	"design_gates":               {RowSecurityIssue, "the gate's issue project", "", "issue", liveProjectColumn},
+	"embedding_issue_sources":    {RowSecurityIssue, "the issue's project", "", "key", liveProjectColumn},
+	"handoffs":                   {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"issue_components":           {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"issue_external_links":       {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"issue_role_holders":         {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"issue_role_session_holders": {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"issue_sessions":             {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"issue_task_progress_rules":  {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
 	"pull_request_heads":         {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; new target_project_key, held by trigger (repository and issue); re-derived on a re-attribution and on a repository's re-key", "pull_request_heads", "issue_key, repo", nil},
-	"search_coverage_issues":     {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "key", nil},
-	"search_text_versions_spec":  {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "id", nil},
-	"user_issue_state":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
-	"write_suggestions":          {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null; target_project_key, held by trigger (three kinds of source, any kind of target); the reader sees both", "write_suggestions", "source_ask_id, source_issue_key, source_artifact_id", nil},
+	"search_coverage_issues":     {RowSecurityIssue, "the issue's project", "", "key", liveProjectColumn},
+	"search_text_versions_spec": {RowSecurityIssue, "the issue's project", "", "id", liveProjectColumn},
+	"user_issue_state":           {RowSecurityIssue, "the issue's project", "", "issue_key", liveProjectColumn},
+	"write_suggestions":          {RowSecurityIssue, "the source item's and any target project's keys", "write_suggestions", "source_ask_id, source_issue_key, source_artifact_id", liveIssueLink},
 
 	// L: two issues.
-	"issue_links": {RowSecurityTwoIssues, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key, target_key", nil},
+	"issue_links": {RowSecurityTwoIssues, "the source and target issues' projects", "", "issue_key, target_key", liveIssueLink},
 
 	// O: an issue or a document.
 	"asks":                     {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id", nil},
@@ -515,7 +525,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"going_request_posts": {RowSecurityGoingRequests, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by new project, owner, parties, held by FK (request_id, project) to going_requests (id, project); trigger copies owner, parties", "", "request_id", nil},
 
 	// CR: check results.
-	"check_result_retractions": {RowSecurityCheckResults, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by trigger; slice 2 adds the FK (result_id, project_key, target_project_key) to check_results after its guard", "", "result_id", nil},
+	"check_result_retractions": {RowSecurityCheckResults, "the retracted result's two projects", "", "result_id", liveIssueLink},
 
 	// EM: embeddings and meaning vectors.
 	"embedding_window_states": {RowSecurityEmbeddings, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project_key, owner, parties, held by trigger (four kinds of owner)", "embedding_window_states", "kind, owner_key", nil},
@@ -590,8 +600,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_opened_hits": {RowSecurityThroughSearchRecord, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by owner, parties, target_project_keys, projects_truncated, caller_project, held by trigger alone (a record never changes)", "", "search_id", nil},
 
 	// FP: rows computed over every issue.
-	"issue_resolved":   {RowSecurityFastPath, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues; inherited priorities stay visible (INFRA-9224)", "", "", nil},
-	"priority_members": {RowSecurityFastPath, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main, #7266), not null after validate, held by new FK (issue_key, project_key) to issues; inherited priorities stay visible (INFRA-9224)", "", "", nil},
+	"issue_resolved":   {RowSecurityFastPath, "the issue's project, including priorities inherited across projects", "", "", liveProjectColumn},
+	"priority_members": {RowSecurityFastPath, "the member issue's project, including priorities inherited across projects", "", "", liveProjectColumn},
 
 	// W: withheld from the read login from slice 11; the request role reads them as it does on main.
 	"agent_tokens":                    {RowSecurityWithheld, "the projects a token is held to (projects text[]), private ones among them, so a row names project keys", "", "", nil},

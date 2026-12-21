@@ -203,18 +203,15 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	var created createdProject
+	var event model.Event
+	err = store.AsOwner(r.Context(), tx, store.OwnerCreateProject, func(tx pgx.Tx) error {
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)
 		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
 	`, input.Key, input.Name, projectDefault).Scan(
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
 		&created.DefaultAssignee, &created.CreatedAt); err != nil {
-		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
-			return createdProject{}, false
-		}
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
+		return err
 	}
 	// The project's row of project_rank_orders is inserted in the create's transaction, so a create
 	// whose row fails leaves no project and no event. The answer and project.created read the
@@ -226,15 +223,20 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
 		returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
 		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
-			return createdProject{}, false
+			return errorf(apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
 		}
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
+		return err
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+	var err error
+	event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+	return err
+	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		if isUniqueViolation(err) {
+			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
 		return createdProject{}, false
 	}
 	// The answer carries the rank revision project.created stored, which the broker read in the

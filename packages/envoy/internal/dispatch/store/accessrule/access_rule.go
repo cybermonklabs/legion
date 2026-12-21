@@ -9,14 +9,7 @@ import (
 )
 
 // PersonSeesProjectSQL is the rule for one person over one project row: true when the person,
-// whose member kind memberExpr answers, sees the project projectAlias names. The group arm
-// counts a member only through a people row of a full member, so a restricted member, or a login
-// nobody has signed in as, is never admitted by a group. It is the access package's
-// rule (access: the package comment), written in a leaf package of its own because
-// RecordReachedProjects reads it too, and a leaf holds the rule and that function without the
-// access package's dependencies. It starts with the access package's marker and its own
-// name (access.Marker), as every fragment of that package does
-// (access.TestEverySQLFragmentStartsWithTheMarker).
+// whose member kind memberExpr answers, sees the project projectAlias names.
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
 	return PersonSeesProjectSQLIn("", personExpr, memberExpr, projectAlias)
 }
@@ -35,7 +28,6 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 			select 1
 			from %[4]sproject_access listed
 			join %[4]saccess_group_members member on member.group_name = listed.principal
-			join %[4]speople full_member on full_member.email = member.person and full_member.member_kind = 'full'
 			where listed.project_key = %[3]s.key and listed.principal_kind = 'group' and member.person = %[1]s
 			offset 0)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
@@ -54,7 +46,7 @@ const SessionOwnerLock = "dispatch-session-owner"
 // not see as tx left it (PersonSeesProjectSQL; a person no people row holds reads as a full member,
 // as a broker token's person does in access.VisibleProjectsSQL). Its callers name only people who
 // saw the project before the change: the access package's writes name the person taken off the
-// list, a group's full members, the members taken out of a group and the owner the project was
+// list, the members of a group taken off a list, members taken out of a group and the owner the project was
 // taken from. A switch of a project to private records nothing for the people tied to a session
 // (access: projectMadePrivateFunctionBody). A session's transcript holds what it read while its
 // person saw the project, so the content rule reads each pair as a project the session acted in

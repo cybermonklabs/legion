@@ -434,21 +434,38 @@ func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 	t.Logf("compared %d missing rows", compared)
 }
 
-// TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
-// that sees every row, one hash for two viewers that see the same projects, and another for a
-// viewer that sees others, and keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
 	with := func(viewer model.Viewer) context.Context {
 		return withHeldViewer(context.Background(), viewer)
 	}
-	open := listAnswerSight(with(model.Viewer{Open: true, Sees: []string{"A"}}))
-	one := listAnswerSight(with(model.Viewer{Restricted: true, Sees: []string{"A", "B"}}))
-	same := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
-	other := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}}))
-	none := listAnswerSight(context.Background())
-	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
-		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
+	base := model.Viewer{Person: "alice@example.com", Session: "ses-alice", Open: true, Sees: []string{"A"}, Hidden: []string{"B"}}
+	key := func(viewer model.Viewer) listAnswerKey {
+		ctx := store.WithViewer(with(viewer), viewer)
+		return listAnswerKeyFor(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), "route", "owner", "etag")
+	}
+	want := key(base)
+	if want.sight == "" || want == listAnswerKeyFor(httptest.NewRequest(http.MethodGet, "/", nil), "route", "owner", "etag") {
+		t.Fatalf("kept answer key does not identify its viewer: %+v", want)
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*model.Viewer)
+	}{
+		{"person", func(v *model.Viewer) { v.Person = "bob@example.com" }},
+		{"session", func(v *model.Viewer) { v.Session = "ses-bob" }},
+		{"open", func(v *model.Viewer) { v.Open = false }},
+		{"projects", func(v *model.Viewer) { v.Sees = []string{"C"} }},
+		{"hidden projects", func(v *model.Viewer) { v.Hidden = []string{"D"} }},
+		{"every project", func(v *model.Viewer) { v.EveryProject = true }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			other := base
+			change.edit(&other)
+			if got := key(other); got == want {
+				t.Errorf("different %s shares the kept answer key: %+v", change.name, got)
+			}
+		})
 	}
 }
 

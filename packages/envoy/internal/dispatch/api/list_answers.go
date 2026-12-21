@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An issue's comment list and its activity feed are the two answers a dashboard tab reads again
@@ -256,30 +257,16 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 		route: route,
 		owner: owner,
 		etag:  etag,
-		sight: listAnswerSight(r.Context()),
+		sight: viewerSettingsKey(r.Context()),
 		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
 	}
 }
 
-// listAnswerSight is the part of a kept list answer's key that names whose answer it is: empty for
-// a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
-// otherwise a hash of the projects the viewer sees, sorted as access.Resolve answers them, so two
-// viewers share an answer only when they see the same projects. A request that carries no viewer
-// (viewerFrom) keys its answer apart from every viewer's.
-func listAnswerSight(ctx context.Context) string {
-	viewer, held := viewerFrom(ctx)
-	switch {
-	case !held:
-		return "unresolved"
-	case viewerSeesEveryRow(viewer):
-		return ""
+func viewerSettingsKey(ctx context.Context) string {
+	if digest, ok := store.ViewerSettingsDigest(ctx); ok {
+		return digest
 	}
-	digest := sha256.New()
-	for _, project := range viewer.Sees {
-		digest.Write([]byte(project))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
+	return "unresolved"
 }
 
 // listETag closes a hash with the three lines both lists' ETags and an issue's references read's

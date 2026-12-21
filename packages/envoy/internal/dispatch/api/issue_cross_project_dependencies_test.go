@@ -404,6 +404,79 @@ type foreignChildOpenAnswer struct {
 	} `json:"issues"`
 }
 
+func TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []struct {
+		name              string
+		parentStatusRule  bool
+		code              string
+	}{
+		{"open foreign child", false, "FOREIGN_CHILD_OPEN"},
+		{"parent status conflict", true, "PARENT_STATUS_CONFLICT"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{parentStatusRule: mode.parentStatusRule})
+			parent := rig.issue(t, brokerTestProject, "The public parent", nil)
+			child := rig.issue(t, privateTestProject, "The private child", map[string]any{"parent": parent})
+			seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+			rig.makePrivate(t)
+
+			path := "/api/v1/issues/" + parent
+			done := map[string]any{"status": "done", "refuse_open_foreign_children": true}
+			sessionDone := map[string]any{
+				"status": "done", "refuse_open_foreign_children": true,
+				"actor": map[string]any{"kind": "session", "id": "ses_childrefusal01"},
+			}
+			personal := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson)
+			const brokerToken = "foreign-child-token-naming-no-project"
+			rig.broker.Says(brokerToken, personScopedTokenAnswer(rig.caller.jkt))
+
+			for _, actor := range []struct {
+				name   string
+				send   func() *httptest.ResponseRecorder
+				seesIt bool
+			}{
+				{"unlisted member", func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPatch, path, done, unlistedPerson)
+				}, false},
+				{"personal token naming no project", func() *httptest.ResponseRecorder {
+					return rig.serve(brokerRequest(t, http.MethodPatch, path, sessionDone, "Bearer "+personal, ""))
+				}, false},
+				{"shared token", func() *httptest.ResponseRecorder {
+					return rig.serve(brokerRequest(t, http.MethodPatch, path, sessionDone, "Bearer agent-token", ""))
+				}, false},
+				{"broker token naming no project", func() *httptest.ResponseRecorder {
+					return rig.send(t, brokerToken, http.MethodPatch, path, done)
+				}, false},
+				{"private project owner", func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPatch, path, done, brokerTestPerson)
+				}, true},
+			} {
+				t.Run(actor.name, func(t *testing.T) {
+					reply := actor.send()
+					requireTaken(t, "close with the hidden child still open", reply, http.StatusConflict)
+					refusal := decodeBody[foreignChildOpenAnswer](t, reply)
+					if refusal.Code != mode.code {
+						t.Fatalf("got %s, want %s", refusal.Code, mode.code)
+					}
+					if actor.seesIt {
+						if len(refusal.Issues) != 1 || refusal.Issues[0].Key != child {
+							t.Errorf("owner's refusal lists %+v, want only %s", refusal.Issues, child)
+						}
+					} else if len(refusal.Issues) != 0 || strings.Contains(reply.Body.String(), child) {
+						t.Errorf("refusal names hidden child %s: %s", child, reply.Body)
+					}
+				})
+			}
+			parentRead := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, brokerTestPerson)
+			requireTaken(t, "read parent after refused writes", parentRead, http.StatusOK)
+			if status := decodeBody[model.Issue](t, parentRead).Status; status == "done" {
+				t.Fatal("refused writes closed the parent")
+			}
+		})
+	}
+}
+
 // TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject: a status write of retro or done that
 // carries refuse_open_foreign_children, which the Legion daemon's sign_off and close_root send, is
 // refused while a child of another project is open. Open is what the daemon's record.ChildOpen

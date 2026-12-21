@@ -391,6 +391,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
 		rowSecurityTable := cmp.Or(rowSecurityTableOf(m.SQL), keyMigrationTableOf(m.SQL))
+		if match := rlsFlipMigration.FindStringSubmatch(m.Name); match != nil {
+			rowSecurityTable = flipMigrationTableOf(m.SQL, match[2])
+			if rowSecurityTable != match[1] {
+				t.Fatalf("%s is not a flip migration of %s", m.Name, match[1])
+			}
+		}
 
 		if !m.NonTransactional {
 			tx, err := runnerConn.Begin(ctx)
@@ -877,9 +883,97 @@ func TestAKeyMigrationLocksTheParentOfItsForeignKeyFirst(t *testing.T) {
 	}
 }
 
+func TestAFlipMigrationAltersOneTablesKeysAndPolicy(t *testing.T) {
+	t.Parallel()
+	const policy = "alter policy viewer on public.child using (project_key is not null) with check (project_key is not null);"
+	const check = "alter table public.child add constraint child_key_check check (project_key is not null) not valid;"
+	const valid = "alter table public.child validate constraint child_key_check;"
+	const fk = "alter table public.child add constraint child_parent_fk foreign key (id, project_key) references public.artifacts (id, subject_project) not valid;"
+	const lock = "set local lock_timeout = '500ms'; lock table public.artifacts in share row exclusive mode;"
+	for _, row := range []struct{ name, sql, want string }{
+		{"viewer policy", policy, "child"},
+		{"check validation", check + valid, "child"},
+		{"validated foreign key with bounded parent lock", lock + fk + valid + policy, "child"},
+		{"valid foreign key without parent lock", fk + policy, ""},
+		{"wrong parent lock", strings.Replace(lock, "artifacts", "issues", 1) + fk + policy, ""},
+		{"unrelated parent preamble", lock + policy, ""},
+		{"validation on another table", policy + strings.Replace(valid, "public.child", "public.other", 1), ""},
+		{"force on the same table", policy + "alter table public.child force row level security;", ""},
+		{"validated check on add", strings.Replace(check, " not valid", "", 1), ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := flipMigrationTableOf(row.sql, "keys"); got != row.want {
+				t.Errorf("flipMigrationTableOf = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
 // rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the table it
 // names: <UTC>_row_security_<table>.up.sql.
 var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)\.up\.sql$`)
+
+var rlsFlipMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)_(keys|limited)\.up\.sql$`)
+
+const flipPublicTable = `\s+public\.\s*(` + rowSecurityIdentifier + `)`
+
+var (
+	flipViewer   = regexp.MustCompile(`(?is)^alter\s+policy\s+viewer\s+on` + flipPublicTable + `\s+using\s*\(.+\)\s+with\s+check\s*\(.+\)$`)
+	flipLimited  = regexp.MustCompile(`(?is)^alter\s+policy\s+limited_reader\s+on` + flipPublicTable + `\s+using\s*\(.+\)$`)
+	flipCheck    = regexp.MustCompile(`(?is)^alter\s+table` + flipPublicTable + `\s+add\s+constraint\s+` + rowSecurityIdentifier + `\s+check\s*\(.+\)\s+not\s+valid$`)
+	flipValidate = regexp.MustCompile(`(?is)^alter\s+table` + flipPublicTable + `\s+validate\s+constraint\s+` + rowSecurityIdentifier + `$`)
+	flipNotNull  = regexp.MustCompile(`(?is)^alter\s+table` + flipPublicTable + `\s+alter\s+column\s+` + rowSecurityIdentifier + `\s+set\s+not\s+null$`)
+)
+
+// flipMigrationTableOf identifies the one relation on which a flip may take ACCESS EXCLUSIVE.
+func flipMigrationTableOf(sql, stage string) string {
+	statements := pgmigrate.Statements(sql)
+	var forms []*regexp.Regexp
+	switch stage {
+	case "keys":
+		forms = []*regexp.Regexp{flipViewer, flipCheck, flipValidate, flipNotNull}
+	case "limited":
+		forms = []*regexp.Regexp{flipLimited}
+	default:
+		return ""
+	}
+	var locked string
+	if stage == "keys" && len(statements) >= 3 && keyLockTimeout.MatchString(statements[0]) {
+		match := keyParentLock.FindStringSubmatch(statements[1])
+		if match == nil || foldedIdentifier(match[1]) != "public" {
+			return ""
+		}
+		locked = foldedIdentifier(match[2])
+		statements = statements[2:]
+	}
+	table, addedFK := "", false
+	for _, statement := range statements {
+		var name string
+		if match := keyForeignKey.FindStringSubmatch(statement); stage == "keys" && match != nil {
+			if locked == "" || foldedIdentifier(match[1]) != "public" ||
+				foldedIdentifier(match[4]) != "public" || foldedIdentifier(match[5]) != locked {
+				return ""
+			}
+			name = foldedIdentifier(match[2])
+			addedFK = true
+		} else {
+			for _, form := range forms {
+				if match := form.FindStringSubmatch(statement); match != nil {
+					name = foldedIdentifier(match[1])
+					break
+				}
+			}
+		}
+		if name == "" || (table != "" && table != name) {
+			return ""
+		}
+		table = name
+	}
+	if (locked != "") != addedFK {
+		return ""
+	}
+	return table
+}
 
 // rlsKeyMigration is the name of a key migration, its group 1 the table it names:
 // <UTC>_rls_key_<table>.up.sql.
@@ -921,6 +1015,16 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 			continue
 		}
 		files++
+		if flip := rlsFlipMigration.FindStringSubmatch(name); flip != nil {
+			sql, err := migrationFiles.ReadFile("migrations/" + name)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			if got := flipMigrationTableOf(string(sql), flip[2]); got != flip[1] {
+				t.Errorf("%s: flip migration acts on %q, want only %q in the %s shape", name, got, flip[1], flip[2])
+			}
+			continue
+		}
 		match := rlsOneTableMigration.FindStringSubmatch(name)
 		if match == nil {
 			t.Errorf("%s matches *_row_security_*.sql, which the slice line count leaves out, but is not named <UTC>_row_security_<table>.up.sql", name)
