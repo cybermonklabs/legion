@@ -58,8 +58,16 @@ func attestationEdges(tasks []Task, implements []bool, at map[string]int, direct
 		origin := len(g.edges)
 		g.edges = append(g.edges, nil)
 		g.origins[i] = origin
-		for _, id := range task.Attests {
-			if j, ok := at[id]; ok && implements[j] {
+		knownTargets := func(yield func(string) bool) {
+			for _, id := range task.Attests {
+				if _, known := at[id]; known && !yield(id) {
+					return
+				}
+			}
+		}
+		for _, id := range attesttarget.Direct(task.ID, implements[i], task.Attests, task.Needs, knownTargets) {
+			// An explicit target must not open an inherited walk through its needs.
+			if j := at[id]; implements[j] {
 				add(origin, j)
 			}
 		}

@@ -292,6 +292,30 @@ func TestUnattestedSinceRefusesNoTaskAVersionLeavesAsItWasWhateverTheRoleIsTyped
 	}
 }
 
+func TestUnattestedIgnoresAnExplicitTargetTheAttesterDoesNotNeed(t *testing.T) {
+	t.Parallel()
+	integration := oneTask("integration", "tester").Tasks[0]
+	integration.Needs = []string{"a"}
+	integration.Attests = []string{"b"}
+	p := Plan{Tasks: []Task{
+		oneTask("a", "implementer reviewer").Tasks[0],
+		oneTask("b", "implementer").Tasks[0],
+		integration,
+	}}
+	unneeded := Refusal{Task: "integration", Reason: "task integration lists task b in attests but does not need it."}
+	if got := Validate(p, builtin); !slices.Contains(got, unneeded) {
+		t.Errorf("Validate = %+v, want refusal %+v", got, unneeded)
+	}
+	if got, want := Unattested(p, builtin), []Refusal{{Task: "b", Reason: unattestedReason("b", "implementer", 1)}}; !slices.Equal(got, want) {
+		t.Errorf("Unattested with b outside needs = %+v, want %+v", got, want)
+	}
+
+	p.Tasks[2].Needs = []string{"a", "b"}
+	if got := Unattested(p, builtin); len(got) != 0 {
+		t.Errorf("Unattested with b in needs = %+v, want none", got)
+	}
+}
+
 func TestAttestationRefusalsCheckOnlySelectedTasks(t *testing.T) {
 	t.Parallel()
 	effective := map[string][]AttestationStep{
