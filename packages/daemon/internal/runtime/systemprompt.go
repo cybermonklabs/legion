@@ -1,9 +1,9 @@
 package runtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -23,22 +23,50 @@ import (
 // however long the prompt grows. Every other place that passes the path refers here for why.
 const SystemPromptFile = "system-prompt.md"
 
+const (
+	SystemPromptArmsSuffix   = ".arms.json"
+	SystemPromptArmsVariable = "LEGION_SYSTEM_PROMPT_ARMS_FILE"
+)
+
+// Spans point into the exact bytes of the composed prompt. The source file can change before the
+// first request.
+type promptArmSpan struct {
+	Experiment string `json:"experiment"`
+	Arm        string `json:"arm"`
+	Start      int    `json:"start"`
+	End        int    `json:"end"`
+}
+
 // ComposePrompt is the one text a launch's agent is started with: the role prompt files
 // concatenated, then the repository's role file under the daemon's own preamble
 // (RepositoryRolePreamble), then the addressing sentence, then an owner's plan guidance
 // (PromptParts.PlanGuidancePath), then the deployment instructions, then one text per arm the
 // launch's unit was drawn into, in the order the project's file declares the experiments
-// (PromptParts.VariantInstructionsPaths), separated by a blank line, each file's trailing newlines
+// (PromptParts.VariantInstructions), separated by a blank line, each file's trailing newlines
 // dropped. A repository role file that is empty or holds only white space adds nothing, as no file
 // does. Every launch composes it here, in the daemon, from the daemon's own files and what the
 // daemon read: both runtimes and `legion controller start` write the result to a file and hand the
 // agent that file's path.
 func ComposePrompt(parts PromptParts) (string, error) {
+	prompt, _, err := composePrompt(parts, false)
+	return prompt, err
+}
+
+func ComposeLaunchPrompt(parts PromptParts, backend Backend) (prompt, armsFile string, err error) {
+	prompt, spans, err := composePrompt(parts, Of(backend) == BackendOmp)
+	if err != nil || len(spans) == 0 {
+		return prompt, "", err
+	}
+	data, err := json.Marshal(spans)
+	return prompt, string(data), err
+}
+
+func composePrompt(parts PromptParts, recordArms bool) (string, []promptArmSpan, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
 		text, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("prompt file: %w", err)
+			return "", nil, fmt.Errorf("prompt file: %w", err)
 		}
 		role.Write(text)
 	}
@@ -49,17 +77,45 @@ func ComposePrompt(parts PromptParts) (string, error) {
 	if parts.Addressing != "" {
 		fragments = append(fragments, parts.Addressing)
 	}
-	for _, path := range slices.Concat([]string{parts.PlanGuidancePath, parts.DeploymentInstructionsPath}, parts.VariantInstructionsPaths) {
-		if path == "" {
-			continue
-		}
+	appendFile := func(path string) error {
 		text, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("prompt file: %w", err)
+			return fmt.Errorf("prompt file: %w", err)
 		}
 		fragments = append(fragments, strings.TrimRight(string(text), "\n"))
+		return nil
 	}
-	return strings.Join(fragments, "\n\n"), nil
+	for _, path := range [...]string{parts.PlanGuidancePath, parts.DeploymentInstructionsPath} {
+		if path != "" {
+			if err := appendFile(path); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	var spans []promptArmSpan
+	offset := 0
+	if recordArms && len(parts.VariantInstructions) > 0 {
+		for _, fragment := range fragments {
+			offset += len(fragment) + 2
+		}
+	}
+	for _, instruction := range parts.VariantInstructions {
+		if instruction.Path == "" {
+			continue
+		}
+		if err := appendFile(instruction.Path); err != nil {
+			return "", nil, err
+		}
+		if recordArms {
+			text := fragments[len(fragments)-1]
+			end := offset + len(text)
+			if strings.TrimSpace(text) != "" {
+				spans = append(spans, promptArmSpan{instruction.Experiment, instruction.Arm, offset, end})
+			}
+			offset = end + 2
+		}
+	}
+	return strings.Join(fragments, "\n\n"), spans, nil
 }
 
 // RepositoryRolePreamble is the daemon's own heading and sentence before a repository's role file

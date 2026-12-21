@@ -73,7 +73,7 @@ func TestTheArmsAreTheRecordedRowsInTheDeclaredOrder(t *testing.T) {
 	if !reflect.DeepEqual(arms.Variants, wantVariants) {
 		t.Errorf("Variants = %+v, want %+v", arms.Variants, wantVariants)
 	}
-	if want := []string{"/state/experiments/beta/on.md"}; !reflect.DeepEqual(arms.Instructions, want) {
+	if want := []runtime.VariantInstruction{{Experiment: "beta", Arm: "on", Path: "/state/experiments/beta/on.md"}}; !reflect.DeepEqual(arms.Instructions, want) {
 		t.Errorf("Instructions = %q, want %q", arms.Instructions, want)
 	}
 }
@@ -98,7 +98,7 @@ func TestTheMemoryBlocksArmReadsTheBlocksOwnInstructionsCopy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arms := ForLaunch(tc.project.ExperimentsDeclared("projects.TEST"), "/state").Arms(recorded, tree, tree, claim.RoleImplementer)
-			if want := []string{tc.want}; !reflect.DeepEqual(arms.Instructions, want) {
+			if want := []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: tc.want}}; !reflect.DeepEqual(arms.Instructions, want) {
 				t.Errorf("Instructions = %q, want %q", arms.Instructions, want)
 			}
 		})

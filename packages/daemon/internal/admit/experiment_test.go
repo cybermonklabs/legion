@@ -213,7 +213,7 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 		}
 		arms := switchLaunch.Arms(map[string][]record.Assignment{tc.key: rows}, tc.tree, tc.key, claim.RoleArchitect)
 		parts := base
-		parts.VariantInstructionsPaths = arms.Instructions
+		parts.VariantInstructions = arms.Instructions
 		prompt, err := runtime.ComposePrompt(parts)
 		if err != nil {
 			t.Fatal(err)

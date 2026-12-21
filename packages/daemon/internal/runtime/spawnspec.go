@@ -131,9 +131,9 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	if len(spec.Prompt.RolePromptPaths) == 0 {
 		return refuse("no role prompt")
 	}
-	for _, path := range spec.Prompt.VariantInstructionsPaths {
-		if path != "" && !filepath.IsAbs(path) {
-			return refuse("the variant instructions %q is not an absolute path", path)
+	for _, instruction := range spec.Prompt.VariantInstructions {
+		if instruction.Path != "" && !filepath.IsAbs(instruction.Path) {
+			return refuse("the variant instructions %q is not an absolute path", instruction.Path)
 		}
 	}
 	backend, err := LookupBackend(spec.Backend)
@@ -238,8 +238,8 @@ func validateControllerShape(spec SpawnSpec, refuse func(string, ...any) error) 
 	if len(spec.Variants) > 0 {
 		return refuse("the controller runs in no tree, so it is in no experiment")
 	}
-	if len(spec.Prompt.VariantInstructionsPaths) > 0 {
-		return refuse("the controller is told no variant instructions (got %s)", strings.Join(spec.Prompt.VariantInstructionsPaths, " "))
+	if len(spec.Prompt.VariantInstructions) > 0 {
+		return refuse("the controller is told no variant instructions (got %s)", spec.Prompt.VariantInstructions[0].Path)
 	}
 	if spec.IssueTrailer != "" {
 		return refuse("the controller works no repository and no issue, so it stamps nothing into a commit (got %s)", spec.IssueTrailer)

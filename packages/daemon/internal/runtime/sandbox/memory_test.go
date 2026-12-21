@@ -103,14 +103,25 @@ func TestTheMemoryInstructionsAreTheLastFragmentOfTheSystemPrompt(t *testing.T) 
 	if err := os.WriteFile(memory, []byte("Read the tree's memory.\n\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec.Prompt.VariantInstructionsPaths = []string{memory}
+	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: memory}}
 	want := "You are the tester.\n\n" + spec.Prompt.Addressing + "\n\nDeployment instructions.\n\nRead the tree's memory."
-	if _, got := systemPromptOf(t, spec.Role, launcherCommand(launchOf(t, r, spec), r)); got != want {
+	start := launcherCommand(launchOf(t, r, spec), r)
+	path, got := systemPromptOf(t, spec.Role, start)
+	if got != want {
 		t.Errorf("the memory-group role's system prompt =\n%q\nwant\n%q", got, want)
 	}
-	spec.Prompt.VariantInstructionsPaths = nil
-	if _, got := systemPromptOf(t, spec.Role, launcherCommand(launchOf(t, r, spec), r)); got != strings.TrimSuffix(want, "\n\nRead the tree's memory.") {
+	name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
+	if !slices.Contains(start.Env, runtime.SystemPromptArmsVariable+"="+path+runtime.SystemPromptArmsSuffix) ||
+		!strings.Contains(start.Files[name], `"experiment":"memory","arm":"memory"`) {
+		t.Fatal("the launcher did not hand Oh My Pi the arm span manifest beside its prompt")
+	}
+	spec.Prompt.VariantInstructions = nil
+	start = launcherCommand(launchOf(t, r, spec), r)
+	if _, got := systemPromptOf(t, spec.Role, start); got != strings.TrimSuffix(want, "\n\nRead the tree's memory.") {
 		t.Errorf("a launch told no memory instructions = %q, want the prompt to end at the deployment's own", got)
+	}
+	if _, ok := start.Files[name]; ok {
+		t.Fatal("the launch with no arm text carried a manifest")
 	}
 }
 

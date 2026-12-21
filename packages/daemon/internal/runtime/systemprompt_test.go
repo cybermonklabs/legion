@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,6 +37,10 @@ func TestComposePrompt(t *testing.T) {
 	roles := writePromptFiles(t, dir, [2]string{"common.md", "Common.\n"}, [2]string{"tester.md", "Tester.\n\n"})
 	extra := writePromptFiles(t, dir, [2]string{"deployment.md", "Deployment.\n"},
 		[2]string{"memory.md", "Memory.\n"}, [2]string{"long.md", "Long plans.\n"})
+	instructions := []VariantInstruction{
+		{Experiment: "memory", Arm: "on", Path: extra[1]},
+		{Experiment: "plan-length", Arm: "long", Path: extra[2]},
+	}
 	guidance := writePromptFiles(t, dir, [2]string{"plan-guidance.md", "Guidance.\n"})[0]
 	addressing := "Your topic is `notifications.role.legion-omp-LEGION-42-tester` \"$HOME\" \\"
 	// Only an owner's launch names the plan guidance (daemon's workerSpawnSpec), so its row composes
@@ -52,7 +57,7 @@ func TestComposePrompt(t *testing.T) {
 			parts: PromptParts{RolePromptPaths: roles, Addressing: addressing, DeploymentInstructionsPath: extra[0]},
 			want:  "Common.\nTester.\n\n" + addressing + "\n\nDeployment."},
 		{name: "every fragment, one variant instructions file per arm, in declaration order",
-			parts: PromptParts{RolePromptPaths: roles, Addressing: addressing, DeploymentInstructionsPath: extra[0], VariantInstructionsPaths: extra[1:]},
+			parts: PromptParts{RolePromptPaths: roles, Addressing: addressing, DeploymentInstructionsPath: extra[0], VariantInstructions: instructions},
 			want:  "Common.\nTester.\n\n" + addressing + "\n\nDeployment.\n\nMemory.\n\nLong plans."},
 		{name: "the repository's role file after the role prompts and before the addressing",
 			parts: PromptParts{RolePromptPaths: roles, RepositoryRole: "Repository.\n\n", Addressing: addressing, DeploymentInstructionsPath: extra[0]},
@@ -61,7 +66,7 @@ func TestComposePrompt(t *testing.T) {
 			parts: PromptParts{RolePromptPaths: roles, RepositoryRole: " \n\n", Addressing: addressing},
 			want:  "Common.\nTester.\n\n" + addressing},
 		{name: "an owner's plan guidance between the addressing and the deployment's instructions",
-			parts: PromptParts{RolePromptPaths: architect, Addressing: architectAddressing, PlanGuidancePath: guidance, DeploymentInstructionsPath: extra[0], VariantInstructionsPaths: extra[1:]},
+			parts: PromptParts{RolePromptPaths: architect, Addressing: architectAddressing, PlanGuidancePath: guidance, DeploymentInstructionsPath: extra[0], VariantInstructions: instructions},
 			want:  "Common.\nArchitect.\n\n" + architectAddressing + "\n\nGuidance.\n\nDeployment.\n\nMemory.\n\nLong plans."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,6 +82,33 @@ func TestComposePrompt(t *testing.T) {
 	if _, err := ComposePrompt(PromptParts{RolePromptPaths: []string{filepath.Join(dir, "missing.md")}}); !errors.Is(err, os.ErrNotExist) ||
 		!strings.HasPrefix(err.Error(), "prompt file: ") {
 		t.Errorf("ComposePrompt over a missing role prompt = %v, want the prompt file's own error", err)
+	}
+}
+
+func TestComposePromptRecordsOnlyArmTextSpans(t *testing.T) {
+	t.Parallel()
+	files := writePromptFiles(t, t.TempDir(), [2]string{"role.md", "Rôle.\n"},
+		[2]string{"old.md", "Old text.\n\n"}, [2]string{"blank.md", " \n"})
+	prompt, manifest, err := ComposeLaunchPrompt(PromptParts{
+		RolePromptPaths: files[:1],
+		VariantInstructions: []VariantInstruction{
+			{Experiment: "trial", Arm: "old", Path: files[1]},
+			{Experiment: "control", Arm: "empty", Path: files[2]},
+		},
+	}, BackendOmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompt != "Rôle.\n\nOld text.\n\n " {
+		t.Fatalf("prompt = %q", prompt)
+	}
+	var arms []promptArmSpan
+	if err := json.Unmarshal([]byte(manifest), &arms); err != nil {
+		t.Fatal(err)
+	}
+	if len(arms) != 1 || arms[0].Experiment != "trial" || arms[0].Arm != "old" ||
+		arms[0].Start != 8 || arms[0].End != 17 || prompt[arms[0].Start:arms[0].End] != "Old text." {
+		t.Fatalf("arm spans = %+v, want trial:old at byte range [8,17)", arms)
 	}
 }
 

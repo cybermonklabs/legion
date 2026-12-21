@@ -16,7 +16,7 @@ import (
 // arm, and one whose arms name no instructions file, answer none.
 type Arms struct {
 	Variants     []runtime.Variant
-	Instructions []string
+	Instructions []runtime.VariantInstruction
 }
 
 // Launch resolves the arms a launch runs in from the experiments a project declares. It is built
@@ -121,7 +121,11 @@ func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string
 			}
 			arms.Variants = append(arms.Variants, arm(experiment, variant))
 			if variant.InstructionsPath != "" {
-				arms.Instructions = append(arms.Instructions, config.VariantInstructionsFile(l.stateDir, experiment.Name, variant))
+				arms.Instructions = append(arms.Instructions, runtime.VariantInstruction{
+					Experiment: experiment.Name,
+					Arm:        variant.Name,
+					Path:       config.VariantInstructionsFile(l.stateDir, experiment.Name, variant),
+				})
 			}
 		}
 	}

@@ -68,6 +68,7 @@ import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/s
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
+import { armPromptExposure, type RecordArmPrompt, systemPromptArmsVariable } from "../src/arm-prompt-exposure";
 import {
   type CapabilityBudgets,
   type CapabilityHost,
@@ -822,6 +823,7 @@ export default function legionExtension(pi: PiApi): void {
   // The recreated-workspace notice this process owes its first run: set at session_start below,
   // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
+  let recordArmPrompt: RecordArmPrompt | undefined;
 
   pi.on("session_start", async (_event, context) => {
     // A `task`-spawned subagent session loads a fresh instance of this whole module: bail out
@@ -840,6 +842,20 @@ export default function legionExtension(pi: PiApi): void {
     phaseReminder.restore(restorePhaseStallEntry(branch));
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
+    const armManifest = process.env[systemPromptArmsVariable];
+    const issueKey = process.env.LEGION_ISSUE;
+    if (recordArmPrompt === undefined && armManifest && issueKey) {
+      try {
+        recordArmPrompt = armPromptExposure(
+          armManifest,
+          issueKey,
+          context.sessionManager.getSessionId(),
+          (type, data) => pi.appendEntry(type, data)
+        );
+      } catch {
+        logger.warn("legion: could not read the system prompt arm manifest");
+      }
+    }
     // Every Legion session (a root architect, a phase worker, the controller) claims through the
     // Envoy plugin's interface, so a process without it ends here, the way a refused boot
     // registration does: one log line, then the exit the daemon sees and relaunches from. A
@@ -1254,8 +1270,10 @@ export default function legionExtension(pi: PiApi): void {
   // A provider request of the session is about to go out: its run's end, with no reply of its own,
   // is then no run that Oh My Pi ended before its first request, which reports as refused
   // (`src/turn-outcome.ts`). The handler changes nothing of the request.
-  pi.on("before_provider_request", async (_event, context) => {
-    turnOutcomes.requestSent(context.sessionManager.getSessionId());
+  pi.on("before_provider_request", async (event, context) => {
+    const sessionID = context.sessionManager.getSessionId();
+    turnOutcomes.requestSent(sessionID);
+    recordArmPrompt?.(sessionID, event);
     return undefined;
   });
   pi.on("agent_end", async (event, context) => {
