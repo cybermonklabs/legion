@@ -34,9 +34,12 @@ import (
 
 // A driver takes a woken session, runs its turn's bash call through the executor and ends the
 // turn, all under one lease, whose renewals outlast a tool that runs longer than the lease; with
-// nothing left to do, it then releases the lease and forgets the session. Controls: a driver that
-// does not renew loses the lease while the tool runs, and the turn ends under a second epoch; one
-// that does not release leaves the lease held, and the test's Acquire is refused.
+// nothing left to do, it then releases the lease and forgets the session. Release is the one write
+// that clears the lease's owner (an expired lease keeps it), so an empty owner proves it. The test
+// does not Acquire: the log notifies every commit, so the driver's own last write can wake it
+// again after it left, and it takes the idle session once more before it lets it go again.
+// Controls: a driver that does not renew loses the lease while the tool runs, and the turn ends
+// under a second epoch; one that does not release leaves the owner set, and the test fails.
 func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: time.Second})
@@ -72,10 +75,9 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 	if len(seen) != 2 || len(seen[1].results()) != 1 || seen[1].results()[0].text != "hello" {
 		t.Fatalf("the model was asked %d times, the second with results %+v; want 2, the second with hello", len(seen), seen[len(seen)-1].results())
 	}
-	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	if _, err := r.log.Acquire(testwait.Context(t), sid, "test"); err != nil {
-		t.Fatalf("acquire the session the driver let go: %v", err)
-	}
+	testwait.Eventually(t, "the driver to release the session and forget it", func() bool {
+		return d.Held() == 0 && r.head(sid).LeaseOwner == ""
+	})
 }
 
 // A driver paused past its lease while its tool runs writes nothing once it wakes, and the driver
@@ -460,6 +462,60 @@ func TestAFailedTurnStaysEndedWhenAnotherDriverResumes(t *testing.T) {
 	}
 	if len(replies[1]) != 2 || replies[1][0].Fault == nil || replies[1][1].Fault != nil || len(replies[2]) != 2 || len(replies[3]) != 1 {
 		t.Fatalf("the replies per turn are %d, %d and %d, want 2 (one failed), 2 and 1", len(replies[1]), len(replies[2]), len(replies[3]))
+	}
+}
+
+// failingReadBack is a log whose first Range after the driver wrote a turn_ended fails, as a read
+// that drops does: the turn_ended is committed, and the loop cannot read it back.
+type failingReadBack struct {
+	*sessionlog.PG
+	armed, failed atomic.Bool
+}
+
+func (l *failingReadBack) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	seqs, err := l.PG.Write(ctx, sid, epoch, evs...)
+	for _, ev := range evs {
+		if err == nil && ev.Kind == event.KindTurnEnded {
+			l.armed.Store(true)
+		}
+	}
+	return seqs, err
+}
+
+func (l *failingReadBack) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	if l.armed.Load() && l.failed.CompareAndSwap(false, true) {
+		return nil, errors.New("the database read dropped")
+	}
+	return l.PG.Range(ctx, sid, from, to)
+}
+
+// An event whose read-back fails still reaches the live sink before the driver lets the session
+// go: the turn_ended is committed, the loop's read of it fails and stops the session, and the
+// driver hands the event over on its way out. Control: a driver that hands the sink only what it
+// reads back never hands this turn_ended over, since a later lease hands over only its own.
+func TestAnEventWhoseReadBackFailedStillReachesTheLiveSink(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("hello"), nil }
+	live := &liveRecord{}
+	flaky := &failingReadBack{PG: r.log}
+	r.start("driver", func(c *Config) { c.Log = flaky }, WithLiveSink(live))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "hi")
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	testwait.Eventually(t, "the turn_ended to reach the live sink", func() bool {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		for _, ev := range live.committed {
+			if ev.Seq == end.Seq && ev.Kind == event.KindTurnEnded {
+				return true
+			}
+		}
+		return false
+	})
+	if !flaky.failed.Load() {
+		t.Fatal("no read of the turn_ended failed: the test proves nothing")
 	}
 }
 

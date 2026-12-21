@@ -108,12 +108,15 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	}
 	release := true
 	defer func() {
+		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
+		defer cancel()
+		// Before the session is let go, every event this lease wrote reaches the live sink, also
+		// one whose read-back a shutdown, a failed read or a lost lease cut short.
+		s.flushLive(bound)
 		if !release || l.isLost() {
 			return
 		}
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
-		defer cancel()
-		if err := d.cfg.Log.Release(rctx, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
+		if err := d.cfg.Log.Release(bound, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
 			d.cfg.Logger.Warn("driver: release", "session", sid, "epoch", epoch, "error", err)
 		}
 	}()
@@ -460,7 +463,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		return nil
 	}
 	s.fed = ev.Seq
-	if ev.Author == event.AuthorDriver && ev.Epoch == s.lease.epoch && ev.Kind != event.KindModelReply {
+	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
 	}
 	ev.Raw = nil
@@ -513,6 +516,29 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		s.rebase(cp.CoversTo)
 	}
 	return nil
+}
+
+// liveOwn says whether the loop hands ev to the live sink when it reads it back: an event this
+// lease wrote, but no model reply, which commit hands over at once.
+func (s *session) liveOwn(ev event.Event) bool {
+	return ev.Author == event.AuthorDriver && ev.Epoch == s.lease.epoch && ev.Kind != event.KindModelReply
+}
+
+// flushLive hands the live sink each event this lease wrote that the loop has not read back. A
+// write is committed although its read-back failed, and a client streaming the session must see
+// it; no later lease hands it over, since each hands over only its own. A read that fails here is
+// logged: the client then finds the event in the log when it reads the session again.
+func (s *session) flushLive(ctx context.Context) {
+	evs, err := s.log().Range(ctx, s.id, s.fed+1, math.MaxInt64)
+	if err != nil {
+		s.d.cfg.Logger.Warn("driver: the live sink may lack events this lease wrote", "session", s.id, "after_seq", s.fed, "error", err)
+		return
+	}
+	for _, ev := range evs {
+		if s.liveOwn(ev) {
+			s.d.live.Committed(ev)
+		}
+	}
 }
 
 // index keeps each call's plan, and the executor that started it.
