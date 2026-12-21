@@ -19,6 +19,8 @@ import (
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
 	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// operationID is a jj operation id as `jj evolog` answers one: lowercase hexadecimal digits.
+	operationID = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
 // createWorkspace ports workspace.ts's createWorkspace. It resolves a bookmark before deleting a
