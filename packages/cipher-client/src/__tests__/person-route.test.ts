@@ -6,7 +6,9 @@
 // the machine's own client, with every field the factory always gave it. Anything that stops the
 // person's route is an error, never the machine's client in its place, except in a process that
 // turns the person trade off (`PERSON_SIGNIN_TRADE=off`), which is the machine's own client
-// whatever the sign-in store holds, and reads none of it.
+// whatever the sign-in store holds, and reads none of it, and for a sign-in this machine cannot
+// renew that holds no live enrollment, which is passed over (`signin-pass-over.test.ts`). The
+// refusals below are of sign-ins whose enrollment the stub broker answers live.
 
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
@@ -295,9 +297,11 @@ test("with no sign-in, the client is the machine's own: launcher_credential=fals
   expect(issuer.requests).toHaveLength(0);
 });
 
-test("a sign-in with no sign-in client configured is refused naming both variables and where to set them, in fixed words, and nothing trades", async () => {
+test("a sign-in with no sign-in client configured, whose enrollment is live, is refused naming both variables and where to set them, in fixed words, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
-  const env = await box(broker.url, issuer.url, [await signedIn(PERSON)]);
+  const env = await box(broker.url, issuer.url, [
+    await signedIn(PERSON, { enrollment_id: "enr-live" }),
+  ]);
   const unset = {
     ...env,
     [SIGNIN_CLIENT_ID_VAR]: undefined,
@@ -320,7 +324,7 @@ test("a sign-in with no sign-in client configured is refused naming both variabl
   expect(named).not.toContain(home);
   // A gap in the deployment, which no sign-in cures.
   expect(refusal?.message).not.toContain(SIGNIN_COMMAND);
-  expect(broker.trades).toHaveLength(0);
+  expect(broker.trades.filter((trade) => trade.form.has("subject_token"))).toHaveLength(0);
 });
 
 test("a sign-in client the environment leaves out is the machine's settings file's, as agent-secrets reads it, and the person trades", async () => {
@@ -388,13 +392,16 @@ test("a box key that does not import is refused naming whose key it is, and noth
   expect(broker.trades).toHaveLength(0);
 });
 
-test("a sign-in made with another client than the configured one is refused, and nothing trades", async () => {
+test("a sign-in made with another client than the configured one, whose enrollment is live, is refused, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
-  const record = await signedIn(PERSON, { client_id: "another-device-client" });
+  const record = await signedIn(PERSON, {
+    client_id: "another-device-client",
+    enrollment_id: "enr-live",
+  });
   const refusal = await refusalOf(await box(broker.url, issuer.url, [record]));
   expect(refusal?.message).toContain(`run: ${SIGNIN_COMMAND}`);
   expect(refusal?.message).toStartWith(`${PERSON} signed in with another client`);
-  expect(broker.trades).toHaveLength(0);
+  expect(broker.trades.filter((trade) => trade.form.has("subject_token"))).toHaveLength(0);
   expect(issuer.requests).toHaveLength(0);
 });
 
