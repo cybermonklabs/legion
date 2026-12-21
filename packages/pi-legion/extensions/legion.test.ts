@@ -1353,7 +1353,8 @@ describe("live arm launch", () => {
 
     // The host rebuilds the base prompt with the process's launch append, not the new session's.
     const unrelated = "Runtime policy is independent. Trial instructions.";
-    const inherited = ["Host policy.", `Repository policy.\n\n${inheritedLaunch}`, unrelated];
+    const beforeLaunch = `<project-context>\nRepository policy quotes the original launch:\n\n${inheritedLaunch}\n</project-context>\n\n<critical>Runtime rules.</critical>\n\n`;
+    const inherited = ["Host policy.", beforeLaunch + inheritedLaunch, unrelated];
     const prepared = (await hook(pane.handlers, "before_agent_start")(
       preparation(inherited),
       context
@@ -1361,7 +1362,7 @@ describe("live arm launch", () => {
     expect(experimentEntries(pane)).toEqual([]);
     expect(prepared?.systemPrompt ?? inherited).toEqual([
       "Host policy.",
-      `Repository policy.\n\n${ordinary}`,
+      beforeLaunch + ordinary,
       unrelated,
     ]);
     expect(prepared?.replaceSystemPromptPrefix).toBe(true);

@@ -916,7 +916,7 @@ What each part is for:
   If the pane switches to another session, it removes the trial passage from the next prepared system prompt.
   A Task child on either thread takes the trial from its authenticated worker through the runtime's agent roster.
   A child without verified ancestry keeps its ordinary prompt and is reported separately, without an issue or arm.
-  Use a verified request capture to assess delivery.
+  Assess delivery with a verified request capture, the preregistered arm names, and the configured text for exactly those arms.
   A missing capture or a request that does not carry its full leading system policy leaves delivery unknown.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
   Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.

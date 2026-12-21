@@ -21,6 +21,8 @@ const child = agent("trial-child", "sub", "trial-child-session", root.id);
 const foreignRoot = agent("foreign-root", "main", "foreign-root-session");
 const foreignChild = agent("foreign-child", "sub", "foreign-child-session", foreignRoot.id);
 
+type WorkerRequest = boolean | { sessionID: string };
+
 if (parentPort) {
   const port = parentPort;
   const roster = {
@@ -36,7 +38,7 @@ if (parentPort) {
   const lineage = trialLineageFor(roster);
   const lookup = (sessionID: string) => lineage.resolveChild(sessionID);
 
-  port.on("message", async (request: boolean | { sessionID: string }) => {
+  port.on("message", async (request: WorkerRequest) => {
     if (typeof request === "object") {
       plugin({
         name: "trial-prompt-test-host",
@@ -67,8 +69,12 @@ if (parentPort) {
         },
       } satisfies Pick<PiApi, "on" | "registerCommand" | "appendEntry">;
       legionExtension(promptHost as unknown as PiApi);
+      const own = roster
+        .list()
+        .find((entry) => entry.session.sessionManager.getSessionId() === request.sessionID);
+      if (!own) throw new Error(`No worker roster entry for ${request.sessionID}`);
       const context = {
-        agent: { kind: "sub", id: child.id },
+        agent: { kind: own.kind, id: own.id },
         sessionManager: { getSessionId: () => request.sessionID },
       } as SessionContext;
       const beforeStart = handlers.get("before_agent_start");
@@ -145,7 +151,7 @@ if (parentPort) {
     }
   });
 
-  async function promptOnWorker(sessionID: string, env: NodeJS.ProcessEnv) {
+  async function requestOnWorker(request: WorkerRequest, env: NodeJS.ProcessEnv = {}) {
     const worker = new Worker(new URL(import.meta.url), { env });
     try {
       const answer = Promise.withResolvers<unknown>();
@@ -154,7 +160,7 @@ if (parentPort) {
       worker.once("exit", (code) =>
         answer.reject(new Error(`Task worker exited with code ${code}`))
       );
-      worker.postMessage({ sessionID });
+      worker.postMessage(request);
       return await answer.promise;
     } finally {
       await worker.terminate();
@@ -165,7 +171,7 @@ if (parentPort) {
     const lineage = trialLineageFor({ list: () => [root, child] });
     lineage.register("trial-root-session", trial);
     try {
-      expect(await promptOnWorker("trial-child-session", {})).toEqual({
+      expect(await requestOnWorker({ sessionID: "trial-child-session" })).toEqual({
         isMainThread: false,
         prepared: {
           systemPrompt: [
@@ -200,9 +206,10 @@ if (parentPort) {
 
   test("the Task prompt hook does not journal an unverified trial from a manifest flag and no host reply", async () => {
     expect(
-      await promptOnWorker("trial-child-session", {
-        [systemPromptArmsVariable]: "/nonexistent/trial.arms.json",
-      })
+      await requestOnWorker(
+        { sessionID: "trial-child-session" },
+        { [systemPromptArmsVariable]: "/nonexistent/trial.arms.json" }
+      )
     ).toEqual({ isMainThread: false, prepared: undefined, entries: [] });
   });
 
@@ -211,7 +218,7 @@ if (parentPort) {
     const lineage = trialLineageFor({ list: () => [root, disconnected] });
     lineage.register("trial-root-session", trial);
     try {
-      expect(await promptOnWorker("trial-child-session", {})).toEqual({
+      expect(await requestOnWorker({ sessionID: "trial-child-session" })).toEqual({
         isMainThread: false,
         prepared: undefined,
         entries: [
@@ -230,6 +237,33 @@ if (parentPort) {
       });
     } finally {
       lineage.forget("trial-root-session");
+    }
+  });
+
+  test("an ordinary Task worker gets no-trial only from its own host root", async () => {
+    const list = () => [root, child, foreignRoot, foreignChild];
+    const ordinary = trialLineageFor({ list });
+    const optedIn = trialLineageFor({ list });
+    try {
+      if ("attach" in ordinary && typeof ordinary.attach === "function") {
+        ordinary.attach("foreign-root-session");
+      }
+      expect(await requestOnWorker(false)).toBeUndefined();
+
+      optedIn.register("trial-root-session", trial);
+      expect(await requestOnWorker(true)).toMatchObject({
+        isMainThread: false,
+        verified: { kind: "verified", rootSessionID: "trial-root-session", arms: trial.arms },
+        foreign: { kind: "no-trial" },
+      });
+      expect(await requestOnWorker({ sessionID: "foreign-child-session" })).toEqual({
+        isMainThread: false,
+        prepared: undefined,
+        entries: [],
+      });
+    } finally {
+      ordinary.forget("foreign-root-session");
+      optedIn.forget("trial-root-session");
     }
   });
 }

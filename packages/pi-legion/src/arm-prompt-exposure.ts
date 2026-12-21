@@ -55,18 +55,28 @@ type ChildTrial =
       readonly rootSessionID: string;
       readonly arms: readonly ArmExposure[];
     }
-  | { readonly kind: "unverified"; readonly rootSessionID?: string };
+  | { readonly kind: "unverified"; readonly rootSessionID?: string }
+  | { readonly kind: "no-trial" };
 
 const lookupChannel = "legion:trial-prompt:lookup:v1";
 
 export class TrialPromptLineage {
-  readonly #roots = new Map<string, LaunchTrialPrompt>();
+  readonly #roots = new Map<string, LaunchTrialPrompt | undefined>();
   #channel: BroadcastChannel | undefined;
 
   constructor(private readonly roster?: TrialRoster) {}
 
   register(rootSessionID: string, trial: LaunchTrialPrompt): void {
     this.#roots.set(rootSessionID, trial);
+    this.#listen();
+  }
+
+  attach(rootSessionID: string): void {
+    if (!this.#roots.has(rootSessionID)) this.#roots.set(rootSessionID, undefined);
+    this.#listen();
+  }
+
+  #listen(): void {
     if (!isMainThread || !this.roster || this.#channel) return;
     this.#channel = new BroadcastChannel(lookupChannel);
     this.#channel.unref();
@@ -99,7 +109,13 @@ export class TrialPromptLineage {
   }
 
   soleRootSessionID(): string | undefined {
-    return this.#roots.size === 1 ? this.#roots.keys().next().value : undefined;
+    let root: string | undefined;
+    for (const [id, trial] of this.#roots) {
+      if (!trial) continue;
+      if (root !== undefined) return undefined;
+      root = id;
+    }
+    return root;
   }
 
   async resolveChild(sessionID: string, timeoutMs = 1_000): Promise<ChildTrial | undefined> {
@@ -131,7 +147,7 @@ export class TrialPromptLineage {
       const rootSessionID = this.soleRootSessionID();
       return rootSessionID === undefined ? child : { ...child, rootSessionID };
     }
-    return undefined;
+    return child;
   }
 
   child(
@@ -144,6 +160,7 @@ export class TrialPromptLineage {
         readonly trial: LaunchTrialPrompt;
       }
     | { readonly kind: "unverified" }
+    | { readonly kind: "no-trial" }
     | undefined {
     if (this.#roots.size === 0 || !sessionID) return undefined;
     const own = roster.filter(
@@ -163,13 +180,19 @@ export class TrialPromptLineage {
       if (parent.kind === "main") {
         if (!parent.session) break;
         const rootSessionID = parent.session.sessionManager.getSessionId();
+        if (!this.#roots.has(rootSessionID)) return undefined;
         const trial = this.#roots.get(rootSessionID);
-        return trial === undefined ? undefined : { kind: "verified", rootSessionID, trial };
+        return trial === undefined
+          ? { kind: "no-trial" }
+          : { kind: "verified", rootSessionID, trial };
       }
       current = parent;
       seen.add(current.id);
     }
-    return { kind: "unverified" };
+    for (const trial of this.#roots.values()) {
+      if (trial) return { kind: "unverified" };
+    }
+    return undefined;
   }
 }
 

@@ -74,6 +74,7 @@ import {
   type LaunchTrialPrompt,
   systemPromptArmsVariable,
   trialLineageFor,
+  type TrialPromptLineage,
 } from "../src/arm-prompt-exposure";
 import {
   type CapabilityBudgets,
@@ -832,17 +833,31 @@ export default function legionExtension(pi: PiApi): void {
   let rootTrial: LaunchTrialPrompt | undefined;
   let rootTrialRecorded = false;
   let trialRootID: string | undefined;
+  let trialHost: { sessionID: string; lineage: TrialPromptLineage } | undefined;
   let pendingChildTrial:
     | { sessionID: string; key: string; records: readonly unknown[] }
     | undefined;
   let priorChildTrial: string | undefined;
   let priorPreparedChildSession: string | undefined;
 
+  const attachTrialHost = (context: SessionContext): void => {
+    const sessionID = context.sessionManager.getSessionId();
+    if (trialHost?.sessionID === sessionID) return;
+    trialHost?.lineage.forget(trialHost.sessionID);
+    trialHost = undefined;
+    const roster = host.AgentRegistry?.global();
+    if (!roster || !sessionID) return;
+    const lineage = trialLineageFor(roster);
+    lineage.attach(sessionID);
+    trialHost = { sessionID, lineage };
+  };
+
   pi.on("session_start", async (_event, context) => {
     // A `task`-spawned subagent session loads a fresh instance of this whole module: bail out
     // before classification, or the inherited LEGION_* environment would look like a fresh
     // root/worker boot and its failure would exit the parent process. See isSubagentSession.
     if (await checkSubagentSession(context)) return;
+    attachTrialHost(context);
     await titleSession(context);
     // The session this pane's claim is on: the reminder's timers, which fire outside every hook,
     // are armed on it, and the owed check they run reads its claim.
@@ -904,8 +919,7 @@ export default function legionExtension(pi: PiApi): void {
           const trial = readLaunchTrialPrompt(armManifest, bootTokenPath, launch);
           if (trial) {
             rootTrial = trial;
-            const roster = host.AgentRegistry?.global();
-            if (roster) trialLineageFor(roster).register(launch.sessionID, trial);
+            trialHost?.lineage.register(launch.sessionID, trial);
             trialRootID = launch.sessionID;
           }
         } catch {
@@ -1004,16 +1018,23 @@ export default function legionExtension(pi: PiApi): void {
         ordinaryPrompt === prompt
       )
         return undefined;
-      const systemPrompt = event.systemPrompt.map((block) =>
-        block.replaceAll(prompt, () => ordinaryPrompt)
+      // The host renders the launch append at the tail of its project block.
+      // A repository context file can quote the same bytes earlier in that block.
+      const systemPrompt = [...event.systemPrompt];
+      const appendAt = systemPrompt.findLastIndex(
+        (block) => block.startsWith("<project-context>\n") && block.endsWith(`\n\n${prompt}`)
       );
+      const launchBlock = systemPrompt[appendAt];
+      if (launchBlock !== undefined) {
+        systemPrompt[appendAt] = launchBlock.slice(0, -prompt.length) + ordinaryPrompt;
+      }
       return { systemPrompt, replaceSystemPromptPrefix: true };
     }
     const roster = host.AgentRegistry?.global();
     if (!roster) return undefined;
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);
-    if (!answer) {
+    if (!answer || answer.kind === "no-trial") {
       return priorPreparedChildSession === sessionID && event.systemPrompt
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
@@ -1105,8 +1126,8 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
-    const roster = host.AgentRegistry?.global();
-    if (trialRootID !== undefined && roster) trialLineageFor(roster).forget(trialRootID);
+    trialHost?.lineage.forget(trialHost.sessionID);
+    trialHost = undefined;
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
     // fails says nothing and exits nothing (R24 of dispatch://INFRA-3589). The controller's claim
     // does the same.
@@ -1200,10 +1221,9 @@ export default function legionExtension(pi: PiApi): void {
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
     if (await checkSubagentSession(context)) return;
     if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
-      const roster = host.AgentRegistry?.global();
-      if (roster) trialLineageFor(roster).forget(trialRootID);
       trialRootID = undefined;
     }
+    attachTrialHost(context);
     // Whatever session the pane is left on, every reminder timer armed on the old one is stale,
     // and the new one is where the next is armed; the calls the old session had open are closed
     // with it, so a later stuck call starts the ladder again at its first step.

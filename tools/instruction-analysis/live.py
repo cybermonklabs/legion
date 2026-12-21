@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 import json
@@ -81,14 +81,22 @@ def captured_delivery(
     *,
     api: str,
     trial_arms: Mapping[str, str] | None,
+    expected_arms: Set[str] | None,
 ) -> Literal["MATCH", "MISMATCH", "UNKNOWN"]:
     """Check one authenticated, reconstructed CAPTURED request, never a hook.
 
-    Supply the complete trial definition loaded independently of the captured
-    body and its intent record. Supply the body only after verifying capture
-    identity, integrity and encoding. An unobserved prefix is unknown.
+    Supply the preregistered arm inventory and independently loaded text for
+    exactly those arms. Supply the body only after verifying capture identity,
+    integrity and encoding. An unobserved prefix is unknown.
     """
-    if verified_body is None or trial_arms is None or len(trial_arms) < 2 or assigned_arm not in trial_arms:
+    if (
+        verified_body is None
+        or trial_arms is None
+        or expected_arms is None
+        or len(expected_arms) < 2
+        or trial_arms.keys() != expected_arms
+        or assigned_arm not in expected_arms
+    ):
         return "UNKNOWN"
     assigned_text = trial_arms[assigned_arm]
     alternatives = {text for arm, text in trial_arms.items() if arm != assigned_arm}
