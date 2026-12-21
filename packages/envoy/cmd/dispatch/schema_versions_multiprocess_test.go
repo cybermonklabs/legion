@@ -33,6 +33,7 @@ import (
 const (
 	taskMetadataWriter    = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
 	checkBranchesWriter   = `{"kind": "system", "id": "block-schema-check-branches"}`
+	checkCITargetWriter   = `{"kind": "system", "id": "block-schema-check-ci-target"}`
 	sizeCreatableWriter   = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
 	schemaVersion19Writer = `{"kind": "system", "id": "block-schema-version-19"}`
 )
@@ -118,8 +119,9 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
 // but restores just the schema nodes to 15 before either server starts. It
-// deletes the nodes and tuples of the task metadata, issue and check branches
-// migrations, the size move's tuple and the version tuples of the raise to 19.
+// deletes the nodes and tuples of the task metadata, issue, check branches and
+// check CI target migrations (the last writes its version-20 tuples too), the
+// size move's tuple and the version tuples of the raise to 19.
 // An element these migrations add has a since above 15, which a manifest of
 // version 15 refuses. It then reruns versionFifteenTypeMigration and
 // askWaitsOnPersonMigration, which write back the version 15 attributes of the
@@ -139,7 +141,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, schemaVersion19Writer); err != nil {
 		t.Fatal(err)
 	}
-	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter} {
+	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, checkCITargetWriter} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
 		}
@@ -496,6 +498,13 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			for _, name := range []string{"size", "skills", "docs"} {
 				if _, present := typ.Attributes.Lookup(name); present {
 					t.Fatalf("schema 15 already has %s", name)
+				}
+			}
+		}
+		if typ.Name == "check" {
+			for _, name := range []string{"ci_target", "ci_test", "ci_config"} {
+				if _, present := typ.Attributes.Lookup(name); present {
+					t.Fatalf("schema 15 already has check attribute %s", name)
 				}
 			}
 		}

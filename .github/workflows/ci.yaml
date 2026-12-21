@@ -116,6 +116,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
+      actions: read # the live test times (select.sh)
     outputs:
       # By `<job>-<leg>`: each test job's legs and their limits (no if: reads them), then each leg's
       # test step limit and, on a run that owes the daily pair, its daily step's.
@@ -188,13 +189,15 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # why: .github/ci-notes/ci-job-targets.md#the-live-test-times
       - name: Select each leg's tests from the graph
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
           CHECK_RUN_ID: ${{ job.check_run_id }} # the selection snapshot's producer
           CI_LEG_FRESH: ${{ inputs.fresh }}
-        run: bash .github/scripts/ci-targets/select.sh
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-targets/select.sh
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
