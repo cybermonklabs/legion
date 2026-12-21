@@ -340,12 +340,13 @@ func (r *obligationSweepRig) firstOwnerNoticeWrite() time.Time {
 
 func TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck(t *testing.T) {
 	t.Parallel()
+	var released atomic.Bool
 	r := newObligationSweepRig(t, bootOnlySweepPeriod, supervise.RealClock{}, func(o *overrides) {
 		o.coreLimits = shortDeliverLimits
 		o.outboxSweep = time.Hour
 		holdStart := o.holdOutbox
 		o.holdOutbox = func(row record.OutboxRow) bool {
-			return holdStart(row) || row.Kind == record.OutboxKindCorePoint
+			return holdStart(row) || row.Kind == record.OutboxKindCorePoint && !released.Load()
 		}
 	})
 	point := implementerWorkPoint(r.stepRecordsRig)
@@ -353,9 +354,12 @@ func TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck(t *testing.T) 
 	if written := r.firstOwnerNoticeWrite(); !written.IsZero() {
 		t.Fatalf("the held point already wrote a notice at %s", written)
 	}
-	pointLane(r.stepRecordsRig, time.Now)
+	released.Store(true)
+	written := testwait.Until(t, "the live lane to write the released late notice", func() (time.Time, bool) {
+		at := r.firstOwnerNoticeWrite()
+		return at, !at.IsZero()
+	})
 	r.requireOwnerTold(point, r.ownerNotices())
-	written := r.firstOwnerNoticeWrite()
 	if !written.After(point.due.Add(runnerAllowance)) {
 		t.Fatalf("control did not write a notice after the allowance: %s", written)
 	}

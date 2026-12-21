@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -143,13 +142,83 @@ func dueWorkTestSelected() bool {
 	if flag.Lookup("test.list").Value.String() != "" {
 		return false
 	}
-	run, _, _ := strings.Cut(flag.Lookup("test.run").Value.String(), "/")
-	matched, err := regexp.MatchString(run, "TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance")
-	if err == nil && matched {
-		return true
+	run, skip := flag.Lookup("test.run").Value.String(), flag.Lookup("test.skip").Value.String()
+	return dueWorkSelectedBy(run, skip)
+}
+
+func dueWorkSelectedBy(run, skip string) bool {
+	for _, name := range []string{
+		"TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance",
+		"TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck",
+	} {
+		if matchesTestParent(run, name, true) && (skip == "" || !matchesTestParent(skip, name, false)) {
+			return true
+		}
 	}
-	matched, _ = regexp.MatchString(run, "TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck")
-	return matched
+	return false
+}
+
+// Match the parent pattern of each top-level Go test alternative. A skip
+// restricted to subtests does not skip setup of the parent.
+func matchesTestParent(filter, name string, includeChildren bool) bool {
+	start, slash, classes, groups := 0, -1, 0, 0
+	for i := 0; i <= len(filter); i++ {
+		if i == len(filter) || filter[i] == '|' && classes == 0 && groups == 0 {
+			end := i
+			if slash >= 0 {
+				end = slash
+			}
+			if slash < 0 || includeChildren {
+				if match, _ := regexp.MatchString(filter[start:end], name); match {
+					return true
+				}
+			}
+			start, slash = i+1, -1
+			continue
+		}
+		switch filter[i] {
+		case '\\':
+			i++
+		case '[':
+			classes++
+		case ']':
+			classes = max(0, classes-1)
+		case '(':
+			if classes == 0 {
+				groups++
+			}
+		case ')':
+			if classes == 0 {
+				groups--
+			}
+		case '/':
+			if slash < 0 && classes == 0 && groups == 0 {
+				slash = i
+			}
+		}
+	}
+	return false
+}
+
+func TestDueWorkPrebuildFollowsTestSelection(t *testing.T) {
+	t.Parallel()
+	const due = "^TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance$"
+	for _, tc := range []struct {
+		run, skip string
+		want      bool
+	}{
+		{want: true},
+		{run: "^TestOther$/sub"},
+		{run: "^TestOther$/sub|" + due, want: true},
+		{run: due, skip: due},
+		{run: due + "/boundary", want: true},
+		{run: due, skip: due + "/boundary", want: true},
+		{run: "^TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck$", want: true},
+	} {
+		if got := dueWorkSelectedBy(tc.run, tc.skip); got != tc.want {
+			t.Errorf("prebuild with run=%q skip=%q: got %t, want %t", tc.run, tc.skip, got, tc.want)
+		}
+	}
 }
 
 // checkStepModelsEvidence keeps a skipped chain or an empty -test.run match from passing its
