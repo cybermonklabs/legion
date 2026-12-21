@@ -265,9 +265,17 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into a non-default branch that the daemon records as the head of another Legion
-  issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
+  A merge into another Legion issue's branch closes nothing and tells the architect above a
+  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
+  branch that the daemon records as the head of another Legion issue's pull request in the same
+  project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
+  task's branch of it, or the join branch of either), whether or not that issue has a pull
+  request yet, and whether or not this daemon's project holds that issue. A change merged into
+  another issue's join branch, directly or through another base, does not reach its task's branch
+  on its own: nothing Legion records merges the join into that branch again unless the task's join
+  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
+  wait and closes no other task's pull request for this path, including when such a run carries
+  the change on. The notice names the pull request that merged into the join branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
@@ -279,9 +287,13 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges closes each other task's open pull
-  request, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
-  tells the architect nothing and reads no branch, since the work it holds merged.
+  The merge of the pull request of the task that merges, into a branch that is not another
+  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
+  merge into another issue's branch closes them, with the same comment, once a later merge carries
+  it to a branch that is not another issue's (the base's merge into the default branch), whether
+  the issue is done by then or not; a path through another issue's join branch closes none. A
+  close of such a pull request after that merge, or after the merge that carried it on, tells the
+  architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
