@@ -11,7 +11,7 @@ body: |-
     (`worker-restarts-stopped`), naming the escalation to the controller and the operator's
     retry. A retry of a start held for a busy agent keeps it held, and one with
     `--fresh-session` starts it in a session of its own once the agent is free (store migration
-    `20261221062728_start_fresh`). A move back out of the retro or the merge carries the open
+    `20261221071812_start_fresh`). A move back out of the retro or the merge carries the open
     defects of the task, and every return is counted once, a return to the same step included. A
     reason whose post Dispatch would refuse is refused by the route before any fact. A task a
     failure held before this release keeps its `retry_or_escalate` release.
