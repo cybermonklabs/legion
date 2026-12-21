@@ -1548,7 +1548,7 @@ func TestTheReadAnswersOnlyStoredResults(t *testing.T) {
 	written := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
 	for _, row := range []struct {
 		name, project, commit, check string
-		want                          []string
+		want                         []string
 	}{
 		{name: "commit", project: specResultsProject, commit: specResultsCommit, want: []string{written.ID}},
 		{name: "matching check", project: specResultsProject, commit: specResultsCommit, check: probeCheck, want: []string{written.ID}},
