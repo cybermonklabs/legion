@@ -4,4 +4,4 @@ body: |-
   If the connection drops after Dispatch takes the issue, the daemon retries with the same operation key and a fresh authentication proof.
 time: 2026-12-21T13:58:01Z
 custom:
-    Issue: take-in
+    Issue: pr11687

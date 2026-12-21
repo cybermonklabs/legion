@@ -5,4 +5,4 @@ body: |-
   Proven agents cannot use status changes outside the parent-status rule to close or defer Legion work.
 time: 2026-12-21T13:58:28Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr11687
