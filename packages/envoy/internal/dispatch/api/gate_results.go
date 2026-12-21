@@ -97,7 +97,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
-	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
+	if slices.ContainsFunc(atHead, namesBranches) {
 		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
@@ -251,8 +251,20 @@ type gateHead struct {
 // A check the window's snapshot could not decide at head (snapshot_undecided,
 // passStandsReasonSnapshotUndecided) is unknown and fails, but no read failed, so the results stay
 // read.
+//
+// While no check of the issue names branches, NoBranchNoResult names each failing check whose
+// answer at head is no result (no, no_result) and that has no CI side there (no `ci`) or whose
+// `ci` case is absent, which the gate's read gives only for a ci-ok run that proves no check
+// (ciOKProvesNothing), since the snapshot answers a name it holds no run of as snapshot_undecided:
+// the owner's interim keeps no pull request out for such a check while the repository's switch is
+// off, as Ready reads it (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+// Failing still names it, as the results route still answers it. A fail, a pass and a fail at one
+// commit, a read that failed, a run the window's snapshot cannot decide, a run that has not
+// finished (not_completed) and a head the gate read no run at (not_derived_at, no_head) are no
+// part of it.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
+	interim := !slices.ContainsFunc(atHead, namesBranches)
 	byID := make(map[string]displaymodel.CheckBlock, len(live))
 	for _, check := range live {
 		byID[check.BlockID] = check
@@ -295,9 +307,18 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
+			if interim && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
+				(check.CI == nil || check.CI.Case == ciCaseAbsent) {
+				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
+			}
 		}
 	}
 	return results
+}
+
+// namesBranches is whether check names branches (INFRA-6538's R3, `branches`).
+func namesBranches(check displaymodel.CheckBlock) bool {
+	return len(check.Branches) > 0
 }
 
 // gateCIRepoScope is the repository check's ci_repo scopes it to at the gate, ciRepoScope's form,
