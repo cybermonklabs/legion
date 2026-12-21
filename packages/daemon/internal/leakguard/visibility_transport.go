@@ -171,19 +171,30 @@ func (g *Guard) ghReadContext(ctx context.Context) (bounded context.Context, can
 			return ctx, func() {}, false
 		}
 		if left < bound {
-			bounded, cancel = context.WithTimeout(ctx, left)
+			bounded, cancel = g.withGhReadBound(ctx, left)
 			return bounded, cancel, false
 		}
 	}
-	bounded, cancel = context.WithTimeout(ctx, bound)
+	bounded, cancel = g.withGhReadBound(ctx, bound)
 	return bounded, cancel, true
+}
+
+// withGhReadBound is ctx bounded at bound, the guard's own bound on gh's REST read
+// (ghReadContext): context.WithTimeout, or the stand-in a test of this package set
+// (Guard.ghReadDeadline).
+func (g *Guard) withGhReadBound(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if g.ghReadDeadline != nil {
+		return g.ghReadDeadline(ctx, bound)
+	}
+	return context.WithTimeout(ctx, bound)
 }
 
 // stoppedByItsOwnBound is the stop err carries, and whether it is a stop by a bound of the guard's
 // own rather than the caller's: a child that run stopped (a *stoppedError) while the caller's ctx
-// has not ended. A bound of the guard's own is a context.WithTimeout of ctx whose cancel runs only
-// after its read returns, so it stops a child by its deadline alone. Any other stop is ctx's end,
-// by its deadline or its cancel, which leaves no bound for another read.
+// has not ended. A bound of the guard's own is a context.WithTimeout of ctx, or a test's stand-in
+// for one (Guard.ghReadDeadline), whose cancel runs only after its read returns, so it stops a
+// child by its deadline alone. Any other stop is ctx's end, by its deadline or its cancel, which
+// leaves no bound for another read.
 func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) {
 	var stopped *stoppedError
 	return stopped, errors.As(err, &stopped) && ctx.Err() == nil
