@@ -633,8 +633,10 @@ theorem Adds.memberStarted {q out : Stepping} {x : String} {P : Int64 → Prop} 
         cases hc : (tookReport t p || q.s.owed.any fun o => o.task == t.id && o.place == p)
         · rfl
         · exact absurd hc h1
-      have hq2 : (q.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) = false := by
-        cases hc : (q.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0)
+      have hq2 : (q.s.agentWaiters.any fun w =>
+          w.task == t.id && w.place == p && w.generation == q.s.generation && w.episode != 0) = false := by
+        cases hc : (q.s.agentWaiters.any fun w =>
+            w.task == t.id && w.place == p && w.generation == q.s.generation && w.episode != 0)
         · rfl
         · exact absurd hc h2
       have ho' : (out.s.owed.any fun o => o.task == t.id && o.place == p) = false := by
@@ -647,21 +649,24 @@ theorem Adds.memberStarted {q out : Stepping} {x : String} {P : Int64 → Prop} 
           cases hin
         · simp only [Bool.and_eq_true, beq_iff_eq] at hfo
           exact hp (by rw [← hfo.2]; exact hP)
-      have hw' : (out.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) = false := by
+      have hw' : (out.s.agentWaiters.any fun w =>
+          w.task == t.id && w.place == p && w.generation == out.s.generation && w.episode != 0) = false := by
         rw [List.any_eq_false]
         intro w hww hfw
         rcases hw w hww with h' | ⟨-, hP⟩
-        · have hin : (q.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) = true :=
-            List.any_eq_true.2 ⟨w, h', hfw⟩
+        · have hin : (q.s.agentWaiters.any fun w =>
+              w.task == t.id && w.place == p && w.generation == q.s.generation && w.episode != 0) = true :=
+            List.any_eq_true.2 ⟨w, h', by simpa only [hg] using hfw⟩
           rw [hq2] at hin
           cases hin
         · simp only [Bool.and_eq_true, beq_iff_eq] at hfw
-          exact hp (by rw [← hfw.1.2]; exact hP)
+          exact hp (by rw [← hfw.1.1.2]; exact hP)
       have hout : (tookReport t p || out.s.owed.any fun o => o.task == t.id && o.place == p) = false := by
         rw [ho', (Bool.or_eq_false_iff.1 hq1).1] <;> rfl
       have hc1 : ¬ (tookReport t p || out.s.owed.any fun o => o.task == t.id && o.place == p) = true := by
         rw [hout]; decide
-      have hc2 : ¬ (out.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) = true := by
+      have hc2 : ¬ (out.s.agentWaiters.any fun w =>
+          w.task == t.id && w.place == p && w.generation == out.s.generation && w.episode != 0) = true := by
         rw [hw']; decide
       rw [if_neg hc1, if_neg hc2, hr, hg]
       exact hf
@@ -1078,14 +1083,16 @@ theorem Only.memberStarted {q out : Stepping} {x : String} {P : Int64 → Prop} 
     intro hh
     simp only [Bool.and_eq_true, beq_iff_eq] at hf
     exact hp (by rw [← hf.2]; exact hh.2)
-  have hw : (out.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) =
-      (q.s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) := by
+  have hw : (out.s.agentWaiters.any fun w =>
+      w.task == t.id && w.place == p && w.generation == q.s.generation && w.episode != 0) =
+      (q.s.agentWaiters.any fun w =>
+        w.task == t.id && w.place == p && w.generation == q.s.generation && w.episode != 0) := by
     refine any_congr_mem fun w hf => h.waiters w ?_
     intro hh
     simp only [Bool.and_eq_true, beq_iff_eq] at hf
-    exact hp (by rw [← hf.1.2]; exact hh.2)
+    exact hp (by rw [← hf.1.1.2]; exact hh.2)
   unfold Workflow.memberStarted
-  rw [ho, hw, h.openRuns, h.generation]
+  rw [h.generation, ho, hw, h.openRuns]
 
 theorem Only.of_eq {q out : Stepping} {x : String} {P : Int64 → Prop} (h1 : out.s.tasks = q.s.tasks)
     (h2 : out.s.runningAgentsKnown = q.s.runningAgentsKnown) (h3 : out.s.ownArchitect = q.s.ownArchitect)
@@ -1609,9 +1616,11 @@ theorem enterMember_busy_valid (q : Stepping) (t : Task) (p : Int64) (mb : Bool)
 /-! ## Item 5: the hand-off of a group's start -/
 
 theorem memberStarted_of_wait {s : State} {t : Task} {p : Int64} {w : AgentWaiter} (hw : w ∈ s.agentWaiters)
-    (ht : w.task = t.id) (hp : w.place = p) (he : w.episode ≠ 0) : Workflow.memberStarted s t p = true := by
-  have hc : (s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) = true :=
-    List.any_eq_true.2 ⟨w, hw, by simp [ht, hp, he]⟩
+    (ht : w.task = t.id) (hp : w.place = p) (he : w.episode ≠ 0) (hg : w.generation = s.generation) :
+    Workflow.memberStarted s t p = true := by
+  have hc : (s.agentWaiters.any fun w =>
+      w.task == t.id && w.place == p && w.generation == s.generation && w.episode != 0) = true :=
+    List.any_eq_true.2 ⟨w, hw, by simp [ht, hp, he, hg]⟩
   unfold Workflow.memberStarted
   simp [hc]
 
@@ -1632,14 +1641,15 @@ theorem readyRest_started (X : Stepping) (t : Task) (step : LineStep) (claim : S
   obtain ⟨n, hn, hnt, hnp, -⟩ := readyRest_owed X t step claim mb c reason ended fa fd
   exact memberStarted_of_owed hn (hnt.trans hu) (hnp.trans hr)
 
-/-- A busy member's new held start, where the ids do not wrap, has an episode, so it shows the member started. -/
+/-- A busy member's new held start has the current generation and a nonzero episode when the ids do not wrap. -/
 theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (told : Notice)
     (fd : FailedInput) (h0 : 0 ≤ q.s.lastEffect.toInt)
     (hb : q.s.lastEffect.toInt +
       (((Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).effects.length - q.effects.length : Nat) : Int) ≤
         2 ^ 63 - 1) :
     ∃ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.agentWaiters,
-      w.task = t.id ∧ w.place = p ∧ w.episode ≠ 0 := by
+      w.task = t.id ∧ w.place = p ∧ w.episode ≠ 0 ∧
+        w.generation = (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.generation := by
   unfold Rows.EnterExact.memberBusyBlock at hb ⊢
   dsimp only at hb ⊢
   have hmX : Rows.EnterExact.Mints q (mootOwed (Rows.EnterExact.rowsIf q (memberView t p) (stepAt t p).1)
@@ -1656,7 +1666,7 @@ theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
   obtain ⟨hbW, -, -⟩ := room_split hmW hmO h0X hbXO
   obtain ⟨ms, aa, op, w, he, -, -, hw, hwt, hwp, hwe, -⟩ := waitMember_parts X t p (stepAt t p).1
     (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»
-  refine ⟨w, ?_, hwt, hwp, ?_⟩
+  refine ⟨w, ?_, hwt, hwp, ?_, ?_⟩
   · rw [tell_waiters, hw]
     exact (Rows.EnterExact.mem_put _ _ _).1
   · have hn : (waitMember X t p (stepAt t p).1 (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry)
@@ -1670,6 +1680,24 @@ theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
     have h1 := Rows.EnterExact.toInt_add_ofNat X.s.lastEffect (ms.length + 1) h0X (by omega)
     rw [hz, Int64.toInt_zero] at h1
     omega
+  · let start := Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry
+    let prior := mootAgentMember X t.id p Core.EntrySuperseded
+    let fresh := waiterOfAwait (memberAwaitEffect prior t p (stepAt t p).1 start X.«at»)
+    have hfresh : fresh ∈ (waitMember X t p (stepAt t p).1 start X.«at»).s.agentWaiters := by
+      rw [waitMember_queue_eq]
+      exact (Rows.EnterExact.mem_put _ _ _).1
+    rw [hw] at hfresh
+    have hEq : fresh = w := by
+      rcases (Rows.EnterExact.mem_put _ _ _).2 fresh hfresh with hf | hf
+      · have hn := (List.mem_filter.1 hf).2
+        change (!(t.id == t.id && p == p)) = true at hn
+        simp at hn
+      · exact hf
+    rw [← hEq]
+    change prior.s.generation = _
+    rw [(tell_fields _ _).1, (waitMember_fields _ _ _ _ _ _).1]
+    unfold prior
+    rw [Rows.EnterExact.mootAgentMember_spec]
 
 /-- A member's entry at a step that is neither the merge nor an acceptance leaves the member started
 (`memberStarted`): owed its start, or holding it in the agent queue with an episode, the ids not wrapping. -/
@@ -1683,8 +1711,8 @@ theorem enterMember_started (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
   rw [Rows.EnterExact.enterMember_cases, if_neg ha'] at hb ⊢
   by_cases hbz : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true
   · rw [if_pos hbz] at hb ⊢
-    obtain ⟨w, hw, hwt, hwp, hwe⟩ := busy_wait q t p mb c reason told fd h0 hb
-    exact memberStarted_of_wait hw hwt hwp hwe
+    obtain ⟨w, hw, hwt, hwp, hwe, hwg⟩ := busy_wait q t p mb c reason told fd h0 hb
+    exact memberStarted_of_wait hw hwt hwp hwe hwg
   · rw [if_neg hbz, enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
     exact readyRest_started _ _ _ _ _ _ _ _ _ _ rfl rfl
 
