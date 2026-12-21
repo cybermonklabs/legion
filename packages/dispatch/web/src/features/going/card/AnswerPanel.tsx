@@ -278,7 +278,9 @@ function AnswerBody({
         className={stale ? `rounded-lg border border-dashed px-3 py-2 ${borderStrong}` : undefined}
         onClick={follow}
       >
-        {!answerSettled(answer) && answer.text === "" ? note("status", "Answering…", "status") : null}
+        {!answerSettled(answer) && answer.text === ""
+          ? note("status", "Answering…", "status")
+          : null}
         {answer.text === "" ? null : (
           // The answer carries the ✦ the line on top marks the agent's own words with, so it
           // reads as the agent's answer and not as one more hit (design v3, state 1).
