@@ -624,7 +624,7 @@ test("inbox shows current asks and answers issue asks in the margin", async ({
   await expect(documentCard).toContainText("Does this design need review?");
   // The document a question belongs to names the row it is listed on.
   await expect(
-    inboxRow(alicePage, documentAsk.id).getByText("CORE · Design notes", { exact: true })
+    inboxRow(alicePage, documentAsk.id).getByRole("link", { name: "CORE · Design notes", exact: true })
   ).toBeVisible();
   // And nobody is left holding it: the filter for what no person was resolved for lists nothing.
   await navigateInApp(alicePage, "/?assignee=unassigned");

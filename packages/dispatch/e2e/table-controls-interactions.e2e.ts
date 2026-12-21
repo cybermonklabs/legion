@@ -58,6 +58,7 @@ import {
   inboxRow,
   paneScroller,
   readingView,
+  revealInboxCheckbox,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -1184,7 +1185,7 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     await expect(threads, `${where}: no thread row is listed`).toHaveCount(2);
     const thread = (await threads.first().getAttribute("data-inbox-row")) ?? "";
     const next = await handOffFrom(thread);
-    await threads.first().getByRole("checkbox").first().check();
+    await (await revealInboxCheckbox(threads.first().getByRole("checkbox").first())).check();
     const dismiss = bar.getByRole("button", { exact: true, name: "Dismiss selected threads" });
     await dismiss.focus();
     await page.keyboard.press("Enter");
@@ -1204,7 +1205,7 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     const back = main.locator(`[data-inbox-row="${thread}"]`);
     await expect(back, `${where}: the dismissed thread is not listed`).toHaveCount(1);
     const target = await handOffFrom(thread);
-    await back.getByRole("checkbox").first().check();
+    await (await revealInboxCheckbox(back.getByRole("checkbox").first())).check();
     const restore = bar.getByRole("button", {
       exact: true,
       name: "Move to Inbox selected threads",
@@ -1395,7 +1396,8 @@ test("the Inbox selection bar sits 16 px above the viewport bottom on the page a
 }) => {
   const { askId, issueKey } = await seedAsk("Ship the drawer behind a flag?");
   const markAndReadBottom = async (root: Locator, where: string) => {
-    await inboxList(root).locator(`[data-inbox-row="${askId}"]`).getByRole("checkbox").check();
+    const mark = inboxList(root).locator(`[data-inbox-row="${askId}"]`).getByRole("checkbox");
+    await (await revealInboxCheckbox(mark)).check();
     const bar = root.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toBeVisible();
     await expect
@@ -2942,7 +2944,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       name: "the Inbox's Snooze selected asks",
       reach: async () => {
         await backToList(page);
-        await inboxRow(page, snoozed.bulk).getByRole("checkbox").first().check();
+        const mark = inboxRow(page, snoozed.bulk).getByRole("checkbox").first();
+        await (await revealInboxCheckbox(mark)).check();
       },
       trigger: bulkSnooze,
       value: later,
@@ -4533,19 +4536,22 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @w
       );
     }
     await page.goto("/");
-    const dismissable = page
-      .locator("[data-inbox-row]")
-      .filter({ has: page.locator("[data-inbox-dismiss]") });
-    await expect(dismissable.nth(2)).toBeVisible();
-    // One read of the order: the wait above found three thread rows drawn, newest first.
-    const target = (await dismissable.first().getAttribute("data-inbox-row")) ?? "";
-    const row = page.locator(`[data-inbox-row="${target}"]`);
-    await row.locator("[data-inbox-dismiss]").focus();
+    const threads = list.locator('[data-inbox-row^="reply:"]');
+    await expect(threads.nth(2)).toBeVisible();
+    const target = (await threads.first().getAttribute("data-inbox-row")) ?? "";
+    const row = inboxRow(page, target);
+    // Compact rows moved Dismiss to the head. Below the split, `e` dismisses from the
+    // focused list row itself without replacing the list with the reading view first.
+    const split = hasReadingPane(page);
+    if (split) await selectRow(page, target);
+    const trigger = split ? inboxPane(page).locator(`[data-inbox-dismiss="${target}"]`) : row;
+    await trigger.focus();
+    await expect(trigger).toBeFocused();
     await nextFrames(page);
     // One instant is the point: where the window, the list and the reading column stand just
     // before the press.
     const before = await standing();
-    await page.keyboard.press("Enter");
+    await page.keyboard.press(split ? "Enter" : "e");
     await expect(row).toHaveCount(0);
     // A scroll lands over frames, so each box is read once it holds still.
     await settledScrollTop(list);
@@ -4605,14 +4611,14 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
     await seedCommentThread(issue.key, `Is the ${word} mirror caught up?`, reply);
   }
   await page.goto("/");
-  const dismissable = page
-    .locator("[data-inbox-row]")
-    .filter({ has: page.locator("[data-inbox-dismiss]") });
-  await expect(dismissable.nth(2)).toBeVisible();
-  // One read of the order: the wait above found three thread rows drawn, newest first.
-  const target = (await dismissable.first().getAttribute("data-inbox-row")) ?? "";
-  const row = page.locator(`[data-inbox-row="${target}"]`);
-  await row.locator("[data-inbox-dismiss]").focus();
+  const threads = inboxList(page).locator('[data-inbox-row^="reply:"]');
+  await expect(threads.nth(2)).toBeVisible();
+  const target = (await threads.first().getAttribute("data-inbox-row")) ?? "";
+  const row = inboxRow(page, target);
+  await selectRow(page, target);
+  const dismiss = inboxPane(page).locator(`[data-inbox-dismiss="${target}"]`);
+  await dismiss.focus();
+  await expect(dismiss).toBeFocused();
   await nextFrames(page);
   const column = page.getByTestId("inbox-pane-scroller");
   /** Where the reading column stands and how far it can scroll. */
@@ -5269,8 +5275,10 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       };
       await page.goto("/");
       for (const id of ids) await expect(inboxRow(page, id)).toBeVisible();
-      await inboxRow(page, first).getByRole("checkbox").first().check();
-      await inboxRow(page, second).getByRole("checkbox").first().check();
+      for (const id of [first, second]) {
+        const mark = inboxRow(page, id).getByRole("checkbox").first();
+        await (await revealInboxCheckbox(mark)).check();
+      }
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
       const trigger = listTrigger(bar, "Snooze selected asks");
       await trigger.focus();
@@ -5898,7 +5906,9 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
     const upper = ids[12] ?? "";
     const lower = ids[13] ?? "";
     // The lower row first, so the row marked last is the upper one.
-    for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
+    for (const id of [lower, upper]) {
+      await (await revealInboxCheckbox(inboxRow(page, id).getByRole("checkbox").first())).check();
+    }
     await expect(rowBar).toBeVisible();
     await inboxRow(page, upper)
       .getByRole("checkbox")
@@ -6019,7 +6029,9 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const lower = ids[13] ?? "";
     const after = ids[14] ?? "";
     // The lower row first, so the row marked last is the upper one.
-    for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
+    for (const id of [lower, upper]) {
+      await (await revealInboxCheckbox(inboxRow(page, id).getByRole("checkbox").first())).check();
+    }
     await expect(bar).toBeVisible();
     // The upper row's checkbox is cut by 30% of its height at the bottom of the reader's sight.
     const view = await readerSight();
@@ -6141,7 +6153,9 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const lower = ids[13] ?? "";
   const after = ids[14] ?? "";
   // The lower row first, so the row marked last is the upper one.
-  for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
+  for (const id of [lower, upper]) {
+    await (await revealInboxCheckbox(inboxRow(page, id).getByRole("checkbox").first())).check();
+  }
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
@@ -6237,7 +6251,9 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const lower = ids[5] ?? "";
   const after = ids[6] ?? "";
   // The lower row first, so the row marked last is the upper one.
-  for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
+  for (const id of [lower, upper]) {
+    await (await revealInboxCheckbox(inboxRow(page, id).getByRole("checkbox").first())).check();
+  }
   await expect(bar).toBeVisible();
   // From here on every read of the Inbox is held until the row has read the landing and the
   // snoozed rows' going. `heldNow` counts the reads held at this moment, and `unanswered` keeps
@@ -6344,7 +6360,9 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const lower = ids[13] ?? "";
   const after = ids[14] ?? "";
   // The lower row first, so the row marked last is the upper one.
-  for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
+  for (const id of [lower, upper]) {
+    await (await revealInboxCheckbox(inboxRow(page, id).getByRole("checkbox").first())).check();
+  }
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
@@ -6509,7 +6527,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   // The last two rows of six, away from the top of the list and its sticky selection bar.
   const marked = ids[4] ?? "";
   const open = ids[5] ?? "";
-  await inboxRow(page, marked).getByRole("checkbox").first().check();
+  await (await revealInboxCheckbox(inboxRow(page, marked).getByRole("checkbox").first())).check();
   await expect(bar).toContainText("1 selected");
   await selectRow(page, open);
   // The view of the open row stands in the list's place, and the list is hidden under it.
@@ -6685,7 +6703,7 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 
     // A row marked, and the list scrolled to its end: the last checkbox is clear of the bar.
     // Only the desktop list keeps extra room for the bar at its end.
-    await rows.first().getByRole("checkbox").first().check();
+    await (await revealInboxCheckbox(rows.first().getByRole("checkbox").first())).check();
     await expect(bar).toContainText("1 selected");
     if (phone) await expect(phoneHeader).toBeHidden();
     await toEnd();
@@ -6727,10 +6745,10 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
     const askIndex = ids.indexOf(ask);
     const nextRow = inboxRow(page, ids[askIndex + 1] ?? ids[askIndex - 1] ?? "");
     await toEnd();
-    await inboxRow(page, thread).getByRole("checkbox").first().check();
+    await (await revealInboxCheckbox(inboxRow(page, thread).getByRole("checkbox").first())).check();
     await expect(bar).toContainText("1 selected");
     await toEnd();
-    await inboxRow(page, ask).getByRole("checkbox").first().check();
+    await (await revealInboxCheckbox(inboxRow(page, ask).getByRole("checkbox").first())).check();
     await expect(bar).toContainText("2 selected");
     // The bar's Snooze of the ask: the ask leaves, and the bar stays for the thread without its
     // Snooze, which held the focus. The row after the ask takes the focus, not its checkbox.

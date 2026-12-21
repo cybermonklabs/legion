@@ -115,6 +115,7 @@ import {
   paneScroller,
   readingView,
   readingViewOf,
+  revealInboxCheckbox,
 } from "./inbox-pane";
 import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
@@ -134,6 +135,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -397,7 +399,7 @@ test("k-inbox-height: the Inbox's first item starts within 203 px of the window 
     await within("with three narrowings on");
 
     await page.goto("/");
-    await firstRow.getByRole("checkbox").first().click();
+    await (await revealInboxCheckbox(firstRow.getByRole("checkbox").first())).click();
     await expect(control(main, CONTROL.selectionBar)).toBeVisible();
     await within("with one row selected");
   }
@@ -1283,7 +1285,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // These keys must still reach those controls by opening the item first.
   // `l` checks the reading column where it is available, and `g i` checks the global binding.
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -3017,8 +3019,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
   const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
   const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
-  await rowOf(clock.id).getByRole("checkbox").first().check();
-  await rowOf(comment.id).getByRole("checkbox").first().check();
+  await (await revealInboxCheckbox(rowOf(clock.id).getByRole("checkbox").first())).check();
+  await (await revealInboxCheckbox(rowOf(comment.id).getByRole("checkbox").first())).check();
   await expect(bar, "two marks").toContainText("2 selected");
   await bar.getByRole("button", { exact: true, name: "Select all" }).click();
   await expect(bar, "Select all").toContainText("Every row selected");
@@ -3026,7 +3028,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(bar, "Clear selection").toHaveCount(0);
 
   // Snooze selected asks, Dismiss selected threads, and `e` on a thread.
-  await rowOf(clock.id).getByRole("checkbox").first().check();
+  await (await revealInboxCheckbox(rowOf(clock.id).getByRole("checkbox").first())).check();
   await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
   await expect(rowOf(clock.id), "Snooze selected asks").toHaveCount(0);
   await expect
@@ -3035,7 +3037,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
       { message: "Snooze selected asks wrote no snooze" }
     )
     .not.toBeNull();
-  await rowOf(comment.id).getByRole("checkbox").first().check();
+  await (await revealInboxCheckbox(rowOf(comment.id).getByRole("checkbox").first())).check();
   await bar.getByRole("button", { exact: true, name: "Dismiss selected threads" }).click();
   await expect(rowOf(comment.id), "Dismiss selected threads").toHaveCount(0);
   await rowOf(message.id).focus();
@@ -3054,7 +3056,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect
     .poll(async () => (await drawnIds(peek)).sort(), { message: "Done" })
     .toEqual([comment.id, message.id].sort());
-  await rowOf(comment.id).getByRole("checkbox").first().check();
+  await (await revealInboxCheckbox(rowOf(comment.id).getByRole("checkbox").first())).check();
   await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
   await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
   await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);

@@ -26,7 +26,7 @@ import {
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
+import { inboxList, inboxRow, readingViewOf, revealInboxCheckbox, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -942,7 +942,7 @@ async function openInbox(page: Page): Promise<Surface> {
       await openDisplayMenu(page, "View", root);
     },
     select: async () => {
-      await firstRow.getByRole("checkbox").first().click();
+      await (await revealInboxCheckbox(firstRow.getByRole("checkbox").first())).click();
       await expect(control(root, CONTROL.selectionBar)).toBeVisible();
     },
   };

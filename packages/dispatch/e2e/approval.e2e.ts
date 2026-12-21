@@ -1536,8 +1536,8 @@ function boxWords(box: Box): string {
 /** Reads the boxes of row `row`'s own items on the line its approval mark stands on and on the
  *  line its owner stands on - the mark, the priority tag, the urgency mark, the issue key and the
  *  copy-reference button - and requires that no two of them overlap by more than half a pixel
- *  each way and that each stands inside the row's box. The key is the span of the owner's link
- *  that reads it, since a thread row's owner link carries no marker of its own. The two lines are
+ *  each way and that each stands inside the row's box. Compact rows mark the key directly;
+ *  cards wrap the key in a span inside the owner link. The two lines are
  *  the band from the top of the mark or the key, whichever is higher, to the bottom of the lower:
  *  what a card draws under them stands on neither. A failure prints the row and every box. */
 async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> {
@@ -1549,15 +1549,21 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
         const { bottom, left, right, top } = part.getBoundingClientRect();
         return { bottom, left, right, top };
       };
-      const keySpan = [...element.querySelectorAll("a > span")].find(
-        (span) => span.textContent?.trim() === key
-      );
+      const compactKey = element.querySelector("[data-inbox-key]");
+      const keyElement =
+        compactKey ??
+        [...element.querySelectorAll("a > span")].find((span) => span.textContent?.trim() === key);
       const mark = element.querySelector(selectors.mark);
-      if (keySpan === undefined || mark === null) return null;
-      const ends = [boxOf(mark), boxOf(keySpan)];
+      if (keyElement == null || keyElement.textContent?.trim() !== key || mark === null) return null;
+      // Read the text, not the bigger link hit box that extends beyond its line.
+      const keyText = document.createRange();
+      keyText.selectNodeContents(keyElement);
+      const { bottom: keyBottom, left, right, top: keyTop } = keyText.getBoundingClientRect();
+      const keyBox = { bottom: keyBottom, left, right, top: keyTop };
+      const ends = [boxOf(mark), keyBox];
       const top = Math.min(...ends.map((box) => box.top));
       const bottom = Math.max(...ends.map((box) => box.bottom));
-      const items: { box: Box; part: string }[] = [{ box: boxOf(keySpan), part: "key" }];
+      const items: { box: Box; part: string }[] = [{ box: keyBox, part: "key" }];
       for (const [part, selector] of Object.entries(selectors)) {
         for (const item of element.querySelectorAll(selector)) {
           const box = boxOf(item);
@@ -1611,34 +1617,39 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
   ).toEqual([]);
 }
 
-/** Reads that the issue key of ask row `row` stands on the line of its approval mark, and the
- *  start of its title after it on that line: where the line has room, the owner is drawn beside
- *  the marks, with its title cut. */
-async function expectOwnerBesideMarks(page: Page, row: PlacedMark): Promise<void> {
+/** Where the compact ask has room, its title starts after its key on line one, with the
+ *  approval mark on line two. */
+async function expectTitleBesideKey(page: Page, row: PlacedMark): Promise<void> {
   const boxes = await inboxRow(page, row.id).evaluate((element) => {
     const boxOf = (part: Element | null | undefined): Box | null => {
       if (part === null || part === undefined) return null;
       const { bottom, left, right, top } = part.getBoundingClientRect();
       return { bottom, left, right, top };
     };
-    const key = element.querySelector("[data-inbox-owner] > span");
+    const key = element.querySelector("[data-inbox-key]");
     return {
       key: boxOf(key),
       mark: boxOf(element.querySelector("[data-inbox-approval]")),
-      title: boxOf(key?.nextElementSibling),
+      one: boxOf(element.querySelector('[data-inbox-row-line="one"]')),
+      title: boxOf(element.querySelector("[data-inbox-row-title]")),
+      two: boxOf(element.querySelector('[data-inbox-row-line="two"]')),
     };
   });
-  const { key, mark, title } = boxes;
-  const onMarkLine = (box: Box) =>
-    mark !== null && Math.min(box.bottom, mark.bottom) - Math.max(box.top, mark.top) > 0.5;
+  const { key, mark, one, title, two } = boxes;
+  const centeredIn = (item: Box, line: Box | null) => {
+    const center = (item.top + item.bottom) / 2;
+    return line !== null && center >= line.top && center <= line.bottom;
+  };
   expect(
     key !== null &&
       title !== null &&
-      onMarkLine(key) &&
-      onMarkLine(title) &&
+      mark !== null &&
+      centeredIn(key, one) &&
+      centeredIn(title, one) &&
+      centeredIn(mark, two) &&
       title.left >= key.right &&
       title.right - title.left > 0.5,
-    `${row.renderer} ${row.id}: its key and the start of its title stand on its mark's line: ${JSON.stringify(boxes)}`
+    `${row.renderer} ${row.id}: key and title share line one; mark stands on line two: ${JSON.stringify(boxes)}`
   ).toBe(true);
 }
 
@@ -1650,28 +1661,28 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
   await setGatedSteps("MARKPLACE", ["spec"]);
   // Four issues whose rows differ in everything beside the mark: titles of 12 and of 80
   // characters, an urgent ask and a calm one, a priority or none, and a mark of two lengths. The
-  // last one's long mark, priority and urgency fill its short ask row's line at 1440, so its key
-  // moves under them (`fullLine`); every other short ask row has room for its key beside them.
+  // last one's long mark is tested with both priority and urgency; the other three also check
+  // the compact title next to its key.
   const seeds = [
-    { changed: false, fullLine: false, priority: 1, title: "Lease window", urgency: "high" },
+    { changed: false, titleRoom: true, priority: 1, title: "Lease window", urgency: "high" },
     {
       changed: false,
-      fullLine: false,
+      titleRoom: true,
       priority: null,
       title: "Retire the old mirror retry budget once every region reads the shared lease sets",
       urgency: "low",
     },
-    { changed: true, fullLine: false, priority: null, title: "Mirror retry", urgency: "low" },
+    { changed: true, titleRoom: true, priority: null, title: "Mirror retry", urgency: "low" },
     {
       changed: true,
-      fullLine: true,
+      titleRoom: false,
       priority: 3,
       title: "Move the nightly ledger replays onto the new storage cluster before the cutover.",
       urgency: "high",
     },
   ] as const;
   // Each issue's ask row and thread row, as the short rows and as the cards draw them, and the
-  // short ask rows whose line has room for the key beside the marks.
+  // short ask rows whose line has room to show the start of the title beside the key.
   const short: PlacedMark[] = [];
   const cards: PlacedMark[] = [];
   const roomy: PlacedMark[] = [];
@@ -1693,7 +1704,7 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
     const { key } = issue;
     const shortAsk: PlacedMark = { id: ask.id, key, renderer: "short ask row", words };
     short.push(shortAsk, { id: row, key, renderer: "short thread row", words });
-    if (!seed.fullLine) roomy.push(shortAsk);
+    if (seed.titleRoom) roomy.push(shortAsk);
     cards.push(
       { id: ask.id, key, renderer: "ask card", words },
       { id: row, key, renderer: "thread card", words }
@@ -1729,9 +1740,7 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
     await expect(inboxPane(page)).toBeVisible();
     await expectMarksInPlace(page, short);
     await expect(page.locator("[data-inbox-row] [data-inbox-thread-card]")).toHaveCount(0);
-    // Where the line has room, the owner stands beside the marks: the key, then the start of its
-    // title.
-    for (const row of roomy) await expectOwnerBesideMarks(page, row);
+    for (const row of roomy) await expectTitleBesideKey(page, row);
 
     // Below its width: the two cards. The Inbox page lists short rows there too, so
     // the cards are the drawer's, opened over a page that draws no Inbox list of its own.
@@ -1762,7 +1771,7 @@ async function expectMarkAndKeyInCard(scope: Page | Locator, rowId: string): Pro
     };
     return {
       card: across(row),
-      key: across(row.querySelector("[data-inbox-owner] > span")),
+      key: across(row.querySelector("[data-inbox-key], [data-inbox-owner] > span")),
       mark: across(row.querySelector("[data-inbox-approval]")),
     };
   });

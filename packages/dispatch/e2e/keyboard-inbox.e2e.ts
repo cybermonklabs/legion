@@ -8,7 +8,14 @@ import { createAsk, createComment, createIssue, createProject, getInbox, patchIs
 import { recordClipboard } from "./clipboard";
 import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
-import { inboxList, inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import {
+  inboxList,
+  inboxPane,
+  paneScroller,
+  revealInboxCheckbox,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   agentRowId,
   replyRowId,
@@ -118,7 +125,7 @@ test.describe("inbox selection", () => {
       await expect(rows.nth(0).getByRole("checkbox")).not.toBeChecked();
 
       // The row's own checkbox is the mouse path into the same selection.
-      await rows.nth(0).getByRole("checkbox").check();
+      await (await revealInboxCheckbox(rows.nth(0).getByRole("checkbox"))).check();
       await expect(bar).toContainText("1 selected");
     } finally {
       await context.close();
@@ -255,7 +262,7 @@ test.describe("inbox selection", () => {
       await page.goto("/?assignee=everyone");
       const rows = page.locator("[data-inbox-row]");
       await expect(rows).toHaveCount(3);
-      await checkbox(hidden.id).check();
+      await (await revealInboxCheckbox(checkbox(hidden.id))).check();
       // Ticking a row also selects it where the reading column is on, and the list keeps the
       // row that column is showing: the reader moves on before the filter narrows, so the mark
       // is all that is left of it here.

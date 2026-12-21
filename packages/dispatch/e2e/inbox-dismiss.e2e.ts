@@ -21,6 +21,7 @@ import {
   inboxPane,
   paneScroller,
   readingView,
+  revealInboxCheckbox,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -299,7 +300,7 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await expect(rows).toHaveCount(3);
 
     // The mark is the row's own: it opens nothing.
-    await askRow.getByRole("checkbox").click();
+    await (await revealInboxCheckbox(askRow.getByRole("checkbox"))).click();
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
     await expect(readingView(page)).toHaveCount(0);
 
@@ -513,7 +514,7 @@ test("Select all dismisses every row of the group in one request that names each
     );
     const checkbox = rows.first().getByRole("checkbox");
     await expect(checkbox).toHaveAttribute("aria-label", /^Select Mirror root \d+$/);
-    await checkbox.check();
+    await (await revealInboxCheckbox(checkbox)).check();
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await bar.getByRole("button", { name: "Select all" }).click();
@@ -570,7 +571,7 @@ test("Select all dismisses every row of the group in one request that names each
     const box = inboxList(page);
     const firstId = (await rows.first().getAttribute("data-inbox-row")) ?? "";
     const firstRow = row(page, firstId);
-    await firstRow.getByRole("checkbox").check();
+    await (await revealInboxCheckbox(firstRow.getByRole("checkbox"))).check();
     await page.mouse.move(0, 0);
     await expect(bar).toContainText("1 selected");
     await box.evaluate((scroller) => {
@@ -582,7 +583,7 @@ test("Select all dismisses every row of the group in one request that names each
     // A marked row that left the DOM still counts and goes in the same named restore.
     const secondId = (await rows.first().getAttribute("data-inbox-row")) ?? "";
     expect(secondId).not.toBe(firstId);
-    await row(page, secondId).getByRole("checkbox").check();
+    await (await revealInboxCheckbox(row(page, secondId).getByRole("checkbox"))).check();
     await expect(firstRow).toHaveCount(0);
     await expect(bar).toContainText("2 selected");
     const restoring = nextDismiss(page);
@@ -635,7 +636,7 @@ test("Select all under a search dismisses every matching row of a band wider tha
     await expect(rows).toHaveCount(GROUP_PAGE);
 
     const checkbox = rows.first().getByRole("checkbox");
-    await checkbox.check();
+    await (await revealInboxCheckbox(checkbox)).check();
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await bar.getByRole("button", { name: "Select all" }).click();

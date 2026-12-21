@@ -53,6 +53,7 @@ import {
   paneScroller,
   readingView,
   readingViewOf,
+  revealInboxCheckbox,
   selectRow,
 } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
@@ -1003,9 +1004,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
     expect(new URL(page.url()).pathname).toBe("/");
   };
   const markThread = async (id: string) => {
-    const item = row(page, id);
-    if (!isPhone(page)) await item.hover();
-    const mark = item.getByRole("checkbox");
+    const mark = await revealInboxCheckbox(row(page, id).getByRole("checkbox"));
     await mark.check();
     await expect(mark).toBeChecked();
   };

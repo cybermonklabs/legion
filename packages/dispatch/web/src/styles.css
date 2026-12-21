@@ -1192,6 +1192,11 @@ html[data-issue-page-drawn] {
   line-height: 28px;
 }
 
+/* Center the 28px link in its 20px clipping line, without enlarging that line. */
+.inbox-compact-row [data-inbox-row-title] > a {
+  margin-block: -4px;
+}
+
 .inbox-compact-row button[data-inbox-dismiss] {
   min-block-size: 28px;
 }
@@ -1248,6 +1253,10 @@ html[data-issue-page-drawn] {
   .inbox-compact-row [data-inbox-row-title] > a {
     block-size: 36px;
     line-height: 36px;
+  }
+
+  .inbox-compact-row [data-inbox-row-title] > a {
+    margin-block: -8px;
   }
 
   [data-inbox-compact-row] [data-inbox-row-line] a[href],

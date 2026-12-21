@@ -297,6 +297,7 @@ interface Part {
 interface DrawnRow {
   id: string | null;
   box: { top: number; bottom: number; left: number; right: number; height: number };
+  threadTitleOffset: number | null;
   blockHeight: number | null;
   measured: Part[];
   columns: (number | null)[];
@@ -400,11 +401,18 @@ export function compactRowBoxes(page: Page, phone: boolean) {
             );
           })
           .map(words);
+        const titleLink = shell?.querySelector("[data-inbox-row-title] > a");
+        const titleBox = titleLink?.getBoundingClientRect();
+        const head = lines[0]?.getBoundingClientRect();
         return {
           id: row.getAttribute("data-inbox-row"),
           box: { top, bottom, left, right, height },
           blockHeight: shell?.getBoundingClientRect().height ?? null,
           measured,
+          threadTitleOffset:
+            titleBox === undefined || head === undefined
+              ? null
+              : (titleBox.top + titleBox.bottom - head.top - head.bottom) / 2,
           chips,
           columns: ["priority", "urgency"].map(
             (part) =>
@@ -553,6 +561,12 @@ export function rowFaults(
         title?.text.includes(expected) === true,
         "line one does not show the title or subject"
       );
+      if (want.kind === "reply" || want.kind === "agent") {
+        checkPart(
+          row.threadTitleOffset !== null && Math.abs(row.threadTitleOffset) <= 0.5,
+          `the thread title is off its line's center by ${row.threadTitleOffset} px`
+        );
+      }
     }
     const moved = row.buttons.filter((name) =>
       /^(Dismiss|Copy reference|Move to Inbox)/.test(name)

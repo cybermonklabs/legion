@@ -7,7 +7,13 @@ import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dism
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
-import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
+import {
+  backToList,
+  inboxList,
+  paneScroller,
+  readingViewOf,
+  revealInboxCheckbox,
+} from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
 import { boxesApart } from "./layout";
 import { expect, type Locator, type Page, test } from "./test";
@@ -179,7 +185,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     expect(await box.evaluate((scroller) => scroller.scrollTop)).toBe(listBefore);
 
     await page.keyboard.press("Tab");
-    await expect(row(page, third).locator("a[data-inbox-owner]")).toBeFocused();
+    await expect(row(page, third).locator("a[data-inbox-key]")).toBeFocused();
     await expect(row(page, third)).toHaveCount(1);
     await tabWalk(page, 120)(mark(page, next), "Tab reaches the next row's checkbox");
     await expect(mark(page, next)).toBeFocused();
@@ -226,12 +232,12 @@ async function scrollListBy(
 // Select all goes once every row is marked, so the bar's hand-off lands on the row marked last.
 // The window draws that row again, and its mark's own box must not intersect the bar's box, as a
 // drawn mark's landing requires: a bar beside the checkbox covers nothing, even over its row.
-// Under 768 px the bar is at the top, and Select all is in More selection actions.
+// Below the split width Select all is in More selection actions.
 // The Dismissed-window unit cases force the bar over the checkbox to guard bar-aware landing;
 // these browser layouts keep the real bar beside the checkbox or above it.
 for (const [width, scroller, phone] of [
   [WIDE.width, "box", false],
-  [1000, "page", false],
+  [1000, "page", true],
   [700, "auto", true],
 ] as const) {
   // SLOW(>=2s): 400 threads seeded and dismissed, and the window scrolled down and back.
@@ -255,7 +261,7 @@ for (const [width, scroller, phone] of [
         await frameAndTask(page);
       }
       await mark(page, target).scrollIntoViewIfNeeded();
-      await mark(page, target).check();
+      await (await revealInboxCheckbox(mark(page, target))).check();
       // The pointer leaves the list, so no reference preview opens under it as rows scroll by.
       await page.mouse.move(0, 0);
       // Read this window now: target absence ends the bounded reverse scroll before the absence assertion.
