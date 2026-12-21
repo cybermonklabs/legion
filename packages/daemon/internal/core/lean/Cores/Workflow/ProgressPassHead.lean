@@ -2,23 +2,32 @@ import Cores.Workflow.Progress
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.SettleRules
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.TestingFrame
 
 /-!
 # Every pass in the evidence records a read head (`PassReadHead`, INFRA-6532)
 
-`PassReadHead s`: each attestation of `s.evidence` whose verdict is a pass records a read head. #10082's core writes
-the evidence at three sites, each through `putAttestation` (`Attest.lean:183-187`), which keeps the old rows and puts
-the new one:
+`PassReadHead s`: each attestation of `s.evidence` whose verdict is a pass, or not yet given (`""`), records a read
+head. A verdict not yet given is one the testing decision gives later, in place, as a pass or a fail
+(`settleTesterEvidence`), so the rule reads it with the passes. #10082's core writes the evidence at four sites. Three
+put a row through `putAttestation` (`Attest.lean:183-187`), which keeps the old rows and puts the new one:
 
 - a report's evidence (`keepAttestations`, `Attest.lean:533-536`, of `attestationOf`'s rows, `Attest.lean:486-522`):
   each row's read head is the report's commit (`attestationsKept`, `Attest.lean:408-423`), and `attestationOf` keeps
   rows only past its check of every expected input (`Attest.lean:518-521`), which refuses a report with no commit
   (`ATTESTATION_OLD_HEAD`); where the step attests an input, that input is expected (`completionInputs`,
-  `Attest.lean:146-163`), so a kept row comes with a commit (`attestationOf_good`);
+  `Attest.lean:146-163`), so every kept row comes with a commit (`attestationOf_head`). A tester's report at testing on
+  a serial record clears the verdict of each row it keeps (`testerRecord`), each keeping its read head
+  (`testerRecord_head`);
 - a review round's approval (`approveAttestation`, `Review.lean:363-388`): its rows are passes at the decision's head,
   and it writes nothing where that head is empty (`Review.lean:368-369`);
 - a review round's rejection (`rejectedAttestation`, `Review.lean:429-459`): its one row is a fail
   (`Review.lean:458-459`).
+
+The fourth, the testing decision's settle of the tester's evidence (`settleTesterEvidence`), gives each row of the
+tester's run whose verdict is not yet given a pass or a fail, its read head as it was (`Ph.settleTesterEvidence`). The
+decision writes the evidence nowhere else, nor does the `testing` event that calls it (`Ph.decideTesting`,
+`phR_testingEvent`, through `TestingFrame`).
 
 No other engine write `EngineWrite` models changes the evidence (`Fact.lean`; the read's answer, main's E1, writes the
 task's joined inputs and the inputs the read compared, `answeredTask`) but the engine's review handler and its settle
@@ -44,9 +53,9 @@ namespace Workflow
 
 namespace Progress
 
-/-- **The invariant.** Every pass in the evidence records a read head. -/
+/-- **The invariant.** Every pass in the evidence, and every verdict not yet given, records a read head. -/
 def PassReadHead (s : State) : Prop :=
-  ∀ a ∈ s.evidence, a.verdict = VerdictPass → a.readHead ≠ ""
+  ∀ a ∈ s.evidence, (a.verdict = VerdictPass ∨ a.verdict = "") → a.readHead ≠ ""
 
 end Progress
 
@@ -57,13 +66,16 @@ open Progress
 set_option linter.unusedSimpArgs false
 
 /-- One attestation keeps the rule. -/
-def Good (a : Attestation) : Prop := a.verdict = VerdictPass → a.readHead ≠ ""
+def Good (a : Attestation) : Prop := (a.verdict = VerdictPass ∨ a.verdict = "") → a.readHead ≠ ""
 
-theorem good_of_verdict {a : Attestation} (h : a.verdict ≠ VerdictPass) : Good a := fun hp => absurd hp h
+theorem good_of_verdict {a : Attestation} (h : a.verdict ≠ VerdictPass) (h' : a.verdict ≠ "") : Good a :=
+  fun hv => hv.elim (fun hp => absurd hp h) (fun he => absurd he h')
 
 theorem good_of_head {a : Attestation} (h : a.readHead ≠ "") : Good a := fun _ => h
 
 theorem fail_ne_pass : VerdictFail ≠ VerdictPass := by decide
+
+theorem fail_ne_empty : VerdictFail ≠ "" := by decide
 
 theorem read_ne_pass : VerdictRead ≠ VerdictPass := by decide
 
@@ -616,12 +628,12 @@ theorem mem_ite_nil {α : Type} {c : Prop} [Decidable c] {a : α} {X : List α} 
   · exact absurd h List.not_mem_nil
   · exact ⟨‹_›, h⟩
 
-/-- **Every row a report keeps records a read head where it is a pass**, whatever the state and the report: each early
-return of `attestationOf` keeps no row, and its rows (`attestationsKept`) come after its check of every expected input,
-which refuses a report with no commit; where the step attests some input, that input is expected
-(`completionInputs_ne`), so the check ran and the commit, each row's read head, is not empty. -/
-theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
-    ∀ a ∈ (attestationOf s t row entry r current late).1, Good a := by
+/-- **Every row a report keeps records a read head**, whatever the state and the report: each early return of
+`attestationOf` keeps no row, and its rows (`attestationsKept`) come after its check of every expected input, which
+refuses a report with no commit; where the step attests some input, that input is expected (`completionInputs_ne`), so
+the check ran and the commit, each row's read head, is not empty. -/
+theorem attestationOf_head (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+    ∀ a ∈ (attestationOf s t row entry r current late).1, a.readHead ≠ "" := by
   intro a ha
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2,
     attestationOf] at ha
@@ -655,7 +667,6 @@ theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r :
         simp [he])).2 hv
     simp only [Id.run_pure] at ha
     have hk := attestationsKept_readHead s t row entry r a ha
-    refine good_of_head ?_
     rw [hk]
     refine h2 ?_
     have hn : attestedInputs s t t.«at» ≠ [] := by
@@ -663,6 +674,16 @@ theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r :
       rw [attestationsKept_nil hnil] at ha
       exact List.not_mem_nil ha
     exact completionInputs_ne (by simpa using hready) hn
+
+/-- A tester's record keeps the read head of each row a report keeps: it keeps the rows, or clears their verdicts. -/
+theorem testerRecord_head (t : Task) (r : Report) (reported : Phase) (row : Row) {kept : List Attestation}
+    (hk : ∀ a ∈ kept, a.readHead ≠ "") : ∀ a ∈ (testerRecord t r reported row kept).2, a.readHead ≠ "" := by
+  intro a ha
+  simp only [testerRecord] at ha
+  split at ha
+  · obtain ⟨b, hb, rfl⟩ := List.mem_map.mp ha
+    exact hk b hb
+  · exact hk a ha
 
 /-! ## Every function of the step keeps the frame -/
 
@@ -864,7 +885,7 @@ theorem Ph.rejectedAttestation {st : Stepping} {t : Task} {row : Row} (h : Ph st
   show PhP _
   ok_unfold [Workflow.rejectedAttestation]
   repeat' ph_step
-  all_goals first | exact good_of_verdict fail_ne_pass | skip
+  all_goals first | exact good_of_verdict fail_ne_pass fail_ne_empty | skip
 
 theorem Ph.finishPass {st : Stepping} (h : Ph st) : Ph (finishPass st) := by
   ok_unfold [Workflow.finishPass]
@@ -948,6 +969,48 @@ theorem Ph.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' ph_step
 
+/-! ### The testing decision (`decideTesting`) -/
+
+/-- A row the settle of a tester's evidence does not skip has no verdict yet. -/
+theorem empty_of_not_skip {b : Bool} {v : String} (h : ¬ (b || v != "") = true) : v = "" :=
+  Classical.byContradiction fun hv => h (by simp [hv])
+
+/-- The settle of a tester's evidence keeps the rule: it gives a verdict to rows of the tester's run that have none yet,
+each keeping its read head, which the rule holds of such a row. -/
+theorem Ph.settleTesterEvidence {st : Stepping} {ti : Nat} {row : Row} {entry : Run} {fails : Bool} (h : Ph st) :
+    Ph (settleTesterEvidence st ti row entry fails) := by
+  unfold Workflow.settleTesterEvidence
+  simp only [Id.run_bind, Id.run_pure]
+  refine Rows.forIn_inv_mem (β := Stepping × Nat) _ _ _ (fun p => Ph p.1) h ?_
+  intro a ha p hp
+  obtain ⟨q, i⟩ := p
+  change Ph q at hp
+  repeat' split
+  all_goals first
+    | exact hp
+    | (intro x hx
+       rcases List.mem_or_eq_of_mem_set hx with hx | hx
+       · exact hp x hx
+       · subst hx
+         exact good_of_head (h a ha (Or.inr (empty_of_not_skip ‹_›))))
+
+/-- Each write of the testing decision keeps the rule: the settle of the tester's evidence (`Ph.settleTesterEvidence`)
+and the move on or back of its task (`Ph.moveOn`, `Ph.returnWork`); its effects, told marks, pending bounds and the
+time its task moved leave the evidence as it is. -/
+theorem testingKeeps (st : Stepping) (ti : Nat) : TestingFrame.Keeps Ph st ti where
+  emit := fun _ _ _ h => ph_emit h
+  told := fun _ _ h => h
+  bounds := fun _ _ h => h
+  evidence := fun _ _ _ _ _ h => Ph.settleTesterEvidence h
+  movedAt := fun _ _ h => h
+  moveOn := fun _ _ _ _ _ _ _ h => Ph.moveOn h
+  returnWork := fun _ _ _ _ _ _ _ _ _ _ _ h => Ph.returnWork h
+
+/-- The testing decision keeps the rule (`TestingFrame.decideTesting_keeps`). -/
+theorem Ph.decideTesting {st : Stepping} {ti : Nat} {cause : String} (h : Ph st) :
+    Ph (decideTesting st ti cause).2 :=
+  TestingFrame.decideTesting_keeps (testingKeeps st ti) h cause
+
 /-! ### The engine's review functions (`ReviewHandler.lean`) -/
 
 /-- The engine's refusal of a rejection whose failure is main's writes a told mark and the reviewer's message
@@ -975,7 +1038,7 @@ theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {oth
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' ph_step
   all_goals first
-    | exact good_of_verdict fail_ne_pass
+    | exact good_of_verdict fail_ne_pass fail_ne_empty
     | exact Ph.engineRejectionReturnsWork ‹_›
     | exact Ph.engineTellOwnOnMain ‹_›
     | skip
@@ -1169,12 +1232,18 @@ theorem Ph.servesNoRun {st : Stepping} {t : Task} {r : Report} (h : Ph st) : PhR
 
 theorem Ph.settleStep {st : Stepping} (h : Ph st) : PhR (report.settleStep st) := Ph.settleAttestations h
 
-/-- A report keeps the rule: its one evidence write is `keepAttestations` of `attestationOf`'s rows
-(`attestationOf_good`), and everything after is a function of the step. -/
+-- The report's walk reaches the testing decision beside the moves; it needs the room.
+set_option maxHeartbeats 1000000 in
+/-- A report keeps the rule: its evidence writes are the testing decision's (`Ph.decideTesting`) and `keepAttestations`
+of `attestationOf`'s rows (`attestationOf_head`) after the tester's record (`testerRecord_head`), and everything after
+is a function of the step. -/
 theorem phR_report (s : State) (at_ : Core.Time) (r : Report) (h : PassReadHead s) : PhR (report s at_ r) := by
   ok_unfold [Workflow.report]
   repeat' ph_step
-  all_goals first | exact attestationOf_good _ _ _ _ _ _ _ _ ‹_› | assumption
+  all_goals first
+    | (rename_i ha
+       exact good_of_head (testerRecord_head _ _ _ _ (attestationOf_head _ _ _ _ _ _ _) _ ha))
+    | assumption
 
 theorem phR_pullRequestEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : PassReadHead s) :
     PhR (pullRequestEvent s at_ p) := by
@@ -1203,6 +1272,13 @@ theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : Pass
     PhR (settleStart s at_ p) :=
   Ph.endOverRuns (ph_init s at_ h)
 
+/-- The `testing` event keeps the rule: each task's decision does (`testingKeeps`), and so do the settle of the
+attestations and the drop of a pending bound, which leaves the evidence as it is (`TestingFrame.testingEvent_keeps`). -/
+theorem phR_testingEvent (s : State) (at_ : Core.Time) (e : TestingEvent) (h : PassReadHead s) :
+    PhR (testingEvent s at_ e) :=
+  TestingFrame.testingEvent_keeps Ph PhR s at_ e (ph_init s at_ h) (fun st ti _ => testingKeeps st ti)
+    (fun _ hs => Ph.settleAttestations hs) (fun _ _ hs => hs) (fun _ hs => hs)
+
 /-- **Every core event keeps `PassReadHead`**, whatever the state and the event. -/
 theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassReadHead (step s e).1 := by
   unfold step
@@ -1230,6 +1306,9 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
+  by_cases h9 : (e.kind == EventTesting) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_testingEvent s e.«at» e.testing h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
   exact h
 
 end PassHead
@@ -1356,7 +1435,7 @@ theorem runFacts_take_passReadHead (facts : List (List Act × Core.Time × List 
 theorem readHead_of_found {s : State} {id att : String} {p : Int64} (h : PassReadHead s)
     (hf : (evidenceOf s.evidence id att p).2 = true) (hv : (evidenceOf s.evidence id att p).1.verdict = VerdictPass) :
     (evidenceOf s.evidence id att p).1.readHead ≠ "" :=
-  h _ (DoneOnly.evidenceOf_found hf).1 hv
+  h _ (DoneOnly.evidenceOf_found hf).1 (Or.inl hv)
 
 /-- **No current pass without a read head**: where `PassReadHead` holds, `t`'s own evidence for `id` at `p` is never a
 current pass that records no read head (`ProgressCloseCx3.noReadHead`'s configuration), so the close never meets an
@@ -1411,7 +1490,7 @@ theorem noReadHead_control :
       (∀ s : State, s.evidence = noReadHeadEvidence.map (fun a => { a with readHead := "hm" }) → PassReadHead s) := by
   refine ⟨fun s he h => ?_, fun s he => ?_⟩
   · rw [PassReadHead, he] at h
-    exact absurd (h _ List.mem_cons_self rfl) (by decide)
+    exact absurd (h _ List.mem_cons_self (Or.inl rfl)) (by decide)
   · rw [PassReadHead, he]
     decide
 
@@ -1427,6 +1506,10 @@ end Workflow
 #guard_msgs in #print axioms Workflow.Progress.reviewHandler_passReadHead
 /-- info: 'Workflow.Progress.roundSettle_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.roundSettle_passReadHead
+/-- info: 'Workflow.PassHead.Ph.decideTesting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.PassHead.Ph.decideTesting
+/-- info: 'Workflow.PassHead.phR_testingEvent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.PassHead.phR_testingEvent
 /-- info: 'Workflow.Progress.acts_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.acts_passReadHead
 /-- info: 'Workflow.Progress.factOf_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/

@@ -142,6 +142,8 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   · exact mout_settleStart s e.«at» e.starting hc.1
   split
   · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
+  split
+  · exact mout_testing s e.«at» e.testing hc
   · exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
@@ -369,5 +371,7 @@ theorem run_merged_stays : ∀ s es, Rows.Contract s → ∀ j, onMain (s.tasks.
 #guard_msgs in #print axioms run_flag_at_loaded_head
 /-- info: 'Workflow.run_merged_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_merged_stays
+/-- info: 'Workflow.MergedNeverBack.mout_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergedNeverBack.mout_testing
 
 end Workflow

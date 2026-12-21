@@ -732,6 +732,9 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 // step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
 // task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
 // read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859).
+// A tester's report the check states decided passes at the head whose states were judged (the
+// row's TestedHead), which is the report's commit where it named one and else the task's pull head
+// when the report was taken, not the pull head now.
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -743,6 +746,9 @@ func (st *stepping) passAttested(ti int) bool {
 		head := row.Commit
 		if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
 			head = row.Decision.Head
+		}
+		if step.Phase == Testing && row.SerialKnown && row.TestedHead != "" {
+			head = row.TestedHead
 		}
 		if head == "" && t.PullState != "" {
 			head = t.PullHead
