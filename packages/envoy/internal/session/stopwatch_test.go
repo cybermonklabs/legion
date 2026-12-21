@@ -146,7 +146,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	// (requestWaitUntilGiveUp), and a Rewatch's, through the wait it keeps; the jetstream handle's
 	// requests with no deadline of their own, the bucket open below among them, through
 	// jetstream.WithDefaultTimeout; and each watcher's consumer create, through bus.WithRequestWait.
-	streams, err := jetstream.New(client.Conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
+	streams, err := jetstream.New(client.Conn)
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
 	}
