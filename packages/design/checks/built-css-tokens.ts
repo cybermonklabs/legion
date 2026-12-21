@@ -31,8 +31,10 @@ function withoutHtmlComments(html: string): string {
 export function linkedStylesheets(html: string): string[] {
   const hrefs: string[] = [];
   for (const [, attributes] of withoutHtmlComments(html).matchAll(LINK_TAG)) {
+    if (attributes === undefined) throw new Error("LINK_TAG must capture the attributes");
     const values = new Map<string, string>();
     for (const [, name, double, single, bare] of attributes.matchAll(ATTRIBUTE)) {
+      if (name === undefined) throw new Error("ATTRIBUTE must capture the attribute name");
       values.set(name.toLowerCase(), double ?? single ?? bare ?? "");
     }
     const rel = (values.get("rel") ?? "").toLowerCase().split(/\s+/);

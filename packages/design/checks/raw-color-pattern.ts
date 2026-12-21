@@ -37,8 +37,8 @@ export const RAW_COLOR_PATTERN = new RegExp(
 
 /** A matched shadow value is not a colour, and a bracketed word must be a CSS colour keyword. */
 export function isColorUtilityMatch(match: RegExpExecArray): boolean {
-  if (match.groups?.shadowValue !== undefined) return false;
-  const keyword = match.groups?.keyword;
+  if (match.groups?.["shadowValue"] !== undefined) return false;
+  const keyword = match.groups?.["keyword"];
   return keyword === undefined || Bun.color(keyword, "hex") !== null;
 }
 
