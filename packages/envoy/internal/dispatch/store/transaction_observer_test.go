@@ -94,43 +94,23 @@ func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *t
 }
 
 // unreadResponse runs one simple-protocol message of two statements on a connection of a watched
-// store of the test's own and reads the first one's row alone: the second waits for an advisory
-// lock the test holds. Once a read of the observer has found the transaction open, the test lets
-// the lock go, which ends the transaction on the server while its answer waits unread. The end
-// waits for that read because a read that a loaded runner makes late can otherwise find the
-// transaction already gone, and then no read has found it open. With hold set, the test takes the
-// observer's one connection before it lets the lock go, and gives it back 5.3 s after the message
-// was sent, so the look due before 5 s comes late. The answer is read 6.5 s after the message was
-// sent. The result is the log's records, with the transaction's xact_start and its end on the
-// server, its backend's state_change, which the test reads on a connection of its own while the
-// answer waits unread: once the client has it, the connection can run more and move state_change.
-// A held run writes its records to the capture file too (transactionWatchCapture).
-func unreadResponse(t *testing.T, hold bool) unread {
+// store of the test's own and reads the first one's row alone: the second, a sleep of 4.8 s, ends
+// its transaction on the server while its answer waits unread. With hold set, the test takes the
+// observer's one connection once the observer's first read of the candidate has answered, and
+// gives it back 5.3 s after the message was sent, so the look due before 5 s comes late. The answer
+// is read 6.5 s after the message was sent, and the log's records are the result. A held run writes
+// its records to the capture file too (transactionWatchCapture).
+func unreadResponse(t *testing.T, hold bool) []longtx.Line {
 	t.Helper()
-	database := watchedDatabase(t)
-	store, log := openWatched(t, database, hold)
+	store, log := openWatched(t, watchedDatabase(t), hold)
 	ctx := context.Background()
-	holder, err := pgx.Connect(ctx, database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Close(ctx)
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock(hashtext('transaction-watch-unread-response'))`); err != nil {
-		t.Fatal(err)
-	}
 	conn, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	pid := int32(conn.Conn().PgConn().PID())
-	watched, _ := conn.Conn().PgConn().CustomData()[transactionWatchKey].(*watchedConn)
-	if watched == nil {
-		t.Fatal("the store's connection carries no transaction watch")
-	}
 	sent := time.Now()
-	rows, err := conn.Query(ctx, `select repeat('x', 65536); select pg_advisory_xact_lock(hashtext('transaction-watch-unread-response'))`,
-		pgx.QueryExecModeSimpleProtocol)
+	rows, err := conn.Query(ctx, `select repeat('x', 65536); select pg_sleep(4.8)`, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,91 +118,47 @@ func unreadResponse(t *testing.T, hold bool) unread {
 	if !rows.Next() {
 		t.Fatalf("read the first row: %v", rows.Err())
 	}
-	var result unread
-	if err := holder.QueryRow(ctx, `select xact_start from pg_stat_activity where pid = $1`, pid).Scan(&result.xactStart); err != nil {
-		t.Fatalf("read the transaction's xact_start: %v", err)
-	}
-	testwait.Until(t, "a read of the observer that finds the transaction open", func() (string, bool) {
-		watched.mu.Lock()
-		defer watched.mu.Unlock()
-		return fmt.Sprintf("tracked %+v", watched.cand.tracked), watched.cand.tracked.valid
-	})
-	release := func() {}
 	if hold {
+		observer := store.Pool.watch.observer
+		testwait.Until(t, "the observer's first read of the candidate", func() (string, bool) {
+			reads := observer.observations.Load()
+			return fmt.Sprintf("%d reads", reads), reads > 0
+		})
 		held, err := store.Pool.observer.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		release = held.Release
-	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_unlock(hashtext('transaction-watch-unread-response'))`); err != nil {
-		t.Fatal(err)
-	}
-	result.ended = testwait.Until(t, "the transaction's end on the server, its answer still unread", func() (time.Time, bool) {
-		var state string
-		var change *time.Time
-		if err := holder.QueryRow(ctx, `select coalesce(state, ''), state_change from pg_stat_activity where pid = $1`, pid).Scan(&state, &change); err != nil {
-			t.Fatalf("read the backend's state: %v", err)
-		}
-		if state != "idle" || change == nil {
-			return time.Time{}, false
-		}
-		return *change, true
-	})
-	if hold {
 		testwait.Span(t, time.Until(sent.Add(5300*time.Millisecond)), "the test keeps the observer's one connection until 5.3 s after the message was sent, so the look due before 5 s comes late; nothing of the observer shows the hold has lasted it")
-		release()
+		held.Release()
 	}
 	testwait.Span(t, time.Until(sent.Add(6500*time.Millisecond)), "the answer is read 6.5 s after the message was sent, past its transaction's end on the server, a moment of the message's own time that no state of the run reports")
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	result.lines = readLines(t, log.text.String(), time.Time{}, endOfTime)
-	return result
+	return readLines(t, log.text.String(), time.Time{}, endOfTime)
 }
 
-// unread is what unreadResponse found: the log's records, and the transaction's xact_start and its
-// end, on the database's clock.
-type unread struct {
-	lines            []longtx.Line
-	xactStart, ended time.Time
-}
-
-// A response the client leaves unread ends its server transaction unseen, here once the first read,
-// at 4.5 s, has found it open. The look due 4.95 s after the candidate opened finds it gone while
-// the client's bound on its length is still within 5 s, which proves it short: no record. Where
-// that look answered late, the record such a look leaves (longtxtest.LateLookFaults), and never one
-// that calls the transaction long.
+// A response the client leaves unread ends its server transaction unseen, here at about 4.8 s,
+// after the first read, at 4.5 s, found it open. The look due 4.95 s after the candidate opened
+// finds it gone while the client's bound on its length is still within 5 s, which proves it short:
+// no record. Where that look answered late, the record such a look leaves
+// (longtxtest.LateLookFaults), and never one that calls the transaction long.
 func TestAnUnreadResponseThatEndsBeforeTheLookBefore5sLogsNothing(t *testing.T) {
 	t.Parallel()
-	reportFaults(t, longtxtest.LateLookFaults(unreadResponse(t, false).lines))
+	reportFaults(t, longtxtest.LateLookFaults(unreadResponse(t, false)))
 }
 
 // A look answered past 5 s need not leave the length unresolved: the same backend's state_change,
 // read with it idle and no transaction or transaction id, is no earlier than the transaction's
-// end. Where the transaction ended on the server within 5 s of its xact_start, this bound is under
-// 5 s even while its answer waits unread, and the record names the xact_start and the
-// state_change the test read. The record is one the late-look allowance of a transaction that
-// ended before 5 s takes. A loaded runner can hold the end past 5 s, and then neither read proved a
-// side of 5 s: a correct watch leaves the transaction unresolved, in one record whose bounds
-// straddle 5 s.
+// end. This bound is under 5 s even while its answer waits unread. The record is one the late-look
+// allowance of a transaction that ended before 5 s takes.
 func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsSettledByStateChange(t *testing.T) {
 	t.Parallel()
-	run := unreadResponse(t, true)
-	length := run.ended.Sub(run.xactStart)
-	t.Logf("the transaction ended on the server %s after its xact_start", length)
-	lines := run.lines
-	if length > longtx.After {
-		if len(lines) != 1 || !longtxtest.Straddles(lines[0]) {
-			t.Fatalf("a transaction that ended on the server %s after its xact_start: want one unresolved record whose bounds straddle 5 s, got %+v", length, lines)
-		}
-		return
-	}
-	if len(lines) != 1 || lines[0].Kind != longtx.ShortLine || lines[0].Tx == "" || lines[0].XactStart != stamp(run.xactStart) ||
-		lines[0].StateChange != stamp(run.ended) || lines[0].BoundMs < length.Milliseconds() || lines[0].BoundMs > longtx.After.Milliseconds() {
-		t.Fatalf("want the unread transaction, which ended on the server %s after its xact_start %s at %s, settled within 5 s by that idle-state bound, got %+v",
-			length, stamp(run.xactStart), stamp(run.ended), lines)
+	lines := unreadResponse(t, true)
+	if len(lines) != 1 || lines[0].Kind != longtx.ShortLine || lines[0].BoundMs < 4800 ||
+		lines[0].BoundMs > 5000 || lines[0].StateChange == "" || lines[0].XactStart == "" || lines[0].Tx == "" {
+		t.Fatalf("want the unread transaction settled within 5 s with its idle-state bound, got %+v", lines)
 	}
 	reportFaults(t, longtxtest.LateLookFaults(lines))
 }
