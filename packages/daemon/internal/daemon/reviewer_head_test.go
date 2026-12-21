@@ -649,13 +649,13 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			if delivered[0].message != want {
 				t.Fatalf("the message held for the %s's claim under the %s's name is %q, want %q", tc.claimRole, tc.named, delivered[0].message, want)
 			}
-			legacyKey := record.OutboxKey(row.ID)
+			baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt)
 			if tc.contract {
-				if !strings.HasPrefix(delivered[0].key, legacyKey+":") {
-					t.Fatalf("the reviewer contract was sent under %q, want a new key derived from %s", delivered[0].key, legacyKey)
+				if !strings.HasPrefix(delivered[0].key, baseKey+":") {
+					t.Fatalf("the reviewer contract was sent under %q, want a new key derived from %s", delivered[0].key, baseKey)
 				}
-			} else if delivered[0].key != legacyKey {
-				t.Fatalf("the unchanged message was sent under %q, want %q", delivered[0].key, legacyKey)
+			} else if delivered[0].key != baseKey {
+				t.Fatalf("the unchanged message was sent under %q, want %q", delivered[0].key, baseKey)
 			}
 		})
 	}
@@ -696,8 +696,8 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		}
 		_, delivered := publisher.snapshot()
 		published := delivered[len(delivered)-1]
-		if !strings.HasPrefix(published.key, record.OutboxKey(row.ID)+":") {
-			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, record.OutboxKey(row.ID))
+		if baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt); !strings.HasPrefix(published.key, baseKey+":") {
+			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, baseKey)
 		}
 		return published
 	}

@@ -78,7 +78,7 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	// Use the prior daemon's wire key and text independently of the current held renderer.
 	// The two sends differ only in key: the first is a control that the listener will store
 	// the same text again under a different key.
-	legacyKey := fmt.Sprintf("legion-outbox:%d", id)
+	legacyKey := fmt.Sprintf("legion-outbox:%d:%d", id, leased.CreatedAt.UnixMicro())
 	control, _ := send(legacyKey + ":different-key")
 	first, prior := send(legacyKey)
 	if first <= control {

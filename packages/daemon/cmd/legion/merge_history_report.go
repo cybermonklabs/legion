@@ -151,7 +151,9 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 // selection (loadCensusProgress). It judges each merged candidate's base over the row's default
 // branch as the daemon's merge read does, with a workflow engine of the configuration's repository
 // renames (daemon.CensusRead.Engine) over the project's scope of the record (daemon.ProjectRecords),
-// as the daemon reads it, so a branch of another project's issue is no issue's branch. Its reads
+// as the daemon reads it, so a pull request of another project's issue is no pull request the judge
+// reads; a base whose name is another issue's Legion branch, of any project, is still another
+// issue's branch (workflow's Engine.OtherIssueBase). Its reads
 // take the record's rows as this release's schema holds them: on a database older than
 // 20261203030000_merged_into_issue_base, a merged candidate whose base is not that branch fails its
 // judgment, which ends the run with its lines UNKNOWN rather than a guess. It writes nothing to the

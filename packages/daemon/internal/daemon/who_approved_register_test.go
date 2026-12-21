@@ -121,8 +121,8 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 	// that registers on a basis is a view on it.
 	r.board.markdown = ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"
 	person := makers[0]
-	session := whoMakers()[4]
-	app := whoMakers()[5]
+	session := whoMakers()[3]
+	app := whoMakers()[4]
 	ancestor, sibling := r.key(1), r.key(2)
 	// The ancestor every basis names: a root handed to Legion at work, whose spec a person approved
 	// at its latest version 1 (spec-ok); and a sibling that is on no root's chain.
