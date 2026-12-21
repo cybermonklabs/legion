@@ -68,9 +68,11 @@ _FILE_CHECKS = {
     ]),
 }
 
-# Checks that walk the tree for matching files wherever they are. Kind trees find new files
-# without giving the check a dependency on unrelated files. The filter still checks that each
-# file the script opens by path is present.
+# Checks that walk the tree for matching files wherever they are. Each names the kinds of
+# bazel/kinds.bzl its walk keeps: its data is the `//:<kind>_tree` of each, and its filter keeps
+# those kinds' files, so a selector and its data cannot drift apart. The files it opens by path
+# are `paths`, each with its label, which the filter requires present. Kind trees find new files
+# without giving the check a dependency on unrelated files.
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
@@ -78,57 +80,22 @@ _WALK_CHECKS = {
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
         "data": ["ci_images.py"],
-        "files": {
-            "directories": [
-                ".config/mise",
-                ".github/workflows",
-                ".mise",
-            ],
-            "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
-            "names": [
-                ".mise.local.toml",
-                ".mise.toml",
-                ".tool-versions",
-                "Dockerfile",
-                "action.yaml",
-                "action.yml",
-                "mise.local.toml",
-                "mise.toml",
-            ],
-            "paths": [
-                ".bun-version",
-                ".github/ci-images.yaml",
-                "MODULE.bazel",
-            ],
+        "kinds": ["action", "dockerfile", "mise", "mise_config", "workflows"],
+        "paths": {
+            ".bun-version": "//:.bun-version",
+            ".github/ci-images.yaml": "//:.github/ci-images.yaml",
+            "MODULE.bazel": "//:MODULE.bazel",
         },
         "src": "check-bun-version.sh",
-        "srcs": [
-            "//:.bun-version",
-            "//:.github/ci-images.yaml",
-            "//:MODULE.bazel",
-            "//:action_tree",
-            "//:dockerfile_tree",
-            "//:mise_config_tree",
-            "//:mise_tree",
-            "//:workflows_tree",
-        ],
     },
     # "Check frozen Bun installs copy every workspace manifest": every Dockerfile, and the root
     # package.json and each workspace manifest it lists, which are package.json files too
     # (check-bun-workspace-manifests.sh).
     "check_bun_workspace_manifests": {
         "data": [],
-        "files": {
-            "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
-            "names": [
-                "Dockerfile",
-                "package.json",
-            ],
-        },
+        "kinds": ["dockerfile", "package_json"],
+        "paths": {},
         "src": "check-bun-workspace-manifests.sh",
-        "srcs": ["//:dockerfile_tree", "//:package_json_tree"],
     },
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": every file under
     # .github/, which rules 3 and 4 sweep and where the manifest, its helper ci-tools.sh and
@@ -139,61 +106,47 @@ _WALK_CHECKS = {
     # path here.
     "check_ci_tools": {
         "data": [],
-        "files": {
-            "directories": [".github"],
-            "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
-            "names": ["Dockerfile"],
-            "paths": [
-                ".bazelversion",
-                ".bun-version",
-                "packages/daemon/docker/worker.Dockerfile",
-                "packages/envoy/infra/internal/pulumitest/pulumitest.go",
-                "packages/envoy/loadtest/cluster/render-nats.sh",
-            ],
+        "kinds": ["dockerfile", "github"],
+        "paths": {
+            ".bazelversion": "//:.bazelversion",
+            ".bun-version": "//:.bun-version",
+            "packages/daemon/docker/worker.Dockerfile": "//packages/daemon:docker/worker.Dockerfile",
+            "packages/envoy/infra/internal/pulumitest/pulumitest.go": "//packages/envoy/infra/internal/pulumitest:pulumitest.go",
+            "packages/envoy/loadtest/cluster/render-nats.sh": "//packages/envoy/loadtest:cluster/render-nats.sh",
         },
         "src": "check-ci-tools.sh",
-        "srcs": [
-            "//:.bazelversion",
-            "//:.bun-version",
-            "//:dockerfile_tree",
-            "//:github_tree",
-            "//packages/daemon:docker/worker.Dockerfile",
-            "//packages/envoy/infra/internal/pulumitest:pulumitest.go",
-            "//packages/envoy/loadtest:cluster/render-nats.sh",
-        ],
     },
     # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
     # go.dev, and every buildx step skips the builder's teardown": every workflow and every action
     # file (check-action-pins.sh, its walk()).
     "check_action_pins": {
         "data": [],
-        "files": {
-            "directories": [".github/workflows"],
-            "names": [
-                "action.yaml",
-                "action.yml",
-            ],
-        },
+        "kinds": ["action", "workflows"],
+        "paths": {},
         "src": "check-action-pins.sh",
-        "srcs": ["//:action_tree", "//:workflows_tree"],
     },
     # "Check every build tag a Go file needs is declared for its package": every Go file, whose
     # //go:build line it reads, and every BUILD file, whose build_tags and exclude directives it
     # reads (check-go-build-tags.sh, its os.walk).
     "check_go_build_tags": {
         "data": [],
-        "files": {
-            "name_suffixes": [".go"],
-            "names": [
-                "BUILD",
-                "BUILD.bazel",
-            ],
-        },
+        "kinds": ["build_file", "go_source"],
+        "paths": {},
         "src": "check-go-build-tags.sh",
-        "srcs": ["//:build_file_tree", "//:go_source_tree"],
     },
 }
+
+# The tree_files selectors that keep the files of these kinds: each field the union of the kinds'.
+def _kind_selectors(kinds):
+    selectors = {}
+    for kind in kinds:
+        for field in ["dir_names", "directories", "name_prefixes", "name_suffixes", "names"]:
+            for value in getattr(KINDS[kind], field, []):
+                if value not in selectors.setdefault(field, []):
+                    selectors[field].append(value)
+        if getattr(KINDS[kind], "exclude_name_suffixes", []):
+            fail("%s: a walk check cannot union a kind with exclusions" % kind)
+    return selectors
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
 # An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
@@ -432,8 +385,9 @@ def tree_checks_targets():
     for name, check in _WALK_CHECKS.items():
         tree_files(
             name = name + "_files",
-            srcs = check["srcs"],
-            **check["files"]
+            srcs = ["//:%s_tree" % kind for kind in check["kinds"]] + check["paths"].values(),
+            paths = check["paths"].keys(),
+            **_kind_selectors(check["kinds"])
         )
         tool_harness_test(
             name = name,
