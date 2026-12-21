@@ -203,14 +203,16 @@ func TestMigrateRefusesUnsafeNonTransactionalFilesBeforeApplyingAnything(t *test
 
 // A broker migration whose lock another transaction holds gives up once the lock timeout runs
 // out, naming itself, the lock and its holder, rather than waiting for as long as the holder lives
-// with every broker request on that table queued behind it. The Store migrates under a 200 ms
-// lock_timeout of its Locking, on the real clock, so the lock watch reads every 8 ms (a 25th of
-// the Timeout) and names the lock before Postgres gives up; the error's Timeout says the bound was
-// the Store's. TestTheBrokersMigrationsRunUnderProductionsLockTimeout holds production's own.
+// with every broker request on that table queued behind it. The Store migrates under a 2 s
+// lock_timeout of its Locking, on the real clock, so the lock watch, which dials its own
+// connection first, reads every 80 ms (a 25th of the Timeout) and names the lock before Postgres
+// gives up, also when the whole tree loads the pod (at 200 ms it missed, in one such run, every
+// reading); the error's Timeout says the bound was the Store's.
+// TestTheBrokersMigrationsRunUnderProductionsLockTimeout holds production's own.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
-	s.locking = pgmigrate.Locking{Timeout: 200 * time.Millisecond}
+	s.locking = pgmigrate.Locking{Timeout: 2 * time.Second}
 	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}
