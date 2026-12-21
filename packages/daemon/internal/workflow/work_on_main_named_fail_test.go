@@ -99,9 +99,9 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 					Verdict: verdict, Report: "c-review"}
 				if verdict == "fail" {
 					// What this release records of a fail: the receipt that it sent nothing back, under
-					// the input's count of returns as it stands (record.Receipt, the engine's
+					// the input's gap as it stands (record.Receipt, record.PlanTask.PassGap, the engine's
 					// rejectedAttestation and the core's putAttestation).
-					evidence.ReturnedFor = record.Receipt(run.Entry.Entry, c.JoinAttempt, false, input.Counts.Pass)
+					evidence.ReturnedFor = record.Receipt(run.Entry.Entry, c.JoinAttempt, false, input.PassGap())
 				}
 				if err := f.engine.store.PutAttestation(t.Context(), tx, evidence); err != nil {
 					return err

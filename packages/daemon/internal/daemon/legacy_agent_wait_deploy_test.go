@@ -71,9 +71,11 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	return st
 }
 
-// columnsTheSeedsRead are 20261219223239_passed_head_on_base and 20261219232358_main_failure_defect,
-// which add plan_tasks.passed_head_on_base and the phases columns of a failure's mark.
-var columnsTheSeedsRead = []int{20261219223239, 20261219232358}
+// columnsTheSeedsRead are 20261219223239_passed_head_on_base, 20261219232358_main_failure_defect
+// and 20261221115904_failure_key_and_failed_tasks, which add plan_tasks.passed_head_on_base, the
+// phases columns of a failure's mark and plan_tasks.pass_shadow beside the columns of a failure's
+// key and a fail's receipt.
+var columnsTheSeedsRead = []int{20261219223239, 20261219232358, 20261221115904}
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over
 // the deploy and starts its step once the agent is free: tasks x and y each test on agent k, x runs,

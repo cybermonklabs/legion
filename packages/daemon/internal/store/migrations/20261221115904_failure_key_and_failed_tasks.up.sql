@@ -19,21 +19,27 @@
 -- record.Attestation.ReturnedFor), which the settle reads to tell a rejection that returned an
 -- input from fail evidence a request for changes on GitHub wrote beside a report that returned
 -- nothing (core/workflow's returnedFailure). It carries the identity of the fail it answers, the
--- row's entry and join attempt as they stood, the answer itself, and the count of returns of the
--- input the fail names as the writer left it (plan_tasks.pass; record.Receipt,
--- "<entry>:<attempt>:returned:<pass>" or "<entry>:<attempt>:none:<pass>"). A daemon of the release
--- before writes another entry, attempt and report over the row and keeps the receipt, and its
--- return of the input through the row leaves the row as it stands and raises the count: a reader
--- takes a receipt whose identity is not the row's and the input's count now as no record, as it
--- takes the null on every row the release before wrote, and reads such a row by the rule of that
--- release, where the fail evidence alone counts. The release before names no returned_for: its
--- insert leaves it null, and its update leaves it as it stands.
+-- row's entry and join attempt as they stood, the answer itself, and the gap of the input the fail
+-- names as the writer left it (record.Receipt, "<entry>:<attempt>:returned:<gap>" or
+-- "<entry>:<attempt>:none:<gap>"). The gap is plan_tasks.pass less plan_tasks.pass_shadow
+-- (record.PlanTask.PassGap): this release raises pass_shadow in every statement that raises pass,
+-- by the same amount, so no write of this release moves the gap, and a return of this release, of
+-- any attester or of a restart, leaves every receipt standing. The release before names no
+-- pass_shadow: its write of pass moves the gap, and so does its return of an input through a row
+-- this release wrote, which leaves the row and its receipt as they stand. A daemon of the release
+-- before also writes another entry, attempt and report over the row and keeps the receipt. A
+-- reader takes a receipt whose identity is not the row's and the input's gap now as no record, as
+-- it takes the null on every row the release before wrote, and reads such a row by the rule of
+-- that release, where the fail evidence alone counts. The release before names no returned_for:
+-- its insert leaves it null, and its update leaves it as it stands. A task row the release before
+-- adds takes pass_shadow 0, whose gap is its pass, and only a later write of pass alone moves it.
 --
 -- begin;
+-- alter table if exists plan_tasks drop column if exists pass_shadow;
 -- alter table phases drop column if exists failed_tasks_report;
 -- alter table phases drop column if exists failed_tasks;
 -- drop index if exists defects_failure_key;
--- alter table task_attestations drop column if exists returned_for;
+-- alter table if exists task_attestations drop column if exists returned_for;
 -- alter table defects drop column if exists failure_key;
 -- delete from schema_version where version = 20261221115904;
 -- commit;
@@ -47,3 +53,5 @@ alter table phases add column failed_tasks text[];
 alter table phases add column failed_tasks_report text;
 
 alter table task_attestations add column returned_for text;
+
+alter table plan_tasks add column pass_shadow integer not null default 0;

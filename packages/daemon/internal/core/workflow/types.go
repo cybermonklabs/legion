@@ -192,6 +192,12 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// PassGap is the count of returns of the task that a release before 20261221115904 made alone
+	// (record.PlanTask.PassGap: plan_tasks.pass less plan_tasks.pass_shadow). The loader reads it;
+	// the core writes no count that moves it, since the record raises the shadow with every Pass this
+	// release writes. A fail's receipt keeps it (receiptKey), and a receipt whose gap is not the
+	// task's now answers a return the release before made alone (returnedReceipt).
+	PassGap int64
 }
 
 type LineStep struct {

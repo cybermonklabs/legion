@@ -204,31 +204,32 @@ type Attestation struct {
 	Verdict    string
 	Report     string
 	// ReturnedFor is the receipt of what the return of this fail did, under the identity of the fail
-	// it answers: the row's entry and join attempt as they stood then, the count of returns of the
-	// input the fail names as it stood when the receipt was written, and whether a return was made
-	// (Receipt, "<entry>:<attempt>:returned:<pass>" or "<entry>:<attempt>:none:<pass>"). A reader
-	// takes a receipt whose identity is not the row's and the input's now as no record, the reading
-	// of a row that keeps none (ReturnedKnown false, a row a release before 20261221115904 wrote),
-	// which is the rule of that release (core/workflow's returnedFailure). Two writers leave a
-	// receipt answering another fail: a daemon of the release before writes another entry, attempt
+	// it answers: the row's entry and join attempt as they stood then, the gap of the input the fail
+	// names as it stood when the receipt was written (PlanTask.PassGap), and whether a return was
+	// made (Receipt, "<entry>:<attempt>:returned:<gap>" or "<entry>:<attempt>:none:<gap>"). A reader
+	// takes a receipt whose identity is not the row's and the input's gap now as no record, the
+	// reading of a row that keeps none (ReturnedKnown false, a row a release before 20261221115904
+	// wrote), which is the rule of that release (core/workflow's returnedFailure). Two writers leave
+	// a receipt answering another fail: a daemon of the release before writes another entry, attempt
 	// and report over a row and keeps the receipt as it stands; and its rejection returns the input
-	// through that same row, which it never rewrites, raising the input's count of returns
-	// (8ce98428 workflow/attestation.go:325, counted at 8ce98428 workflow/review.go:2229). A row
-	// this release writes with no receipt of its own keeps none.
+	// through that same row, which it never rewrites, raising the input's Pass alone (8ce98428
+	// workflow/attestation.go:325, counted at 8ce98428 workflow/review.go:2229), which moves its
+	// gap. A return this release makes, of any attester or of a restart, moves no gap. A row this
+	// release writes with no receipt of its own keeps none.
 	ReturnedFor   string
 	ReturnedKnown bool
 }
 
 // Receipt is what an attestation's row keeps of the return of its fail: the entry and join attempt
-// the fail was of, whether that fail returned the work it names, and the count of returns of that
-// work as it stood then (PlanTask.Counts.Pass), which every return raises, this release's and the
-// release before's alike.
-func Receipt(entry int64, attempt int, returned bool, pass int) string {
+// the fail was of, whether that fail returned the work it names, and the gap of that work as it
+// stood then (PlanTask.PassGap), which only a write of Pass by a release before 20261221115904
+// moves.
+func Receipt(entry int64, attempt int, returned bool, gap int) string {
 	answer := "none"
 	if returned {
 		answer = "returned"
 	}
-	return fmt.Sprintf("%d:%d:%s:%d", entry, attempt, answer, pass)
+	return fmt.Sprintf("%d:%d:%s:%d", entry, attempt, answer, gap)
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold

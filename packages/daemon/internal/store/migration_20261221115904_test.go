@@ -19,8 +19,10 @@ const (
 // release before holds no key (NULL), and the unique index of a key on its issue leaves such rows
 // out. It adds phases.failed_tasks, the tasks a row's accepted report named failed
 // (record.PhaseRow.FailedTasks), and phases.failed_tasks_report, the stamp of the report that list
-// belongs to, both null on every row the release before wrote. Its way back drops the columns and
-// the index, and leaves the store the release before migrated; the roll forward adds them again.
+// belongs to, both null on every row the release before wrote. It adds plan_tasks.pass_shadow, which
+// this release raises with every pass it writes (record.PlanTask.PassShadow), 0 on every row the
+// release before wrote, so such a row's gap is its pass. Its way back drops the columns and the
+// index, and leaves the store the release before migrated; the roll forward adds them again.
 func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	const version = 20261221115904
@@ -36,6 +38,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	}
 	if got := columnShape(t, before, "task_attestations", "returned_for"); got != "" {
 		t.Fatalf("before the migration task_attestations holds returned_for: %s", got)
+	}
+	if got := columnShape(t, before, "plan_tasks", "pass_shadow"); got != "" {
+		t.Fatalf("before the migration plan_tasks holds pass_shadow: %s", got)
 	}
 	beforeShape := schemaShape(t, before)
 
@@ -56,6 +61,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	}
 	if got := columnShape(t, st, "task_attestations", "returned_for"); got != "text nullable=YES default=" {
 		t.Fatalf("after the migration task_attestations.returned_for is %q, want nullable text with no default", got)
+	}
+	if got := columnShape(t, st, "plan_tasks", "pass_shadow"); got != "integer nullable=NO default=0" {
+		t.Fatalf("after the migration plan_tasks.pass_shadow is %q, want an integer, not null, default 0", got)
 	}
 	// Rows with no key are left out of the index: a second one on the issue is taken, and so is one
 	// key on two issues.
@@ -84,6 +92,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	}
 	if got := columnShape(t, st, "task_attestations", "returned_for"); got != "" {
 		t.Fatalf("after the way back task_attestations holds returned_for: %s", got)
+	}
+	if got := columnShape(t, st, "plan_tasks", "pass_shadow"); got != "" {
+		t.Fatalf("after the way back plan_tasks holds pass_shadow: %s", got)
 	}
 	migrateThrough(t, st, version)
 	if got := schemaShape(t, st); !reflect.DeepEqual(got, afterShape) {
@@ -144,16 +155,18 @@ func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) 
 	}
 }
 
-// A daemon of the release before 20261221115904 names no returned_for on task_attestations: its
-// insert of an attestation leaves it null, a row that keeps no record of a return, which this
-// release reads by the rule of that release; its upsert of a row this release wrote keeps the
-// receipt while it writes its own entry, attempt and report over the row, so the receipt answers
-// the fail it was of and not the row's; and its return of an input through a row this release wrote
-// raises the input's count of returns (plan_tasks.pass, as its PutReturnCounts writes it) and leaves
-// the row and its receipt as they stand, so the receipt answers a count no longer the input's. A
-// reader of this release takes a receipt whose identity is not the row's entry and attempt and the
-// input's count now as no record, whichever answer it carries, since the replacement fail or the
-// return may be one that returned the input (core/workflow's returnedFailure).
+// A daemon of the release before 20261221115904 names no returned_for on task_attestations and no
+// pass_shadow on plan_tasks: its insert of an attestation leaves the receipt null, a row that keeps
+// no record of a return, which this release reads by the rule of that release; its insert of a task
+// leaves the shadow 0; its upsert of an attestation row this release wrote keeps the receipt while
+// it writes its own entry, attempt and report over the row, so the receipt answers the fail it was
+// of and not the row's; and its return of an input through a row this release wrote raises the
+// input's pass alone (plan_tasks.pass, as its PutReturnCounts writes it) and leaves the row and its
+// receipt as they stand, so the input's gap (pass less pass_shadow) moves and the receipt answers a
+// gap no longer the input's. A reader of this release takes a receipt whose identity is not the
+// row's entry and attempt and the input's gap now as no record, whichever answer it carries, since
+// the replacement fail or the return may be one that returned the input (core/workflow's
+// returnedFailure).
 func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -171,13 +184,14 @@ func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T
 		 ('LEGION-208', 7, 'c', 1, 'Review them.', 'running', 'step', 1),
 		 ('LEGION-208', 7, 'd', 1, 'Build the lever.', 'running', 'step', 1)`,
 		`insert into task_attestations `+columns+`, returned_for)
-		 values ('LEGION-208', 7, 'a', 'c', 1, 1, 1, 'a1', 'c1', 'fail', 'rec', '1:1:returned:1'),
+		 values ('LEGION-208', 7, 'a', 'c', 1, 1, 1, 'a1', 'c1', 'fail', 'rec', '1:1:returned:0'),
 		        ('LEGION-208', 7, 'b', 'c', 1, 1, 1, 'b1', 'c1', 'fail', 'rec', '1:1:none:0')`,
 		// The rollback: the release before writes the next round's fail over a's row and keeps the
 		// receipt of the return of the round before.
 		`insert into task_attestations `+columns+`)
 		 values ('LEGION-208', 7, 'a', 'c', 1, 2, 1, 'a2', 'c2', 'fail', 'rec-2')`+target,
-		// It returns b for its fail through b's row, which it never rewrites, counting the return.
+		// It returns b for its fail through b's row, which it never rewrites, counting the return in
+		// pass alone (8ce98428 record/plan.go's PutReturnCounts).
 		`update plan_tasks set pass = 1, backward_moves = '{}'::jsonb where issue = 'LEGION-208' and generation = 7 and task = 'b'`,
 		// And it writes a row of its own, which keeps no record of a return.
 		`insert into task_attestations `+columns+`)
@@ -187,12 +201,12 @@ func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T
 		t.Fatalf("the release before read and wrote the rows %q, want its own and its write over this release's", got)
 	}
 	if got := rowsAsText(t, st, `select attestation.task || '=' || coalesce(attestation.returned_for, 'null') || '@' || attestation.entry::text || ':' ||
-		attestation.attempt::text || ':' || planned.pass::text
+		attestation.attempt::text || ':' || (planned.pass - planned.pass_shadow)::text
 		from task_attestations attestation join plan_tasks planned using (issue, generation, task)
 		where attestation.issue = 'LEGION-208' order by attestation.task`); !reflect.DeepEqual(got,
-		[]string{"a=1:1:returned:1@2:1:0", "b=1:1:none:0@1:1:1", "d=null@1:1:0"}) {
-		t.Fatalf("the receipts = %q; want a's answering the fail it was of beside the row's new entry, b's answering the count before "+
-			"the release before's return beside b's count after it, and d's null, no record", got)
+		[]string{"a=1:1:returned:0@2:1:0", "b=1:1:none:0@1:1:1", "d=null@1:1:0"}) {
+		t.Fatalf("the receipts = %q; want a's answering the fail it was of beside the row's new entry, b's answering the gap before "+
+			"the release before's return beside b's gap after it, and d's null, no record", got)
 	}
 }
 

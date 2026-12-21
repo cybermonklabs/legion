@@ -430,7 +430,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	}
 	for _, a := range approvals {
 		input, _ := taskOf(st.s.Tasks, a.Task)
-		st.s.Evidence = putAttestation(st.s.Evidence, a, input.Pass)
+		st.s.Evidence = putAttestation(st.s.Evidence, a, input.PassGap)
 	}
 	return true
 }
@@ -482,7 +482,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 		return false
 	}
 	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry,
-		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record}, input.Pass)
+		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record}, input.PassGap)
 	return true
 }
 
