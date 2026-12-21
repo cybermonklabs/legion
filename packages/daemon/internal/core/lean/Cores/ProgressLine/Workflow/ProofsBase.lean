@@ -894,6 +894,19 @@ theorem report_author {s : State} {t : Core.Time} {r : Report} (h : AnotherAutho
   navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk]
   exact ⟨_, rfl⟩
 
+/-- A run superseded by an owed start is refused before the stale-entry cases. -/
+theorem report_superseded {s : State} {t : Core.Time} {r : Report} (hW : OfTheWorker s r)
+    (hs : supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry >
+      (Case.entry s r).entry) :
+    report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED"
+      (runSupersededWords s.issue r.role (Case.stands s r) (Case.entry s r).entry
+        (supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry)) := by
+  have f0 := Fresh.bools hW.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hW.1
+  have fwk := OfTheWorker.bool hW
+  simp only [Case.worker] at fwk
+  navigate [↓ite_serves hW.1.1, f0, g1, g2, g3, fwk, hs]
+
 theorem EntryDiffers.bool {s : State} {r : Report} (h : EntryDiffers s r) :
     (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true := by
   obtain ⟨-, -, h1, h2, h3⟩ := h

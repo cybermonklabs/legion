@@ -637,7 +637,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2 hk
+  have hpr := hok.2.2.2.2.2 hk
   suffices H : ∃ st : Stepping, pullRequestEvent s e.«at» e.pullRequest = (st.s, st.effects) ∧
       ProgressEntry.Keeps P st by
     obtain ⟨st, heq, hK⟩ := H
