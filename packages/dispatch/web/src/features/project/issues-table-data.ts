@@ -108,9 +108,8 @@ export interface ListingRead {
  * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
  * first page again: a refresh reads the whole read alone.
  *
- * The priority page's table and its links out of the scope both take this read of the work under
- * the priority, so the two share one set of requests. The priorities page's table of the work in
- * flight under no priority reads its listing the same way. `enabled` false holds both reads.
+ * The priority routes can start this read before loading the table and pass it to the table.
+ * `enabled` false holds both requests.
  */
 export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
   const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
@@ -120,14 +119,20 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   });
   const page = first.data?.pages[0];
   const rows = whole.data ?? page?.issues ?? undefined;
-  return {
-    data: rows,
-    allIn: whole.data !== undefined,
-    total: whole.data?.length ?? page?.total,
-    isPending: rows === undefined && !whole.isError,
-    isError: whole.isError,
-    refetch: () => whole.refetch(),
-  };
+  const allIn = whole.data !== undefined;
+  const total = whole.data?.length ?? page?.total;
+  const { isError, refetch } = whole;
+  return useMemo(
+    () => ({
+      data: rows,
+      allIn,
+      total,
+      isPending: rows === undefined && !isError,
+      isError,
+      refetch: () => refetch(),
+    }),
+    [rows, allIn, total, isError, refetch]
+  );
 }
 
 /** The name what a table keeps of its listing is held under: the ancestry it walked and the
@@ -147,9 +152,9 @@ export const listingName = (listing: IssueListing): string =>
  * through, and the parents neither listing carries, so every row knows which epic it belongs to.
  *
  * Two listing reads, never three (`useListingRead`), each one whole read with, where the listing
- * is read in pages, its first page beside it until the whole read answers. The open-only listing
- * stops once the full one has answered, so a live event refetches one listing. The ancestry walk
- * has a key of its own, outside the listing's, and reads each parent with no staleness of its own.
+ * is read in pages, its first page beside it until the whole read answers. Without a caller's
+ * open read, this table stops its own once the full one has answered. Ancestry has a separate
+ * key and reads each parent with no staleness of its own.
  * Nothing observes `["issue", key]`, so an event on a parent only marks it stale: this query runs
  * again when the set of missing parents changes — a parent that joins the listing, a row whose
  * parent changes — and on the whole-cache refresh after a reconnect. Until one of those happens,
@@ -162,7 +167,11 @@ export const listingName = (listing: IssueListing): string =>
  */
 export function useIssueTableItems(
   listing: IssueListing,
-  { readsRegistry, wantsDone }: { readsRegistry: boolean; wantsDone: boolean }
+  {
+    openRead,
+    readsRegistry,
+    wantsDone,
+  }: { openRead: ListingRead | undefined; readsRegistry: boolean; wantsDone: boolean }
 ) {
   const queryClient = useQueryClient();
   // Scoped, the listing is the priority's own, which names no project: a priority belongs to
@@ -170,8 +179,8 @@ export function useIssueTableItems(
   // asks for this one (`answeredWhole`, which `IssuesTable` reads).
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openIssues = useListingRead(listing, true, !doneLoaded);
-  const issues = doneLoaded ? everyIssue : openIssues;
+  const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
+  const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
