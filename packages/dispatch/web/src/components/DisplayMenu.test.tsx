@@ -74,6 +74,31 @@ test("the panel is drawn only while the menu is open, under the trigger's own co
   }
 });
 
+test("the compact menu shows the selected value and opens only the section the reader presses", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <DisplayMenu
+      label="View"
+      layout="fields"
+      onOpenChange={() => undefined}
+      open
+      sections={[SORT, SHOW]}
+    />
+  );
+  try {
+    const sort = screen.getByRole("button", { name: "Sort by", exact: true });
+    expect(sort).toHaveTextContent("Urgency");
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    await user.click(sort);
+    expect(screen.getByRole("radio", { name: "Urgency" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Show", exact: true }));
+    expect(screen.queryByRole("radio", { name: "Urgency" })).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Dismissed" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 // The trigger's look, the height of a choice's row and a section's heading are the host's to
 // give: a trigger with a look of its own carries that class alone, in place of the trigger's own;
 // a page that draws its list lines at heights of its own gives each row its height in place of
