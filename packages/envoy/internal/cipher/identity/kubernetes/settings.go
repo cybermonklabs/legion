@@ -21,6 +21,7 @@ var (
 	_ identity.ProviderConfig     = Config{}
 	_ identity.ServingConfig      = Config{}
 	_ identity.PodsServingConfig  = Config{}
+	_ identity.PodAudiencesConfig = Config{}
 	_ identity.MentioningConfig   = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.IssuerNamingConfig = Config{}
@@ -45,7 +46,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	issuers, err := parseIssuers("BROKER_K8S_OIDC_ISSUER", value)
+	issuers, err := oidc.ParseNamedIssuers("BROKER_K8S_OIDC_ISSUER", value)
 	if err != nil {
 		return Config{}, err
 	}
@@ -290,6 +291,17 @@ func (c Config) PodsServed(setting string) error {
 		return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its registrars log in with and its pods' tokens are verified against", setting)
 	}
 	return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its accounts log in with", setting)
+}
+
+// PodAudiences is every audience this provider takes a pod's token for, each once: Audiences
+// (BROKER_K8S_OIDC_AUDIENCE), then ExchangeAudience (BROKER_EXCHANGE_K8S_AUDIENCE) where it is set
+// and not among them.
+func (c Config) PodAudiences() []string {
+	audiences := slices.Clone(c.Audiences)
+	if c.ExchangeAudience != "" && !slices.Contains(audiences, c.ExchangeAudience) {
+		audiences = append(audiences, c.ExchangeAudience)
+	}
+	return audiences
 }
 
 // Mentions is every place this provider's settings name account: its exchange entry, with the

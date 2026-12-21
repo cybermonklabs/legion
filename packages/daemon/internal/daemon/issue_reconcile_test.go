@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The board of the issue reconcile's tests (reconcileIssues): reconcileRunning is a root at work in
@@ -57,6 +59,7 @@ type droppingDispatch struct {
 	mu       sync.Mutex
 	listings int
 	rowReads map[string]int
+	links    map[string][]dispatch.IssueLink
 	rowErrs  map[string]error
 	logDelay time.Duration
 	onLog    func(key string)
@@ -86,7 +89,8 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	}
 	summary := d.listed[at]
 	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
-		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo}, nil
+		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
+		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
 }
 
 // EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
@@ -170,8 +174,12 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	if summary.HandedOver {
 		labels = []string{dispatch.LegionLabel}
 	}
+	externalLinks := []any{}
+	for _, link := range d.links[key] {
+		externalLinks = append(externalLinks, map[string]any{"url": link.URL, "kind": link.Kind})
+	}
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
-		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
+		"resolved_repo": summary.ResolvedRepo, "external_links": externalLinks, "changed": []string{changed}}
 	if summary.Parent != nil {
 		payload["parent"] = *summary.Parent
 	}
@@ -206,16 +214,19 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 }
 
 // issueReconcileRig is a daemon over the board and its stand-in Dispatch, logging JSON to logs.
+// stream is its NATS server's JetStream, for a test that leaves a message on the Dispatch
+// consumer's subjects that no consumer has read, so the consumer stands behind its target.
 type issueReconcileRig struct {
 	w      *workflowRuntime
 	client *droppingDispatch
 	logs   *syncBuffer
+	stream jetstream.JetStream
 }
 
 func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	consumers := bootClaimConsumers(t, pool)
+	consumers, stream := bootClaimConsumersOn(t, pool)
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
@@ -240,9 +251,9 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", logger)
-	return &issueReconcileRig{client: client, logs: logs, w: &workflowRuntime{
+	return &issueReconcileRig{client: client, logs: logs, stream: stream, w: &workflowRuntime{
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "reconcile-boot",
 		log: logger, consumers: consumers, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1),
@@ -344,13 +355,31 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 	return view
 }
 
+// runOrSkip runs f as the subtest name of t and answers t.Run's result. A subtest that skipped, as
+// a database subtest does with no test database (testpg's skip), left nothing for t to hold, so t
+// skips too, naming it, with without saying what t is left without, rather than fail on what
+// nothing wrote.
+func runOrSkip(t *testing.T, name, without string, f func(t *testing.T)) bool {
+	t.Helper()
+	var skipped bool
+	passed := t.Run(name, func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		f(t)
+	})
+	if passed && skipped {
+		t.Skipf("the subtest %q skipped, its reason on its own line, so %s", name, without)
+	}
+	return passed
+}
+
 // eventPath runs path, which hands a rig's daemon its events down the event path, on a rig of its
 // own in a subtest named name, and answers the view of key it leaves there. The subtest is a test
-// of its own, so its rig takes a NATS server of its own (testnats gives each test one).
+// of its own, so its rig takes a NATS server of its own (testnats gives each test one). Where the
+// subtest skipped, the caller skips (runOrSkip).
 func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issueReconcileRig)) reconcileView {
 	t.Helper()
 	var view reconcileView
-	if !t.Run(name, func(t *testing.T) {
+	if !runOrSkip(t, name, "there is no view of "+key+" to hold this test to", func(t *testing.T) {
 		rig := newIssueReconcileRig(t)
 		path(t, rig)
 		view = viewOf(t, rig.w.pool, key)
@@ -494,8 +523,9 @@ func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 
 // A give-up's wake reads only the issue whose event was given up: with both issues' moves dropped,
 // the wake for the running root repairs it and leaves the waiting root's record as it stood, and
-// the gap's wake, which owes every issue, repairs the waiting root with one listing. The boot's own
-// listing covers a gap its consumers' open found: after it, nothing is owed.
+// the gap's wake, which owes every issue, repairs the waiting root with one listing and one read of
+// the row of each record that listing has run past, the waiting root's. The boot's own listing
+// covers a gap its consumers' open found: after it, nothing is owed.
 func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -512,8 +542,9 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	rig.w.wakeIssueRelist()
 	testwait.Eventually(t, "the gap's repair of "+reconcileWaiting, func() bool { return rig.repaired(t, reconcileWaiting, "label") })
 	stop()
-	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, and %s's row once, the give-up's", listings, rows, reconcileRunning)
+	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1, reconcileWaiting: 1}) {
+		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, %s's row once, the give-up's, and %s's row once, the gap's",
+			listings, rows, reconcileRunning, reconcileWaiting)
 	}
 
 	rig.w.wakeIssueRelist()
@@ -564,7 +595,8 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 // lost shows that same testing at both ends, and the reconcile still takes it, as the boot's listing
 // does (TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange): the record's own done
 // differs from the Dispatch status it saw, so the listing's preparation reads the log, whose two
-// moves prove the person's testing.
+// moves prove the person's testing. A gap's pass reads the row of each record its listing has run
+// past, so the stand-in answers the child's row as the listing shows it.
 func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	t.Parallel()
 	w, client, _ := writeBoard(t, noIdentity, uuid.NewString(), "testing", 4,
@@ -572,6 +604,9 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	closed := closedWriteChild()
 	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 	putOutboxIssue(t, w.pool, w.records, closed)
+	listed := client.listed[1]
+	client.issues = map[string]dispatch.Issue{writeChild: {Key: writeChild, Project: "CAPTURE", Title: listed.Title, Status: listed.Status,
+		Parent: listed.Parent, Rank: listed.Rank, LastSeq: listed.LastSeq, ResolvedRepo: listed.ResolvedRepo}}
 
 	w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 
@@ -680,37 +715,68 @@ func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	}
 }
 
-// A stale issue the listing leaves out of admission's decision — its own event log read answered
-// with a 5xx (listedWriteLeftOut) — is owed again: no fact of it reached admission, the given-up
-// event is never delivered a second time, and no later read is due of its own. The pass says so at
-// Info, counts no repair, and the read it owes applies the move once Dispatch answers.
-func TestAStaleIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
+// An issue behind its reading that the listing leaves out of admission's decision — its own event
+// log read answered with a 5xx (listedWriteLeftOut) — is owed again: no fact of it reached
+// admission, the given-up event is never delivered a second time, and no later read is due of its
+// own. A stale issue's pass says so at Info and logs the 5xx at Error; a level issue's (a lost
+// rename) logs the 5xx at Warn, since it moves nothing and the reconcile reads it again on its own
+// backoff. Neither counts a repair, and the read it owes applies the row once Dispatch answers.
+func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t)
-	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
-	rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+	for _, c := range []struct {
+		name    string
+		change  string
+		move    func(*dispatch.IssueSummary)
+		level   bool
+		applied func(reconcileView, *record.Issue) bool
+	}{
+		{name: "a stale move", change: "status", move: func(summary *dispatch.IssueSummary) { summary.Status = "backlog" },
+			applied: func(got reconcileView, _ *record.Issue) bool { return got.DispatchStatus == "backlog" && !got.Slot }},
+		{name: "a level rename", change: "title", move: func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" }, level: true,
+			applied: func(got reconcileView, issue *record.Issue) bool {
+				return issue != nil && issue.Title == "renamed in Dispatch" && got.LastDispatchSeq == 2 && got.Phase == phase.Implementing && got.Slot
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueReconcileRig(t)
+			rig.client.move(t, reconcileRunning, c.change, c.move)
+			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
 
-	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 
-	if !left.issues[reconcileRunning] || left.all {
-		t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
-	}
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || !got.Slot {
-		t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
-	}
-	if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
-		t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
-	}
-	if lines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine); len(lines) != 1 || lines[0]["issue"] != reconcileRunning {
-		t.Fatalf("the pass's lines of an issue the listing left out = %v, want one naming %s:\n%s", lines, reconcileRunning, rig.logs.String())
-	}
+			if !left.issues[reconcileRunning] || left.all {
+				t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
+			}
+			if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
+				t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
+			}
+			if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
+				t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
+			}
+			errorLines := loggedMessages(t, rig.logs.String(), serverErrorLine)
+			warnLines := loggedMessages(t, rig.logs.String(), levelServerErrorLine)
+			leftLines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine)
+			if c.level {
+				if len(errorLines) != 0 || len(warnLines) != 1 || warnLines[0]["level"] != "WARN" || warnLines[0]["issue"] != reconcileRunning || len(leftLines) != 0 {
+					t.Fatalf("a level issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one WARN naming %s:\n%s",
+						errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
+				}
+			} else if len(errorLines) != 1 || errorLines[0]["level"] != "ERROR" || len(warnLines) != 0 || len(leftLines) != 1 || leftLines[0]["issue"] != reconcileRunning {
+				t.Fatalf("a stale issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one ERROR and one left-out line naming %s:\n%s",
+					errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
+			}
 
-	rig.client.logErrs = nil
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
-		t.Fatalf("%s after the owed read = %+v, want Dispatch's backlog applied", reconcileRunning, got)
+			rig.client.logErrs = nil
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			if got := viewOf(t, rig.w.pool, reconcileRunning); !c.applied(got, readIssue(t, rig.w.pool, reconcileRunning)) {
+				t.Fatalf("%s after the owed read = %+v, want the row applied", reconcileRunning, got)
+			}
+			if !c.level {
+				rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+			}
+		})
 	}
-	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 }
 
 // A read of one issue Dispatch does not answer at all says nothing of that issue, and every read

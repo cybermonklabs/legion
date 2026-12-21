@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -17,6 +16,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // crdGVR is CustomResourceDefinitions, read through the dynamic client: the typed
@@ -41,7 +42,7 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 	var errs []error
 	crd, err := dyn.Resource(crdGVR).Get(ctx, ref.CRD, metav1.GetOptions{})
 	if err != nil {
-		errs = append(errs, refusal("the Sandbox CRD "+ref.CRD, err))
+		errs = append(errs, refusal(fault.KubeGetCRD, "the Sandbox CRD "+ref.CRD, err))
 	} else if !servesVersion(crd, sandboxGVR.Version) {
 		errs = append(errs, fmt.Errorf("agent sandbox: the Sandbox CRD %s does not serve %s, the version this runtime speaks",
 			ref.CRD, sandboxGVR.Version))
@@ -49,7 +50,7 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 	piece := "the Agent Sandbox controller Deployment " + ref.ControllerNamespace + "/" + ref.ControllerName
 	deployment, err := kube.AppsV1().Deployments(ref.ControllerNamespace).Get(ctx, ref.ControllerName, metav1.GetOptions{})
 	if err != nil {
-		errs = append(errs, refusal(piece, err))
+		errs = append(errs, refusal(fault.KubeGetControllerDeployment, piece, err))
 	} else if deployment.Status.AvailableReplicas < 1 {
 		errs = append(errs, fmt.Errorf("agent sandbox: %s has %d available replicas; the controller is not running",
 			piece, deployment.Status.AvailableReplicas))
@@ -58,11 +59,11 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 }
 
 // refusal names piece and why it could not be read.
-func refusal(piece string, err error) error {
-	switch {
-	case apierrors.IsNotFound(err):
+func refusal(op fault.Op, piece string, err error) error {
+	switch fault.Kubernetes(op, err).Class {
+	case fault.Gone:
 		return fmt.Errorf("agent sandbox: %s is not installed (404): %w", piece, err)
-	case apierrors.IsForbidden(err):
+	case fault.Permanent:
 		return fmt.Errorf("agent sandbox: %s cannot be read (403): it is absent, or this identity may not get it: %w", piece, err)
 	default:
 		return fmt.Errorf("agent sandbox: %s could not be read: %w", piece, err)

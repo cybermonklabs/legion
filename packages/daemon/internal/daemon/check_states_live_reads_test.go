@@ -26,7 +26,6 @@ import (
 // each check.state_changed event and the listener each CI settlement; the CI record in the broker's
 // bucket; Dispatch's own published states; and what the daemon took of each event, in its store
 // and in its engine's log.
-// It expects a Dispatch build that appends check.state_changed (F0 withholds it): an F0 build fails it.
 
 // statesEvent is one check.state_changed event the bus carried: when the driver read it, its id in
 // the issue's Dispatch event log, and its payload's issue, check, head, state, reason and CI case.

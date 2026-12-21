@@ -347,17 +347,17 @@ test("no case directory names the record or the outcome its judge is scored agai
     expect(name).toMatch(/^case-[A-Za-z0-9]{6}$/);
     for (const leak of ["questions", "hand_on", "close", "link"]) expect(name).not.toContain(leak);
   }
-  // The report keeps each directory's case, in the runner's own record.
+  // The report keeps each directory's case, in the backtest's own record.
   const report = readFileSync(run.report, "utf8");
   for (const { dir } of run.judged) expect(report).toContain(dir);
 }, 30_000);
 
-test("the backtest leaves out an answer the runner would refuse, and counts it apart", async () => {
+test("the backtest leaves out an answer the judge's caller would refuse, and counts it apart", async () => {
   const run = await backtest([], () => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }));
   const report = readFileSync(run.report, "utf8");
 
   expect(run.code).toBe(2);
-  expect(report).toContain("whose answer the runner would refuse 2");
+  expect(report).toContain("whose answer the judge's caller would refuse 2");
 }, 30_000);
 
 test("the backtest refuses a case whose packet holds a thread it cannot hold to the cut, before its judge runs, and counts it", async () => {
@@ -496,7 +496,7 @@ test("the command with no arguments prints its usage and exits 2", () => {
   expect(r.stdout.toString()).toContain("usage:");
 });
 
-// --- the live outcome reading and the labels, over a runner state directory ---
+// --- the live outcome reading, over a state directory of the judge runs ---
 
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";
@@ -563,7 +563,7 @@ const messageCtx: RunCtx = async (args) => {
   return { code: 1, stdout: "", stderr: "no such pointer", timedOut: false };
 };
 
-function entry(id: string, item: string, at: string, over: Partial<GraphEntry> = {}): GraphEntry {
+function entry(id: string, item: string, at: string): GraphEntry {
   const verdict: GraphVerdict = "close";
   return {
     kind: "graph_items",
@@ -586,16 +586,13 @@ function entry(id: string, item: string, at: string, over: Partial<GraphEntry> =
     sha_after: null,
     sha_expected: null,
     reverse: null,
-    ...over,
   };
 }
 
-/** Runs `command` over a state directory holding `entries`; `extra` gets the directory. */
-async function readState(
-  command: string,
+async function runOutcome(
   entries: GraphEntry[],
-  extra: (state: string) => string[]
-): Promise<{ code: number; out: string[]; state: string }> {
+  since = "2026-11-01T00:00:00Z"
+): Promise<{ code: number; out: string[] }> {
   const state = directories("state");
   writeFileSync(
     join(state, "entries.jsonl"),
@@ -604,7 +601,7 @@ async function readState(
   const out: string[] = [];
   const code = await main(
     [
-      command,
+      "outcome",
       "--state",
       state,
       "--repository",
@@ -617,7 +614,10 @@ async function readState(
       "ada",
       "--email",
       "ada@example.org",
-      ...extra(state),
+      "--since",
+      since,
+      "--until",
+      "2026-11-24T00:00:00Z",
     ],
     {
       ctx: () => messageCtx,
@@ -631,128 +631,30 @@ async function readState(
       out: (line) => out.push(line),
     }
   );
-  return { code, out, state };
+  return { code, out };
 }
-
-async function labelRows(entries: GraphEntry[], since = "2026-11-01T00:00:00Z") {
-  const r = await readState("labels", entries, (state) => [
-    "--since",
-    since,
-    "--out",
-    join(state, "labels.json"),
-  ]);
-  const rows = r.code === 0 ? JSON.parse(readFileSync(join(r.state, "labels.json"), "utf8")) : null;
-  return { ...r, rows };
-}
-
-test("labels writes one row per final shadow entry with its outcome", async () => {
-  const r = await labelRows([
-    entry("e1", "questions/a.md", ENTRY_AT),
-    entry("e3", "questions/a.md", ENTRY_AT, { state: "in_progress", verdict: null, act: null }),
-  ]);
-  expect(r.code).toBe(0);
-  expect(r.rows).toEqual([
-    {
-      source: "owner-proxy graph_items shadow",
-      labeller: "outcome within 7 days (prx-g14)",
-      entry: "e1",
-      path: "questions/a.md",
-      verdict: "close",
-      outcome: "hand_on",
-      judged_at: "c1",
-    },
-  ]);
-});
-
-test("judged_at is the newest commit at or before the entry whose text hashes to its revision", async () => {
-  // c1 matches, c2 does not, c3 matches again but is after the entry.
-  const r = await labelRows([entry("e1", "questions/a.md", ENTRY_AT)]);
-  expect(r.rows[0].judged_at).toBe("c1");
-});
-
-test("an entry with no outcome after 7 days has outcome null", async () => {
-  const r = await labelRows([entry("e2", "questions/b.md", ENTRY_AT)]);
-  expect(r.rows).toEqual([
-    expect.objectContaining({ entry: "e2", outcome: null, judged_at: "d1" }),
-  ]);
-});
-
-test("an entry younger than 7 days has outcome null, even with an outcome event", async () => {
-  const young = "2026-11-25T00:00:00.000Z";
-  const r = await labelRows([entry("e4", "questions/a.md", young)]);
-  expect(r.rows).toEqual([expect.objectContaining({ entry: "e4", outcome: null })]);
-});
-
-test("an entry made before --since is not written", async () => {
-  const r = await labelRows(
-    [
-      entry("e0", "questions/a.md", ENTRY_AT),
-      entry("e5", "questions/b.md", "2026-11-20T00:00:00.000Z"),
-    ],
-    "2026-11-15T00:00:00Z"
-  );
-  expect(r.rows.map((row: { entry: string }) => row.entry)).toEqual(["e5"]);
-});
-
-test("no entry reads UNKNOWN, exit 2", async () => {
-  const r = await labelRows([]);
-  expect(r.code).toBe(2);
-  expect(r.out.join("\n")).toContain("UNKNOWN");
-});
-
-test("an entry whose revision matches no version of its path gives judged_at null, never the newest commit before it", async () => {
-  const r = await labelRows([
-    entry("e6", "questions/a.md", ENTRY_AT, { revision: sha256Hex("a text no version had\n") }),
-  ]);
-  expect(r.rows).toEqual([expect.objectContaining({ entry: "e6", judged_at: null })]);
-});
-
-test("labels writes no row for a record whose history cannot be read, and says so", async () => {
-  const r = await labelRows([
-    entry("e1", "questions/a.md", ENTRY_AT),
-    entry("e7", "questions/c.md", ENTRY_AT),
-  ]);
-  expect(r.code).toBe(0);
-  expect(r.rows.map((row: { entry: string }) => row.entry)).toEqual(["e1"]);
-  const said = r.out.join("\n");
-  expect(said).toContain("1 unreadable");
-  expect(said).toContain("questions/c.md");
-});
-
-test("labels with no record readable reads UNKNOWN, exit 2", async () => {
-  const r = await labelRows([entry("e7", "questions/c.md", ENTRY_AT)]);
-  expect(r.code).toBe(2);
-  expect(r.out.join("\n")).toContain("UNKNOWN");
-});
 
 test("outcome scores the window's shadow entries from the state directory", async () => {
-  const r = await readState(
-    "outcome",
-    [entry("e1", "questions/a.md", ENTRY_AT), entry("e2", "questions/b.md", ENTRY_AT)],
-    () => ["--since", "2026-11-01T00:00:00Z", "--until", "2026-11-24T00:00:00Z"]
-  );
+  const r = await runOutcome([
+    entry("e1", "questions/a.md", ENTRY_AT),
+    entry("e2", "questions/b.md", ENTRY_AT),
+  ]);
   expect(r.code).toBe(0);
   expect(r.out[0]).toContain("0 of 1 agreed");
   expect(r.out[0]).toContain("1 with no outcome");
 });
 
 test("outcome with no scored entry reads UNKNOWN, exit 2", async () => {
-  const r = await readState("outcome", [entry("e2", "questions/b.md", ENTRY_AT)], () => [
-    "--since",
-    "2026-11-01T00:00:00Z",
-    "--until",
-    "2026-11-24T00:00:00Z",
-  ]);
+  const r = await runOutcome([entry("e2", "questions/b.md", ENTRY_AT)]);
   expect(r.code).toBe(2);
   expect(r.out.join("\n")).toContain("UNKNOWN");
 });
 
 test("outcome counts a record whose history cannot be read as unreadable, never as no outcome", async () => {
-  const r = await readState(
-    "outcome",
-    [entry("e1", "questions/a.md", ENTRY_AT), entry("e7", "questions/c.md", ENTRY_AT)],
-    () => ["--since", "2026-11-01T00:00:00Z", "--until", "2026-11-24T00:00:00Z"]
-  );
+  const r = await runOutcome([
+    entry("e1", "questions/a.md", ENTRY_AT),
+    entry("e7", "questions/c.md", ENTRY_AT),
+  ]);
   expect(r.code).toBe(0);
   expect(r.out[0]).toContain("0 of 1 agreed");
   expect(r.out[0]).toContain("0 with no outcome");
@@ -760,11 +662,10 @@ test("outcome counts a record whose history cannot be read as unreadable, never 
 });
 
 test("outcome counts a verdict whose outcome has no date apart from one with no outcome, and prints it", async () => {
-  const r = await readState(
-    "outcome",
-    [entry("e1", "questions/a.md", ENTRY_AT), entry("e8", "questions/d.md", ENTRY_AT)],
-    () => ["--since", "2026-11-01T00:00:00Z", "--until", "2026-11-24T00:00:00Z"]
-  );
+  const r = await runOutcome([
+    entry("e1", "questions/a.md", ENTRY_AT),
+    entry("e8", "questions/d.md", ENTRY_AT),
+  ]);
   expect(r.code).toBe(0);
   expect(r.out[0]).toContain("0 of 1 agreed");
   expect(r.out[0]).toContain("0 with no outcome");
@@ -772,14 +673,20 @@ test("outcome counts a verdict whose outcome has no date apart from one with no 
   expect(r.out.filter((line) => line.includes("e8 questions/d.md"))).toHaveLength(1);
 });
 
-test("labels writes no row for a verdict whose outcome has no date, and names it", async () => {
-  const r = await labelRows([
-    entry("e1", "questions/a.md", ENTRY_AT),
-    entry("e8", "questions/d.md", ENTRY_AT),
-  ]);
-  expect(r.code).toBe(0);
-  expect(r.rows.map((row: { entry: string }) => row.entry)).toEqual(["e1"]);
-  const said = r.out.join("\n");
-  expect(said).toContain("1 with an outcome that has no date");
-  expect(r.out.filter((line) => line.includes("e8 questions/d.md"))).toHaveLength(1);
+test("outcome leaves out a verdict made before --since and an entry that is not final", async () => {
+  const later = "2026-11-20T00:00:00.000Z";
+  const r = await runOutcome(
+    [
+      entry("e1", "questions/a.md", ENTRY_AT),
+      { ...entry("e3", "questions/a.md", later), state: "in_progress", verdict: null, act: null },
+      { ...entry("e5", "questions/b.md", later), state: "retry" },
+      entry("e2", "questions/b.md", later),
+    ],
+    "2026-11-15T00:00:00Z"
+  );
+  expect(r.code).toBe(2);
+  expect(r.out[0]).toContain("no shadow verdict of 4 entries read");
+  expect(r.out[0]).toContain(
+    "(1 with no outcome; 0 with an outcome that has no date; 0 unreadable)"
+  );
 });

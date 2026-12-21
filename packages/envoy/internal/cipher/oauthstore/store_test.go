@@ -713,12 +713,10 @@ func TestTheProviderHasThreeClientsAndNoOther(t *testing.T) {
 
 // TestTheExchangeClientIsConfidentialAndNarrow: the library refuses a public client at the
 // token-exchange grant, so that client must never read as public; it may present exactly the
-// five kinds of subject token this broker accepts, ask for an access token or the proxy
-// placeholder a person's sign-in is traded for (oauth.Provider.grantApprove) and nothing else,
-// and present the machine's Google identity token as the one actor token a person's sign-in
-// carries and nothing else. Only it may exchange a machine login's token, and it says that an
-// authorization outside the subject token decides a delegation, since Google puts no 'may_act'
-// in a person's ID token.
+// registered subject kinds, ask for an access token or the proxy placeholder and nothing else,
+// and present the machine's Google identity token or a daemon's broker access token as actor.
+// The handlers enforce the allowed subject/actor pairs. Only it may exchange a machine login's
+// token, and external authorization decides delegation where the subject has no may_act.
 func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -749,6 +747,7 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 				oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 				oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
 				"urn:ietf:params:oauth:token-type:access_token",
+				oauthwire.SubjectTokenTypeRegisteredSession,
 			}},
 		{name: "requested token types", got: exchanger.GetSupportedRequestTokenTypes(),
 			want: []string{"urn:ietf:params:oauth:token-type:access_token", oauthwire.TokenTypeProxyPlaceholder}},
@@ -759,8 +758,8 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 			}
 		})
 	}
-	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine}) {
-		t.Errorf("actor token types = %v, want the machine's Google identity token alone: an empty list means every type, and any other type is one nobody may act under", got)
+	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine, oauthwire.SubjectTokenTypeAccessToken}) {
+		t.Errorf("actor token types = %v, want the machine's Google identity token and a daemon's broker access token", got)
 	}
 	if !exchanger.GetAllowActorTokenWithoutMayAct() {
 		t.Error("the exchange client refuses a delegation whose subject token carries no may_act, which is every person's Google ID token")

@@ -299,8 +299,8 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		h, handlers, _ := statusHarness(t)
 		merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
 		mergedWithItsMergerAtWork(t, h, handlers, merger.token)
-		result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "api", "merger-completion", intake.HandoffComplete{
-			Generation: 1, Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token, Summary: "merged", Commit: defectHead}, handlers...)
+		result, err := h.applyCompletion("merger-completion", intake.HandoffComplete{Generation: 1, Serving: 1, OwnClaim: true,
+			Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token, Summary: "merged", Commit: defectHead}, handlers...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the merger's completion in verifying = %+v, %v; want it recorded", result.Refusal, err)
 		}

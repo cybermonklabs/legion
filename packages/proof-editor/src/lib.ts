@@ -157,6 +157,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { firstTextTimingPlugin } from "./first-text-timing";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
@@ -165,6 +166,7 @@ import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
 import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
@@ -423,6 +425,13 @@ export interface CreateProofEditorOptions {
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
+  /** The Element Timing identifier the document's first text block that holds words carries, for
+   *  a host that times the first paint of the document's words. Without one, no block carries
+   *  one. */
+  firstTextTiming?: string;
+  /** Told, with `firstTextTiming`, whether the document holds a text block with words: once as
+   *  the editor is built and again each time that changes. */
+  onFirstText?: (hasWords: boolean) => void;
 }
 
 /**
@@ -931,6 +940,7 @@ async function theConstruction(
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
@@ -967,6 +977,8 @@ async function theConstruction(
     .use(tableMenuPlugin)
     // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
     .use(cellLineWidthsPlugin)
+    // Each list item, quote and typed block's room for the widest text it holds (./nesting-room.ts)
+    .use(nestingRoomPlugin)
     .use(insertMenuPlugin)
     .use(linkBoxPlugin(opts.blockSchema))
     .use(fileIntakePlugin)

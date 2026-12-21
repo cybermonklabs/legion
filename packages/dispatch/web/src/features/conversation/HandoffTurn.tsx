@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -127,6 +128,7 @@ export function HandoffTurn({
   }, [current]);
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
+  const firstScreen = useTurnFirstScreen();
   return (
     <AvatarTurn
       actions={<TurnPin onPin={onPin} pinned={pinned} />}
@@ -137,7 +139,10 @@ export function HandoffTurn({
     >
       <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
         <AgentName actor={author} className="font-semibold" inline />
-        <Timestamp at={item.handoff.created_at} />
+        {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+        <span {...firstScreen}>
+          <Timestamp at={item.handoff.created_at} />
+        </span>
         <UnreadMark at={item.at} />
       </p>
       <p className={`font-medium ${textPrimaryOnSurface}`}>
