@@ -1108,12 +1108,13 @@ go_test(
     # repository's files from their runfiles, so its result is reused until an input changes.
     services = ["postgres"],  # keep
     # Nine shards, each a target CI places in a leg of its own. A test's shard is its place in the
-    # binary's list, so which tests share a shard moves as tests are added: with eight, the
-    # package's four heaviest parallel tests fell in one shard, which then took 872 s of its 900 s
-    # deadline in a build Job, and nine spread them. Each reserves 9,600 MB, the whole of CI's local
-    # memory (.bazelrc, build:ci --local_resources=memory=9600), so a leg runs nothing else with a
-    # memory reservation beside a shard: one shard's race binary reached 7,756 MB and its Postgres
-    # 476 MB (ci-leg's machine lines).
+    # binary's list, so which tests share a shard moves as tests are added. In build Jobs with CI's
+    # configuration at e3cd6ae6 (runs 20261221T110523Z-e3cd6ae65ce7-e9d1 to
+    # 20261221T124431Z-e3cd6ae65ce7-89c9) they took 103 to 478 s, each under 600 s, so none is slow.
+    # Each reserves 9,600 MB, the whole of CI's local memory (.bazelrc, build:ci
+    # --local_resources=memory=9600), so a leg runs nothing else with a memory reservation beside a
+    # shard: one shard's race binary reached 7,756 MB and its Postgres 476 MB (ci-leg's machine
+    # lines).
     shards = 9,  # keep
     tags = ["resources:memory:9600"],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
