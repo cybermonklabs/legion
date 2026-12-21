@@ -491,7 +491,9 @@ test("a decision document is hosted by one issue-first ask card with its page in
       "href",
       "/issues/CORE-1/spec#b-rollout"
     );
-    await userEvent.setup().click(within(card).getByRole("menuitem", { name: "Skip to the answer" }));
+    await userEvent
+      .setup()
+      .click(within(card).getByRole("menuitem", { name: "Skip to the answer" }));
     expect(more).toHaveAttribute("aria-expanded", "false");
     expect(card.querySelectorAll("[data-ask-card]")).toHaveLength(0);
   } finally {

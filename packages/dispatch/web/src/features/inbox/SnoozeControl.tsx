@@ -272,7 +272,9 @@ export function SnoozeControl({
             <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
           ) : null}
           <span
-            className={look === "design" ? "max-md:sr-only @max-[26rem]/askhead:sr-only" : undefined}
+            className={
+              look === "design" ? "max-md:sr-only @max-[26rem]/askhead:sr-only" : undefined
+            }
           >
             {pendingLabel ?? "Un-snooze"}
           </span>

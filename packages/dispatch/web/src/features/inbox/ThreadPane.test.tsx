@@ -322,7 +322,12 @@ test("an issue message uses its own page and message kind in the card head", asy
 });
 
 test.each([
-  ["comment", "comment-1", "/issues/CORE-1/comments/comment-1", "dispatch://CORE-1/comment/comment-1"],
+  [
+    "comment",
+    "comment-1",
+    "/issues/CORE-1/comments/comment-1",
+    "dispatch://CORE-1/comment/comment-1",
+  ],
   [
     "message",
     "message-1",

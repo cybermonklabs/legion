@@ -1070,9 +1070,8 @@ export function useAskAnswerForm({
   // This card's own answer to the ask while the card holds no answer of Dispatch's for it: one
   // that landed with none to give (`409 KEY_COMMITTED`), which the card reads the ask again for,
   // or one still out. The record a read draws in the form's place then is that answer's doing, as
-  // a hold through the answer counts it in an Inbox (`useHeldThroughAnswer`). The read can come
-  // before the write is done: a landing with no answer refreshes every read as it lands
-  // (`write-store.ts`), while the write still counts as out.
+  // a hold through the answer counts it in an Inbox (`useHeldThroughAnswer`). The thread read
+  // the form starts in `onSuccess` can supply that record while the write is still pending.
   const ownAnswer = !inInbox && justAnswered === null && mutation.variables?.ask.id === ask.id;
   const answerReadAgain = ownAnswer && mutation.isSuccess;
   const closedByReader = useRef(false);
