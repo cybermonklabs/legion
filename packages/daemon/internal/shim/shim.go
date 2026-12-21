@@ -621,6 +621,13 @@ func (s *shim) spawnOnce() bool {
 	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
 	// children start from s.cfg.Env, whose BUN_OPTIONS no preload is added to.
 	cmd.Env = shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid())
+	// The agent is told whether this shim builds its workspace's CodeGraph index
+	// (shimwire.WarmCodegraphEnv), so the role's `legion working-copy` builds the index of each
+	// task's working copy where this shim builds the workspace's, and nowhere else.
+	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
+	if s.cfg.WarmCodegraph != nil {
+		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
+	}
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

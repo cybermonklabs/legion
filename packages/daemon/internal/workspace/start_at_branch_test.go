@@ -846,8 +846,8 @@ func (f *branchFixture) recreateBranch() string {
 
 // An empty merged head is refused before the start fetches or runs any jj command: without the
 // merged pull request's final head the start cannot tell that pull request's commits from work only
-// this workspace holds. The working copy does not move, and no bookmark is created or moved. The
-// wire refuses an empty mergedHead too (shimwire.StartAtBranch.Validate).
+// this workspace holds. The working copy does not move, and no bookmark is created or moved.
+// `legion working-copy` refuses --base without --merged-head too, before it runs anything.
 func TestStartAtBranchRefusesWithoutAMergedHead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)

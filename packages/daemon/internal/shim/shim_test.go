@@ -1351,6 +1351,49 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	})
 }
 
+// A shim that builds its workspace's CodeGraph index (Config.WarmCodegraph, an issue pod's) tells
+// its agent so in the agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv,
+// whose name the test spells out, as the role's command reads it): the role's `legion
+// working-copy` then builds the index of each task's working copy it makes, under the same guard.
+// A shim that builds none, a tmux pane's or the controller's, tells its agent nothing, even where
+// the environment the shim was started with already names the variable.
+func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
+	const told = "LEGION_WARM_CODEGRAPH"
+	for _, tc := range []struct {
+		name      string
+		warms     bool
+		inherited bool
+		want      string
+	}{
+		{name: "a shim that builds the index", warms: true, want: "1"},
+		{name: "a shim that builds none, started with the variable set", inherited: true, want: "unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := socketPath(t)
+			daemon := listen(t, path)
+			child := newOMP(t, "LEGION_WORKSPACE="+t.TempDir())
+			if tc.inherited {
+				child.env = append(child.env, told+"=1")
+			}
+			cfg := config(t, path, child)
+			if tc.warms {
+				cfg.WarmCodegraph = func(context.Context, procgroup.Starter, string, time.Time) {}
+			}
+			sh := run(t, cfg, newClock())
+			p := daemon.accept(t)
+			p.open(t)
+			value, set := child.environment(t)[told]
+			if !set {
+				value = "unset"
+			}
+			if value != tc.want {
+				t.Errorf("the agent was started with %s %q, want %q", told, value, tc.want)
+			}
+			sh.stop(t)
+		})
+	}
+}
+
 // The shim ends with its child, and the warm-up ends with the shim: the moment the child is told
 // to stop the warm-up's context is ended — the build it started stops on that, not at the child's
 // exit, so an agent that spends its whole grace ignoring SIGTERM costs the stop nothing more — and

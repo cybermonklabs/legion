@@ -2,6 +2,14 @@ package shimwire
 
 import "strings"
 
+// WarmCodegraphEnv is set to 1 in the environment of an agent whose shim builds the CodeGraph
+// index of the agent's workspace (internal/shim's Config.WarmCodegraph, `legion worker-shim
+// --warm-codegraph`, which an issue pod's runtime passes to each role but the controller): the
+// role's `legion working-copy` then starts that same build, under the issue pod's guard, for each
+// task's working copy it makes or brings up. The agent of a tmux pane, whose workspace the daemon
+// warms itself, and the controller's, which has no workspace, find it unset.
+const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
+
 // EnvValue is name's value in env, the last entry naming it, as it does for a process started with
 // env; "" where none does. An entry names name only by its whole `NAME=` prefix.
 func EnvValue(env []string, name string) string {

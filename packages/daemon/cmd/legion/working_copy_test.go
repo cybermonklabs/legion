@@ -1,0 +1,290 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const workingCopyIssue = "DEMO-1"
+
+// issueCopy provisions DEMO-1's workspace on v, as an issue pod's workspace-init does, and gives
+// the volume's environment what a role of the issue holds instead: LEGION_WORKSPACE naming that
+// workspace, and no provisioning credential. The clone's origin becomes the volume's remote, which
+// the role's own git fetches from, and a git first on the role's PATH allows the file transport by
+// which that remote is reached (allowFileTransport).
+func (v *issueVolume) issueCopy(t *testing.T) string {
+	t.Helper()
+	v.provisionEnv()
+	v.provisioned(t, workingCopyIssue)
+	delete(v.env, provisionTokenFileEnv)
+	v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "remote", "set-url", "origin", v.env["WINIT_REMOTE"])
+	v.allowFileTransport(t)
+	ws := v.workspace(workingCopyIssue)
+	v.env["LEGION_WORKSPACE"] = ws
+	return ws
+}
+
+// allowFileTransport puts a git first on the role's PATH that allows the file transport too, by
+// which the volume's remote is reached: a task copy's fetch runs under provisioning's runner, which
+// allows git the https transport alone (GIT_ALLOW_PROTOCOL), the one a pod's origin is reached by.
+func (v *issueVolume) allowFileTransport(t *testing.T) {
+	t.Helper()
+	roleBin := t.TempDir()
+	allowFile := "#!/bin/sh\nGIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\" exec \"$WINIT_REAL_GIT\" \"$@\"\n"
+	if err := execfile.Write(filepath.Join(roleBin, "git"), []byte(allowFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v.env["PATH"] = roleBin + string(filepath.ListSeparator) + v.env["PATH"]
+}
+
+// remoteCommit is the commit ref names in the volume's remote.
+func (v *issueVolume) remoteCommit(t *testing.T, ref string) string {
+	t.Helper()
+	return v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "rev-parse", ref)
+}
+
+// commitAt is the commit rev names in the working copy dir, read without a snapshot, so the read
+// changes nothing it reads.
+func (v *issueVolume) commitAt(t *testing.T, dir, rev string) string {
+	t.Helper()
+	return v.jj(t, "log", "-r", rev, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", dir)
+}
+
+// lastOperation is the newest operation of the repository whose working copy dir is: a command
+// that changed nothing jj records leaves it as it was.
+func (v *issueVolume) lastOperation(t *testing.T, dir string) string {
+	t.Helper()
+	return v.jj(t, "op", "log", "--no-graph", "--limit", "1", "-T", "id", "--ignore-working-copy", "-R", dir)
+}
+
+// workingCopy runs `legion working-copy args…` inside this test process with the volume's
+// environment, as a role of the issue runs it.
+func (v *issueVolume) workingCopy(args ...string) (code int, stdout, stderr string) {
+	var out, errs bytes.Buffer
+	code = runIn(context.Background(), append([]string{"legion", "working-copy"}, args...), &out, &errs, v.process())
+	return code, out.String(), errs.String()
+}
+
+// taskVolume is a volume whose remote holds DEMO-1's task branch legion/DEMO-1.a, a commit adding
+// task.txt over main, and DEMO-1's provisioned workspace, which a role of the issue runs in. It
+// answers the volume, the issue's workspace, the task's branch, the directory of the task's
+// working copy beside the workspace and the branch's head on origin.
+func taskVolume(t *testing.T) (v *issueVolume, ws, branch, task, head string) {
+	t.Helper()
+	v = newIssueVolume(t).withRemote(t, "main")
+	branch = "legion/" + workingCopyIssue + ".a"
+	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/"+branch, "task.txt", "the task\n")
+	head = v.remoteCommit(t, "refs/heads/"+branch)
+	ws = v.issueCopy(t)
+	task = filepath.Join(filepath.Dir(ws), strings.ToLower(workingCopyIssue)+".a")
+	return v, ws, branch, task, head
+}
+
+// A task on a branch of its own offers `legion working-copy --branch legion/<KEY>.<part>`, which
+// the role runs in its own turn: it makes the task's working copy beside the issue's workspace,
+// where every role of the task works, on the branch as origin has it, and prints its directory
+// alone. A second run, the task's next role's, finds the copy whole, changes nothing jj records
+// and prints the same directory. Outside an issue pod (no shimwire.WarmCodegraphEnv) it starts no
+// CodeGraph build.
+func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {
+	t.Parallel()
+	v, ws, branch, task, head := taskVolume(t)
+
+	run := func(round int) {
+		t.Helper()
+		code, stdout, stderr := v.workingCopy("--branch", branch)
+		if code != 0 || stdout != task+"\n" {
+			t.Fatalf("legion working-copy run %d = exit %d, stdout %q, stderr %q; want exit 0 and the task's working copy %s alone", round, code, stdout, stderr, task)
+		}
+	}
+
+	run(1)
+	if parent := v.commitAt(t, task, "@-"); parent != head {
+		t.Fatalf("the task's working copy stands on %s, want the head of %s on origin, %s", parent, branch, head)
+	}
+	if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != "the task\n" {
+		t.Fatalf("the task's working copy holds task.txt as %q, %v; want the branch's file", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "task.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the issue's workspace holds task.txt (%v), want the task's file in the task's working copy alone", err)
+	}
+	operation, at := v.lastOperation(t, task), v.commitAt(t, task, "@")
+
+	run(2)
+	if again, atAgain := v.lastOperation(t, task), v.commitAt(t, task, "@"); again != operation || atAgain != at {
+		t.Fatalf("the second run moved the repository from operation %s to %s and the working copy from %s to %s, want neither moved", operation, again, at, atAgain)
+	}
+	if calls := v.codegraphCalls(t); calls != nil {
+		t.Fatalf("outside an issue pod the command ran codegraph %q, want none", calls)
+	}
+}
+
+// In an issue pod the role's shim builds its workspace's CodeGraph index and says so in the
+// agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv); there the command
+// starts the same build of the task's working copy it makes, detached (`legion worker-shim host
+// warm-codegraph-pod-run`), with its log in the role's TMPDIR, and prints the directory without
+// waiting for it.
+//
+// The command runs as the built `legion`: the build it starts runs the binary it runs in, which
+// inside this test process would be the test binary.
+func TestWorkingCopyInAPodStartsTheTaskCopysCodegraphBuild(t *testing.T) {
+	t.Parallel()
+	legion := buildLegion(t)
+	v, ws, branch, task, _ := taskVolume(t)
+
+	cmd := exec.CommandContext(testwait.Context(t), legion, "working-copy", "--branch", branch)
+	cmd.Dir = ws
+	cmd.Env = append(v.process().environ, "LEGION_WARM_CODEGRAPH=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stdout.String() != task+"\n" {
+		t.Fatalf("legion working-copy in a pod = %v, stdout %q, stderr %q; want exit 0 and the task's working copy %s", err, stdout.String(), stderr.String(), task)
+	}
+	v.awaitCodegraphBuild(t, task, 1)
+	if calls := v.codegraphCalls(t); !slices.Contains(calls, "init") {
+		t.Fatalf("the CodeGraph build ran codegraph %q, want its init of the new working copy", calls)
+	}
+}
+
+// awaitCodegraphBuild waits for the round-th detached CodeGraph build of the working copy dir to
+// end: its line in the log the build keeps in the role's TMPDIR, and its lease released, after
+// which the build writes nothing more in the working copy.
+func (v *issueVolume) awaitCodegraphBuild(t *testing.T, dir string, round int) {
+	t.Helper()
+	log := filepath.Join(v.tmp, "codegraph-warm-"+filepath.Base(dir)+".log")
+	lease := filepath.Join(dir, ".codegraph", "legion-warm.lock")
+	testwait.Eventually(t, fmt.Sprintf("the CodeGraph build %d of %s to end (%s)", round, dir, log), func() bool {
+		body, _ := os.ReadFile(log)
+		_, err := os.Stat(lease)
+		return strings.Count(string(body), dir+" built the index") >= round && errors.Is(err, os.ErrNotExist)
+	})
+}
+
+// `legion working-copy --branch legion/<KEY>` names the issue's own branch, whose working copy is
+// the issue's workspace: it prints that directory and changes nothing.
+func TestWorkingCopyOfTheIssuesOwnBranchIsTheIssuesWorkspace(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	ws := v.issueCopy(t)
+	operation := v.lastOperation(t, ws)
+
+	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue)
+	if code != 0 || stdout != ws+"\n" || stderr != "" {
+		t.Fatalf("legion working-copy --branch legion/%s = exit %d, stdout %q, stderr %q; want exit 0 and the issue's workspace %s", workingCopyIssue, code, stdout, stderr, ws)
+	}
+	if again := v.lastOperation(t, ws); again != operation {
+		t.Fatalf("the command moved the repository from operation %s to %s, want it left as it was", operation, again)
+	}
+}
+
+// mergedIssue is DEMO-1's workspace, provisioned at the pull request head that adds change.txt,
+// and the remote after that pull request was squash-merged into main and the branch was made again
+// at main for the issue's next change: the workspace's bookmark on origin moved by the merge. It
+// answers the volume, the workspace and the pull request's head.
+func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
+	t.Helper()
+	v = newIssueVolume(t).withRemote(t, "main")
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/legion/"+workingCopyIssue, "change.txt", "the change\n")
+	head = v.remoteCommit(t, "refs/heads/legion/"+workingCopyIssue)
+	ws = v.issueCopy(t)
+	if parent := v.commitAt(t, ws, "@-"); parent != head {
+		t.Fatalf("the provisioned workspace stands on %s, want the branch's head %s", parent, head)
+	}
+	squash := v.git(t, "--git-dir="+remote, "commit-tree", head+"^{tree}", "-p", "refs/heads/main", "-m", "the change (#1)")
+	v.git(t, "--git-dir="+remote, "update-ref", "refs/heads/main", squash)
+	v.git(t, "--git-dir="+remote, "update-ref", "refs/heads/legion/"+workingCopyIssue, squash)
+	return v, ws, head
+}
+
+// A next change's task names `legion working-copy --branch legion/<KEY> --base <base>
+// --merged-head <head>`, which the role runs in its own turn: run in the issue's workspace, which
+// stands on the head before the merge moved the branch on origin, it starts that workspace on the
+// branch's new head (workspace.StartAtBranch), prints the workspace's directory, and says the move
+// on stderr. The daemon moves nothing.
+func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	from := v.commitAt(t, ws, "@")
+	merged := v.remoteCommit(t, "refs/heads/main")
+
+	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
+	said := fmt.Sprintf("The working copy %s moved from commit %s to %s, the head of legion/%s after the merge.\n", ws, from, merged, workingCopyIssue)
+	if code != 0 || stdout != ws+"\n" || !strings.Contains(stderr, said) {
+		t.Fatalf("legion working-copy = exit %d, stdout %q, stderr %q; want exit 0, the workspace %s, and %q on stderr", code, stdout, stderr, ws, said)
+	}
+	if parent := v.commitAt(t, ws, "@-"); parent != merged {
+		t.Fatalf("the workspace stands on %s after the start, want the merged branch's head %s", parent, merged)
+	}
+}
+
+// Work in the issue's workspace that no bookmark holds would be lost once a move left it behind, so
+// the start refuses, naming that work and the jj command that saves it, and moves nothing.
+func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	left := filepath.Join(ws, "left.txt")
+	if err := os.WriteFile(left, []byte("work no bookmark holds\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
+	work := v.commitAt(t, ws, "@")
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "legion working-copy: ") ||
+		!strings.Contains(stderr, work) || !strings.Contains(stderr, "bookmark create") {
+		t.Fatalf("legion working-copy over work left behind = exit %d, stdout %q, stderr %q; want exit 1 and a refusal naming the work %s and the jj command that saves it", code, stdout, stderr, work)
+	}
+	if parent := v.commitAt(t, ws, "@-"); parent != head {
+		t.Fatalf("the refused start moved the working copy onto %s, want it left on %s", parent, head)
+	}
+	if body, err := os.ReadFile(left); err != nil || string(body) != "work no bookmark holds\n" {
+		t.Fatalf("the work left behind reads %q, %v after the refusal, want it as it was written", body, err)
+	}
+}
+
+// Each call the command cannot act on is refused before any jj runs: no --branch, --base without
+// --merged-head, --base with a task's branch, a branch of another issue, and a role with no
+// LEGION_WORKSPACE. The first two are usage refusals.
+func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		noWorkspace bool
+		code        int
+		says        string
+	}{
+		{name: "no --branch", args: []string{"--base", "main", "--merged-head", head}, code: 2, says: "--branch"},
+		{name: "--base without --merged-head", args: []string{"--branch", "legion/" + workingCopyIssue, "--base", "main"}, code: 2, says: "--merged-head"},
+		{name: "--base with a task's branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--base", "main", "--merged-head", head}, code: 1, says: "a task's branch"},
+		{name: "a branch of another issue", args: []string{"--branch", "legion/OTHER-2.a"}, code: 1, says: "legion/OTHER-2.a"},
+		{name: "no LEGION_WORKSPACE", args: []string{"--branch", "legion/" + workingCopyIssue + ".a"}, noWorkspace: true, code: 1, says: "LEGION_WORKSPACE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := newIssueVolume(t)
+			if !tc.noWorkspace {
+				v.env["LEGION_WORKSPACE"] = v.workspace(workingCopyIssue)
+			}
+			code, stdout, stderr := v.workingCopy(tc.args...)
+			if code != tc.code || stdout != "" || !strings.HasPrefix(stderr, "legion working-copy: ") || !strings.Contains(stderr, tc.says) {
+				t.Fatalf("legion working-copy %q = exit %d, stdout %q, stderr %q; want exit %d and a refusal naming %q", tc.args, code, stdout, stderr, tc.code, tc.says)
+			}
+			if calls := v.jjCalls(t); calls != nil {
+				t.Fatalf("the refused call ran jj %q, want none", calls)
+			}
+		})
+	}
+}
