@@ -40,7 +40,7 @@ const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used
 //
 //   - agentTokenInsert is the mint of a body that names no expires_at: its columns, their values
 //     and the row it answers (createAgentTokenFrom). It names no expires_at either, so the column's
-//     default, 90 days after the mint, decides it (migration 20261220191113_agent_token_expiry).
+//     default, 90 days after the mint, decides it (migration 20261221055915_agent_token_expiry).
 //   - agentTokenInsertNamingExpiry is the mint of a body that names one ($6). The statement holds
 //     the bound itself: it inserts nothing, and answers no row, for a time that is not after the
 //     database's now() or that is more than 366 days after it, so the database's one clock judges
