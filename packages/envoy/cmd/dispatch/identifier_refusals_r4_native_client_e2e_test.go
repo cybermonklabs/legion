@@ -897,11 +897,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		native       r4NativeLogs
 		// windows holds the R4 window of each request whose outcome the case compares by its
 		// stored text, each through the state the case waits for; predicted, by answer, the
-		// write_recipients the case's inputs predict for each window's write, and plans the
-		// attempts they plan for a window whose message goes to a session.
+		// write_recipients the case's inputs predict for each window's write, plans the attempts
+		// they plan for a window whose message goes to a session, and nested, by window, the
+		// answers whose requests run inside that window (the role_not_kept windows' aged Retry).
 		windows   r4Observation
 		predicted map[string]identifierWToBPrediction
 		plans     map[string][]identifierWToBPlannedAttempt
+		nested    map[string][]string
 	}
 
 	longCases := map[string]string{
@@ -959,6 +961,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			windows:     r4Observation{Role: role},
 			predicted:   map[string]identifierWToBPrediction{},
 			plans:       map[string][]identifierWToBPlannedAttempt{},
+			nested:      map[string][]string{},
 		}
 
 		for _, tc := range cases {
@@ -1142,7 +1145,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// postAndWaitErr sends a message to target, a role whose claim the case seeded for holder,
 		// whose send the stub refuses (r4NativeListenerReasonRoleAttempt).
-		postAndWaitErr := func(target, holder, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
+		postAndWaitErr := func(target, holder, tag, rowKey, retryAnswer string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
 			bound := r4ListenerReasonMaybeStoredWindowBound
 			if roleNotKept {
@@ -1193,6 +1196,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				aged.retryObs = rObs
 				aged.window = identifierTimeWindow{Start: retryStart, End: time.Now().UTC()}
 				aged.recipients = r4NativeRetryWriteRecipients(t, eph.Stack, outID.ID, strings.TrimPrefix(target, "role:"), eventsBefore)
+				// The Retry runs inside the window, so B's interest reads of its receipt land there.
+				out.nested["window:"+tag] = []string{retryAnswer}
+				out.predicted[retryAnswer] = r4NativeListenerReasonAgedRetry(outID.ID, target, holder)
 			}
 			var errPtr *string
 			var settledState string
@@ -1222,11 +1228,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			return *errPtr, firstCalls, aged
 		}
 
-		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", rnkPrefSid, "d27-rnk-pref", "route=rnk-pref", true, &rnkPrefCalls)
+		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", rnkPrefSid, "d27-rnk-pref", "route=rnk-pref", "rnk_pref_retry", true, &rnkPrefCalls)
 		appStep("d27-rnk-bare")
-		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", rnkBareSid, "d27-rnk-bare", "route=rnk-bare", true, &rnkBareCalls)
+		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", rnkBareSid, "d27-rnk-bare", "route=rnk-bare", "rnk_bare_retry", true, &rnkBareCalls)
 		appStep("d27-ms")
-		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", msSid, "d27-ms", "", false, &msCalls)
+		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", msSid, "d27-ms", "", "", false, &msCalls)
 		appStep("resumed")
 		resBody, _ := json.Marshal(map[string]any{"body": "resumed attempt", "target": "session:" + resumedSid, "delivery": "aside"})
 		resWindow := beginR4Window(t, eph.Stack.Pool, role+" resumed attempt")
@@ -1738,7 +1744,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			cfg.AnswerConfigs[name] = answer
 		}
 		if !toHead {
-			return r4NativeListenerReasonWindowsWToB(cfg, r.plans, r.predicted)
+			return r4NativeListenerReasonWindowsWToB(cfg, r.plans, r.predicted, r.nested)
 		}
 		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
 			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
@@ -1861,12 +1867,21 @@ func r4NativeListenerReasonRoleAttempt(roleNotKept bool) identifierWToBPlannedAt
 
 // r4NativeListenerReasonWindowsWToB is cfg, the listener-reason windows' W-to-B comparison, with
 // the attempts and write_recipients B's run planned and predicted, by answer, from its inputs: the
-// d27 roles' messages (r4NativeListenerReasonRoleAttempt), the resumed session's message and the
+// d27 roles' messages (r4NativeListenerReasonRoleAttempt), the role_not_kept windows' aged Retry
+// (r4NativeListenerReasonAgedRetry, nested in its window), the resumed session's message and the
 // setup writes.
-func r4NativeListenerReasonWindowsWToB(cfg r4ComparisonConfig, plans map[string][]identifierWToBPlannedAttempt, predicted map[string]identifierWToBPrediction) r4ComparisonConfig {
+func r4NativeListenerReasonWindowsWToB(cfg r4ComparisonConfig, plans map[string][]identifierWToBPlannedAttempt, predicted map[string]identifierWToBPrediction, nested map[string][]string) r4ComparisonConfig {
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
-		c.Fixture.AttemptPlans, c.Fixture.Predicted = plans, predicted
+		c.Fixture.AttemptPlans, c.Fixture.Predicted, c.Fixture.Nested = plans, predicted, nested
 	})
+}
+
+// r4NativeListenerReasonAgedRetry is the write_recipients B names for the Retry of message msgID,
+// whose role_not_kept attempt 1 to target the case aged past roleHolderWait: the Retry settles
+// that attempt failed for holder and appends its message.delivery receipt.
+func r4NativeListenerReasonAgedRetry(msgID, target, holder string) identifierWToBPrediction {
+	return r4NativeMessageWritePrediction(msgID, false, target, holder,
+		r4NativePlannedFor(target, holder, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})...)
 }
 
 // r4NativeListenerReasonPlans is, by answer, the attempts a listener-reason tag's message to its
