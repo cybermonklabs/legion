@@ -29,7 +29,7 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 	const (
 		q, p    = "head-20", "head-30"
 		qURL    = "https://github.com/acme/widgets/pull/20"
-		pending = "failure Not judged: the Dispatch issue of #20"
+		pending = "neutral Not judged: the Dispatch issue of #20"
 	)
 	qFirst := map[string]string{q: windowFree(20), p: "failure Held by #20"}
 	pFirst := map[string]string{q: "failure Held by #30", p: windowFree(30)}

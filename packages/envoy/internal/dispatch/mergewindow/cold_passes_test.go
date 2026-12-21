@@ -281,7 +281,7 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		notJudged := 0
 		for n := 1; n <= prCount; n++ {
 			run, ok := h.GitHub.LatestCheckRun(heads[n])
-			if !ok || (run.Conclusion == "failure" && strings.HasPrefix(run.Title, "Not judged:")) {
+			if !ok || (run.Conclusion == "neutral" && strings.HasPrefix(run.Title, "Not judged:")) {
 				notJudged++
 			}
 		}

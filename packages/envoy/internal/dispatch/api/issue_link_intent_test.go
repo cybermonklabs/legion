@@ -196,7 +196,7 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 	// S's conclusion moves from success, so S gets a new run; T's stays a failure, so the window
 	// patches the title of T's run (mergewindow's planPosts).
 	x.w.require(t, "the committed link, before any read",
-		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(x.tt, "Not judged: the Dispatch issue of #401"))
+		windowCreate(x.s, "neutral", "Not judged: the Dispatch issue of #401"), windowPatch(x.tt, "Not judged: the Dispatch issue of #401"))
 	if reads := x.h.GitHub.PullReads(); len(reads) != 0 {
 		t.Fatalf("REST reads before the window's pass = %+v, want none", reads)
 	}

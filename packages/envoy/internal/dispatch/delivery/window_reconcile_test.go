@@ -171,6 +171,9 @@ type windowTestGitHub struct {
 	reviewsPastBound bool
 	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
 	reviewsRefused bool
+	// reviewsRefuseCount, when >0, refuses that many further page reads of a pull request's
+	// reviews, then answers normally. Each refused read decrements it.
+	reviewsRefuseCount int
 	// reviewsGone answers every further page of a pull request's reviews with no pull request.
 	reviewsGone bool
 	reviewPages int
@@ -346,6 +349,11 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
+			state.reviewPages++
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
+			return
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefuseCount > 0:
+			state.reviewsRefuseCount--
 			state.reviewPages++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
 			return

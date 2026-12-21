@@ -1051,8 +1051,13 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
-		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
+		switch j.kind {
+		case Held, WaitsForCap, WaitsForLayer:
 			verdict.Conclusion = "failure"
+		case NotJudged:
+			if verdict.Conclusion != "failure" {
+				verdict.Conclusion = "neutral"
+			}
 		}
 	}
 	topNumbers := make([]int, len(h.tops))

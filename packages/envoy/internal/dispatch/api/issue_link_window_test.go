@@ -171,7 +171,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		}
 	}
 	w.require(t, "the link, before the read that applies it",
-		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(tt, "Not judged: the Dispatch issue of #401"))
+		windowCreate(s, "neutral", "Not judged: the Dispatch issue of #401"), windowPatch(tt, "Not judged: the Dispatch issue of #401"))
 
 	release()
 	testwait.Until(t, "#401's row naming "+low+" and its owed read ending", func() (string, bool) {

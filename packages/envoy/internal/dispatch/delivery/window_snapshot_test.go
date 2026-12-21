@@ -268,7 +268,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
-		{Head: head1, Conclusion: "failure", Title: "Not judged: the queue of #2"},
+		{Head: head1, Conclusion: "neutral", Title: "Not judged: the queue of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},
 	} {
 		k := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == want.Head })
@@ -357,7 +357,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "mallory", "review_id": "98",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": nonWriterAt.Format(time.RFC3339Nano)})
-	if v := judge("approved by a non-writer"); v.Conclusion != "failure" || v.Title != "Not judged: the reviews of #1" || kinds(v)[1] != mergewindow.NotJudged {
+	if v := judge("approved by a non-writer"); v.Conclusion != "neutral" || v.Title != "Not judged: the reviews of #1" || kinds(v)[1] != mergewindow.NotJudged {
 		t.Fatalf("the shared head with a non-writer's approval of #1 not read = %+v, want it and #1 Not judged on #1's reviews", v)
 	}
 	refresh("the non-writer's approval")
@@ -393,7 +393,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	if v := judge("re-approved"); v.Conclusion == "success" || kinds(v)[1] != mergewindow.NotJudged {
 		t.Fatalf("the shared head after the re-approval = %+v, want #1 Not judged and no success", v)
 	}
-	posted("#3 while #1's re-approval is not read", lower, "failure", "Not judged: the reviews of #1")
+	posted("#3 while #1's re-approval is not read", lower, "neutral", "Not judged: the reviews of #1")
 
 	refresh("the re-approval")
 	if v := judge("read again"); v.Conclusion != "success" || kinds(v)[1] != mergewindow.Free || kinds(v)[2] != mergewindow.Free {

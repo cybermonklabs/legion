@@ -87,6 +87,15 @@ const windowRulePages = 10
 // discard an opinion or consume the whole pass.
 const windowReviewPages = 10
 
+// windowReadRetries is the most retries of a failed GraphQL read of reviews
+// before it marks reviews unread: each retry sleeps windowRetryBackoff.
+const windowReadRetries = 2
+
+// windowRetryBackoff is the backoff between retries of a failed GraphQL read.
+func windowRetryBackoff(attempt int) time.Duration {
+	return time.Duration(attempt+1) * time.Second
+}
+
 // windowReplayHorizon is how long Dispatch's webhook redelivery can bring a GitHub event back:
 // GitHub lists and redelivers a delivery for 72 hours (redeliver's retention). A destroyed merge
 // group, and the checks of a head that is no open pull request's head, are kept that long, so a
@@ -1499,17 +1508,32 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			vars["n"+strconv.Itoa(i)] = number
 		}
 		var data windowDirectRead
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
+		var started time.Time
 		var answered windowRepo
-		switch {
-		case err != nil:
-			if ctx.Err() != nil {
-				err = fmt.Errorf("read pull requests %v: %w", batch, err)
+		var err error
+		for attempt := range windowReadRetries + 1 {
+			data = windowDirectRead{}
+			started, err = r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
+			switch {
+			case err != nil:
+				if ctx.Err() != nil {
+					err = fmt.Errorf("read pull requests %v: %w", batch, err)
+				}
+			case data.Repository == nil:
+				err = errors.New("the direct read answered no repository")
+			default:
+				answered, err = repo.spelledAs(data.Repository.NameWithOwner)
 			}
-		case data.Repository == nil:
-			err = errors.New("the direct read answered no repository")
-		default:
-			answered, err = repo.spelledAs(data.Repository.NameWithOwner)
+			if err == nil {
+				break
+			}
+			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil || attempt >= windowReadRetries {
+				break
+			}
+			if sleepErr := r.clock.Sleep(ctx, windowRetryBackoff(attempt)); sleepErr != nil {
+				err = errors.Join(err, fmt.Errorf("retry backoff for pull requests %v: %w", batch, sleepErr))
+				break
+			}
 		}
 		if err != nil {
 			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
@@ -1695,8 +1719,26 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 
 // nextWindowReviewPage reads the page after cursor of pull request number's opinionated reviews,
 // writers only (windowReviewArgs). It answers the pull request as GitHub answered it, holding
-// that page alone, or nil where GitHub answered no pull request.
+// that page alone, or nil where GitHub answered no pull request. A transient failure is retried
+// up to windowReadRetries times with bounded backoff; a rate limit or context cancellation is not
+// retried.
 func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
+	for attempt := range windowReadRetries + 1 {
+		pull, err := r.nextWindowReviewPageOnce(ctx, repo, number, cursor, cost)
+		if err == nil {
+			return pull, nil
+		}
+		if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil || attempt >= windowReadRetries {
+			return pull, err
+		}
+		if sleepErr := r.clock.Sleep(ctx, windowRetryBackoff(attempt)); sleepErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("retry backoff for reviews of #%d: %w", number, sleepErr))
+		}
+	}
+	return nil, nil
+}
+
+func (r *WindowReconcile) nextWindowReviewPageOnce(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
