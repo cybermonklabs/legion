@@ -103,3 +103,39 @@ func TestARecordKeepsTheGUIDsOfItsLastTriggers(t *testing.T) {
 		t.Fatalf("a repeat of the forgotten GUID owes %d reads, want one more than %d", again.OwedSeq, r.OwedSeq)
 	}
 }
+
+// A merged pull request's record is retired at the scan after its merge, and a repeat of one of its
+// deliveries after that, with a session still subscribed, owes no read: the record that held the
+// repeat's GUID is gone, and a merged pull request takes no push, reopen or second close, so the
+// listener drops a delivery of a retired one as the scan drops it (Listener.retired). Here the
+// record of a synchronize and of the merging close is retired, and both are told again.
+func TestARepeatAfterTheMergedRecordRetiredOwesNoRead(t *testing.T) {
+	l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+	l.Now = func() time.Time { return time.Unix(100, 0) }
+	seedRetirementRecord(t, l, b)
+	closing := pullRequestBody("closed", "closed", "main")
+	closing["pull_request"].(map[string]any)["merged"] = true
+	deliveries := []struct {
+		guid string
+		body map[string]any
+	}{{"guid-sync", pullRequestBody("synchronize", "open", "main")}, {"guid-merge", closing}}
+	for _, d := range deliveries {
+		if err := l.Observe(context.Background(), d.guid, "pull_request", d.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := readRecord(t, b, testPR); kept {
+		t.Fatal("the scan after the merge kept the merged pull request's record")
+	}
+	for _, d := range deliveries {
+		if err := l.Observe(context.Background(), d.guid, "pull_request", d.body); err != nil {
+			t.Fatal(err)
+		}
+		if r, kept := readRecord(t, b, testPR); kept {
+			t.Fatalf("the repeat of %s made the retired pull request a record owing %d reads", d.guid, r.OwedSeq)
+		}
+	}
+}
