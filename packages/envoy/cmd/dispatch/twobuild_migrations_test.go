@@ -242,9 +242,9 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	if previous.commit == commit {
 		current = twoBuildCurrentBeside(t, previous)
 	} else {
-		// Let the ordinary lane finish before starting the edited fixture, so its cold
-		// boot does not contend with both reference cold starts. The pair also checks
-		// which build published first and provides the NATS connection and boot options.
+		// Let the ordinary lane finish before starting the edited cold boots, so they
+		// do not contend with both reference cold starts. The pair also checks which
+		// build published first and provides the NATS connection and boot options.
 		pair = newTwoBuildsOf(t, previous)
 		current = pair.executable
 	}
@@ -252,16 +252,14 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
 	next, files := nextRelease(t, names...)
 
-	var lane string
+	lane := storetest.Empty(t)
+	if err := migrateLaneDatabase(t, lane, current, next); err != nil {
+		t.Fatalf("migrate the seeded database through N and N+1: %v", err)
+	}
 	var options dispatchOptions
 	if pair != nil {
-		lane = databaseURLOf(t, laneDatabase(t, "release N, then N+1 editing "+strings.Join(names, ", "), current, next))
 		options = pair.options(nil)
 	} else {
-		lane = storetest.Empty(t)
-		if err := migrateLaneDatabase(t, lane, current, next); err != nil {
-			t.Fatalf("migrate the seeded database through N and N+1: %v", err)
-		}
 		_, nats := multiprocessNATS(t)
 		options = dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
 	}
