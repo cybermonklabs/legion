@@ -2251,16 +2251,16 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 //     the gate resolves none of them: a cookie request costs it a context read and a look at an
 //     Authorization header it does not carry, and the gate writes no people row.
 //
-// A route that states CallerIntrospection runs next for every caller once the personal token is
-// resolved, so its handler sees the caller as any route does and answers with no cut. On every
-// other route, a caller whose credential is results-only, which only a broker-issued token's is, is
-// answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
-// (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
-// token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
-// whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
-// and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
+// After the deploys-only check, a route that states CallerIntrospection runs next, so its handler
+// sees the resolved caller and answers with no cut. On other routes, a results-only credential,
+// which only the broker issues, gets 403 RESULTS_ONLY_TOKEN unless the route states ResultsScope
+// (apiRoute.ResultsScope). An approve-only credential, also issued only by the broker, gets
+// 403 APPROVE_ONLY_TOKEN on every route the approve list does not name (apiRoute.ApproveOnly).
+// GET /ws/live is refused for both, and next does not run.
+// A read-only credential (readOnlyCredential, which a results read uses too) that carries a cut
+// (model.Credential.Cut) gets 403 AS_OF_TOKEN_NOT_SERVED on GET /ws/live and on every read of
+// kind asOfNoHistory. The refusal names the cut and the row.
+// The handler does not run:
 // such a row holds no answer at a past time, and it must not answer the token with the present.
 // The reads of several records (asOfMemberReads) admit that token, so each single read they run
 // answers it through its own limited-token and as_of gates.

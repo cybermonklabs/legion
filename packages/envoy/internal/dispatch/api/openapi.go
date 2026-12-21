@@ -985,7 +985,7 @@ var callerCodes = []apicode.Code{
 //     leaves that refusal in each member's body, not the envelope's code list); a route without
 //     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
 //     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
-//   - a route without DeploysScope: DEPLOYS_ONLY_TOKEN;
+//   - a route without DeploysScope, including caller introspection: DEPLOYS_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;

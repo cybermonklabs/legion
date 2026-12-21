@@ -108,11 +108,9 @@ func asOfMemberReadsRows(name string) bool {
 	return name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
 }
 
-// callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
-// state CallerIntrospection (readClassRefusals): only the routes that tell a caller what its own
-// credential may do, which every credential class must reach. They are the OpenAPI document,
-// the capability checks and the invocation read; a route of the three that is not mounted yet
-// is no fault.
+// callerIntrospectionRoutes lists the routes that tell a caller what its own credential may do.
+// The mark does not admit a deploys-only token; that token has its own route list.
+// A listed route need not be mounted.
 func callerIntrospectionRoutes(name string) bool {
 	switch name {
 	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":

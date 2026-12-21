@@ -730,13 +730,8 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 // list names it.
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
-// writesAsItsService answers whether a broker-issued credential carries one of the project
-// scopes under which a token naming a service and no person writes as that service,
-// writingServiceScopes: `named`, a job's token naming its one project or an exchange account
-// entry's naming no person and no project, whose service is that account, and `public`, a job's.
-// whoami answers the decision built on it as sign_in_required (signInRequired), which `dispatch
-// whoami` reads. A nil credential, an empty scope and every other word answer false, `person`
-// among them, a machine's nobody signed in on.
+// writesAsItsService uses writingServiceScopes so whoami and the sign-in check agree on which
+// service credentials do not need a person. Route admission still limits a deploys-only token.
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)
 }
