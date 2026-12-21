@@ -292,9 +292,12 @@ def groupHeld (completed : Core.Time) : State :=
     tasks := held.tasks.map fun task => { task with line := task.line.modify 2 fun step => { step with together := true } },
     rows := held.rows.map fun row =>
       if row.task == "a" && row.place == 2 && row.role == Implementer then { row with completed } else row,
-    openRuns := [{ (default : OpenRun) with task := "a", place := 2, role := Implementer,
-      claim := implementer.claim, generation := held.generation, entry := implementer.entry },
-      { (default : OpenRun) with task := "a", place := 3, role := Tester,
+    openRuns := [
+      { (default : OpenRun) with
+        task := "a", place := 2, role := Implementer,
+        claim := implementer.claim, generation := held.generation, entry := implementer.entry },
+      { (default : OpenRun) with
+        task := "a", place := 3, role := Tester,
         claim := "t", generation := held.generation, entry := 1 }] }
 theorem grouped_intake_reads_its_member :
     let s := { groupHeld 0 with tasks := (groupHeld 0).tasks.map fun task => { task with wait := WaitAttestation } }
