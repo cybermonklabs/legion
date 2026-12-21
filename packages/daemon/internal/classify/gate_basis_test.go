@@ -122,3 +122,50 @@ func TestLatestReviewReadsThePersonsOwnReviewsOnABasis(t *testing.T) {
 		t.Fatalf("a changes request reads as followed by an approval on a step no person approved")
 	}
 }
+
+// The person's approval of an older version a registration keeps (KeptOlderApproval), in each of
+// its cases: neither, one alone, the higher version of either, one review read twice kept once
+// with the fuller mark, and at one version the later mark of either; an approval of the version
+// registered, stored or read, is not kept, and is not weighed against an older one; a changes
+// request the read found drops the stored approval it was placed after, and not one placed after
+// it. The answer is a copy, not either argument.
+func TestKeptOlderApprovalIsTheNewerUnansweredApprovalBelowTheVersion(t *testing.T) {
+	const registered = 4
+	at := time.Date(2026, 11, 26, 17, 0, 0, 0, time.UTC)
+	approval := func(version int, seq int64, at time.Time) *record.PersonApproval {
+		return &record.PersonApproval{Version: version, Mark: record.EventMark{Seq: seq, At: at}}
+	}
+	for _, tc := range []struct {
+		name         string
+		stored, read *record.PersonApproval
+		changes      *record.EventMark
+		want         *record.PersonApproval
+	}{
+		{name: "neither"},
+		{name: "the stored alone", stored: approval(2, 3, at), want: approval(2, 3, at)},
+		{name: "the read alone", read: approval(2, 3, at), want: approval(2, 3, at)},
+		{name: "the read of a higher version", stored: approval(2, 9, at), read: approval(3, 5, at), want: approval(3, 5, at)},
+		{name: "the stored of a higher version", stored: approval(3, 5, at), read: approval(2, 9, at), want: approval(3, 5, at)},
+		{name: "one review, the stored with its time alone", stored: approval(2, 0, at), read: approval(2, 5, at), want: approval(2, 5, at)},
+		{name: "one review, the read with its sequence alone", stored: approval(2, 5, at), read: approval(2, 5, time.Time{}), want: approval(2, 5, at)},
+		{name: "at one version, the read placed later", stored: approval(2, 3, at), read: approval(2, 5, at.Add(time.Minute)),
+			want: approval(2, 5, at.Add(time.Minute))},
+		{name: "at one version, the stored placed later", stored: approval(2, 5, at.Add(time.Minute)), read: approval(2, 3, at),
+			want: approval(2, 5, at.Add(time.Minute))},
+		{name: "the stored of the version registered", stored: approval(registered, 3, at)},
+		{name: "the read of the version registered", read: approval(registered, 3, at)},
+		{name: "the stored of the version registered beside an older read", stored: approval(registered, 9, at), read: approval(2, 3, at),
+			want: approval(2, 3, at)},
+		{name: "a changes request placed after the stored", stored: approval(2, 3, at), changes: &record.EventMark{Seq: 5, At: at.Add(time.Hour)}},
+		{name: "a changes request placed before the stored", stored: approval(2, 3, at), changes: &record.EventMark{Seq: 1, At: at.Add(-time.Hour)},
+			want: approval(2, 3, at)},
+	} {
+		got := KeptOlderApproval(tc.stored, tc.read, tc.changes, registered)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: KeptOlderApproval(%+v, %+v, %+v, %d) = %+v, want %+v", tc.name, tc.stored, tc.read, tc.changes, registered, got, tc.want)
+		}
+		if got != nil && (got == tc.stored || got == tc.read) {
+			t.Errorf("%s: KeptOlderApproval answered one of its arguments, not a copy", tc.name)
+		}
+	}
+}
