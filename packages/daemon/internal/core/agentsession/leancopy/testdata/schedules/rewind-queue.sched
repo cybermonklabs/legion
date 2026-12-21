@@ -1,0 +1,15 @@
+input 1 wake
+turn_started 2 1
+input 3 wake
+rewind_requested 4 1
+rewind_requested 5 2
+cancel_applied 6 1 cancelled
+turn_ended 7 1 cancelled
+rewound 8 4 7 cleared 3 reappended 9
+recovered live exited missing
+input 9 wake
+rewound 10 5 9 cleared 9 reappended 11
+input 11 wake
+turn_started 12 2
+reply 13 2 1 final none
+turn_ended 14 2 done

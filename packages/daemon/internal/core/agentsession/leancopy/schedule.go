@@ -19,6 +19,7 @@ import (
 // Blank lines and lines that start with # are skipped.
 //
 //	opened ""
+//	opened "" one_turn
 //	input 1 wake
 //	turn_started 2 1
 //	reply 3 1 1 more none "a" executor "b" driver
@@ -31,6 +32,8 @@ import (
 //	cancel_applied 8 1 cancelled
 //	turn_ended 9 1 cancelled
 //	checkpoint 10 9
+//	rewind_requested 11 3
+//	rewound 14 11 13 cleared 6 9 reappended 15
 //	session_ended 11 done
 //	child_end_published 12
 //	lease_lost
@@ -59,7 +62,11 @@ func FormatEvent(e agentsession.Event) string {
 	q := strconv.Quote
 	switch e := e.(type) {
 	case agentsession.Opened:
-		return "opened " + q(e.Parent)
+		line := "opened " + q(e.Parent)
+		if e.OneTurn {
+			line += " one_turn"
+		}
+		return line
 	case agentsession.Input:
 		flag := "quiet"
 		if e.Wake {
@@ -100,6 +107,19 @@ func FormatEvent(e agentsession.Event) string {
 		return fmt.Sprintf("turn_ended %d %d %s", e.Seq, e.Turn, e.Code)
 	case agentsession.Checkpoint:
 		return fmt.Sprintf("checkpoint %d %d", e.Seq, e.CoversTo)
+	case agentsession.RewindRequested:
+		return fmt.Sprintf("rewind_requested %d %d", e.Seq, e.To)
+	case agentsession.Rewound:
+		var b strings.Builder
+		fmt.Fprintf(&b, "rewound %d %d %d cleared", e.Seq, e.Request, e.CoversTo)
+		for _, seq := range e.Cleared {
+			fmt.Fprintf(&b, " %d", seq)
+		}
+		b.WriteString(" reappended")
+		for _, seq := range e.Reappended {
+			fmt.Fprintf(&b, " %d", seq)
+		}
+		return b.String()
 	case agentsession.SessionEnded:
 		return fmt.Sprintf("session_ended %d %s", e.Seq, e.Code)
 	case agentsession.ChildEndPublished:
@@ -169,7 +189,12 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	var e agentsession.Event
 	switch toks[0].text {
 	case "opened":
-		e = agentsession.Opened{Parent: p.str()}
+		o := agentsession.Opened{Parent: p.str()}
+		if p.more() {
+			p.word("one_turn")
+			o.OneTurn = true
+		}
+		e = o
 	case "input":
 		e = agentsession.Input{Seq: p.int(), Wake: p.flag("wake", "quiet")}
 	case "turn_started":
@@ -206,6 +231,15 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = agentsession.TurnEnded{Seq: p.int(), Turn: p.int(), Code: agentsession.TurnCode(p.enum(codeWordsOf()))}
 	case "checkpoint":
 		e = agentsession.Checkpoint{Seq: p.int(), CoversTo: p.int()}
+	case "rewind_requested":
+		e = agentsession.RewindRequested{Seq: p.int(), To: p.int()}
+	case "rewound":
+		r := agentsession.Rewound{Seq: p.int(), Request: p.int(), CoversTo: p.int()}
+		p.word("cleared")
+		r.Cleared = p.seqs("reappended")
+		p.word("reappended")
+		r.Reappended = p.seqs("")
+		e = r
 	case "session_ended":
 		e = agentsession.SessionEnded{Seq: p.int(), Code: agentsession.TurnCode(p.enum(codeWordsOf()))}
 	case "child_end_published":
@@ -370,4 +404,12 @@ func (p *parser) ids(stop string) []agentsession.CallID {
 		ids = append(ids, agentsession.CallID(p.str()))
 	}
 	return ids
+}
+
+func (p *parser) seqs(stop string) []int64 {
+	var qs []int64
+	for p.err == nil && p.more() && (p.toks[0].quoted || p.toks[0].text != stop) {
+		qs = append(qs, p.int())
+	}
+	return qs
 }

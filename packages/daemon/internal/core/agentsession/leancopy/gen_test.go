@@ -242,11 +242,15 @@ func (g *gen) next() {
 		if e := g.events[g.src.intn(len(g.events))]; !g.valid || isLogEvent(e) {
 			g.add(e)
 		}
+	case choice == 16 && !g.valid:
+		g.add(agentsession.RewindRequested{Seq: g.nextSeq(), To: g.s.Seq})
 	case choice == 17 && !g.valid:
 		g.junk()
 	case choice == 18 && g.src.intn(8) == 0:
 		g.add(agentsession.LeaseLost{})
 		g.stopped = g.valid
+	case choice == 19 && !g.valid:
+		g.add(agentsession.RewindRequested{Seq: g.nextSeq(), To: g.s.Seq})
 	default:
 		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: true})
 	}
@@ -317,6 +321,10 @@ func (g *gen) answer(e agentsession.Effect) {
 			return
 		}
 		g.add(agentsession.Checkpoint{Seq: g.nextSeq(), CoversTo: e.CoversTo})
+	case agentsession.Rewind:
+		covers := g.s.Seq
+		g.add(agentsession.Rewound{Seq: g.nextSeq(), Request: e.Request, CoversTo: covers,
+			Cleared: e.Cleared})
 	case agentsession.EndSession:
 		g.add(agentsession.SessionEnded{Seq: g.nextSeq(), Code: e.Code})
 	case agentsession.PublishChildEnd:
@@ -354,7 +362,7 @@ func (g *gen) junk() {
 		seq = int64(g.src.intn(int(g.seq) + 1))
 	}
 	id := g.callID()
-	switch g.src.intn(9) {
+	switch g.src.intn(10) {
 	case 0:
 		g.add(agentsession.ToolStarted{Seq: seq, Call: id})
 	case 1:
@@ -371,6 +379,9 @@ func (g *gen) junk() {
 		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(9))})
 	case 7:
 		g.add(agentsession.Checkpoint{Seq: seq, CoversTo: int64(g.src.intn(int(g.seq) + 1))})
+	case 8:
+		g.add(agentsession.Rewound{Seq: seq, Request: seq - 1, CoversTo: seq - 1,
+			Cleared: []int64{seq - 2}, Reappended: []int64{seq + 1}})
 	default:
 		g.add(agentsession.SessionEnded{Seq: seq, Code: agentsession.CodeDone})
 	}

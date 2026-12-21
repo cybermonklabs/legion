@@ -253,7 +253,25 @@ MODULES = {
     "Cores.AgentSession.Faults.OpenedAtPlanned": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Faults.RewindBeforeReappend": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.RewindClearsUnlisted": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.RewindKeepsRunning": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.RewindWhileOpen": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.RewoundKeepsWaiting": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Faults.RunInDoubt": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.TurnDuringRewind": [
         "Cores.AgentSession.Props",
     ],
     "Cores.AgentSession.Link": [
@@ -1704,7 +1722,13 @@ ENTRIES = {
             "Cores.AgentSession.Faults.ListsUnseenInput",
             "Cores.AgentSession.Faults.NoLeaseCheck",
             "Cores.AgentSession.Faults.OpenedAtPlanned",
+            "Cores.AgentSession.Faults.RewindBeforeReappend",
+            "Cores.AgentSession.Faults.RewindClearsUnlisted",
+            "Cores.AgentSession.Faults.RewindKeepsRunning",
+            "Cores.AgentSession.Faults.RewindWhileOpen",
+            "Cores.AgentSession.Faults.RewoundKeepsWaiting",
             "Cores.AgentSession.Faults.RunInDoubt",
+            "Cores.AgentSession.Faults.TurnDuringRewind",
             "Cores.AgentSession.Proofs",
             "Cores.AgentSession.Wire",
         ],

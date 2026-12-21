@@ -34,7 +34,10 @@ go_test(
         "step_lean_test.go",
     ],
     # copy_test.go reads the copy's .lean files and its entry.
-    data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/lean:all_files"],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/internal/core/agentsession:testdata/slice-a-state.bin",
+        "//packages/daemon/internal/core/lean:all_files",
+    ],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = [
         ":leancopy",

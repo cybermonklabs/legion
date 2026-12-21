@@ -29,14 +29,17 @@ attribute [simp] Wire.get_put
 /-- The whole encoding of `a`. -/
 def encode [Wire α] (a : α) : ByteArray := ⟨(Wire.put a []).toArray⟩
 
-/-- `a` when `b` is exactly one encoding. -/
-def decode [Wire α] (b : ByteArray) : Option α :=
-  match Wire.get (α := α) b.data.toList with
+/-- Read exactly one value, refusing trailing bytes. -/
+def decodeWith (get : List UInt8 → Option (α × List UInt8)) (b : ByteArray) : Option α :=
+  match get b.data.toList with
   | some (a, []) => some a
   | _ => none
 
+/-- `a` when `b` is exactly one encoding. -/
+def decode [Wire α] (b : ByteArray) : Option α := decodeWith Wire.get b
+
 theorem decode_encode [Wire α] (a : α) : decode (encode a) = some a := by
-  simp [decode, encode]
+  simp [decode, decodeWith, encode]
 
 /-! ## Counts -/
 
