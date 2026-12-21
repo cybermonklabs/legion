@@ -975,8 +975,8 @@ exports_files(
 # (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
 # it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
 # (dispatch-build-prepare.sh resolve). The newest-release scenario of
-# //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
-# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
+# //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair of
+# //packages/dispatch, and the two builders below run it from the checkout.
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
@@ -1079,7 +1079,8 @@ sh_binary(
 # (dispatch_release_build). The remote cache keeps both, so a run fetches and builds one only when
 # its pin moves or the script or the pinned Go and Bun change.
 # Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
-# that hold them build them all the same.
+# that hold them build them all the same. The previous release is also the B of the browser's
+# two-builds rows (//packages/dispatch:e2e_multiprocess, e2e/multiprocess-run.sh).
 [
     [
         dispatch_release_source(
@@ -1093,7 +1094,7 @@ sh_binary(
             name = "dispatch_%s_release" % build,
             source = ":dispatch_%s_release_source" % build,
             tags = ["manual"],
-            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (["//packages/dispatch:__pkg__"] if build == "previous" else []),
         ),
     ]
     for build, pin in [

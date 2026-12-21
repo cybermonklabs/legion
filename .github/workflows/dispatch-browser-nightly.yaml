@@ -164,7 +164,7 @@ jobs:
   # 7.8 s without them); the other pages' 20 readings 32 s at 1.6 s a reading. That is 242 s in
   # the pod and 436 s on the runner, so the step's maximum is 683 + 436 = 1119 s, and
   # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
-  # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
+  # this line. The Chromium installation in this job has a four-minute budget.
   # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
   re-record:
     # The 13:41 cron alone, and every dispatch: the 02:17 cron is the full lane's.
@@ -172,9 +172,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # This job stays on the runner rather than in the browser image the shard and alone jobs
-    # moved into, for the reason the multiprocess job stays: nothing can make it launch an
-    # engine other than Chromium, so it keeps that one download, and it runs `go` through the
-    # harness, which a `container:` job may not.
+    # use: nothing can make it launch an engine other than Chromium, so it keeps that one
+    # download, and it runs `go` through the harness, which a `container:` job may not.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,8 +204,7 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # Built here rather than left to run-server.sh, which would build it inside the harness's
-      # own boot wait, as the multiprocess job does for the same reason.
+      # Build here rather than inside run-server.sh's harness boot wait.
       - name: Build the Dispatch server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
