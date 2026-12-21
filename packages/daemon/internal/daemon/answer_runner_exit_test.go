@@ -135,7 +135,7 @@ func TestRunnerCancellationPostgres(t *testing.T) {
 			select {
 			case err := <-launch:
 				t.Fatalf("launch check returned while the old child lived: %v", err)
-			default:
+			case <-time.After(100 * time.Millisecond):
 			}
 			close(allowStop)
 			if err := testwait.Receive(t, "launch result after runner stop", launch); tc.dropExit {
