@@ -197,6 +197,7 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 		if err != nil {
 			return model.Event{}, err
 		}
+		items[index] = next
 		payload.Changes = append(payload.Changes, planUpdateChange{ItemID: next.ItemID, Revision: next.Revision, From: previous, To: next})
 	}
 	for _, change := range payload.Changes {
@@ -212,7 +213,7 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 	if err != nil {
 		return model.Event{}, err
 	}
-	ended, err := s.maybeEndItemGoal(ctx, tx, issue, managed)
+	ended, err := s.maybeEndItemGoal(ctx, tx, issue, managed, items)
 	if err != nil {
 		return model.Event{}, err
 	}

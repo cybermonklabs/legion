@@ -2058,8 +2058,6 @@ type renderedDocument struct {
 	ownerTasks bool
 }
 
-var ownerPlanTaskChecks atomic.Pointer[atomic.Uint64]
-
 // assembleRenderedBlocks assembles the document's blocks and token. It takes exact markdown and offsets
 // from rendered when given one, or renders them from tree. Descendants and tokens always come
 // from the validated tree. A table block carries the rows of the first table in document order
@@ -2101,9 +2099,6 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 		case "plan_task":
 			// The renderer already read the run attribute, including on nested tasks.
 			if !ownerTasks {
-				if checks := ownerPlanTaskChecks.Load(); checks != nil {
-					checks.Add(1)
-				}
 				ownerTasks = slices.ContainsFunc(offset.Attributes, func(attr model.BlockAttributeValue) bool {
 					return attr.Name == "run" && attr.Value == "none"
 				})

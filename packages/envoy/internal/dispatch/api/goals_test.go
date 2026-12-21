@@ -48,7 +48,8 @@ func checkGoalResponse(t *testing.T, got *httptest.ResponseRecorder, want int) g
 
 func TestGoalMovesAndOnlyEndsAfterTheLastOwnerItem(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	trace := &roundTrips{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, tracer: trace})
 	issue := createPlainIssue(t, rig.handler, brokerTestProject)
 	otherAnswer := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": brokerTestProject, "title": "Another goal"})
 	if otherAnswer.Code != http.StatusCreated {
@@ -91,7 +92,16 @@ func TestGoalMovesAndOnlyEndsAfterTheLastOwnerItem(t *testing.T) {
 		t.Helper()
 		req := caller.presenting(t, http.MethodPost, base+"/plan-updates", token, map[string]any{"note": "Check the owner's work", "changes": []map[string]any{change}})
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
-		checkGoalResponse(t, rig.serve(req), want)
+		checkGoalResponse(t, rig.serve(req.WithContext(context.WithValue(req.Context(), countedRead{}, true))), want)
+		reads := 0
+		for _, statement := range trace.take() {
+			if strings.Contains(statement, "from plan_owner_items where issue_key") {
+				reads++
+			}
+		}
+		if want == http.StatusOK && reads != 1 {
+			t.Errorf("check-in %s read the issue's owner items %d times, want one read", key, reads)
+		}
 	}
 	check("first", "give-a", map[string]any{"block_id": "a", "revision": 1, "holder_session": "another-item-holder"}, http.StatusOK)
 	moved := checkGoalResponse(t, rig.asPerson(t, http.MethodPut, goalURL, map[string]string{"session_id": bob.Session}), http.StatusOK)
@@ -116,14 +126,29 @@ func TestGoalMovesAndOnlyEndsAfterTheLastOwnerItem(t *testing.T) {
 	}
 	doneA := map[string]any{"block_id": "a", "revision": 2, "state": "done", "evidence_url": "https://example.com/a"}
 	check("first", "former-writer", doneA, http.StatusForbidden)
+	requireTaken(t, "remove the second plan task", issueDocumentUpload(t, rig.handler, issue, "plan.md",
+		":::plan_task{#a}\nFirst item.\n:::\n"), http.StatusCreated)
+	listed := rig.asPerson(t, http.MethodGet, base+"/items", nil)
+	requireTaken(t, "read the removed item", listed, http.StatusOK)
+	afterRemoval := decodeBody[issueItems](t, listed).Items
+	removed := slices.IndexFunc(afterRemoval, func(item planItem) bool { return item.BlockID == "b" })
+	if removed < 0 || afterRemoval[removed].RemovedAt == nil || afterRemoval[removed].State != "open" {
+		t.Fatalf("removed B must remain open: %+v", afterRemoval)
+	}
 	check("next", "finish-a", doneA, http.StatusOK)
 	if got := checkGoalResponse(t, rig.asPerson(t, http.MethodGet, goalURL, nil), http.StatusOK); got.Goal == nil || got.Goal.EndedAt != nil {
-		t.Fatalf("first of two items ended goal: %+v", got.Goal)
+		t.Fatalf("finishing A ended the goal while removed B was still open: %+v", got.Goal)
 	}
-	check("next", "finish-b", map[string]any{"block_id": "b", "revision": 1, "state": "done", "evidence_url": "https://example.com/b"}, http.StatusOK)
-	var ended int
-	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where issue_key=$1 and type='goal.ended'`, issue).Scan(&ended); err != nil || ended != 1 {
-		t.Fatalf("last item wrote %d goal-end events: %v", ended, err)
+	check("next", "finish-b", map[string]any{"block_id": "b", "revision": afterRemoval[removed].Revision, "state": "done", "evidence_url": "https://example.com/b"}, http.StatusOK)
+	var events []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select array_agg(type order by seq) from events
+		where issue_key = $1 and type in ('plan.updated', 'goal.ended')
+	`, issue).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"plan.updated", "plan.updated", "plan.updated", "goal.ended"}; !slices.Equal(events, want) {
+		t.Fatalf("check-in and goal-end events = %v, want %v", events, want)
 	}
 }
 

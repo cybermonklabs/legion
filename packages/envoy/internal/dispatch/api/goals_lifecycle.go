@@ -10,16 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) maybeEndItemGoal(ctx context.Context, tx pgx.Tx, issue string, managed bool) (*model.Event, error) {
+func (s *server) maybeEndItemGoal(ctx context.Context, tx pgx.Tx, issue string, managed bool, items []docs.OwnerItem) (*model.Event, error) {
 	if managed {
 		return nil, nil
 	}
 	goal, err := readActiveGoal(ctx, tx, issue)
 	if err != nil || goal == nil {
-		return nil, err
-	}
-	items, err := docs.ReadOwnerItems(ctx, tx, issue)
-	if err != nil {
 		return nil, err
 	}
 	return s.endGoalIfItemsClosed(ctx, tx, goal, items)
