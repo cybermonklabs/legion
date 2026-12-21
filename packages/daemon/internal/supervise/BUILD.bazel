@@ -359,3 +359,11 @@ go_control_test(
     library = ":supervise",
     patch = "//scripts:e2e/controls/busy-relaunch-delivery/no-kind-words.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_mid_turn_task_hold_while_working",
+    driver = "//scripts:e2e/mid-turn-task.sh",
+    library = ":supervise",
+    patch = "//scripts:e2e/controls/mid-turn-task/hold-while-working.patch",
+)

@@ -16,19 +16,16 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #
 #   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
 #     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
+#     A hosted row may supply fixed script arguments. The dispatch cannot supply arguments.
 #   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
 #     requested commit, with PostgreSQL and NATS JetStream only by request.
 #   * a nightly schedule, which runs every hosted proof. GitHub starts a scheduled run from the
 #     default branch alone, so the nightly is main's copy of this file, of the list beside it and
 #     of the scripts, never a pull request's.
 #
-# A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
-# --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
-# main's head, whose image release.yaml builds only for a push whose paths call it, and maybe not
-# yet when the nightly starts; such a proof runs the image of its checkout's own commit
-# (shared-clone-kind.sh). A proof that holds the head's whole answer to a frozen baseline
-# commit's (results-many-heads.sh) is dispatch_only too: main's head after an intended change of
-# that answer would fail it for a change that is no defect.
+# A hosted row marked `dispatch_only` runs only on the branch named by a script dispatch. Use
+# it for a proof of that branch's worker image, an answer compared to a frozen baseline, or
+# a comparison that needs evidence from an explicitly selected branch or control.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # No hosted proof here needs a secret, and none may: no API key goes into
@@ -161,6 +158,7 @@ jobs:
     name: ${{ matrix.proof }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes }}
+    cache-mode: none
     strategy:
       # One failing proof hides no other, and the nightly names each one it ran. `include` alone,
       # with no other matrix key: GitHub then makes one job of each entry the select job emitted.
@@ -262,6 +260,7 @@ jobs:
       - name: Run the proof
         env:
           SCRIPT: ${{ matrix.script }}
+          SCRIPT_ARGS: ${{ matrix.args }}
           EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
         run: |
           set -o pipefail
@@ -275,7 +274,10 @@ jobs:
           if [ -n "${LEGION_TEST_OMP:-}" ]; then
             export LEGION_OMP_PATH="$LEGION_TEST_OMP"
           fi
-          bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          # Pass the inventory's argument array as argv, without shell expansion.
+          python3 -c 'import json, os, sys
+          os.execvp("bash", ["bash", sys.argv[1], *json.loads(os.environ["SCRIPT_ARGS"])])
+          ' "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
 
       # `always()`: a failed proof is the run whose evidence a reader wants most.
       - name: Upload this proof's evidence

@@ -304,6 +304,7 @@ exports_files(
         "e2e/composed-workflows.sh",
         "e2e/issue-create-clients.sh",
         "e2e/issue-create-receiver.sh",
+        "e2e/mid-turn-task.sh",
         "e2e/production-check-look-id.sh",
     ],
     visibility = [
@@ -439,6 +440,7 @@ control_inventory_test(
         "//packages/daemon/internal/store:control_busy_relaunch_delivery_no_ended_work",
         "//packages/daemon/internal/supervise:control_busy_relaunch_delivery_newer_waits",
         "//packages/daemon/internal/supervise:control_busy_relaunch_delivery_no_kind_words",
+        "//packages/daemon/internal/supervise:control_mid_turn_task_hold_while_working",
         "//packages/daemon/internal/workflow:control_approved_version_news_no_changed_sections",
         "//packages/daemon/internal/workflow:control_production_check_look_id_no_look_id",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
