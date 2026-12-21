@@ -7,6 +7,8 @@ package agentwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 // Version names this contract in every request; the server refuses a request of any other.
@@ -53,7 +55,8 @@ const (
 	// the run's words starts, beside the turn's first model call, for a run whose line is Ask or
 	// none (ClaimedRun.Line): a turn of such a run that Jev reads as Ask needs no check of its
 	// reply in prose for a plan it left out.
-	KindLine = "line"
+	KindLine     = "line"
+	KindDecision = "decision"
 )
 
 // The lines on top of the command bar a run may be started from (ClaimedRun.Line), as
@@ -558,7 +561,20 @@ type CallRequest struct {
 	// URL is a web read's address.
 	URL string `json:"url,omitempty"`
 	// Block is a block call's spec, as the run's model wrote it (going.RunBlock).
-	Block json.RawMessage `json:"block,omitempty"`
+	Block    json.RawMessage  `json:"block,omitempty"`
+	Decision *DecisionRequest `json:"decision,omitempty"`
+}
+
+// DecisionRequest carries state and typed questions, but cannot name an endpoint, model or key.
+type DecisionRequest struct {
+	State     json.RawMessage               `json:"state"`
+	Questions map[string]agentloop.Question `json:"questions"`
+}
+
+// DecisionAnswer omits provider diagnostics and connection settings.
+type DecisionAnswer struct {
+	Answers map[string]agentloop.Decision `json:"answers,omitempty"`
+	Fault   agentloop.Fault               `json:"fault,omitempty"`
 }
 
 // CallAnswer is what a call answered: the status, at most CallBodyLimit bytes of the body and
@@ -567,12 +583,13 @@ type CallRequest struct {
 // answer whose route recorded none carries status 0 and no body: the request landed, and what its
 // route answered was not kept.
 type CallAnswer struct {
-	Status      int    `json:"status"`
-	Body        []byte `json:"body"`
-	Cut         bool   `json:"cut"`
-	ContentType string `json:"content_type,omitempty"`
-	ETag        string `json:"etag,omitempty"`
-	Replayed    bool   `json:"replayed"`
+	Status      int             `json:"status"`
+	Body        []byte          `json:"body"`
+	Cut         bool            `json:"cut"`
+	ContentType string          `json:"content_type,omitempty"`
+	ETag        string          `json:"etag,omitempty"`
+	Replayed    bool            `json:"replayed"`
+	Decision    *DecisionAnswer `json:"decision,omitempty"`
 }
 
 // EndRequest ends the run's turn in State, done, waiting for its person, stopped or failed, with

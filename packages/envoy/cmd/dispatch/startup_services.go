@@ -184,6 +184,7 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
+		Decider:        newDecider(boot.Decision),
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}

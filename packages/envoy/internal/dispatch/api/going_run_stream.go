@@ -54,6 +54,12 @@ func (g *GoingRunEventSignal) Notify(run string) {
 	}
 }
 
+// NotifyRunChanged wakes the run's socket calls and claims waiting for any run.
+func (g *GoingRunEventSignal) NotifyRunChanged(run string) {
+	g.Notify(run)
+	g.Notify("")
+}
+
 func (g *GoingRunEventSignal) Wake() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -251,6 +257,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		s.goingRunEvents.NotifyRunChanged(started.ID)
 		WriteJSON(w, http.StatusCreated, started)
 	}
 }
@@ -309,6 +316,7 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.goingRunEvents.NotifyRunChanged(id)
 	s.writeGoingRun(w, r, id, login)
 }
 

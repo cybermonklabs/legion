@@ -260,6 +260,7 @@ type AppContextOptions struct {
 	// api.Deps.GoingFrozenSearch.
 	GoingFrozenSearch *api.GoingFrozenSearch
 	GoingRunEvents    *api.GoingRunEventSignal
+	Decider           *api.Decider
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -384,6 +385,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Docs:                     opts.Docs,
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
+		Decider:                  opts.Decider,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,

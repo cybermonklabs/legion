@@ -470,6 +470,13 @@ run whose worker lease and remaining working time have expired. The server logs 
 transition committed by the run store with `aid=bar-run`. A build with no command-bar worker
 leaves new runs queued; the short-answer model does not take them.
 
+For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model,
+`DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE`
+to the file mounted for Dispatch. Keep this file out of the worker's environment. Dispatch
+reads it on each call, so replacing its contents affects the next call; a missing file does not
+prevent startup. The server checks the run's grant and lease before contacting the provider.
+Stopping a run cancels its pending decision and prevents the worker from saving a late answer.
+
 ## Health check
 
 `GET /healthz` needs no credential. It answers `200` while the server can serve requests, which is

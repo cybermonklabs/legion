@@ -211,6 +211,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.Decision, err = resolveDecisionModel(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
 	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
 	if err != nil {
 		return bootConfig{}, err

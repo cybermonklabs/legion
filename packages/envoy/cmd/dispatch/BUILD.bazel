@@ -360,6 +360,7 @@ dispatch_checkout_builds(
 # dispatch_test's data, which event_store_containers_test takes too, beside the store image
 # helper: a part given data takes none of its base's (go_test_part).
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+    "//packages/envoy/going:decision_models.json",
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_facts_c1",

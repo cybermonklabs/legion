@@ -242,6 +242,8 @@ type NewStep struct {
 	Note   string
 	Whole  *string
 	Frames []Frame
+	// PrepareFrames can edit frames under the same lease and transaction as the step.
+	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
 }
 
 // Step persists the step and its frames atomically. A retry of a saved step returns the latest
@@ -279,6 +281,10 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	frames := step.Frames
 	if tag.RowsAffected() == 0 {
 		frames = nil
+	} else if step.PrepareFrames != nil && len(frames) != 0 {
+		if err := step.PrepareFrames(ctx, tx, frames); err != nil {
+			return 0, err
+		}
 	}
 	sequence, err := appendFrames(ctx, tx, id, frames)
 	if err != nil {
@@ -306,4 +312,61 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 		return 0, err
 	}
 	return sequence, tx.Commit(ctx)
+}
+
+// ActiveLease is the authority and work window attached to a live lease.
+type ActiveLease struct {
+	Login      string
+	BudgetEnds time.Time
+}
+
+// ReadLease verifies a lease without holding a database lock during an external call.
+// The caller must check again before it consumes the answer.
+func ReadLease(ctx context.Context, pool *store.Pool, id, token string) (ActiveLease, error) {
+	var lease ActiveLease
+	err := pool.QueryRow(ctx, `
+		select author_login, statement_timestamp() + make_interval(secs =>
+		  greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
+		from going_runs r where id = $1::uuid and lease_token = $2::uuid
+		  and state = 'working' and lease_ends_at > clock_timestamp()
+	`, id, token).Scan(&lease.Login, &lease.BudgetEnds)
+	return lease, err
+}
+
+// ReleaseInstance releases only this instance's leases. A crash while working on
+// one run counts against that run. On its third such crash the run ends instead.
+func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `select id::text from going_runs
+		where lease_owner = $1 and state = 'working' order by id for no key update`, instance)
+	if err != nil {
+		return 0, false, err
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(runs) == 0 {
+		return 0, false, err
+	}
+	alone := len(runs) == 1
+	if alone && crashed {
+		var kills int
+		if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, runs[0]).Scan(&kills); err != nil {
+			return 0, alone, err
+		}
+		if kills >= 3 {
+			return 1, alone, commitEnd(ctx, tx, runs[0], End{
+				State: "failed", Reason: "AGENT_KILLED: the command-bar worker died three times while working on this run alone",
+			})
+		}
+	}
+	if _, err := tx.Exec(ctx, `with released as (
+		update going_runs set state = 'queued', lease_owner = null,
+		  lease_ends_at = null, lease_token = null where id = any($1::uuid[]) returning id
+	) select pg_notify($2, id::text) from released`, runs, RunsChannel); err != nil {
+		return 0, alone, err
+	}
+	return len(runs), alone, tx.Commit(ctx)
 }
