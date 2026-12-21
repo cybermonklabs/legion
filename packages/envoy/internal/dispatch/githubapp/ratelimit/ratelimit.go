@@ -5,10 +5,12 @@
 // limited may get the integration banned. So a limit one process meets is recorded here, and every
 // process reads it before it sends anything under that scope: githubapp.Client through the Limits
 // it is given (Wait and Record, and Strike for a secondary limit, which GitHub shares between an
-// installation's REST calls and its GraphQL queries), and the webhook redelivery sweep for its own
-// doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one clock both
-// processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when a limit
-// ends whatever their hosts' clocks say.
+// installation's REST calls and its GraphQL queries), and the webhook redelivery sweep of a build
+// before the sweep moved to the Envoy listener, for its own doubling backoff (Strike, InForce, Get
+// and Clear under RedeliveryScope). Dispatch carries that backoff to and from the listener's hold
+// (InForce and Carry). The database's now() is the one clock both processes read, as
+// embeddings_rate_limit's is (migration 0078), so they agree on when a limit ends whatever their
+// hosts' clocks say.
 package ratelimit
 
 import (
@@ -42,19 +44,26 @@ type Limit struct {
 	// Strikes counts the limits Strike recorded with no Clear and no StrikeReset of quiet in
 	// between: the run the doubling wait is taken from.
 	Strikes int
-	// updatedAt is the database's now() at the row's last write (every Record and Strike), which
-	// Clear matches so it deletes only the row as read, and which Wait answers as the limit's
-	// identity.
+	// StruckAt is struck_at, when Strike last struck the row or Carry carried a strike into it,
+	// zero where nothing has.
+	StruckAt time.Time
+	// updatedAt is the database's now() at the row's last write (every Record and Strike, and every
+	// Carry that changed the row), which Clear matches so it deletes only the row as read, and which
+	// Wait answers as the limit's identity.
 	updatedAt time.Time
 }
 
 // columns is what every read and write returns, in Limit's order.
-const columns = `scope, until, extract(epoch from until - now()), strikes, updated_at`
+const columns = `scope, until, extract(epoch from until - now()), strikes, struck_at, updated_at`
 
 func scan(row pgx.Row) (Limit, error) {
 	var limit Limit
 	var seconds float64
-	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.updatedAt)
+	var struckAt *time.Time
+	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &struckAt, &limit.updatedAt)
+	if struckAt != nil {
+		limit.StruckAt = *struckAt
+	}
 	// At the duration limit, rounding the database's seconds to float64 can push
 	// the nanoseconds just past MaxInt64. Saturate before converting to Duration.
 	nanos := seconds * float64(time.Second)
@@ -199,4 +208,49 @@ func (s *Store) Clear(ctx context.Context, limit Limit) error {
 		return fmt.Errorf("clear the GitHub rate limit of %s: %w", limit.Scope, err)
 	}
 	return nil
+}
+
+// RedeliveryScope is the scope a build of Dispatch that swept the App webhook's failed deliveries
+// itself kept its sweep's doubling backoff under, and read, with the App's own scope, before every
+// request of that sweep: "redelivery" for the App hook (hook ""), and "redelivery.<hook>" for any
+// other. That sweep runs in the Envoy listener now (internal/redeliver), and Dispatch carries its
+// hold to and from this scope (cmd/dispatch, redelivery_hold.go).
+func RedeliveryScope(hook string) string {
+	if hook == "" {
+		return "redelivery"
+	}
+	return "redelivery." + hook
+}
+
+// carry is Carry's statement. The insert's select yields no row for an until already past, so a
+// past hold neither creates nor changes a row; the update's where leaves a row that the hold is
+// later than in neither until nor struck_at as it is, updated_at included. A null struck_at, a hold
+// no strike set, is later than nothing and leaves strikes and struck_at as they are.
+const carry = `
+	insert into github_rate_limits as l (scope, until, strikes, struck_at, updated_at)
+	select $1::text, $2::timestamptz, $3::integer, $4::timestamptz, now()
+	where $2::timestamptz > now()
+	on conflict (scope) do update set
+		until = greatest(l.until, excluded.until),
+		strikes = case when excluded.struck_at > coalesce(l.struck_at, '-infinity') then excluded.strikes else l.strikes end,
+		struck_at = greatest(l.struck_at, excluded.struck_at),
+		updated_at = now()
+	where excluded.until > l.until or excluded.struck_at > coalesce(l.struck_at, '-infinity')`
+
+// Carry carries a hold another store keeps into scope's row: the later until of the two, so it
+// never shortens a limit, and the strikes and struck_at of the later strike, so it never takes a
+// run of strikes back to an older one, whose doubling a Strike after it then continues. A hold
+// whose until is past by the database's clock carries nothing, and so does one later in neither.
+// It answers whether it wrote the row; a carry that writes nothing leaves updated_at as it was, so
+// a Clear of the row as read before it still deletes it.
+func (s *Store) Carry(ctx context.Context, scope string, until time.Time, strikes int, struckAt time.Time) (bool, error) {
+	var struck *time.Time
+	if !struckAt.IsZero() {
+		struck = &struckAt
+	}
+	tag, err := s.pool.Exec(ctx, carry, scope, until, strikes, struck)
+	if err != nil {
+		return false, fmt.Errorf("carry a hold into the GitHub rate limit of %s: %w", scope, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }

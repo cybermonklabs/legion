@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 // GitHub asks a client that keeps meeting a secondary rate limit to wait longer each time, so each
@@ -135,5 +137,56 @@ func TestAHoldWrittenOverAnotherKeepsTheLaterUntil(t *testing.T) {
 	}
 	if held := h.hold(); !held.Until.Equal(longer) {
 		t.Fatalf("the bucket holds until %s, want %s: the later of the two holds", held.Until.Format(time.RFC3339), longer.Format(time.RFC3339))
+	}
+}
+
+// Dispatch carries a hold from its ledger into the bucket (redeliver.CarryHold, cmd/dispatch's
+// holdCarry), and a carry never shortens the hold the sweep keeps, takes the strikes of whichever
+// strike is later, and writes nothing it does not change. Here the bucket holds a sweep's second
+// strike, ten minutes on: a carry of a shorter hold from an older strike changes nothing; a longer
+// one from that older strike moves until alone; the same carry again writes nothing; and a carry
+// of a shorter hold from a later strike takes that strike's count and time and keeps the until.
+// A named hook's hold is its own: the App hook's is not carried into it.
+func TestACarriedHoldShortensNothingAndKeepsTheLaterStrike(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	at := h.clock.Now()
+	sweep := storedHold{Until: at.Add(10 * time.Minute), Strikes: 2, StruckAt: at}
+	value, err := json.Marshal(sweep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Put("hold", value); err != nil {
+		t.Fatalf("write the sweep's hold: %v", err)
+	}
+	older := at.Add(-30 * time.Minute)
+	longer, newer := sweep, sweep
+	longer.Until = at.Add(20 * time.Minute)
+	newer.Until, newer.Strikes, newer.StruckAt = longer.Until, 4, at.Add(time.Minute)
+	for _, step := range []struct {
+		name  string
+		from  redeliver.Hold
+		wrote bool
+		want  storedHold
+	}{
+		{"a shorter hold from an older strike", redeliver.Hold{Until: at.Add(time.Minute), Strikes: 5, StruckAt: older}, false, sweep},
+		{"a longer hold from an older strike", redeliver.Hold{Until: longer.Until, Strikes: 5, StruckAt: older}, true, longer},
+		{"the same again", redeliver.Hold{Until: longer.Until, Strikes: 5, StruckAt: older}, false, longer},
+		{"a shorter hold from a later strike", redeliver.Hold{Until: at.Add(5 * time.Minute), Strikes: 4, StruckAt: newer.StruckAt}, true, newer},
+	} {
+		kept, wrote, err := redeliver.CarryHold(h.state, "", step.from)
+		if err != nil {
+			t.Fatalf("%s: carry %+v: %v", step.name, step.from, err)
+		}
+		held := h.hold()
+		if wrote != step.wrote || !held.Until.Equal(step.want.Until) || held.Strikes != step.want.Strikes || !held.StruckAt.Equal(step.want.StruckAt) {
+			t.Fatalf("%s: the carry of %+v wrote %v and left %+v; want written %v and %+v", step.name, step.from, wrote, held, step.wrote, step.want)
+		}
+		if !kept.Until.Equal(held.Until) || kept.Strikes != held.Strikes || !kept.StruckAt.Equal(held.StruckAt) {
+			t.Fatalf("%s: the carry answered %+v, and the bucket holds %+v", step.name, kept, held)
+		}
+	}
+	if hooked, kept := h.holdAt("other-app.hold"); kept {
+		t.Fatalf("hook other-app keeps the hold %+v, want none: the App hook's is its own", hooked)
 	}
 }

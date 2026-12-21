@@ -73,33 +73,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("boot logged %v, want one warning: %s", got, want)
 		}
 	},
-	// Read beside the other retired settings this release left; the sweep it named is the
-	// listener's now.
-	"DISPATCH_REDELIVERY_HOOK": func(t *testing.T) {
-		log := &logtest.Recorder{}
-		logtest.SetDefault(t, log)
-		slog.Info("unrelated background record")
-		resolveWith(t, nil)
-		for _, record := range log.Records() {
-			if strings.Contains(record.Message, "DISPATCH_REDELIVERY_HOOK") {
-				t.Fatalf("an unset retired setting logged %v", record)
-			}
-		}
-		// A value the old reader refused boots too: Dispatch no longer reads it.
-		before := len(log.Records())
-		slog.Info("unrelated background record")
-		resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "guid"})
-		var got []slog.Record
-		for _, record := range log.Records()[before:] {
-			if strings.Contains(record.Message, "DISPATCH_REDELIVERY_HOOK") {
-				got = append(got, record)
-			}
-		}
-		const want = "DISPATCH_REDELIVERY_HOOK is no longer read by Dispatch: the webhook redelivery sweep runs in the Envoy listener, which takes the hook as ENVOY_WEBHOOK_REDELIVERY_HOOK"
-		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
-			t.Errorf("boot logged %v, want one warning: %s", got, want)
-		}
-	},
 	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
 		log := &logtest.Recorder{}
 		logtest.SetDefault(t, log)
