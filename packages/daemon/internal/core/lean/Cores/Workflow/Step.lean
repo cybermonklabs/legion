@@ -589,7 +589,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       -- its own at its first attesting place), where a request for changes sent an input back (`returnAttested`), has no
       -- report of its own that stands: once its inputs pass again (its join ready), it is rejoined, carried, since its
       -- step never started (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532; the skip of the core's
-      -- `settleAttestations` in `core/workflow/attest.go`).
+      -- `settlePass` in `core/workflow/attest.go`).
       if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
         st := rejoinAttester st ti true
       continue

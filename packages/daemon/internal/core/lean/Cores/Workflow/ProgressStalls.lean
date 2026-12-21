@@ -580,7 +580,7 @@ part; the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unsto
 after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). Task `w` implements nothing, is
 not on main, has joined once, and waits for its attestation at its test, its input `a` done, while its row there is not
 completed and holds no approval (the engine's review handler writes a decision on a row no report completed). The close
-changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settleAttestations`) unless it
+changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settlePass`) unless it
 waits before its first join (`Close.Cx.workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
 waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the settle rejoins it
 (M5). -/

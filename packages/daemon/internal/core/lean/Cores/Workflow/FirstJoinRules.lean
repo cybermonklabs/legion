@@ -8,7 +8,7 @@ maintainer requests changes at an attester's first join. `x` implements nothing 
 run of its reviewer, so the fail evidence of its input `a` is written at entry 0, `a` goes back to its implementation,
 and the attestation wait replaces `x`'s join wait (`returnAttested`), its joined head "". After `a` passes again, the
 settle skipped `x`: its reviewer's row holds a person's request for changes and no completion, so its work does not
-stand (the skip in the core's `settleAttestations`, `core/workflow/attest.go`). The rejoin of a task whose work stands
+stand (the skip in the core's `settlePass`, `core/workflow/attest.go`). The rejoin of a task whose work stands
 and was rejected (`RejoinsWaiting`) cannot apply: `x` has no report of its own, and its reviewer's start was the one
 held behind the join. LEGION ruled option (a): once its inputs pass again, the settle rejoins a task that waits for
 attestation before its first join: no joined head, and no run of its own at its first attesting place

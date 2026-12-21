@@ -57,7 +57,9 @@ func joinsOf(effects []Effect, task string) []Join {
 // is carried: x's step never started, so the start its first join kept on its row stands for the new join.
 // The controls are the rule's bounds: with a joined head x waited after a join of its own; with a run of x
 // at its review its step ran, so this is no first join; and with a back at its implementation x's join is
-// not ready. In each the settle leaves x waiting for its attestation.
+// not ready. In each the settle leaves x waiting for its attestation. While another task verifies, nothing
+// re-attests (#11141): the settle holds x for that verifying and asks no join, and once that task is done
+// the next settle joins x again, carried, naming no From or Reason.
 func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 	t.Parallel()
 	t.Run("x is joined again once a passes again", func(t *testing.T) {
@@ -100,6 +102,33 @@ func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 		if x := out.Tasks[1]; x.Wait != WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 || len(joinsOf(effects, "x")) != 0 {
 			t.Errorf("the settle left x waiting %q, attempt %d, Pass %d (%v); want it still waiting for its attestation "+
 				"at attempt 1, Pass 0, no join", x.Wait, x.JoinAttempt, x.Pass, kindsOf(effects))
+		}
+	})
+	t.Run("x is held while another task verifies, and joined again, carried, once it is done", func(t *testing.T) {
+		t.Parallel()
+		impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
+		s := firstJoinSentBack(TaskPassed, "")
+		s.Tasks = append(s.Tasks, Task{ID: "v", Line: []LineStep{impl}, At: 1, State: TaskVerifying})
+		held, effects := Step(s, NewSettle(300))
+		if x := held.Tasks[1]; x.State != TaskRunning || x.Wait != WaitVerifying || x.JoinAttempt != 1 || x.Pass != 0 {
+			t.Errorf("while v verifies the settle left x %s waiting %q, attempt %d, Pass %d; want it running, waiting "+
+				"for the verifying at attempt 1, Pass 0", x.State, x.Wait, x.JoinAttempt, x.Pass)
+		}
+		for _, e := range effects {
+			if e.Kind == EffectJoin {
+				t.Errorf("while v verifies the settle asked a join of %s (%v); want none", e.Join.Task, kindsOf(effects))
+			}
+		}
+		held.Tasks[2].State = TaskDone
+		out, effects := Step(held, NewSettle(400))
+		x := out.Tasks[1]
+		if x.State != TaskRunning || x.At != 1 || x.Wait != WaitJoin || x.JoinAttempt != 2 || x.Pass != 1 {
+			t.Errorf("once v is done the settle left x %s at %d waiting %q, attempt %d, Pass %d; want it running at 1, "+
+				"waiting for its join at attempt 2, Pass 1", x.State, x.At, x.Wait, x.JoinAttempt, x.Pass)
+		}
+		want := []Join{{Task: "x", Attempt: 2, Role: Reviewer, Place: 1, Phase: Reviewing, Carried: true}}
+		if joins := joinsOf(effects, "x"); !reflect.DeepEqual(joins, want) {
+			t.Errorf("once v is done the settle asked x's joins %+v (%v); want %+v", joins, kindsOf(effects), want)
 		}
 	})
 }

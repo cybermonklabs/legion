@@ -2388,6 +2388,15 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       rw [hrow] at hy
       have hdn : ((finishAttested st).s.tasks.getD n default).state ≠ TaskDone := by
         rw [hU, hUT, hr]; decide
+      -- While a task of the stepping at its turn verifies, the rejoin of this waiting task, carried or not, holds it
+      -- for that verifying.
+      have held : ∀ c, implements T = false → (stepAt T (firstAttesting T)).2 = true →
+          aTaskVerifies (settleAt st n).s.tasks = true →
+          DoneOrSame (verifyingHeld T) ((rejoinAttester x n c).s.tasks.getD n default) := by
+        intro c hi hok hv
+        rw [rejoin_verifying x n (by rw [hxU]; exact hi) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv),
+          waitVerifying_getD_self x n hxl, hxU]
+        exact DoneOrSame.refl _
       split at hy
       · rename_i hr1
         split at hy
@@ -2408,9 +2417,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
               rejoin_exact x n hxl (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv) true
             rw [hxU] at h1 hj
             exact ⟨h1, mx ++ l, by rw [hl, hmx, List.append_assoc], asks hj⟩
-          · rw [rejoin_verifying x n (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv),
-              waitVerifying_getD_self x n hxl, hxU]
-            exact DoneOrSame.refl _
+          · exact held _ hRU.1 hok hv
           · rw [decide_eq_true hRU]
             exact rejoin_full x n (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok)
           · exact rejoin_noop x n (by rw [hxU]; exact hok)
@@ -2446,9 +2453,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
               rw [hxU] at h1 hj
               exact ⟨h1, mx ++ l, by rw [hl, hmx, List.append_assoc], asks hj⟩
             · exact absurd (unjoined_r1 c) hr1
-          · rw [rejoin_verifying x n (by rw [hxU]; exact hRW.1) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv),
-              waitVerifying_getD_self x n hxl, hxU]
-            exact DoneOrSame.refl _
+          · exact held _ hRW.1 hok hv
           · exfalso
             rw [moves_r2 c] at hr2; exact Bool.false_ne_true hr2
           · rw [decide_eq_false (fun hu => (unjoined_not hu).2.1 hRW)]

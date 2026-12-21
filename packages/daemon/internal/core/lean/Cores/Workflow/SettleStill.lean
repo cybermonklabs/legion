@@ -565,6 +565,13 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
   have hck : Claim x k (settleAt x k) := hall k (Nat.le_of_lt hk)
   have hyk : y.s.tasks.getD k default = after x k := by rw [hytasks k hk, if_pos hk]
   have hTF := (whole_finishAttested x).2 k
+  -- A task the rule takes on the output, which the pass did not rejoin, is one the rule takes on `x`.
+  have back : ¬ RuleRejoins x k → Rejoins y.s (x.s.tasks.getD k default) → Rejoins x.s (x.s.tasks.getD k default) :=
+    fun hnr hr => by
+      rcases hr with hr | hr | hr
+      · exact Rejoins.idle (idle_back hQy hr)
+      · exact Rejoins.waiting (waiting_back hQy (not_rejoined_id hN hk hnr) hr)
+      · exact Rejoins.unjoined (unjoined_back hQy (not_rejoined_id hN hk hnr) hr)
   refine ⟨fun hr => ⟨fun hok => ?_, fun _ => rfl⟩, fun hmv => ?_, fun _ _ => rfl⟩
   · show y = rejoinedFrom y k _
     cases hyv : aTaskVerifies y.s.tasks
@@ -583,12 +590,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
           rw [if_neg hnh] at hok
           rcases hTF with hTF | ⟨-, hTF⟩
           · rw [hTF] at hr hok
-            rcases hr with hr | hr | hr
-            · exact hnr ⟨Rejoins.idle (idle_back hQy hr), hok, by rw [← claim_verifying hQy]; exact hyv⟩
-            · exact hnr ⟨Rejoins.waiting (waiting_back hQy (not_rejoined_id hN hk hnr) hr), hok,
-                by rw [← claim_verifying hQy]; exact hyv⟩
-            · exact hnr ⟨Rejoins.unjoined (unjoined_back hQy (not_rejoined_id hN hk hnr) hr), hok,
-                by rw [← claim_verifying hQy]; exact hyv⟩
+            exact hnr ⟨back hnr hr, hok, by rw [← claim_verifying hQy]; exact hyv⟩
           · exact not_rule_done (by rw [hTF]) hr
     · have hxv : aTaskVerifies x.s.tasks = true := by rw [← claim_verifying hQy]; exact hyv
       rw [rejoinedFrom_verifying y k hyv]
@@ -618,10 +620,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
           rw [if_neg hnh] at hw hok
           rcases hTF with hTF | ⟨-, hTF⟩
           · rw [hTF] at hr hok
-            rcases hr with hr | hr | hr
-            · exact hnh ⟨Rejoins.idle (idle_back hQy hr), hok, hxv⟩
-            · exact hnh ⟨Rejoins.waiting (waiting_back hQy (not_rejoined_id hN hk hnr) hr), hok, hxv⟩
-            · exact hnh ⟨Rejoins.unjoined (unjoined_back hQy (not_rejoined_id hN hk hnr) hr), hok, hxv⟩
+            exact hnh ⟨back hnr hr, hok, hxv⟩
           · rw [hTF, holdable_done] at hw
             exact Bool.false_ne_true hw.1
   · have hnr : ¬ RuleRejoins x k := by
