@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -319,15 +320,17 @@ func windowIndexException(ctx context.Context, conn *pgx.Conn, migrations []pgmi
 
 // indexBuildStep is what the marked builds of one migration run share (migrateSet): runKey, the
 // connection that holds MigrationRunLockKey and idles while each migration runs, on which the
-// budget's timer cancels a build; budget, the store's, zero for none; and spent, what the run's
-// small builds have spent of it, on the store's clock. The run hands it to each marked build on its
-// context (withIndexBuildStep), through RetryLockTimeouts' attempts. A marked build applied outside
-// a run, as the store's test templates apply their sets (applyMigration), finds none and builds as
-// a run with no budget does.
+// budget's timer cancels a build; budget, the store's, zero for none; spent, what the run's small
+// builds have spent of it, on the store's clock; and readAhead, the run's one read of the set's
+// later migrations (readIndexesAfter). The run hands it to each marked build on its context
+// (withIndexBuildStep), through RetryLockTimeouts' attempts. A marked build applied outside a run,
+// as the store's test templates apply their sets (applyMigration), finds none and builds as a run
+// with no budget does.
 type indexBuildStep struct {
-	runKey *pgx.Conn
-	budget time.Duration
-	spent  time.Duration
+	runKey    *pgx.Conn
+	budget    time.Duration
+	spent     time.Duration
+	readAhead sync.Once
 }
 
 type indexBuildStepKey struct{}
@@ -444,6 +447,9 @@ func (s *Store) closeRunKey(ctx context.Context, conn *pgx.Conn) {
 // (buildInStep). A read that waits past the Timeout is a lock timeout of the migration, which the
 // run's retries try again (stepReadError).
 func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex) error {
+	if step := indexBuildStepOf(ctx); step != nil {
+		step.readAhead.Do(func() { readIndexesAfter(migrations, migration) })
+	}
 	declare := s.declares(migrations, migration)
 	exception, err := windowIndexException(ctx, conn, migrations, migration)
 	if err != nil {
@@ -479,6 +485,14 @@ func (s *Store) declares(migrations []pgmigrate.Migration, migration pgmigrate.M
 	}
 	_, owed := owableAt(migrations, i, s.noLongerOwedIndexes())
 	return owed
+}
+
+// readIndexesAfter reads each migration of set after migration into indexReadings (onProcessors):
+// a run's first marked build reads every later migration of its set to tell whether one drops its
+// index (owableAt), and read one after another they hold the run up while the database waits.
+func readIndexesAfter(set []pgmigrate.Migration, migration pgmigrate.Migration) {
+	later := set[slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Version == migration.Version })+1:]
+	onProcessors(len(later), func(i int) { indexReadings.get(later[i].SQL, readIndexes) })
 }
 
 // stepReadError is err, a read of the step's on the migration's connection, as the run's retries

@@ -581,11 +581,8 @@ func Touches(st Statement) []Touch {
 // reading. A text the lexer refuses, and a PL/pgSQL body whose structure it cannot follow, is an
 // error.
 func ReadStatements(sql string) ([]Statement, error) {
-	var r statementReader
-	if err := r.readSQL(sql); err != nil {
-		return nil, err
-	}
-	return r.statements, nil
+	statements, _, err := ReadStatementsAndCalls(sql)
+	return statements, err
 }
 
 // CalledNames is each name sql calls as a function, at any depth (do bodies and function bodies
@@ -603,11 +600,18 @@ func ReadStatements(sql string) ([]Statement, error) {
 // on, only, exists, into, table, references or update, alone or qualified as %I.%I) is no call;
 // after from or join a name followed by "(" is a function call, placeholder or not.
 func CalledNames(sql string) ([]RelationName, error) {
+	_, calls, err := ReadStatementsAndCalls(sql)
+	return calls, err
+}
+
+// ReadStatementsAndCalls is ReadStatements and CalledNames of sql from one reading of it, for a
+// caller that needs both.
+func ReadStatementsAndCalls(sql string) ([]Statement, []RelationName, error) {
 	var r statementReader
 	if err := r.readSQL(sql); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return r.calls, nil
+	return r.statements, r.calls, nil
 }
 
 // ReadFunctionBody reads a CreateFunction's body: a plpgsql body as the reader reads a do body, a
@@ -640,6 +644,39 @@ func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 // earlier migration defines, which is not read. A call whose name is a placeholder is returned as
 // an error, which every caller (the guard, CheckAdded and store's later-migrations rule) refuses.
 func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
+	return new(FunctionBodies).FollowCalls(calls, define)
+}
+
+// FunctionBodies keeps ReadFunctionBody's reading of each body it has read, for a caller that
+// follows the calls of many texts calling the same functions, as the guard follows each piece of a
+// run: a body's reading is its language's and its text's alone. The zero value is empty; it is not
+// safe for concurrent use.
+type FunctionBodies struct{ readings map[functionBody]bodyReading }
+
+type functionBody struct{ language, body string }
+
+type bodyReading struct {
+	statements []Statement
+	calls      []RelationName
+	err        error
+}
+
+// read is ReadFunctionBody(f), read once for each language and body.
+func (b *FunctionBodies) read(f CreateFunction) ([]Statement, []RelationName, error) {
+	key := functionBody{f.Language, f.Body}
+	if r, ok := b.readings[key]; ok {
+		return r.statements, r.calls, r.err
+	}
+	statements, calls, err := ReadFunctionBody(f)
+	if b.readings == nil {
+		b.readings = map[functionBody]bodyReading{}
+	}
+	b.readings[key] = bodyReading{statements, calls, err}
+	return statements, calls, err
+}
+
+// FollowCalls is the package's FollowCalls, reading each body through b.
+func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	var followed []FollowedStatement
 	read := map[CreateFunction]bool{}
 	var follow func([]RelationName) error
@@ -654,7 +691,7 @@ func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunctio
 					continue
 				}
 				read[identity] = true
-				statements, inner, err := ReadFunctionBody(f)
+				statements, inner, err := b.read(f)
 				if err != nil {
 					return fmt.Errorf("read the body of %s(%s): %w", qualifiedName(f.Name), f.Args, err)
 				}

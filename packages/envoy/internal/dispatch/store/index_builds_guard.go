@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -304,37 +306,89 @@ type pieceRead struct {
 // each statement pgmigrate.Statements splits, or the whole text where it holds a begin atomic body,
 // which Statements would split inside.
 func guardPieces(sql string) []string {
-	if strings.Contains(strings.ToLower(pgmigrate.WithoutComments(sql)), "atomic") {
-		return []string{sql}
+	pieces := pgmigrate.Statements(sql)
+	for _, piece := range pieces {
+		// Each piece is comment-blanked and split only at a semicolon, so a word of the text
+		// outside its comments lies whole inside one piece.
+		if strings.Contains(strings.ToLower(piece), "atomic") {
+			return []string{sql}
+		}
 	}
-	return pgmigrate.Statements(sql)
+	return pieces
 }
 
-// readPending reads each pending migration in order, following each call to the definitions of
-// overloads, which each migration's own definitions then join for the migrations after it. A piece
-// the reader cannot read, or a call it cannot follow, is refused here.
+// pieceText is a piece of a migration's text (guardPieces) as the reader reads it alone: its own
+// statements and the names it calls, or why the reader cannot read it.
+type pieceText struct {
+	own   []pgmigrate.Statement
+	calls []pgmigrate.RelationName
+	err   error
+}
+
+// readPieces reads the pieces of each of pending (onProcessors): on a cold migration this read of
+// every migration's text is almost all of the guard's time.
+func readPieces(pending []pgmigrate.Migration) [][]pieceText {
+	texts := make([][]pieceText, len(pending))
+	onProcessors(len(pending), func(i int) {
+		for _, piece := range guardPieces(pending[i].SQL) {
+			own, calls, err := pgmigrate.ReadStatementsAndCalls(piece)
+			texts[i] = append(texts[i], pieceText{own: own, calls: calls, err: err})
+		}
+	})
+	return texts
+}
+
+// onProcessors runs read(i) once for each i below count, on as many processors as the process may
+// use, and returns once every call has: the guard's and the step's reads of a run's migration
+// texts, one after another, leave the other processors idle while the database waits. Each read is
+// of one text alone, so it reads what it would read in order. A single text, and a process that
+// may use one processor, are read where they stand.
+func onProcessors(count int, read func(i int)) {
+	workers := min(runtime.GOMAXPROCS(0), count)
+	if workers < 2 {
+		for i := range count {
+			read(i)
+		}
+		return
+	}
+	var wait sync.WaitGroup
+	next := make(chan int)
+	for range workers {
+		wait.Go(func() {
+			for i := range next {
+				read(i)
+			}
+		})
+	}
+	for i := range count {
+		next <- i
+	}
+	close(next)
+	wait.Wait()
+}
+
+// readPending reads each pending migration (readPieces), then follows each call of its pieces in
+// order to the definitions of overloads, which each migration's own definitions then join for the
+// migrations after it. A piece the reader cannot read, or a call it cannot follow, is refused here.
 func readPending(pending []pgmigrate.Migration, overloads *overloads, bound int64) ([]migrationRead, []error) {
 	var reads []migrationRead
 	var refusals []error
-	for _, migration := range pending {
+	var bodies pgmigrate.FunctionBodies
+	for i, pieces := range readPieces(pending) {
+		migration := pending[i]
 		read := migrationRead{migration: migration}
 		var defined []pgmigrate.CreateFunction
-		for _, piece := range guardPieces(migration.SQL) {
-			own, err := pgmigrate.ReadStatements(piece)
-			var calls []pgmigrate.RelationName
-			if err == nil {
-				calls, err = pgmigrate.CalledNames(piece)
-			}
-			if err != nil {
-				refusals = append(refusals, &LargeTableRefusal{Migration: migration.Name, Statement: "a statement the guard's reader cannot read", Limit: bound, Fix: fixUnclassified, why: err.Error()})
+		for _, piece := range pieces {
+			if piece.err != nil {
+				refusals = append(refusals, &LargeTableRefusal{Migration: migration.Name, Statement: "a statement the guard's reader cannot read", Limit: bound, Fix: fixUnclassified, why: piece.err.Error()})
 				continue
 			}
-			followed, err := pgmigrate.FollowCalls(calls, overloads.define)
+			followed, err := bodies.FollowCalls(piece.calls, overloads.define)
 			if err != nil {
 				refusals = append(refusals, &LargeTableRefusal{Migration: migration.Name, Statement: "a call the guard cannot follow", Limit: bound, Fix: fixDynamic, why: err.Error()})
 			}
-			read.pieces = append(read.pieces, pieceRead{own: own, followed: followed})
-			for _, statement := range own {
+			read.pieces = append(read.pieces, pieceRead{own: piece.own, followed: followed})
+			for _, statement := range piece.own {
 				if f, ok := statement.(pgmigrate.CreateFunction); ok && f.Name.Known() {
 					defined = append(defined, f)
 				}

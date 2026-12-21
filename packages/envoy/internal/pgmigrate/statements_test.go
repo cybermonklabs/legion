@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -728,6 +729,38 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 			t.Fatal("FollowCalls of a placeholder call answered no error")
 		}
 	})
+}
+
+// One FunctionBodies shared by the follow of every migration of Dispatch's set follows each as a
+// FollowCalls of its own does, so the guard, which follows a whole run through one, judges what it
+// judged reading each body afresh. Every function the set defines is defined for every follow, so
+// the bodies that many migrations call are read again from the shared readings.
+func TestFollowCallsThroughOneFunctionBodiesFollowsAsEachFollowAlone(t *testing.T) {
+	t.Parallel()
+	texts := dispatchMigrations(t)
+	names := sortedNames(texts)
+	set := make([]Migration, len(names))
+	for i, name := range names {
+		set[i] = Migration{Version: i + 1, Name: name, SQL: texts[name]}
+	}
+	define := DefinedBelow(set, len(set)+1)
+	var bodies FunctionBodies
+	followed := 0
+	for _, m := range set {
+		calls, err := CalledNames(m.SQL)
+		if err != nil {
+			t.Fatalf("%s: %v", m.Name, err)
+		}
+		alone, aloneErr := FollowCalls(calls, define)
+		through, throughErr := bodies.FollowCalls(calls, define)
+		if !reflect.DeepEqual(through, alone) || fmt.Sprint(throughErr) != fmt.Sprint(aloneErr) {
+			t.Errorf("%s: through one FunctionBodies %d statements, %v; alone %d, %v", m.Name, len(through), throughErr, len(alone), aloneErr)
+		}
+		followed += len(through)
+	}
+	if followed == 0 {
+		t.Fatal("no migration of the set calls a function the set defines, so the test followed nothing")
+	}
 }
 
 func TestDefinedBelowGivesTheLastDefinitionOfEachArgsBelowAVersion(t *testing.T) {
