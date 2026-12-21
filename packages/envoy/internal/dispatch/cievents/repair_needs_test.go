@@ -2,10 +2,13 @@ package cievents
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // These tests hold what ci_repair_needs owes and when the step reads it (dueNeeds, choose), from
@@ -230,6 +233,117 @@ func TestOweHeadOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
 	if got3, got4 := w.owed("GVUP-3")-three, w.owed("GVUP-4")-four; got3 != 1 || got4 != 1 {
 		t.Fatalf("oweHead owed GVUP-3 %d and GVUP-4 %d times, want 1 and 1", got3, got4)
 	}
+}
+
+// A need whose first read comes more than 24 hours after its origin gives up the moment it is read:
+// its give-up time is already past. Here a run's head becomes an open pull request's head 30 hours
+// after its suite completed; it is read once, and the next pass logs its give-up and owes its head's
+// check states, once, though passes ran just before. Mutant: a give-up found by its time after the
+// previous pass's start (no owe, no log; fails).
+func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(61)
+	w.issue("GVUP-61")
+	w.openRun(611, 6100, sha, testApp, mins(-10))
+	w.doneSuite(6100, sha, 1, 1, mins(0))
+	var logged strings.Builder
+	step := w.step()
+	step.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+	for _, at := range []int{1780, 1790} {
+		if err := step.noteGaveUp(t.Context(), mins(at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 61, $2, 'open', 'GVUP-61')`, testRepo, sha)
+	w.readRun(611, mins(1801), 200)
+	before := w.owed("GVUP-61")
+	for _, pass := range []struct{ at, want int }{{1802, 1}, {1810, 0}} {
+		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+			t.Fatal(err)
+		}
+		after := w.owed("GVUP-61")
+		if got := after - before; got != pass.want {
+			t.Errorf("the pass at %d minutes owed GVUP-61 %d times, want %d", pass.at, got, pass.want)
+		}
+		before = after
+	}
+	if n := strings.Count(logged.String(), `"msg":"dispatch ci repair: gave up"`); n != 1 {
+		t.Errorf("the step logged %d give-ups, want 1:\n%s", n, logged.String())
+	}
+}
+
+// One status context given up at two heads of one repository is two give-ups: each head's pull
+// request is owed, and the gauge counts two. Mutant: the head left out of a give-up's key (one owe,
+// gauge 1; fails).
+func TestOneContextGivenUpAtTwoHeadsIsOwedAtBoth(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, n := range []int{71, 72} {
+		w.issue(fmt.Sprintf("GVUP-%d", n))
+		w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, $2, $3, 'open', $4)`,
+			testRepo, n, headSHA(n), fmt.Sprintf("GVUP-%d", n))
+		w.statusMarker(headSHA(n), "ci/marked", mins(0))
+		w.readStatus(headSHA(n), "ci/marked", mins(1), 502)
+	}
+	step := w.step()
+	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]int{"GVUP-71": w.owed("GVUP-71"), "GVUP-72": w.owed("GVUP-72")}
+	if err := step.noteGaveUp(t.Context(), mins(1450)); err != nil {
+		t.Fatal(err)
+	}
+	for key, was := range before {
+		if got := w.owed(key) - was; got != 1 {
+			t.Errorf("the pass after the give-ups owed %s %d times, want 1", key, got)
+		}
+	}
+	total := int64(0)
+	for _, sample := range step.gaveUp {
+		total += sample.Value
+	}
+	if total != 2 {
+		t.Errorf("the gave-up gauge counts %d objects, want 2: %+v", total, step.gaveUp)
+	}
+}
+
+// A pass whose owe of a give-up fails leaves that give-up new: the next pass owes it. Mutant: the
+// pass marks its give-ups seen before its owes succeed (the next pass owes nothing; fails).
+func TestAGiveUpWhoseOweFailedIsOwedByTheNextPass(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(81)
+	w.issue("GVUP-81")
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 81, $2, 'open', 'GVUP-81')`, testRepo, sha)
+	w.openRun(811, 8110, sha, otherApp, mins(0))
+	for _, at := range []int{12, 24, 48, 96, 192, 384, 744, 1104} {
+		w.readRun(811, mins(at), 200)
+	}
+	step := w.step()
+	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`create function gvup_refuse() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the mark'; end $$`)
+	w.exec(`create trigger gvup_refuse before insert on check_states_owed for each row execute function gvup_refuse()`)
+	if err := step.noteGaveUp(t.Context(), mins(1450)); err == nil {
+		t.Fatal("the pass whose owe the store refused answered no error")
+	}
+	w.exec(`drop trigger gvup_refuse on check_states_owed`)
+	before := w.owed("GVUP-81")
+	if err := step.noteGaveUp(t.Context(), mins(1460)); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.owed("GVUP-81") - before; got != 1 {
+		t.Errorf("the pass after the failed owe owed GVUP-81 %d times, want 1", got)
+	}
+}
+
+// readStatus records a repair answer of status about context at sha at readAt, with no status of it.
+func (w *world) readStatus(sha, context string, readAt time.Time, status int32) {
+	w.t.Helper()
+	w.exec(`update ci_commit_statuses set read_at = $3, read_status = $4, read_phase = 'object',
+		last_message_at = greatest(last_message_at, $3) where head_sha = $1 and context = $2`, sha, context, readAt, status)
 }
 
 // issue makes the issue key in the project GVUP.
@@ -460,9 +574,7 @@ func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 	w.run(runRow{ID: 501, HeadSHA: sha, BodyOmitted: true, FirstDeliveryAt: new(mins(10)), LastDeliveryAt: new(mins(10))})
 	w.suite(suiteSeed{id: 550, sha: sha, status: "in_progress", updatedAt: mins(10), firstStored: mins(10), firstDelivery: new(mins(10)),
 		lastDeliv: new(mins(10)), bodyOmitted: true})
-	w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
-		last_message_at, stream_seq, stream_epoch, delivery) values ($1, $2, $3, 'ci/marked', true, $4, $4, $4, 1, $5, 'marker')`,
-		testRepo, testRepoID, sha, mins(10), testEpoch)
+	w.statusMarker(sha, "ci/marked", mins(10))
 	w.run(runRow{ID: 502, HeadSHA: sha, runState: runState{AppID: testApp, CheckSuiteID: 551, Status: "completed", Conclusion: "failure"},
 		FirstDeliveryAt: new(mins(0)), LastDeliveryAt: new(mins(10)), Unresolved: true, UnresolvedAt: new(mins(10))})
 	w.job(503, 650, 1, sha, "completed", mins(10))
@@ -470,6 +582,79 @@ func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 	w.wantDue(mins(10), "check_run 501 need 5", "check_suite 550 need 5", "status 0 ci/marked need 5", "check_run 502 need 4")
 	w.wantDue(mins(12), "check_run 501 need 5", "check_suite 550 need 5", "status 0 ci/marked need 5", "check_run 502 need 4",
 		"check_run 503 need 6")
+}
+
+// A failed read never moves a completion's proof time (plan ledger rows 15, 19, 20). Attempt 1's
+// suite completes at T0; a re-run's attempt 2 completes at T1 = T0 + 30 h, its check_suite delivery
+// lost and its workflow_run delivered; need 2 reads the suite, 200, completed by attempt 2, so need
+// 3 owes the listing from T1; then page 1 answers 502, which the suite records as its newest read.
+// Need 3's origin stays T1's read, it has not given up, and it is due at its read plus
+// max(W, read − origin). Mutant: the proof time taken from the newest read whatever its status
+// (origin T0, given up at once; fails).
+func TestAFailedListingPageKeepsTheCompletionsProofTime(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	w := &world{t: t, pool: pool}
+	sha := headSHA(91)
+	w.openHead(testRepo, 91, sha)
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Hour)
+	var seq sequence
+	publishedAt := func(msg Message, when time.Time) Message {
+		msg.PublishedAt = when
+		return msg
+	}
+	one := newTestAttempt(9101, 1, 9100, sha, t0.Add(-10*time.Minute))
+	applyEach(t, pool, publishedAt(one.delivery(t, seq.take()), t0.Add(-time.Minute)))
+	suite := newTestSuite(9100, sha, 2, t0)
+	applyEach(t, pool, publishedAt(suite.delivery(t, seq.take()), t0))
+	two := newTestAttempt(9101, 2, 9100, sha, t1.Add(-time.Hour))
+	two.updated = t1
+	applyEach(t, pool, publishedAt(two.delivery(t, seq.take()), t1))
+	suite.count, suite.updated = 3, t1
+	read := t1.Add(5 * time.Minute)
+	applyEach(t, pool, publishedAt(suite.answer(t, "2", read, seq.take()), read))
+	failed := read.Add(5 * time.Minute)
+	applyEach(t, pool, publishedAt(repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubCheckSuite, Repo: testRepo, ObjectID: 9100, Need: "3", HeadSHA: sha, Attempt: 2,
+		Reason: contracts.RepairOverdue, BoundaryEpoch: testEpoch, ReadAt: failed, Status: 502, Phase: contracts.RepairPhaseObject,
+	}, seq.take()), failed))
+	var origin time.Time
+	var gaveUp *time.Time
+	if err := pool.QueryRow(t.Context(), `select origin, gave_up_at from ci_repair_needs where need = 3 and object_id = 9100`).Scan(&origin, &gaveUp); err != nil {
+		t.Fatalf("need 3 of suite 9100: %v", err)
+	}
+	if !origin.Equal(read) || gaveUp != nil && !gaveUp.After(failed) {
+		t.Fatalf("need 3's origin %s, gave up at %v; want the 200 read %s and a give-up after the failed page %s", origin, gaveUp, read, failed)
+	}
+	due := failed.Add(DefaultWaits.W)
+	if got := w.due(due.Add(-time.Second)); slices.Contains(got, "suite_runs 9100/2 need 3") {
+		t.Errorf("need 3 is due before its read plus W: %v", got)
+	}
+	if got := w.due(due.Add(time.Second)); !slices.Contains(got, "suite_runs 9100/2 need 3") {
+		t.Errorf("need 3 is not due at its read plus W: %v", got)
+	}
+}
+
+// A status context is keyed by its repository, commit and context: every status object's id is 0,
+// so the same context marked at two heads of one repository is two objects, and one pass reads
+// both. Mutant: the commit left out of a status's key (one read; fails).
+func TestOneContextMarkedAtTwoHeadsIsReadAtBoth(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, n := range []int{51, 52} {
+		w.openHead(testRepo, n, headSHA(n))
+		w.statusMarker(headSHA(n), "ci/marked", mins(10))
+	}
+	w.wantDue(mins(10), "status 0 ci/marked need 5", "status 0 ci/marked need 5")
+}
+
+// statusMarker seeds context at sha stored from a marker at at, with no status.
+func (w *world) statusMarker(sha, context string, at time.Time) {
+	w.t.Helper()
+	w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
+		last_message_at, stream_seq, stream_epoch, delivery) values ($1, $2, $3, $4, true, $5, $5, $5, 1, $6, 'marker')`,
+		testRepo, testRepoID, sha, context, at, testEpoch)
 }
 
 // An object owed under two needs is read once a pass, under its earliest due need. Mutant: one read
@@ -616,7 +801,7 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := withinBudget(choose(needs))
+	reads := withinBudget(choose(needs), CIRepairReadsPerPass)
 	spent := 0
 	var names []string
 	for _, n := range reads {

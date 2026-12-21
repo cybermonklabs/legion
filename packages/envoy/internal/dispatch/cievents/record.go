@@ -26,13 +26,13 @@ const (
 	GapGone = "gone"
 	// GapSuiteMissing: a suite's completion is owed. The newest workflow-run attempt of the suite
 	// the record holds is stored completed, and either a stored run names the suite and the record
-	// does not hold it, or the record holds it not completed by that attempt (CurrentCompletion
+	// does not hold it, or the record holds it not completed by that attempt (Suite.Current
 	// false).
 	GapSuiteMissing = "suite_missing"
 	// GapSuiteRunning: the suite runs (plan D15's running-suite gap): a stored run names a suite
 	// the record does not hold and the newest attempt of that suite it holds is not completed (or
 	// none is held), or the record holds the suite not completed by its newest attempt
-	// (CurrentCompletion false: in progress, or completed by an earlier attempt) and that attempt is
+	// (Suite.Current false: in progress, or completed by an earlier attempt) and that attempt is
 	// not stored completed. A held suite of another App that no stored run names is no gap: GitHub
 	// queues one on every push for each App that may write checks (Suite.canHold). GitHub sends a
 	// GitHub Actions suite's check_suite only once it completes, so this gap is normal while the
@@ -44,7 +44,7 @@ const (
 	// GapAttemptMissing: a GitHub Actions suite whose attempts do not run from 1 without a hole.
 	GapAttemptMissing = "attempt_missing"
 	// GapSuiteShort: a suite whose current completion counts more runs of its newest attempt than
-	// the record holds (ShortOf).
+	// the record holds (Suite.Short).
 	GapSuiteShort = "suite_short"
 	// GapRepairGaveUp: the repair read an object it owed and gave up 24 hours after the event that
 	// made it owed (ci_repair_needs' gave_up_at), the object still owed.
@@ -88,6 +88,18 @@ type Head struct {
 // its id (1 with none held); CompletedAttempt, the newest attempt the record held when it stored the
 // suite's completed state (0 while it is not stored completed); and Workflow, the facts its workflow
 // run's attempts give, nil for a suite no attempt names (a suite of another App).
+//
+// Current and Short are the store's rule, the one the CI repair's needs read too (the functions
+// ci_suite_current and ci_suite_short, plan D5). Current: the suite is stored completed by its newest
+// attempt n. For n = 1 a completion always is; for n > 1 it is where its updated_at is after attempt
+// n's run_started_at; where the two are the same second, or the start is not stored, lane order
+// decides: the completion is current only where the intake stored it after attempt n's row
+// (CompletedAttempt >= n) and no run placed in attempt n started or completed after its updated_at.
+// A completion that is not current is an earlier attempt's, and the suite reads as running. Short:
+// a current completion holds fewer check-run ids of its newest attempt than its
+// latest_check_runs_count (decision 5): for attempt 1 every held id of the suite counts (every held
+// id of a suite of another App, which has no attempts); for a later attempt n only the ids placed in
+// attempt n (Head.Placed). Names play no part.
 type Suite struct {
 	ID, AppID                                   int64
 	AppSlug, Status, Conclusion, HeadBranch     string
@@ -95,6 +107,7 @@ type Suite struct {
 	ListsPullRequest                            bool
 	UpdatedAt                                   time.Time
 	Workflow                                    *Workflow
+	Current, Short                              bool
 }
 
 // Workflow is what a suite's workflow-run attempts say of it: the newest attempt's workflow file,
@@ -156,70 +169,6 @@ func (h Head) holds(name string, suiteID int64) bool {
 	})
 }
 
-// CurrentCompletion reports whether s is stored completed by its newest attempt n (plan D5). For
-// n = 1 a completion always is. For n > 1 it is where its updated_at is after attempt n's
-// run_started_at; where the two are the same second, or the start is not stored, lane order
-// decides: the completion is current only where the intake stored it after attempt n's row
-// (CompletedAttempt >= n) and no run placed in attempt n started or completed after its updated_at.
-// A completion that is not current is an earlier attempt's, and the suite reads as running.
-func CurrentCompletion(s Suite, h Head) bool {
-	if s.Status != statusCompleted {
-		return false
-	}
-	n := s.NewestAttempt
-	if n <= 1 {
-		return true
-	}
-	if start := s.attemptStart(n); !start.IsZero() {
-		switch {
-		case s.UpdatedAt.After(start):
-			return true
-		case s.UpdatedAt.Before(start):
-			return false
-		}
-	}
-	if s.CompletedAttempt < n {
-		return false
-	}
-	for _, run := range h.Runs {
-		if run.CheckSuiteID == s.ID && h.Placed[run.ID] == n && (run.StartedAt.After(s.UpdatedAt) || run.CompletedAt.After(s.UpdatedAt)) {
-			return false
-		}
-	}
-	return true
-}
-
-// attemptStart is attempt n's first start, zero where the record holds none.
-func (s Suite) attemptStart(n int) time.Time {
-	if s.Workflow == nil {
-		return time.Time{}
-	}
-	for _, attempt := range s.Workflow.Attempts {
-		if attempt.Number == n {
-			return attempt.StartedAt
-		}
-	}
-	return time.Time{}
-}
-
-// ShortOf reports whether a completed suite holds fewer check-run ids of its newest attempt than its
-// latest_check_runs_count (plan D5, decision 5): for attempt 1 every held id of the suite counts
-// (every held id of a suite of another App, which has no attempts); for a later attempt n only the
-// ids Placed in attempt n. Names play no part. A completion that is not current (CurrentCompletion)
-// reads as running: ShortOf is false.
-func ShortOf(s Suite, h Head) bool {
-	if !CurrentCompletion(s, h) {
-		return false
-	}
-	held := 0
-	for _, run := range h.Runs {
-		if run.CheckSuiteID == s.ID && (s.NewestAttempt <= 1 || h.Placed[run.ID] == s.NewestAttempt) {
-			held++
-		}
-	}
-	return held < s.LatestRuns
-}
-
 // headRows reads every row of a head (plan D4) in two arms, each read through an index of its own:
 // the rows under repo's spelling, without case (ci_check_runs_head), and the rows under another
 // spelling whose repository id a row of repo's spelling names (ci_check_runs_repository_head), so
@@ -233,9 +182,24 @@ const headRows = `select ` + runSelect + ` from ci_check_runs where lower(repo) 
 	order by check_run_id`
 
 // headSuites reads the suites of a head: each its runs name ($3), through the key, and each stored
-// under repo's spelling at the commit (ci_check_suites_head).
-const headSuites = `select ` + suiteSelect + ` from ci_check_suites
+// under repo's spelling at the commit (ci_check_suites_head), each with Suite.Current and
+// Suite.Short by the store's functions.
+const headSuites = `select ` + suiteSelect + `,
+		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt), false),
+		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt)
+			and ci_suite_short(check_suite_id, latest_check_runs_count), false)
+	from ci_check_suites
 	where check_suite_id = any($3) or (lower(repo) = lower($1) and head_sha = $2) order by check_suite_id`
+
+// heldSuite is a row of headSuites: the suite's row with its current and short (Suite).
+type heldSuite struct {
+	suiteRow
+	current, short bool
+}
+
+func (r *heldSuite) scanTargets() []any {
+	return append(r.suiteRow.scanTargets(), &r.current, &r.short)
+}
 
 // suiteAttempts reads the workflow-run attempts whose own check_suite_id is one of $1
 // (ci_workflow_runs_suite).
@@ -258,10 +222,10 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //     workflow-run attempt of the suite the record holds is not completed, else GapSuiteMissing);
 //   - a GitHub Actions suite with no workflow-run attempt, or whose attempts do not run from 1
 //     without a hole (the run keeps its newest 100, so a suite holding 100 counts from its oldest);
-//   - a suite held but not completed by its newest attempt (CurrentCompletion), where it is GitHub
+//   - a suite held but not completed by its newest attempt (Suite.Current), where it is GitHub
 //     Actions' or names no App, or a stored run names it: GapSuiteMissing where that attempt is
 //     stored completed, else GapSuiteRunning;
-//   - a suite completed by its newest attempt and short of its runs (ShortOf);
+//   - a suite completed by its newest attempt and short of its runs (Suite.Short);
 //   - a suite stored from a marker with no read since, or gone;
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
 //   - at an open pull request's current head or a merge-group head, a status context last stored
@@ -339,13 +303,17 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return head, nil
 }
 
+// headGaveUp reads the objects of head $2 of repository $1 whose repair gave up. It reads only that
+// head's rows of the record (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows).
+const headGaveUp = `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
+	where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
+	order by kind, object_id, object_name`
+
 // readGaveUp adds a GapRepairGaveUp gap for each object of the head whose repair gave up: a status
 // context touches its own name; a run its own name where the head holds it named, else its suite's
 // names; any other object its suite's names, or every name where it names no suite.
 func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string, held []runRow) error {
-	rows, err := q.Query(ctx, `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
-		where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
-		order by kind, object_id, object_name`, repo, sha)
+	rows, err := q.Query(ctx, headGaveUp, repo, sha)
 	if err != nil {
 		return err
 	}
@@ -370,7 +338,7 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 // readSuites reads the suites of the head, their attempts and its runs' placements, and adds the
 // suites' gaps (Read). named are the suite ids its named runs name, sorted.
 func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string, named, runIDs []int64, newest *position) error {
-	suites, err := collect(ctx, q, headSuites, func(r *suiteRow) []any { return r.scanTargets() }, repo, sha, named)
+	suites, err := collect(ctx, q, headSuites, func(r *heldSuite) []any { return r.scanTargets() }, repo, sha, named)
 	if err != nil {
 		return err
 	}
@@ -413,7 +381,9 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone})
 		}
 		if r.Status != "" {
-			h.Suites = append(h.Suites, r.suite(bySuite[r.ID]))
+			suite := r.suite(bySuite[r.ID])
+			suite.Current, suite.Short = r.current, r.short
+			h.Suites = append(h.Suites, suite)
 		}
 	}
 	for _, id := range named {
@@ -443,11 +413,11 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 			}
 		}
 		switch {
-		case !CurrentCompletion(s, *h):
+		case !s.Current:
 			if s.canHold() || slices.Contains(named, s.ID) {
 				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: s.notCurrentReason()})
 			}
-		case ShortOf(s, *h):
+		case s.Short:
 			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteShort})
 		}
 	}

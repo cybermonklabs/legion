@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "githubreads",
-    srcs = ["githubreads.go"],
+    srcs = [
+        "budget.go",
+        "githubreads.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -13,7 +16,10 @@ go_library(
 
 go_test(
     name = "githubreads_test",
-    srcs = ["githubreads_test.go"],
+    srcs = [
+        "budget_test.go",
+        "githubreads_test.go",
+    ],
     embed = [":githubreads"],
     deps = [
         "//packages/envoy/githubrate",

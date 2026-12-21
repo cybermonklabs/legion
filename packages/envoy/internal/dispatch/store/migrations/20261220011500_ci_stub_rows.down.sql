@@ -29,5 +29,6 @@ drop function ci_suite_short(bigint, integer);
 drop function ci_suite_current(bigint, timestamptz, smallint);
 drop function ci_suite_newest_attempt(bigint);
 alter table ci_check_runs drop constraint ci_check_runs_whole, drop column stub;
-alter table ci_check_suites drop constraint ci_check_suites_whole, drop column stub;
-alter table ci_workflow_runs drop constraint ci_workflow_runs_whole, drop column stub, drop column gone;
+alter table ci_check_suites drop constraint ci_check_suites_whole, drop column stub, drop column ok_read_at;
+alter table ci_workflow_runs drop constraint ci_workflow_runs_whole, drop column stub, drop column gone,
+    drop column ok_read_at;

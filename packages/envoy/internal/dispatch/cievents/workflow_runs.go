@@ -136,11 +136,13 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 			continue
 		}
 		if !found && !next.Stub {
-			// Keeping the newest attempts also deletes the run's attempt-0 stub, the read of a run whose
-			// attempt was unknown (need 8), which this stored attempt answers.
-			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and run_attempt < (
+			// The stored attempt answers the run's attempt-0 stub, the read of a run whose attempt was
+			// unknown (need 8), so that stub goes. Past maxAttempts stored attempts, every attempt older
+			// than the newest maxAttempts goes too; below that a lower attempt's stub, need 7's read of
+			// a missing attempt, stays.
+			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and (run_attempt = 0 and stub or run_attempt < (
 				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
-					order by run_attempt desc limit $2) newest)`, in.run, maxAttempts); err != nil {
+					order by run_attempt desc limit $2) newest having count(*) >= $2))`, in.run, maxAttempts); err != nil {
 				return Applied{}, fmt.Errorf("cievents: keep the newest %d attempts of workflow run %d: %w", maxAttempts, in.run, err)
 			}
 		}
@@ -191,20 +193,20 @@ type attemptRow struct {
 // attemptColumns are ci_workflow_runs's columns in attemptRow's order (values).
 const attemptColumns = `run_id, run_attempt, repo, head_sha, check_suite_id, path, event, head_branch, on_default_branch,
 	status, conclusion, run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
-	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone`
+	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at`
 
 // attemptSelect reads attemptColumns into attemptRow's order (scanTargets), a stub's null state as
 // empty.
 const attemptSelect = `run_id, run_attempt, repo, head_sha, coalesce(check_suite_id, 0), coalesce(path, ''),
 	coalesce(event, ''), head_branch, on_default_branch, coalesce(status, ''), conclusion, run_started_at,
 	coalesce(updated_at, 'epoch'), first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
-	read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone`
+	read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at`
 
 // upsertAttempt writes a row whole; its last argument says whether the apply read the row for
 // update (upsertRun says why).
 const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-		$24, $25)
+		$24, $25, $26)
 	on conflict (run_id, run_attempt) do update set repo = excluded.repo, head_sha = excluded.head_sha,
 		check_suite_id = excluded.check_suite_id, path = excluded.path, event = excluded.event,
 		head_branch = excluded.head_branch, on_default_branch = excluded.on_default_branch, status = excluded.status,
@@ -213,14 +215,14 @@ const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
 		last_delivery_at = excluded.last_delivery_at, last_message_at = excluded.last_message_at,
 		read_at = excluded.read_at, read_status = excluded.read_status, read_phase = excluded.read_phase,
 		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
-		stub = excluded.stub, gone = excluded.gone
-	where $26::boolean`
+		stub = excluded.stub, gone = excluded.gone, ok_read_at = excluded.ok_read_at
+	where $27::boolean`
 
 func (r *attemptRow) scanTargets() []any {
 	return []any{&r.RunID, &r.Attempt, &r.Repo, &r.HeadSHA, &r.CheckSuiteID, &r.Path, &r.Event, &r.HeadBranch,
 		&r.OnDefaultBranch, &r.Status, &r.Conclusion, &r.RunStartedAt, &r.UpdatedAt, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
-		&r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.Gone}
+		&r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.Gone, &r.OKReadAt}
 }
 
 // values are the row's columns in attemptColumns' order; a stub's state columns are null.
@@ -228,7 +230,7 @@ func (r *attemptRow) values() []any {
 	values := []any{r.RunID, r.Attempt, r.Repo, r.HeadSHA, r.CheckSuiteID, r.Path, r.Event, r.HeadBranch,
 		r.OnDefaultBranch, r.Status, r.Conclusion, r.RunStartedAt, r.UpdatedAt, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq, r.StreamEpoch, r.Delivery,
-		r.Stub, r.Gone}
+		r.Stub, r.Gone, r.OKReadAt}
 	if r.Stub {
 		// check_suite_id, path, event, status and updated_at.
 		for _, i := range []int{4, 5, 6, 9, 12} {

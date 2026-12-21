@@ -30,7 +30,9 @@ func init() { Register(StatusHandler()) }
 //
 //   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
 //     then GitHub's status id) replaces the row whole, its creator included: no earlier creator
-//     carries over. An answer carries the list's ids, so it is ordered as a delivery is.
+//     carries over. The backfill's answer carries the REST list's ids, so it is ordered as a delivery
+//     is. The marker repair's answer is GitHub's GraphQL read, which gives no id: at the held
+//     status's created_at, one begun at or after the held position replaces it and keeps its id.
 //   - The creator is a delivery's sender or the status list's creator; GitHub's ghost placeholder,
 //     or none, is an unknown creator, both columns null.
 //   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
@@ -371,7 +373,14 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		next.statusState = newest
 		in.observe(&next.rowFacts, true)
 	default:
-		switch cievidence.CompareStatus(held.status(in.context), newest.status(in.context)) {
+		order := cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
+		if in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
+			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
+			// GitHub's GraphQL read gives no status id: at an equal created_at, an answer begun at or
+			// after the held position is the newer read, and the held id stays (plan §5).
+			newest.StatusID, order = held.StatusID, cievidence.Newer
+		}
+		switch order {
 		case cievidence.Newer:
 			next.statusState = newest
 			in.observe(&next.rowFacts, !next.BodyOmitted)

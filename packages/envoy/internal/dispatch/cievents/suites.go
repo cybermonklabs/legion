@@ -145,19 +145,19 @@ type suiteRow struct {
 const suiteColumns = `check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion, head_branch,
 	latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, body_omitted, gone, first_stored_at,
 	first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery,
-	stub`
+	stub, ok_read_at`
 
 // suiteSelect reads suiteColumns into suiteRow's order (scanTargets), a stub's null state as empty.
 const suiteSelect = `check_suite_id, coalesce(repository_id, 0), repo, head_sha, coalesce(app_id, 0), coalesce(app_slug, ''),
 	coalesce(status, ''), conclusion, head_branch, latest_check_runs_count, coalesce(lists_pull_request, false),
 	coalesce(updated_at, 'epoch'), completed_attempt, body_omitted, gone, first_stored_at, first_delivery_at,
-	last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub`
+	last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, ok_read_at`
 
 // upsertSuite writes a row whole; its last argument says whether the apply read the row for update
 // (upsertRun says why).
 const upsertSuite = `insert into ci_check_suites (` + suiteColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26)
+		$22, $23, $24, $25, $26, $27)
 	on conflict (check_suite_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		status = excluded.status, conclusion = excluded.conclusion, head_branch = excluded.head_branch,
@@ -167,14 +167,14 @@ const upsertSuite = `insert into ci_check_suites (` + suiteColumns + `)
 		first_delivery_at = excluded.first_delivery_at, last_delivery_at = excluded.last_delivery_at,
 		last_message_at = excluded.last_message_at, read_at = excluded.read_at, read_status = excluded.read_status,
 		read_phase = excluded.read_phase, stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch,
-		delivery = excluded.delivery, stub = excluded.stub
-	where $27::boolean`
+		delivery = excluded.delivery, stub = excluded.stub, ok_read_at = excluded.ok_read_at
+	where $28::boolean`
 
 func (r *suiteRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.AppID, &r.AppSlug, &r.Status, &r.Conclusion,
 		&r.HeadBranch, &r.LatestRuns, &r.ListsPullRequest, &r.UpdatedAt, &r.CompletedAttempt, &r.BodyOmitted, &r.Gone,
 		&r.FirstStoredAt, &r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus,
-		&r.ReadPhase, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub}
+		&r.ReadPhase, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.OKReadAt}
 }
 
 // values are the row's columns in suiteColumns' order; a stub's state columns are null.
@@ -182,7 +182,7 @@ func (r *suiteRow) values() []any {
 	values := []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.AppID, r.AppSlug, r.Status, r.Conclusion, r.HeadBranch,
 		r.LatestRuns, r.ListsPullRequest, r.UpdatedAt, r.CompletedAttempt, r.BodyOmitted, r.Gone, r.FirstStoredAt,
 		r.FirstDeliveryAt, r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq,
-		r.StreamEpoch, r.Delivery, r.Stub}
+		r.StreamEpoch, r.Delivery, r.Stub, r.OKReadAt}
 	if r.Stub {
 		// repository_id, app_id, app_slug, status, lists_pull_request and updated_at.
 		for _, i := range []int{1, 4, 5, 6, 10, 11} {
@@ -233,8 +233,8 @@ func factsEqual(a, b rowFacts) bool {
 	return a.FirstStoredAt.Equal(b.FirstStoredAt) && instant(a.FirstDeliveryAt) == instant(b.FirstDeliveryAt) &&
 		instant(a.LastDeliveryAt) == instant(b.LastDeliveryAt) && a.LastMessageAt.Equal(b.LastMessageAt) &&
 		instant(a.ReadAt) == instant(b.ReadAt) && deref32(a.ReadStatus) == deref32(b.ReadStatus) &&
-		derefText(a.ReadPhase) == derefText(b.ReadPhase) && a.StreamSeq == b.StreamSeq && a.StreamEpoch == b.StreamEpoch &&
-		a.Delivery == b.Delivery
+		derefText(a.ReadPhase) == derefText(b.ReadPhase) && instant(a.OKReadAt) == instant(b.OKReadAt) &&
+		a.StreamSeq == b.StreamSeq && a.StreamEpoch == b.StreamEpoch && a.Delivery == b.Delivery
 }
 
 func deref32(p *int32) int64 {

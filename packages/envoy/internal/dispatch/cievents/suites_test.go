@@ -107,8 +107,8 @@ func TestAStaleAttemptChangesNothingAndANewAttemptQueuesTheSuiteAgain(t *testing
 	applyEach(t, pool, one.delivery(t, seq.take()), runDelivery(t, 70021, 7002, sha, "build", stamp(20), stamp(30), seq.take()),
 		newTestSuite(7002, sha, 1, stamp(40)).delivery(t, seq.take()))
 	head := readHead(t, pool, testRepo, sha)
-	if suite := mustSuite(t, head, 7002); !CurrentCompletion(suite, head) || !head.Whole() {
-		t.Fatalf("a suite completed by its one attempt = current %t, whole %t (%s); want both", CurrentCompletion(suite, head), head.Whole(), gapText(head))
+	if suite := mustSuite(t, head, 7002); !suite.Current || !head.Whole() {
+		t.Fatalf("a suite completed by its one attempt = current %t, whole %t (%s); want both", suite.Current, head.Whole(), gapText(head))
 	}
 
 	two := newTestAttempt(9002, 2, 7002, sha, stamp(100))
@@ -116,8 +116,8 @@ func TestAStaleAttemptChangesNothingAndANewAttemptQueuesTheSuiteAgain(t *testing
 	applyEach(t, pool, two.delivery(t, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	suite := mustSuite(t, head, 7002)
-	if CurrentCompletion(suite, head) || suite.NewestAttempt != 2 {
-		t.Fatalf("after attempt 2 queued the suite = current %t, newest attempt %d; want running again at attempt 2", CurrentCompletion(suite, head), suite.NewestAttempt)
+	if suite.Current || suite.NewestAttempt != 2 {
+		t.Fatalf("after attempt 2 queued the suite = current %t, newest attempt %d; want running again at attempt 2", suite.Current, suite.NewestAttempt)
 	}
 	if gap, ok := head.Touched("build"); !ok || gap.Reason != GapSuiteRunning || gap.SuiteID != 7002 {
 		t.Fatalf("after attempt 2 queued Touched(build) = %+v, %t; want suite 7002's running gap", gap, ok)

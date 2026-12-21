@@ -126,6 +126,15 @@ func (c *Client) buildREST() error {
 					return nil, held
 				}
 			}
+		}
+		// Each round trip, a redirect's included, is a request the caller's budget pays for.
+		if err := githubreads.Spend(call.caller); err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
+		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}

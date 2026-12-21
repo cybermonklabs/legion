@@ -47,13 +47,19 @@
 -- heads of a workflow run stored in the last 30 days, never a former head of an open pull request.
 -- Need 10 is of any head. An object that is gone is no need's.
 --
--- Its shared parts are not materialized, so a reader of one head's needs (cievents.Read's gave-up
--- gap) reads only that head's rows through the record's head indexes.
+-- Its shared parts are not materialized, and each DISTINCT ON key names the head first, so a reader
+-- of one head's needs (cievents.Read's gave-up gap) reads only that head's rows through the
+-- record's head indexes: Postgres moves the head filter into a DISTINCT ON subquery only where its
+-- keys name every column the filter does (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A
+-- suite or a run belongs to one head, so the head in the key changes no row, but for an id stored
+-- under two spellings of a repository name, which gives one row a spelling; the step and the
+-- reader lower the name and keep one.
 --
--- Three functions give the suite facts the needs share, as cievents.ShortOf counts them:
--- ci_suite_newest_attempt, the newest workflow-run attempt naming the suite; ci_suite_current,
--- whether the suite's completion is its newest attempt's; and ci_suite_short, whether a completed
--- suite holds fewer check runs of its newest attempt than its latest_check_runs_count.
+-- Three functions give the suite facts the needs share, and the record's reader serves the same
+-- two (cievents.Suite.Current and Short), so one rule decides both: ci_suite_newest_attempt, the
+-- newest workflow-run attempt naming the suite; ci_suite_current, whether the suite's completion is
+-- its newest attempt's; and ci_suite_short, whether a completed suite holds fewer check runs of its
+-- newest attempt than its latest_check_runs_count.
 --
 -- Columns dropped to nullable, not valid checks, a column with a constant default, functions and a
 -- view: catalog changes alone, reading and rewriting no row. The release before this one writes no
@@ -70,6 +76,14 @@ alter table ci_check_suites add column stub boolean not null default false;
 alter table ci_workflow_runs
     add column stub boolean not null default false,
     add column gone boolean not null default false;
+
+-- ok_read_at: the read time of the newest repair answer GitHub answered 200 about the object.
+-- read_at and read_status hold the newest read whatever its status, which the repair's waits need;
+-- a completion's proof time needs the newest read that held it, which a later failed read must not
+-- erase (the need origins below).
+alter table ci_check_suites add column ok_read_at timestamptz;
+
+alter table ci_workflow_runs add column ok_read_at timestamptz;
 
 -- A stub holds no state of its object: these columns are null on a stub alone (the checks below).
 -- squawk-ignore ban-drop-not-null
@@ -145,7 +159,7 @@ $$;
 -- Whether suite, completed with latest check runs, holds fewer check runs of its newest attempt
 -- (plan D5): every run the record holds where the newest attempt is 1 or none, else the runs placed
 -- in the newest attempt: by its workflow_job row's attempt, else by a listing's answer
--- (listed_attempt), as cievents.Head.Placed places them.
+-- (listed_attempt), as cievents.Head.Placed places them for the record's reader.
 create function ci_suite_short(suite bigint, latest integer) returns boolean language sql stable as $$
     select latest > count(*)
     from ci_check_runs r
@@ -190,8 +204,9 @@ held_runs as not materialized (
     from askable a
     join ci_check_runs r on lower(r.repo) = a.repo and r.head_sha = a.head_sha
 ),
--- A completed object's proof time is the newest delivery or 200 answer that holds it, else the
--- message that stored it first: a failed read never moves it.
+-- A completed object's proof time is the newest delivery or 200 answer that holds it
+-- (last_delivery_at, ok_read_at), else the message that stored it first. A failed read moves
+-- read_at and read_status alone, so it never moves the proof time.
 -- 1: a run not completed while its suite's current completion, or its suite's newest attempt's,
 -- was stored by a message published after the run's first time. Origin: the earliest such proof.
 need1 as (
@@ -201,13 +216,13 @@ need1 as (
     from held_runs r
     cross join lateral (
         select min(proof.at) as origin from (
-            select coalesce(greatest(s.last_delivery_at, case when s.read_status = 200 then s.read_at end),
+            select coalesce(greatest(s.last_delivery_at, s.ok_read_at),
                 s.first_stored_at) as at
             from ci_check_suites s
             where s.check_suite_id = r.check_suite_id and not s.stub and s.status = 'completed'
                 and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
             union all
-            select coalesce(greatest(w.last_delivery_at, case when w.read_status = 200 then w.read_at end),
+            select coalesce(greatest(w.last_delivery_at, w.ok_read_at),
                 w.first_stored_at)
             from ci_workflow_runs w
             where w.check_suite_id = r.check_suite_id and not w.stub and w.status = 'completed'
@@ -220,18 +235,18 @@ need1 as (
 -- The GitHub Actions suites a held run names, with the suite's row or stub where the record holds
 -- one.
 named_suites as not materialized (
-    select distinct on (r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+    select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
         coalesce(r.first_delivery_at, r.first_stored_at) as named_at
     from held_runs r
     where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
-    order by r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+    order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
 ),
 -- 2: such a suite the record lacks (no row or a stub), holds not completed, or holds completed by
 -- an attempt older than its newest, while its newest attempt's workflow run is stored completed.
 -- Origin: that workflow run's proof time.
 need2 as (
     select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 2,
-        coalesce(greatest(w.last_delivery_at, case when w.read_status = 200 then w.read_at end), w.first_stored_at),
+        coalesce(greatest(w.last_delivery_at, w.ok_read_at), w.first_stored_at),
         s.read_at, s.read_status, coalesce(s.gone, false), true, 1
     from named_suites n
     left join ci_check_suites s on s.check_suite_id = n.suite_id
@@ -252,7 +267,7 @@ held_suites as not materialized (
 need3 as (
     select 'suite_runs'::text, s.check_suite_id, ''::text, s.repo, s.head_sha, s.check_suite_id,
         greatest(ci_suite_newest_attempt(s.check_suite_id), 1), 3,
-        coalesce(greatest(s.last_delivery_at, case when s.read_status = 200 then s.read_at end), s.first_stored_at),
+        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         listing.read_at, listing.read_status, s.gone, coalesce(s.app_id, 0) in (0, 15368),
         greatest(1, (s.latest_check_runs_count + 99) / 100)
     from held_suites s
@@ -323,9 +338,9 @@ need7 as (
         coalesce(above.check_suite_id, 0), k.attempt, 7, above.at, stub.read_at, stub.read_status,
         coalesce(stub.gone, false), true, 1
     from (
-        select distinct on (w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
+        select distinct on (w.repo, w.head_sha, w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
         from held_attempts w
-        order by w.run_id, w.run_attempt desc
+        order by w.repo, w.head_sha, w.run_id, w.run_attempt desc
     ) newest
     cross join lateral generate_series(greatest(1, newest.run_attempt - 99), newest.run_attempt - 1) as k (attempt)
     cross join lateral (
@@ -342,7 +357,7 @@ need7 as (
 -- Origin: the completion's proof time. Its reads are the attempt-0 stub's.
 need8 as (
     select 'workflow_run'::text, n.run_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0, 8,
-        coalesce(greatest(s.last_delivery_at, case when s.read_status = 200 then s.read_at end), s.first_stored_at),
+        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         stub.read_at, stub.read_status, coalesce(stub.gone, false), true, 1
     from held_suites s
     cross join lateral (
@@ -382,12 +397,12 @@ need9 as (
         coalesce(s.last_delivery_at, n.named_at), s.read_at, s.read_status,
         coalesce(s.gone, false), true, 1
     from (
-        select distinct on (r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+        select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
             coalesce(r.first_delivery_at, r.first_stored_at) as named_at
         from quiet_heads q
         join ci_check_runs r on lower(r.repo) = q.repo and r.head_sha = q.head_sha
         where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
-        order by r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+        order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
     ) n
     left join ci_check_suites s on s.check_suite_id = n.suite_id
     where s.check_suite_id is null or s.stub
@@ -396,7 +411,7 @@ need9 as (
 -- attempt's, at any head. Origin: the completion's proof time.
 need10 as (
     select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, s.check_suite_id, w.run_attempt, 10,
-        coalesce(greatest(s.last_delivery_at, case when s.read_status = 200 then s.read_at end), s.first_stored_at),
+        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         w.read_at, w.read_status, w.gone, coalesce(s.app_id, 0) in (0, 15368), 1
     from ci_workflow_runs w
     join ci_check_suites s on s.check_suite_id = w.check_suite_id and not s.stub
