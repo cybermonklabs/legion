@@ -110,41 +110,155 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 }
 
 // Observe records a tracked delivery, by GitHub's delivery GUID, when the merge-state store is
-// ready. A delivery whose GUID a record already holds owes that record nothing again, and renews
-// the GUID (Record.trigger): GitHub sends a redelivery under the delivery's own GUID.
+// ready. GitHub sends a redelivery under the delivery's own GUID, and each delivery is applied to a
+// record at most once, in this order of writes:
+//
+//  1. A receipt of the delivery (receiptKey) that has not outlived receiptLifetime says every record
+//     the delivery reached has it: the repeat renews the receipt and writes no record.
+//  2. Otherwise each record the delivery reaches takes it in one compare-and-swap write that holds
+//     both its effect and its token (Record.InFlight; take). A record that holds the token already,
+//     or whose read finds the receipt written meanwhile, owes nothing again.
+//  3. Once every record took it, the listener writes the receipt, which the bucket removes
+//     receiptLifetime after it is written (Bucket.PutExpiring).
+//
+// A crash before a record's write leaves that record to the repeat GitHub sends, and a crash after
+// it leaves the token there, so a repeat owes that record nothing; a crash before the receipt costs
+// the repeat only the record writes that renew the tokens. A record drops a token at its next
+// delivery once the receipt exists (settle). The error of any write fails the delivery, so GitHub's
+// redelivery finishes it. An empty GUID names no delivery: it is applied every time, and leaves no
+// token and no receipt.
 func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
 	}
-	if trigger.pull.Number == "" {
-		return l.basePushed(ctx, delivery, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+	now := l.now()
+	token := ""
+	if delivery != "" {
+		token = deliveryToken(delivery)
+		if taken, err := l.received(token, now); err != nil || taken {
+			if err != nil {
+				return err
+			}
+			return l.receive(token, now)
+		}
 	}
-	if trigger.closed {
-		return l.closePushed(delivery, trigger.pull, trigger.base, trigger.merged)
+	var reached bool
+	var err error
+	switch {
+	case trigger.pull.Number == "":
+		reached, err = l.basePushed(ctx, token, now, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+	case trigger.closed:
+		reached, err = l.closePushed(token, now, trigger.pull, trigger.base, trigger.merged)
+	default:
+		reached, err = l.headPushed(token, now, trigger.pull, trigger.base)
 	}
-	return l.headPushed(delivery, trigger.pull, trigger.base)
+	if err != nil || !reached || token == "" {
+		return err
+	}
+	return l.receive(token, now)
+}
+
+// received reports whether the receipt of the delivery whose token is token says the delivery was
+// applied: it exists and the listener took the delivery no more than receiptLifetime before now.
+func (l *Listener) received(token string, now time.Time) (bool, error) {
+	value, _, err := l.Bucket.Get(receiptKey(token))
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the merge-state receipt %s: %w", receiptKey(token), err)
+	}
+	var receipt Receipt
+	if err := json.Unmarshal(value, &receipt); err != nil {
+		return false, fmt.Errorf("decode the merge-state receipt %s: %w", receiptKey(token), err)
+	}
+	return ms(now)-receipt.At <= receiptLifetime.Milliseconds(), nil
+}
+
+// receive writes the receipt of the delivery whose token is token, taken at now, to last
+// receiptLifetime.
+func (l *Listener) receive(token string, now time.Time) error {
+	value, err := json.Marshal(Receipt{At: ms(now)})
+	if err != nil {
+		return err
+	}
+	if err := l.Bucket.PutExpiring(receiptKey(token), value, receiptLifetime); err != nil {
+		return fmt.Errorf("write the merge-state receipt %s: %w", receiptKey(token), err)
+	}
+	return nil
+}
+
+// take has r take the delivery whose token is token at now, in the write that applies the
+// delivery's effect, and reports whether r owes the effect. A record that holds the token owes
+// nothing and renews the token's time, which the write keeps. A record whose receipt exists owes
+// nothing and is not written (ErrUnchanged): the receipt is read after the record, so a record
+// that lacks the token while the receipt is missing has never taken the delivery, since a token
+// goes only once the receipt exists. An empty token is always owed and kept nowhere.
+func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
+	if token == "" {
+		return true, nil
+	}
+	if at, held := r.InFlight[token]; held {
+		r.InFlight[token] = max(at, ms(now))
+		return false, nil
+	}
+	if taken, err := l.received(token, now); err != nil || taken {
+		if err != nil {
+			return false, err
+		}
+		return false, ErrUnchanged
+	}
+	if err := l.settle(r, now); err != nil {
+		return false, err
+	}
+	if r.InFlight == nil {
+		r.InFlight = map[string]int64{}
+	}
+	r.InFlight[token] = ms(now)
+	return true, nil
+}
+
+// settle drops each token of r whose delivery is done: its receipt exists, or the listener last
+// took it more than receiptLifetime before now, past which GitHub sends it no more.
+func (l *Listener) settle(r *Record, now time.Time) error {
+	for token, at := range r.InFlight {
+		if ms(now)-at > receiptLifetime.Milliseconds() {
+			delete(r.InFlight, token)
+			continue
+		}
+		taken, err := l.received(token, now)
+		if err != nil {
+			return err
+		}
+		if taken {
+			delete(r.InFlight, token)
+		}
+	}
+	return nil
 }
 
 // retiredNow reports whether p is a merged pull request whose record the scan retired (retired). A
 // merged pull request takes no push, reopen or second close, so a delivery of it that comes after
-// is a repeat GitHub sent again, whose GUID left with the record, and owes no read.
+// is a repeat GitHub sent again, whose token left with the record, and owes no read.
 func (l *Listener) retiredNow(p PullRequest) bool {
 	l.retiredMu.Lock()
 	defer l.retiredMu.Unlock()
 	return l.retired[p]
 }
 
-// headPushed retains a known trigger, and enables its read only while a session subscribes.
-func (l *Listener) headPushed(delivery string, p PullRequest, base string) error {
+// headPushed retains a known trigger, and enables its read only while a session subscribes. It
+// reports whether a record took the delivery (take).
+func (l *Listener) headPushed(token string, now time.Time, p PullRequest, base string) (bool, error) {
 	if l.retiredNow(p) {
-		return nil
+		return false, nil
 	}
 	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
+	reached := false
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
-		if !r.trigger(delivery, now) {
-			return nil // a repeat owes no read; the write keeps its GUID's renewed time
+		reached = true
+		if owed, err := l.take(r, token, now); err != nil || !owed {
+			return err
 		}
 		r.Owe(base)
 		until := now
@@ -156,19 +270,20 @@ func (l *Listener) headPushed(delivery string, p PullRequest, base string) error
 		r.ClosedAt, r.Merged = 0, false
 		return nil
 	})
-	return err
+	return reached, err
 }
 
 // closePushed blocks stale standing copies, without reading GitHub for an unsubscribed pull request.
-func (l *Listener) closePushed(delivery string, p PullRequest, base string, merged bool) error {
+func (l *Listener) closePushed(token string, now time.Time, p PullRequest, base string, merged bool) (bool, error) {
 	if l.retiredNow(p) {
-		return nil
+		return false, nil
 	}
 	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
+	reached := false
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
-		if !r.trigger(delivery, now) {
-			return nil
+		reached = true
+		if owed, err := l.take(r, token, now); err != nil || !owed {
+			return err
 		}
 		r.Owe(base)
 		r.PullRequest = p
@@ -183,26 +298,27 @@ func (l *Listener) closePushed(delivery string, p PullRequest, base string, merg
 		r.InterestUntil = ms(until)
 		return nil
 	})
-	return err
+	return reached, err
 }
 
 // basePushed retains a trigger for each known, open pull request on this base. Without a
 // subscriber the interest lease expires immediately: its next session must refresh before copying.
-func (l *Listener) basePushed(ctx context.Context, delivery, owner, repo, branch string) error {
+func (l *Listener) basePushed(ctx context.Context, token string, now time.Time, owner, repo, branch string) (bool, error) {
 	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
 	if err != nil {
-		return err
+		return false, err
 	}
+	reached := false
 	var errs []error
 	for _, r := range recs {
 		if r.Closed || (r.Base != "" && r.Base != branch) {
 			continue
 		}
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
-		now := l.now()
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
-			if !r.trigger(delivery, now) {
-				return nil
+			reached = true
+			if owed, err := l.take(r, token, now); err != nil || !owed {
+				return err
 			}
 			r.Owe("")
 			until := now
@@ -215,7 +331,7 @@ func (l *Listener) basePushed(ctx context.Context, delivery, owner, repo, branch
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return reached, errors.Join(errs...)
 }
 
 // RefreshSubscribed owes a fresh read of each retained canonical record with a subscriber. Startup calls it
@@ -315,13 +431,15 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 		if err != nil || !r.prunable(now) {
 			return err
 		}
+		if err := l.settle(&r, now); err != nil {
+			return err
+		}
 		if !r.TopicOnly && !r.Merged {
 			// A closed pull request can reopen. Retire transient read state, never its sent
-			// identities nor the GUIDs GitHub can still redeliver (Record.Triggers), which a later
-			// close's redelivery meets; clearing ClosedAt makes this compaction idempotent.
+			// identities nor the tokens of deliveries still in flight (Record.InFlight), which a
+			// later close's redelivery meets; clearing ClosedAt makes this compaction idempotent.
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
-				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, Triggers: r.Triggers}
-			compact.expireTriggers(now)
+				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, InFlight: r.InFlight}
 			value, err = json.Marshal(compact)
 			if err != nil {
 				return err
@@ -331,6 +449,11 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 				continue
 			}
 			return err
+		}
+		if len(r.InFlight) != 0 {
+			// A delivery the record took has no receipt yet: the record stays, so GitHub's
+			// redelivery finds the token, and a later scan retires it.
+			return nil
 		}
 		err = l.Bucket.Delete(key, revision)
 		if bus.IsCASConflict(err) {

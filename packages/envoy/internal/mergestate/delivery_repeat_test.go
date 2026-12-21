@@ -12,8 +12,8 @@ import (
 // GitHub sends a redelivery under the delivery's own GUID (X-GitHub-Delivery), and the webhook
 // listener tells the merge state of it as it told it of the first: a person's redelivery of one
 // GitHub logged OK, or the redelivery sweep's, which lists failed attempts alone and so asks again
-// for a delivery a person redelivered first. A repeated delivery owes no second read: the record
-// keeps the GUIDs of the deliveries that owed it one (Record.Triggers), and Dispatch's reader reads
+// for a delivery a person redelivered first. A repeated delivery owes no second read: the listener
+// keeps a receipt of each delivery it applied (Listener.Observe), and Dispatch's reader reads
 // GitHub's `mergeable` once per trigger. Here a pull request's synchronize is told twice under one
 // GUID, then once under another: the record owes two reads (OwedSeq 2), not three.
 func TestARepeatedPullRequestDeliveryOwesNoSecondRead(t *testing.T) {
@@ -213,8 +213,8 @@ func TestARedeliveredCloseOwesNoReadAfterTheScanCompactedItsRecord(t *testing.T)
 		if err := l.Scan(); err != nil {
 			t.Fatal(err)
 		}
-		if compacted, _ := readRecord(t, b, testPR); !compacted.Closed || compacted.ClosedAt != 0 || len(compacted.Triggers) != 0 {
-			t.Fatalf("the scan at 60 days left the record closed %t, ClosedAt %d and %d GUIDs; want it compacted, with no GUID: the close's, 57 days old, is past GitHub's three days", compacted.Closed, compacted.ClosedAt, len(compacted.Triggers))
+		if compacted, _ := readRecord(t, b, testPR); !compacted.Closed || compacted.ClosedAt != 0 || len(compacted.InFlight) != 0 {
+			t.Fatalf("the scan at 60 days left the record closed %t, ClosedAt %d and %d tokens; want it compacted, with no token: the close's is done, and 57 days past GitHub's three days", compacted.Closed, compacted.ClosedAt, len(compacted.InFlight))
 		}
 	})
 	t.Run("a later close after a reopen the listener never took meets the compaction", func(t *testing.T) {
@@ -252,8 +252,11 @@ func TestARedeliveredCloseOwesNoReadAfterTheScanCompactedItsRecord(t *testing.T)
 		if !compacted.Closed || compacted.ClosedAt != 0 {
 			t.Fatalf("UNKNOWN: the scan at 60 days did not compact the record: %+v", compacted)
 		}
-		if len(compacted.Triggers) != 1 {
-			t.Errorf("the compaction kept %d GUIDs, want 1: the later close's, which GitHub can still redeliver, and not the first close's, 60 days old", len(compacted.Triggers))
+		if len(compacted.InFlight) != 0 {
+			t.Errorf("the compaction kept %d tokens, want none: both closes have their receipts", len(compacted.InFlight))
+		}
+		if _, _, err := b.Get(receiptKey(deliveryToken("guid-close-2"))); err != nil {
+			t.Fatalf("UNKNOWN: the later close has no receipt to meet its redelivery: %v", err)
 		}
 		now = laterClose.Add(25 * time.Hour)
 		if age := now.Sub(laterClose); age >= 72*time.Hour {
@@ -324,8 +327,9 @@ func TestARedeliveryRenewsItsGUIDForThreeMoreDays(t *testing.T) {
 	}
 }
 
-// A record forgets a GUID once GitHub can no longer redeliver it, so it holds the GUIDs of its last
-// three days alone. Here a synchronize comes four days after another: the record holds one GUID.
+// A record drops a delivery's token at its next delivery once the token's receipt exists, so it
+// holds the deliveries still in flight alone. Here a synchronize comes four days after another: the
+// record holds the later one's token alone.
 func TestARecordForgetsAGUIDGitHubCanNoLongerRedeliver(t *testing.T) {
 	start := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 	now := start
@@ -338,80 +342,22 @@ func TestARecordForgetsAGUIDGitHubCanNoLongerRedeliver(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if r, _ := readRecord(t, b, testPR); r.OwedSeq != 2 || len(r.Triggers) != 1 {
-		t.Fatalf("two synchronizes four days apart owe %d reads and leave %d GUIDs, want 2 reads and 1 GUID", r.OwedSeq, len(r.Triggers))
-	}
-}
-
-// A record keeps at most triggerMemory GUIDs, and at that cap it still fits the bucket's value: the
-// bucket sets no max value size, so the hub's max_payload of 1 MiB bounds it. The cap holds four
-// times the busiest three days measured, 709 pushes to legion's main. Here a pull request takes
-// triggerMemory+1 synchronizes of GitHub's 36-byte GUIDs a minute apart, within three days: the
-// record keeps all of the first 2,836, then drops the first past the cap, and its GUIDs take at most
-// 53 bytes each, a quarter of 1 MiB at most for the whole record. A repeat of a kept GUID owes no
-// read, and of the dropped one owes one.
-func TestARecordKeepsAtMostTriggerMemoryGUIDsAndFitsItsValue(t *testing.T) {
-	t.Parallel()
-	start := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
-	now := start
-	l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
-	l.Now = func() time.Time { return now }
-	sync := pullRequestBody("synchronize", "open", "main")
-	observe := func(guid string) Record {
-		t.Helper()
-		if err := l.Observe(context.Background(), guid, "pull_request", sync); err != nil {
-			t.Fatalf("delivery %s: %v", guid, err)
-		}
-		r, _ := readRecord(t, b, testPR)
-		return r
-	}
-	const busiest = 4 * 709
-	for i := range max(triggerMemory+1, busiest) {
-		now = start.Add(time.Duration(i) * time.Minute)
-		if err := l.Observe(context.Background(), githubGUID(i), "pull_request", sync); err != nil {
-			t.Fatalf("delivery %d: %v", i, err)
-		}
-		if i+1 != busiest {
-			continue
-		}
-		if r, _ := readRecord(t, b, testPR); len(r.Triggers) != busiest {
-			t.Fatalf("%d deliveries within %s leave %d GUIDs, want all %d", busiest, now.Sub(start), len(r.Triggers), busiest)
-		}
-	}
-	r, _ := readRecord(t, b, testPR)
-	if len(r.Triggers) != triggerMemory {
-		t.Fatalf("%d deliveries leave %d GUIDs, want the cap, %d", triggerMemory+1, len(r.Triggers), triggerMemory)
-	}
-	triggers, err := json.Marshal(r.Triggers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, err := encode(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(triggers) > triggerMemory*53+1 || len(record) > 1<<18 {
-		t.Fatalf("at the cap the GUIDs take %d bytes and the record %d, want at most %d and %d", len(triggers), len(record), triggerMemory*53+1, 1<<18)
-	}
-	now = now.Add(time.Minute)
-	if again := observe(githubGUID(1)); again.OwedSeq != r.OwedSeq {
-		t.Fatalf("a repeat of a kept GUID owes %d more reads, want none", again.OwedSeq-r.OwedSeq)
-	}
-	if again := observe(githubGUID(0)); again.OwedSeq != r.OwedSeq+1 {
-		t.Fatalf("a repeat of the GUID dropped at the cap owes %d more reads, want one", again.OwedSeq-r.OwedSeq)
+	if r, _ := readRecord(t, b, testPR); r.OwedSeq != 2 || len(r.InFlight) != 1 || r.InFlight[githubGUID(1)] == 0 {
+		t.Fatalf("two synchronizes four days apart owe %d reads and leave tokens %v, want 2 reads and the later one's token alone", r.OwedSeq, r.InFlight)
 	}
 }
 
 // No signature covers X-GitHub-Delivery, so a signed body sent again under a forged header chooses
-// the GUID, of any length and bytes. A record keeps such an id in at most 64 bytes, as JSON writes
-// it, so its cap still bounds its size, and a repeat of the id still owes no read while another
-// id owes its own. Here a synchronize comes under a 4,096-byte id, under one that differs only in
-// its last byte, and under a 64-byte one that JSON writes in 384, and then each again.
+// the GUID, of any length and bytes. A delivery is kept under a token of at most 64 bytes that JSON
+// writes as it is and that holds no `.`, so a receipt's key stays two tokens, and a repeat of the id
+// still owes no read while another id owes its own. Here a synchronize comes under a 4,096-byte id,
+// under one that differs only in its last byte, under a 64-byte one JSON writes in 384, and under
+// one with a dot, and then each again.
 func TestARecordKeepsAnyDeliveryIDInBoundedBytes(t *testing.T) {
 	l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
 	sync := pullRequestBody("synchronize", "open", "main")
 	long := strings.Repeat("a", 4095)
-	ids := []string{long + "1", long + "2", strings.Repeat("<", 64)}
+	ids := []string{long + "1", long + "2", strings.Repeat("<", 64), "a.b"}
 	for range 2 {
 		for _, id := range ids {
 			if err := l.Observe(context.Background(), id, "pull_request", sync); err != nil {
@@ -423,11 +369,22 @@ func TestARecordKeepsAnyDeliveryIDInBoundedBytes(t *testing.T) {
 	if r.OwedSeq != uint64(len(ids)) {
 		t.Errorf("%d ids told twice each owe %d reads, want %d", len(ids), r.OwedSeq, len(ids))
 	}
-	triggers, err := json.Marshal(r.Triggers)
-	if err != nil {
-		t.Fatal(err)
+	tokens := map[string]bool{}
+	for _, id := range ids {
+		token := deliveryToken(id)
+		tokens[token] = true
+		written, err := json.Marshal(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(token) > deliveryTokenBytes || string(written) != `"`+token+`"` || strings.Contains(token, ".") {
+			t.Errorf("an id of %d bytes is kept under %q, %d bytes, which JSON writes as %s; want at most %d bytes written as they are, with no dot", len(id), token, len(token), written, deliveryTokenBytes)
+		}
+		if _, _, err := b.Get(receiptKey(token)); err != nil {
+			t.Errorf("the id of %d bytes has no receipt under %s: %v", len(id), receiptKey(token), err)
+		}
 	}
-	if bound := 2 + len(ids)*(64+2+1+13+1) - 1; len(triggers) > bound {
-		t.Errorf("the record keeps %d ids in %d bytes of JSON, want at most %d: 64 bytes for each id", len(ids), len(triggers), bound)
+	if len(tokens) != len(ids) {
+		t.Errorf("%d ids are kept under %d tokens, want one each", len(ids), len(tokens))
 	}
 }
