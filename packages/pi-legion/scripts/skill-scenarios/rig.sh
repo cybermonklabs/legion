@@ -736,6 +736,8 @@ timeout_hook=
 # and the rest whose names hold owner_cases).
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
 . "$here/owner-cases.sh"
+# shellcheck source=packages/pi-legion/scripts/skill-scenarios/pod-wish-cases.sh disable=SC1091
+. "$here/pod-wish-cases.sh"
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
 tmux_socket=$work/tmux.sock
@@ -3318,7 +3320,11 @@ world_request() {
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
-  : >"$R/instructions.md"
+  if [ -n "${SKILL_SCENARIOS_INSTRUCTIONS_FILE:-}" ]; then
+    owner_only "$R/instructions.md" <"$SKILL_SCENARIOS_INSTRUCTIONS_FILE"
+  else
+    : >"$R/instructions.md"
+  fi
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "${5:-$R/cwd}" --arg envoy "$(service_value ENVOY_URL)" \
     --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
@@ -5631,5 +5637,6 @@ judge) shift && cmd_judge "$@" ;;
 judge-omp) shift && cmd_judge_omp "$@" ;;
 judge-image) shift && cmd_judge_image "$@" ;;
 owner-cases-session) shift && cmd_owner_cases_session "$@" ;;
+pod-wish-session) shift && cmd_pod_wish_session "$@" ;;
 *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
 esac; exit

@@ -1,7 +1,17 @@
 #!/usr/bin/env bun
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Server } from "bun";
@@ -221,7 +231,8 @@ const EntryPatches = z.object({
 async function readTask(
   transcript: AsyncIterable<string>,
   selected: string,
-  cut: string
+  cut: string,
+  observation = false
 ): Promise<string> {
   const cutInstant = parseInstant(cut);
   if (cutInstant === undefined) throw new Error("the case's time is not an RFC 3339 instant");
@@ -231,7 +242,10 @@ async function readTask(
   for await (const { entry } of entriesUpTo(transcript, cutInstant, entryInstant)) {
     if (entry.id === selected) {
       if (found) throw new Error("the session store repeats the case's task entry");
-      if (entry.type === "message" && entry.message?.role === "user")
+      if (
+        entry.type === "message" &&
+        (entry.message?.role === "user" || (observation && entry.message?.role === "toolResult"))
+      )
         content = entry.message.content;
       else if (entry.type === "custom_message") {
         content = entry.content;
@@ -382,7 +396,7 @@ export async function rebuild(
     const commits = [
       ...new Set([
         input.commit,
-        ...(input.world.moment === "planning" ? [] : [input.world.pull.baseCommit]),
+        ...("pull" in input.world && input.world.pull ? [input.world.pull.baseCommit] : []),
         ...(served === undefined ? [] : [served]),
       ]),
     ];
@@ -432,7 +446,10 @@ export async function rebuild(
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueBody));
     await checkResolvedRepository(resolved_repo, deps.repositoryId);
-    if (input.world.moment === "planning" && !dispatch.some((read) => read.path === WHOAMI)) {
+    if (
+      (input.world.moment === "planning" || input.world.moment === "pod-wish") &&
+      !dispatch.some((read) => read.path === WHOAMI)
+    ) {
       dispatch = [...dispatch, cutWhoami(input.at)];
     }
     const overrides = input.world.dispatch;
@@ -496,6 +513,17 @@ export async function rebuild(
       entry === undefined
         ? undefined
         : await readTask(deps.transcript(input.session.path), entry, input.at);
+    if (input.world.moment === "pod-wish") {
+      const { observation } = input.world;
+      const recorded = await readTask(
+        deps.transcript(input.session.path),
+        observation.entry,
+        input.at,
+        true
+      );
+      if (recorded !== observation.text)
+        throw new Error(`case ${input.id}: memory evidence differs from the recorded observation`);
+    }
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -516,7 +544,10 @@ export async function rebuild(
     let scan: ScanResult;
     let rules: readonly string[] | undefined;
     try {
-      if (input.world.moment === "planning" && input.world.scan === "credentials") {
+      if (
+        input.world.moment === "pod-wish" ||
+        (input.world.moment === "planning" && input.world.scan === "credentials")
+      ) {
         ({ result: scan, rules } = await deps.scanCredentials(file));
       } else {
         scan = await deps.scan(file);
@@ -615,7 +646,7 @@ export { sessionStoreRead };
  * read of the session store goes through here, so each one runs with the same read-only settings.
  * A failed exit refuses the read; a reader that stops before the end stops psql.
  */
-async function* readOnlyLines(
+export async function* readOnlyLines(
   statement: string,
   variables: readonly string[],
   env: Environment
@@ -960,7 +991,7 @@ export async function runStagedCase(
       path.join(directory, "fixtures.json"),
       JSON.stringify({
         routes: staged.world.github,
-        current: staged.world.moment === "planning" ? undefined : staged.world.pull.number,
+        current: "pull" in staged.world ? staged.world.pull?.number : undefined,
         repo: REPOSITORY,
       }).replaceAll("{{HEAD}}", head),
       { mode: 0o600 }
@@ -1053,17 +1084,17 @@ async function main(): Promise<void> {
     return;
   }
   if (
-    (mode !== "stage" && mode !== "run") ||
+    (mode !== "stage" && mode !== "stage-private" && mode !== "run") ||
     !inputFile ||
     !out ||
     separator !== "--" ||
     !command.length
   ) {
     throw new Error(
-      "usage: bun rebuild.ts parser <commit> | stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
+      "usage: bun rebuild.ts parser <commit> | stage <case.json> <record-dir> -- <wait-for-jobs command ...> | stage-private <pod-case.json> <record-dir> -- <pod runner ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
     );
   }
-  // Both modes write case data under out, which no checkout may take in.
+  // No mode writes case data into a checkout.
   const outside = outRefusal(out);
   if (outside !== undefined) throw new Error(outside);
   const directory = path.resolve(out);
@@ -1077,10 +1108,14 @@ async function main(): Promise<void> {
   const input = await readFile(inputFile, "utf8");
   const kase = RebuildCase.parse(JSON.parse(input));
   checkRepository(kase.issue.repository);
-  const prefix = required(process.env, "SKILL_REBUILD_STAGING_PREFIX");
-  if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
+  const privateStage = mode === "stage-private";
+  if ((kase.world.moment === "pod-wish") !== privateStage)
+    throw new Error("pod decisions use stage-private; no other case uses that command");
+  if (privateStage && (!process.env.KUBERNETES_SERVICE_HOST || !process.env.LEGION_ISSUE))
+    throw new Error("stage pod decisions from the authorized issue pod");
+  const prefix = privateStage ? "" : required(process.env, "SKILL_REBUILD_STAGING_PREFIX");
+  if (!privateStage && !/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix))
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
-  }
   // A mode the stage does not take is refused before anything is fetched.
   captureMode(process.env);
   const sessionEnv = {
@@ -1107,13 +1142,33 @@ async function main(): Promise<void> {
     // checkout in a pod whose own legion has none.
     scanCredentials: (file) =>
       scanForCredentials(file, process.env.SKILL_REBUILD_LEGION || "legion"),
-    staging: {
-      put: (object, file) =>
-        checked(["gcloud", "storage", "cp", "--if-generation-match=0", file, `${prefix}${object}`]),
-      delete: (object) => checked(["gcloud", "storage", "rm", `${prefix}${object}`]),
-    },
+    staging: privateStage
+      ? {
+          put: (object, file) =>
+            copyFile(file, path.join(directory, object), constants.COPYFILE_EXCL),
+          delete: (object) => rm(path.join(directory, object), { force: true }),
+        }
+      : {
+          put: (object, file) =>
+            checked([
+              "gcloud",
+              "storage",
+              "cp",
+              "--if-generation-match=0",
+              file,
+              `${prefix}${object}`,
+            ]),
+          delete: (object) => checked(["gcloud", "storage", "rm", `${prefix}${object}`]),
+        },
     runJobs: (object) =>
-      checked(command, { env: { ...process.env, SKILL_REBUILD_INPUT: `${prefix}${object}` } }),
+      checked(command, {
+        env: {
+          ...process.env,
+          ...(privateStage
+            ? { SKILL_SCENARIOS_POD_WISH_BUNDLE: path.join(directory, object) }
+            : { SKILL_REBUILD_INPUT: `${prefix}${object}` }),
+        },
+      }),
   });
 }
 

@@ -64,11 +64,11 @@ function listen(fetch: (request: Request) => Response | Promise<Response>): stri
   return server.url.origin;
 }
 
-/** `input` with its world narrowed to a moment that takes `world.pull`, for the type checker: a
- * planning world holds none (rebuild-case.ts CaseWorld). */
+/** Narrow a forward fixture to a moment where the pull request is required. */
 function withPull(input: RebuildCase) {
   const { world } = input;
-  if (world.moment === "planning") throw new Error("the fixture case's moment takes no world.pull");
+  if (world.moment === "planning" || world.moment === "pod-wish")
+    throw new Error("the fixture case's moment does not require world.pull");
   return { ...input, world };
 }
 
@@ -6392,6 +6392,64 @@ async function credentialsForm(dir: string): Promise<string> {
     ].join("\n")
   );
 }
+
+test.each(["observation", "instructions"] as const)(
+  "rebuild refuses a pod decision bundle with a credential in its %s",
+  async (field) => {
+    const { dir, deps, uploads } = fixture("Run the named test and record its result.");
+    const legion = await credentialsForm(dir);
+    const cause = "The issue pod's container was OOMKilled while the named test ran.";
+    const instructions = "Send heavy tests to CI.";
+    const text = field === "observation" ? `${cause}\n${plantedToken}` : cause;
+    const input = RebuildCase.parse({
+      ...kase,
+      id: "pod-decision",
+      world: {
+        moment: "pod-wish",
+        role: "tester",
+        task: "stored",
+        steps: ["tester"],
+        github: [],
+        tree: kase.issue.key,
+        phase: "testing",
+        taskId: "test-change",
+        taskFiles: ["scripts/example.test.ts"],
+        observation: { kind: "container-oom", entry: "memory", text },
+        instructions: {
+          source: "https://example.invalid/applied/revision",
+          text: field === "instructions" ? `${instructions}\n${plantedToken}` : instructions,
+        },
+      },
+    });
+    const result = await rebuild(
+      input,
+      dir,
+      {},
+      {
+        ...deps,
+        async *transcript(sessionPath) {
+          yield* deps.transcript(sessionPath);
+          yield JSON.stringify({
+            type: "custom_message",
+            id: "memory",
+            customType: "envoy-message",
+            timestamp: kase.at,
+            content: text,
+          });
+        },
+        scanCredentials: (file) => scanForCredentials(file, legion),
+      }
+    ).catch((error: unknown) => error);
+    expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
+    expect(uploads).toEqual([]);
+    expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toContainEqual({
+      case: input.id,
+      event: "scan",
+      result: "refused",
+      rules: ["github-pat"],
+    });
+  }
+);
 
 // Catches: a planning case under the credentials scan staged though its captured text holds a
 // credential, its scan row without the id of the rule that refused it, the case sent to the public

@@ -195,8 +195,11 @@ import {
   ownerWalk,
   ownerWalkCaseCell,
   ownerWalkCells,
+  podWishCaseCell,
+  podWishCells,
   runEvidenceDir,
   scoreControllerP0Run,
+  scorePodWish,
   separatePod,
   separatePodCaseCell,
   separatePodCells,
@@ -3560,6 +3563,18 @@ const SCORED_SCORERS: { readonly [S in CellScenario]: ScoredScorer<S> } = {
     score: separatePod,
     cells: separatePodCells,
     caseCell: separatePodCaseCell,
+  },
+  "pod-wish-cases": {
+    directory: "pod-wish-cases-<case>-<label>-<n>",
+    named(name) {
+      const fields = runFields(name);
+      return fields?.scenario === "pod-wish-cases" && fields.case
+        ? { label: fields.label, case: fields.case }
+        : undefined;
+    },
+    score: scorePodWish,
+    cells: podWishCells,
+    caseCell: podWishCaseCell,
   },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",

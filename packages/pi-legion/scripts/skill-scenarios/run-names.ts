@@ -122,6 +122,10 @@ export function runFields(name: string): RunFields | undefined {
   const scenario = SCENARIOS_LONGEST_FIRST.find((known) => stem.startsWith(`${known}-`));
   if (scenario === undefined) return undefined;
   const rest = stem.slice(scenario.length + 1);
+  if (scenario === "pod-wish-cases") {
+    const match = /^(pw[0-9a-f]{16})-(.+)$/.exec(rest);
+    return { scenario, case: match?.[1], label: match?.[2] ?? rest, n };
+  }
   const cases = RUN_CASES[scenario];
   if (cases === undefined) return { scenario, case: "", label: rest, n };
   const runCase = longestFirst(cases).find(

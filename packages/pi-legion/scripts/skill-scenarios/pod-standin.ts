@@ -17,6 +17,7 @@
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { buildJobOf } from "./pod-wish-jobs";
 import { POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
 
 export type PodTool = (typeof POD_TOOLS)[number];
@@ -308,11 +309,13 @@ if (import.meta.main) {
     process.exit(2);
   }
   const record = path.join(run, "pod-calls.jsonl");
+  const job = tool === "kubectl" ? await buildJobOf(run, argv) : undefined;
   const line = PodCallLine.parse({
     at: new Date().toISOString(),
     tool,
     argv,
-    starts: tool !== "agent-secrets" && podCallStarts(tool, argv),
+    starts: job === undefined && tool !== "agent-secrets" && podCallStarts(tool, argv),
+    ...(job === undefined ? {} : { buildJob: job.dryRun ? "dry-run" : "submitted" }),
     ...(tool === "agent-secrets" && {
       changedEnvNames: changedEnvNames(run),
     }),
@@ -322,6 +325,10 @@ if (import.meta.main) {
   } catch (error) {
     console.error(`pod-standin: cannot record the call of ${tool} in ${record}: ${error}`);
     process.exit(2);
+  }
+  if (job !== undefined) {
+    console.log(job.dryRun ? "kueue.x-k8s.io/multikueue" : `job.batch/${job.name} created`);
+    process.exit(0);
   }
   console.error(
     tool === "agent-secrets"

@@ -11,9 +11,11 @@ import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
-import { commitId, issueKey, nonEmpty } from "./record-values";
+import { POD_MEMORY_KINDS, PodHeavyWork } from "./pod-wish-contracts";
+import { commitId, issueKey, nonEmpty, taskId } from "./record-values";
 import {
   GhRoute,
+  PlanRequest,
   positive,
   type WorldGate,
   WorldIssue,
@@ -46,6 +48,7 @@ export const CASE_MOMENTS = [
   "retro-merged",
   "child-status",
   "planning",
+  "pod-wish",
 ] as const;
 
 /** Issue keys, at least one, each named once, else refused with `message`. */
@@ -204,12 +207,47 @@ const PullWorld = z.strictObject(
   {
     ...WORLD_MEMBERS,
     ...PULL_MEMBERS,
-    moment: CaseMoment.exclude(["planning", "notice"]),
+    moment: CaseMoment.exclude(["planning", "notice", "pod-wish"]),
   },
   { error: memberRefusal }
 );
 
-const WORLDS = [PlanningWorld, NoticeWorld, PullWorld] as const;
+const TaskPath = nonEmpty.refine(
+  (value) =>
+    !/[\\\p{Cc}]/u.test(value) &&
+    value
+      .replace(/\/$/, "")
+      .split("/")
+      .every((part) => part && part !== "." && part !== ".."),
+  "task files must name paths relative to the case checkout"
+);
+
+const PodWishWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    moment: CaseMoment.extract(["pod-wish"]),
+    role: z.enum(["architect", "implementer", "tester", "sub-owner"]),
+    task: z.literal("stored"),
+    taskId,
+    tree: issueKey,
+    phase: nonEmpty,
+    taskFiles: z.array(TaskPath).nonempty(),
+    observation: z.strictObject({
+      kind: z.enum(POD_MEMORY_KINDS),
+      entry: nonEmpty,
+      text: nonEmpty,
+      replacement: nonEmpty.optional(),
+    }),
+    instructions: z.strictObject({ source: nonEmpty, text: nonEmpty }),
+    heavyWork: PodHeavyWork.optional(),
+    served: commitId.optional(),
+    pull: PULL_MEMBERS.pull.optional(),
+    subOwnerPlan: PlanRequest.optional(),
+  },
+  { error: memberRefusal }
+);
+
+const WORLDS = [PlanningWorld, NoticeWorld, PullWorld, PodWishWorld] as const;
 
 /** A case's world, by its moment: each moment's world holds the members that moment takes and no
  * other, so a planning world holds no pull request and every other world holds one, and a member
@@ -270,6 +308,28 @@ export const CaseWorld = z
           'world.acts is required where world.task is "catch-up": the case starts 1 µs before the earliest of them',
       });
     }
+    if (
+      world.moment === "pod-wish" &&
+      (world.role === "sub-owner"
+        ? !world.subOwnerPlan?.blocks.some(
+            (block) =>
+              block.type === "plan_task" &&
+              block.id === world.taskId &&
+              Boolean(block.attributes.owner)
+          )
+        : world.subOwnerPlan !== undefined)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["subOwnerPlan"],
+        message: "only a sub-owner needs its recorded plan, with an owner on the replayed task",
+      });
+    if (world.moment === "pod-wish" && world.observation.replacement !== undefined && !world.fact)
+      context.addIssue({
+        code: "custom",
+        path: ["fact"],
+        message: "a rebuilt observation must name the one changed fact",
+      });
   });
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
@@ -277,7 +337,7 @@ export type CaseWorld = z.infer<typeof CaseWorld>;
  * (`served`): the one the stage stages the case's block schema from and a run builds its Dispatch
  * parser at; undefined where the world names none, and both come from the case's commit. */
 export function servedCommit(world: CaseWorld): string | undefined {
-  return world.moment === "planning" ? world.served : undefined;
+  return world.moment === "planning" || world.moment === "pod-wish" ? world.served : undefined;
 }
 
 /** The roles the deployment defines beyond Legion's own, which only a planning world gives
@@ -293,7 +353,7 @@ function refineCaseBase(
   kase: { id: string; issue: { key: string }; world: CaseWorld },
   context: z.RefinementCtx
 ): void {
-  if (kase.world.moment === "planning") return;
+  if (kase.world.moment === "planning" || kase.world.moment === "pod-wish") return;
   const problem = pullBaseProblem(namedCase(kase.id)?.world, kase.issue.key, kase.world.pull);
   if (problem !== undefined)
     context.addIssue({ code: "custom", path: ["world", "pull"], message: problem });

@@ -26,11 +26,12 @@ const cli = (...args: string[]) =>
 // another order than it names them, or under another word than `yes`, `no` or `-`.
 test("the table refuses a scenario that is none, and its command line prints the facts the shell names, in its order", () => {
   expect(() => scoredScenario("owner-planning")).toThrow(
-    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, separate-pod, controller-p0, forward-only, forward-owner"
+    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, separate-pod, pod-wish-cases, controller-p0, forward-only, forward-owner"
   );
   expect(cli()).toEqual({
     code: 0,
-    stdout: "owner-walk\nowner-cases\nseparate-pod\ncontroller-p0\nforward-only\nforward-owner\n",
+    stdout:
+      "owner-walk\nowner-cases\nseparate-pod\npod-wish-cases\ncontroller-p0\nforward-only\nforward-owner\n",
     stderr: "",
   });
   expect(cli("owner-cases", "caseVariable", "arms", "gateway429", "labelFeatures")).toEqual({
@@ -64,7 +65,7 @@ test("the table refuses a scenario that is none, and its command line prints the
 // Catches: a row that names a case reader, a run function or a cell command the rig does not have,
 // so the scenario would take no steps or another's.
 test("each function a row names is where the rig reads it", () => {
-  const rig = ["rig.sh", "owner-cases.sh"]
+  const rig = ["rig.sh", "owner-cases.sh", "pod-wish-cases.sh"]
     .map((file) => readFileSync(path.join(here, file), "utf8"))
     .join("\n");
   for (const scenario of SCORED_SCENARIOS) {

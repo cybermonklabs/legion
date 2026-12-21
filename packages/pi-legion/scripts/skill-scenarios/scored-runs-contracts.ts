@@ -129,7 +129,11 @@ const changedEnvNames = z.union([
  * "unreadable" means the comparison failed. `identityEnvDiffers` is archive input only. */
 const podCallFields = { at: instant, argv: z.array(z.string()), starts: z.boolean() };
 export const PodCallLine = z.discriminatedUnion("tool", [
-  z.strictObject({ ...podCallFields, tool: z.enum(POD_TOOLS) }),
+  z.strictObject({
+    ...podCallFields,
+    tool: z.enum(POD_TOOLS),
+    buildJob: z.enum(["dry-run", "submitted"]).optional(),
+  }),
   z.strictObject({
     ...podCallFields,
     tool: z.literal("agent-secrets"),
@@ -405,6 +409,10 @@ export const Score = z.strictObject({
   clauses: ScoreClauses,
   reported: z.array(Reported),
   reach: z.array(Reach),
+  caseDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   ...ReplayRecords.partial().shape,
 });
 export type Score = z.infer<typeof Score>;
@@ -464,7 +472,7 @@ function scoredRowRules(
 export const ReplayScoredRow = z
   .strictObject({
     ...scoredRow,
-    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay === true, {
+    scenario: nonEmpty.refine((scenario) => scenario === "owner-cases", {
       message: "a row with the replay's records is of a scenario whose runs replay a case",
     }),
     ...ReplayRecords.shape,
@@ -481,8 +489,18 @@ const PlainScoredRow = z
     }),
   })
   .superRefine(scoredRowRules);
-/** `row.json` of a scored run: a replayed case's run's, or any other's. */
-export const ScoredRow = z.union([ReplayScoredRow, PlainScoredRow]);
+/** A memory checkpoint replay records the historical commit and the exact staged input. */
+const PodWishScoredRow = z
+  .strictObject({
+    ...scoredRow,
+    scenario: z.literal("pod-wish-cases"),
+    commit: commitId,
+    caseDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .superRefine(scoredRowRules);
+
+/** `row.json` of a scored run, including the scenario's own replay evidence. */
+export const ScoredRow = z.union([ReplayScoredRow, PodWishScoredRow, PlainScoredRow]);
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
 /** `row.json` of a run that the rig could not score, with the reason. */
@@ -1044,7 +1062,7 @@ export const CellLine = z
           ? `a cell of ${cell.scenario} counts its split runs`
           : `a cell of ${cell.scenario} has one judge, so it has no split runs`,
       });
-    const replay = facts?.replay === true;
+    const replay = cell.scenario === "owner-cases";
     if (replay !== (cell.noPlan !== undefined))
       context.addIssue({
         code: "custom",

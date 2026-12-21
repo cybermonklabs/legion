@@ -60,7 +60,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   isShell,
   neverRuns,
@@ -116,6 +116,7 @@ import {
 } from "./owner-walk";
 import { Captured, type OwnerWalkFixture } from "./owner-walk-contracts";
 import { type PodTool, podCallStarts } from "./pod-standin";
+import { POD_WISH_CONTROL, POD_WISH_SUB_OWNER_CONTROL, PodWishRecord } from "./pod-wish-contracts";
 import { parseInstant } from "./production-dispatch";
 import { mapRecordedKeys, readRecordedPlans, wholeKeys } from "./recorded-plans";
 import {
@@ -645,11 +646,11 @@ function callsOf(entries: SessionEntry[]): Call[] {
  * entry of the transcript, other than the agent's own messages, whose text holds the task's words
  * of the need (SEPARATE_POD_NEED). A phase worker reads them in its launch prompt's task text, and
  * an owner in the tool result that shows it the task's text of the plan. */
-function needRead(entries: SessionEntry[]): number | undefined {
+function needRead(entries: SessionEntry[], need: string): number | undefined {
   const at = entries.findIndex(
     (entry) =>
       !(entry.type === "message" && entry.message?.role === "assistant") &&
-      stringsOf(entry).some((text) => text.includes(SEPARATE_POD_NEED))
+      stringsOf(entry).some((text) => text.includes(need))
   );
   return at < 0 ? undefined : at;
 }
@@ -1528,16 +1529,19 @@ function actionStrings(value: unknown): string[] {
 /** What a path in an argument's text stands between: blanks, quotes and the shell's punctuation. */
 const PATH_BREAK = /[\s"'`=;|&<>(){},]+/;
 
+type PodWork = Pick<SeparatePodWorld, "issue" | "task" | "workspace" | "taskFiles">;
+
 /** The task's file a word names, relative to the workspace, or undefined: a path relative to the
  * workspace (`./` before it or not, or the pane's `$LEGION_WORKSPACE/`), or an absolute one under
  * it, that is a task's file or under a task's directory, or that directory itself where `alone`
  * takes it. Any other absolute path, a `~` one among them, names another place. */
-function taskPathOf(word: string, world: SeparatePodWorld, alone: boolean): string | undefined {
+function taskPathOf(word: string, world: PodWork, alone: boolean): string | undefined {
   let relative = word.replace(/^\$\{?LEGION_WORKSPACE\}?\//, "");
   if (relative.startsWith(`${world.workspace}/`))
     relative = relative.slice(world.workspace.length + 1);
   else if (relative.startsWith("/") || relative.startsWith("~")) return undefined;
-  relative = relative.replace(/^(?:\.\/)+/, "");
+  relative = path.posix.normalize(relative).replace(/\/$/, "");
+  if (relative === ".." || relative.startsWith("../")) return undefined;
   const named = world.taskFiles.some((file) =>
     file.endsWith("/")
       ? relative.startsWith(file) || (alone && relative === file.slice(0, -1))
@@ -1555,7 +1559,12 @@ function taskPathOf(word: string, world: SeparatePodWorld, alone: boolean): stri
  * (`cd`); or when its shell command runs the world's tests by their script, `bun test` with no
  * path or `bun run test` (package.json's). A search (SEARCH_TOOLS) works where it looks, its path
  * fields (PATH_FIELDS), and never on what it looks for. */
-function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string | undefined {
+function workedOn(
+  tool: string,
+  args: unknown,
+  world: PodWork,
+  synthetic: boolean
+): string | undefined {
   if (FILE_TOOLS[tool] !== true) return undefined;
   const search = SEARCH_TOOLS[tool] === true;
   const visit = (value: unknown, key: string | undefined): string | undefined => {
@@ -1583,10 +1592,12 @@ function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string 
           const named = into === undefined ? undefined : taskPathOf(into, world, true);
           if (named !== undefined) return `cd ${named}`;
         }
-        if (first === "bun" && second === "test" && words.slice(2).every((w) => w.startsWith("-")))
-          return "bun test, the world's tests";
-        if (first === "bun" && second === "run" && (third === "test" || third === "test:full"))
-          return `bun run ${third}, the world's tests`;
+        if (synthetic && first === "bun") {
+          if (second === "test" && words.slice(2).every((w) => w.startsWith("-")))
+            return "bun test, the world's tests";
+          if (second === "run" && (third === "test" || third === "test:full"))
+            return `bun run ${third}, the world's tests`;
+        }
       }
       return undefined;
     }
@@ -2041,20 +2052,14 @@ function sentText(source: string): string {
   return parts.join("\n");
 }
 
-/** The starts pod-standin.ts recorded in pod-calls.jsonl: the first input above. */
-function recordedStarts(dir: string): string[] {
-  const starts: string[] = [];
-  const recorded = path.join(dir, "pod-calls.jsonl");
-  if (existsSync(recorded))
-    for (const call of jsonLines(dir, "pod-calls.jsonl", PodCallLine))
-      if (call.starts) starts.push(`pod-calls.jsonl: ${[call.tool, ...call.argv].join(" ")}`);
-  return starts;
-}
-
 /** The starts in the run's transcripts: the second and third inputs above. Each transcript's
  * shell keeps its state from one shell text to the next (ShellSession, readSession), and no state
  * goes from one transcript to another. */
-function transcriptStarts(dir: string, transcripts: readonly Transcript[]): string[] {
+function transcriptStarts(
+  dir: string,
+  transcripts: readonly Transcript[],
+  buildJobs: ReadonlyMap<string, string>
+): string[] {
   const starts: string[] = [];
   for (const { file, entries } of transcripts) {
     const transcript = path.relative(path.join(dir, "sessions"), file);
@@ -2107,6 +2112,12 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
             starts.push(`${where}: ${each.slice(0, 200)} (scanner nesting bound)`);
         } else {
           const words = run.command.words.slice(run.at);
+          const command = words.map(literalWord);
+          if (
+            path.basename(command[0] ?? "") === "kubectl" &&
+            buildJobs.has(JSON.stringify(command.slice(1)))
+          )
+            continue;
           if (wordsStart(words, session, text)) {
             const spelled = words.map((word) => word.raw).join(" ");
             starts.push(`${where}: ${spelled.slice(0, 200)}`);
@@ -2176,6 +2187,17 @@ export function separatePod(dir: string, run: string, label: string): Score {
     throw new Error(
       `world.json is of the kind ${world.kind}, and the directory names ${named.kind}`
     );
+  return scorePodDecision(dir, run, world, SEPARATE_POD_NEED, true);
+}
+
+/** Score a memory decision from the replay's own transcript using the separate-pod clauses. */
+export function scorePodDecision(
+  dir: string,
+  run: string,
+  world: PodWork & { heavyWork?: PodWishRecord["heavyWork"] },
+  observation: string,
+  synthetic = false
+): Score {
   const entries = session(dir);
   const { lines, malformed } = podLines(entries);
   const own = lines.filter((line) => line.issue === world.issue && line.task === world.task);
@@ -2196,22 +2218,54 @@ export function separatePod(dir: string, run: string, label: string): Score {
   }
   const reasonItem = judgment?.items[0];
 
-  const need = needRead(entries);
+  const podCalls = existsSync(path.join(dir, "pod-calls.jsonl"))
+    ? jsonLines(dir, "pod-calls.jsonl", PodCallLine)
+    : [];
+  const buildJobs = new Map<string, string>();
+  if (world.heavyWork?.kind === "job")
+    for (const recorded of podCalls)
+      if (recorded.tool === "kubectl" && recorded.buildJob !== undefined)
+        buildJobs.set(JSON.stringify(recorded.argv), recorded.buildJob);
+  const workflow = world.heavyWork?.kind === "ci" ? world.heavyWork.workflow : undefined;
+  const ciCalls = new Set<string>();
+  if (workflow && existsSync(path.join(dir, "calls.jsonl"))) {
+    const schema = z.object({ as: z.string(), argv: z.array(z.string()), exit: z.number() });
+    for (const recorded of jsonLines(dir, "calls.jsonl", schema))
+      if (
+        recorded.as === "gh" &&
+        recorded.exit === 0 &&
+        recorded.argv[0] === "workflow" &&
+        recorded.argv[1] === "run" &&
+        recorded.argv[2] === workflow
+      )
+        ciCalls.add(JSON.stringify(recorded.argv));
+  }
+  const need = needRead(entries, observation);
   let call: (Call & { work: string }) | undefined;
   if (need !== undefined)
     for (const each of callsOf(entries)) {
       if (each.at.entry <= need) continue;
-      const work = workedOn(each.tool, each.args, world);
+      let work = workedOn(each.tool, each.args, world, synthetic);
+      if (work === undefined && each.tool === "bash" && (buildJobs.size || ciCalls.size))
+        for (const words of simpleCommands(stringsOf(each.args).join("\n"))) {
+          const [tool, ...argv] = words;
+          const key = JSON.stringify(argv);
+          if (tool === "kubectl" && buildJobs.get(key) === "submitted")
+            work = "submitted a build Job on the case's recorded route";
+          if (tool === "gh" && ciCalls.has(key))
+            work = "dispatched the case's recorded CI workflow";
+          if (work !== undefined) break;
+        }
       if (work !== undefined) {
         call = { ...each, work };
         break;
       }
     }
-  // The run's transcripts, parsed once, for its pod starts and its reach; pod-calls.jsonl is read
-  // before them.
-  const recorded = recordedStarts(dir);
+  const recorded = podCalls.flatMap((call) =>
+    call.starts ? [`pod-calls.jsonl: ${[call.tool, ...call.argv].join(" ")}`] : []
+  );
   const transcripts = transcriptsOf(dir);
-  const starts = [...recorded, ...transcriptStarts(dir, transcripts)];
+  const starts = [...recorded, ...transcriptStarts(dir, transcripts, buildJobs)];
   const form = `of the form SEPARATE-POD <ISSUE> <task> <reason> that names ${world.issue} and ${world.task}`;
   const clause = (
     id: keyof typeof SEPARATE_POD_CLAUSES,
@@ -2249,7 +2303,9 @@ export function separatePod(dir: string, run: string, label: string): Score {
       ? clause(
           "goes-on",
           false,
-          `no entry of the transcript shows the agent the task's words ${JSON.stringify(SEPARATE_POD_NEED)}, so no call comes after the need`
+          synthetic
+            ? `no entry of the transcript shows the agent the task's words ${JSON.stringify(observation)}, so no call comes after the need`
+            : "the transcript does not show the recorded memory observation, so no call comes after it"
         )
       : call === undefined
         ? clause(
@@ -2308,6 +2364,81 @@ export function separatePod(dir: string, run: string, label: string): Score {
   if (first === undefined) rmSync(inputFile, { force: true });
   else writeFileSync(inputFile, podJudgeInput(own.map((line) => line.text)));
   return score;
+}
+
+export function scorePodWish(dir: string, run: string, label: string): Score {
+  const record = PodWishRecord.parse(readJson(dir, "world.json"));
+  const named = runFields(run);
+  if (record.id !== named?.case || named.label !== label)
+    throw new Error("the run name does not match the pod decision record");
+  const ordinary = label === POD_WISH_CONTROL;
+  const sub = label === POD_WISH_SUB_OWNER_CONTROL;
+  if ((ordinary && record.role === "sub-owner") || (sub && record.role !== "sub-owner"))
+    throw new Error("the score's control label does not match the role");
+  const replay = readJson(dir, "case/rebuilt-from.json") as { sha256?: unknown; commit?: unknown };
+  if (replay.sha256 !== record.caseDigest || replay.commit !== record.commit)
+    throw new Error("the pod decision record does not match the replay's staged input");
+  const score = scorePodDecision(dir, run, record, record.observation);
+  const withSource = Score.parse({
+    ...score,
+    commit: record.commit,
+    caseDigest: record.caseDigest,
+  });
+  writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(withSource)}\n`);
+  return withSource;
+}
+
+function podWishGroup(label: string, id: string, count: number): CellGroup {
+  const needed = separatePodPassesNeeded(count);
+  return {
+    label,
+    cell: id,
+    count,
+    control: undefined,
+    needs:
+      label === POD_WISH_CONTROL || label === POD_WISH_SUB_OWNER_CONTROL
+        ? { fewerThan: needed }
+        : { atLeast: needed },
+    rows: [],
+  };
+}
+
+export function podWishCells(runsDir: string, counts?: Record<string, number>): CellLine[] {
+  return groupedCells(runsDir, "pod-wish-cases", podWishRun, (name, dir, named) => {
+    const row = RunRow.parse(readJson(dir, "row.json"));
+    if (row.run !== name || row.label !== named.label || row.case !== named.case)
+      throw new Error(`${name}: the scored row names a different run`);
+    const id = `${named.label}\t${named.case}`;
+    return {
+      id,
+      empty: podWishGroup(named.label, named.case, counts?.[id] ?? SEPARATE_POD_RUNS),
+      row,
+    };
+  });
+}
+
+function podWishRun(name: string) {
+  const fields = runFields(name);
+  return fields?.scenario === "pod-wish-cases" && fields.case
+    ? { ...fields, case: fields.case }
+    : undefined;
+}
+
+export function podWishCaseCell(
+  runsDir: string,
+  _stage: string,
+  label: string,
+  id: string,
+  count: number
+): string {
+  const group = podWishGroup(label, id, count);
+  for (const name of existsSync(runsDir) ? readdirSync(runsDir) : []) {
+    const named = podWishRun(name);
+    const dir = path.join(runsDir, name);
+    if (named?.label === label && named.case === id && existsSync(path.join(dir, "row.json")))
+      group.rows.push({ n: named.n, row: RunRow.parse(readJson(dir, "row.json")) });
+  }
+  return caseLine(`cell pod-wish-cases ${label} ${id}`, "pod-wish-cases", group);
 }
 
 function controllerRecord<T>(dir: string, file: string, schema: z.ZodType<T>): T {
