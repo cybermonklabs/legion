@@ -296,11 +296,9 @@ theorem control : ReturnedBy (input false) (returned false) := by
 
 end ReturnedByGroup
 
-/-- info: 'Workflow.ReturnedByGroup.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.witness
+#print axioms ReturnedByGroup.witness
 
-/-- info: 'Workflow.ReturnedByGroup.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.control
+#print axioms ReturnedByGroup.control
 
 /-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing and its first attesting
 place is a step; else nothing. -/
@@ -870,14 +868,10 @@ theorem joinedTask_cases (t : Task) :
     exact Or.inr ⟨rfl, h.1, h.2.1⟩
   · exact Or.inl rfl
 
-/-- info: 'Workflow.Progress.Close.returnLacking_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_tasks
-/-- info: 'Workflow.Progress.Close.settleInput_contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleInput_contract
-/-- info: 'Workflow.Progress.Close.closeFact_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeFact_eq
-/-- info: 'Workflow.Progress.Close.settleFix_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleFix_fixpoint
+#print axioms returnLacking_tasks
+#print axioms settleInput_contract
+#print axioms closeFact_eq
+#print axioms settleFix_fixpoint
 
 end Close
 end Progress

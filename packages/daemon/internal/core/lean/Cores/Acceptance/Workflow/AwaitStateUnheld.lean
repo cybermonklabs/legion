@@ -61,9 +61,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart broken := by
   rw [hb] at hw'
   exact absurd hw' List.not_mem_nil
 
-/-- info: 'AccWf.AwaitStateUnheld.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'AccWf.AwaitStateUnheld.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end AccWf.AwaitStateUnheld

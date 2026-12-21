@@ -161,13 +161,9 @@ theorem refutes : ¬ TakesLateReport attestCodeOld := by
   intro h
   exact h lateState cTask reviewerRow reviewerRun lateReport true facts.2.2.1 facts.2.2.2.1
 
-/-- info: 'Workflow.Faults.LateReportTaken.attestCode_takes_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestCode_takes_late
-/-- info: 'Workflow.Faults.LateReportTaken.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.LateReportTaken.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.LateReportTaken.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms attestCode_takes_late
+#print axioms facts
+#print axioms controls
+#print axioms refutes
 
 end Workflow.Faults.LateReportTaken

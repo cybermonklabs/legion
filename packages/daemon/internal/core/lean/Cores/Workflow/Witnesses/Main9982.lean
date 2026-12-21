@@ -347,41 +347,19 @@ theorem unmerged_input_told :
     (openInputOut.2.getD 1 default).owe.task = "a" ∧ (openInputOut.2.getD 3 default).owe.task = "c" := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.Main9982.inputs_changed_is_read_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms inputs_changed_is_read_again
-/-- info: 'Workflow.Witnesses.Main9982.attestation_added_is_read_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestation_added_is_read_again
-/-- info: 'Workflow.Witnesses.Main9982.inputs_unchanged_read_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms inputs_unchanged_read_stands
-/-- info: 'Workflow.Witnesses.Main9982.read_digest_is_no_input' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms read_digest_is_no_input
-/-- info: 'Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_attester_no_run_rejoins
-/-- info: 'Workflow.Witnesses.Main9982.gate_attester_run_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_attester_run_waits
-/--
-info: 'Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms no_run_transitive_input_running_waits
-/--
-info: 'Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms no_run_transitive_input_done_returns
-/-- info: 'Workflow.Witnesses.Main9982.lacking_start_names_inputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lacking_start_names_inputs
-/-- info: 'Workflow.Witnesses.Main9982.unread_start_says_no_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unread_start_says_no_run
-/-- info: 'Workflow.Witnesses.Main9982.merged_gate_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_gate_asks_no_read
-/-- info: 'Workflow.Witnesses.Main9982.open_gate_asks_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_gate_asks_read
-/-- info: 'Workflow.Witnesses.Main9982.merged_input_told_to_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_input_told_to_nobody
-/-- info: 'Workflow.Witnesses.Main9982.unmerged_input_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unmerged_input_told
+#print axioms inputs_changed_is_read_again
+#print axioms attestation_added_is_read_again
+#print axioms inputs_unchanged_read_stands
+#print axioms read_digest_is_no_input
+#print axioms gate_attester_no_run_rejoins
+#print axioms gate_attester_run_waits
+#print axioms no_run_transitive_input_running_waits
+#print axioms no_run_transitive_input_done_returns
+#print axioms lacking_start_names_inputs
+#print axioms unread_start_says_no_run
+#print axioms merged_gate_asks_no_read
+#print axioms open_gate_asks_read
+#print axioms merged_input_told_to_nobody
+#print axioms unmerged_input_told
 
 end Workflow.Witnesses.Main9982

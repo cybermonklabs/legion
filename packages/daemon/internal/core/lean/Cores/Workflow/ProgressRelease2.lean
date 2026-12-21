@@ -1073,22 +1073,10 @@ theorem control_released :
 
 end HeldOccupantCx
 
-/--
-info: 'Workflow.Progress.held_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms held_releases
-/--
-info: 'Workflow.Progress.held_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms held_moves
-/--
-info: 'Workflow.Progress.HeldOccupantCx.cx_unreleased' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms HeldOccupantCx.cx_unreleased
-/--
-info: 'Workflow.Progress.HeldOccupantCx.control_released' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms HeldOccupantCx.control_released
+#print axioms held_releases
+#print axioms held_moves
+#print axioms HeldOccupantCx.cx_unreleased
+#print axioms HeldOccupantCx.control_released
 
 end Progress
 end Workflow

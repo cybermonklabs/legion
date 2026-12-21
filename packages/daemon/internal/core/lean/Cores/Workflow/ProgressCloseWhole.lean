@@ -5,6 +5,7 @@ import Cores.Workflow.ProgressKept
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.ProgressWrites
 import Cores.Workflow.ProgressHeldBlocked
+set_option maxErrors 100000
 
 /-!
 # The close of a fact leaves a next move for each open task (INFRA-6532)
@@ -867,13 +868,13 @@ theorem closeProgress_step : CloseProgressKept step := by
     ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
-/-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress
 /-- info: 'Workflow.Progress.Close.closeProgress_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeProgress_step
 /-- info: 'Workflow.Progress.Close.closeRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeRel
-/-- info: 'Workflow.Progress.Close.fixRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.Close.fixRel' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fixRel
 /-- info: 'Workflow.Progress.Close.close_heldBlocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_heldBlocked

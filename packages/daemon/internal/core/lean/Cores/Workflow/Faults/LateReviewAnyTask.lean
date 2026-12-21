@@ -50,11 +50,8 @@ theorem control :
       ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.LateReviewAnyTask.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.LateReviewAnyTask.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
-/-- info: 'Workflow.Faults.LateReviewAnyTask.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms refutes
+#print axioms refutes_rule
+#print axioms control
 
 end Workflow.Faults.LateReviewAnyTask

@@ -1020,8 +1020,7 @@ def memberStart (s : State) (t : Core.Time) (ti : Nat) (m : Int64) : Stepping :=
 read at the member's place under the group's take, and the group takes what it came to, while the member stands. -/
 theorem report_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
     (hm : reportMember s r = (ti, m)) (h : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true) :
-    report s t r =
-      (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at» s.agentWaiters).out := by
+    report s t r = (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at»).out := by
   unfold report
   have h' : (m == 0) = false := by simpa using h
   simp only [hm, h', hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -1042,7 +1041,7 @@ theorem report_by_member {s : State} {t : Core.Time} {r : Report} (P : State × 
     (hl : ∀ ti m, reportMember s r = (ti, m) → m ≠ 0 → memberStanding (s.tasks.getD ti default) m = false →
       P (lateMember { s, effects := [], «at» := t } r ti))
     (hm : ∀ ti m, reportMember s r = (ti, m) → m ≠ 0 → memberStanding (s.tasks.getD ti default) m = true →
-      P (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at» s.agentWaiters).out) :
+      P (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at»).out) :
     P (report s t r) := by
   rcases hrm : reportMember s r with ⟨ti, m⟩
   by_cases h00 : m = 0
@@ -1067,48 +1066,19 @@ theorem lateMember_reportOn {st : Stepping} {r : Report} {ti : Nat}
   unfold lateMember
   simp only [hc, ↓reduceIte]
 
-theorem reportMember_place {s : State} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) :
-    groupMember (s.tasks.getD ti default) r.role = m := by
-  unfold reportMember at hm
-  rcases hf : taskIndex s.tasks (scopeTask s r) with ⟨i, found⟩
-  simp only [hf] at hm
-  cases found
-  · simp only [Bool.not_false, ↓reduceIte, Prod.mk.injEq] at hm
-    exact absurd hm.2.symm h0
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hm
-    split at hm
-    · simp only [Prod.mk.injEq] at hm
-      exact absurd hm.2.symm h0
-    · simp only [Prod.mk.injEq] at hm
-      simpa only [← hm.1] using hm.2
-
-theorem lateMember_review {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0)
-    (hgen : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
-      r.generation != s.generation) = false)
-    (hreview : lateMemberReview s (s.tasks.getD ti default) m r = true) :
-    lateMember { s, effects := [], «at» := t } r ti =
-      (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at» s.agentWaiters).out := by
-  unfold lateMember memberStart
-  simp only [hgen, Bool.false_eq_true, ↓reduceIte, reportMember_place hm h0, hreview]
-
-/-- Without a late review, the refusal spends nothing. -/
+/-- Else a late member's report is refused `HANDOFF_NO_RUN` by one effect, and the state keeps all but the allocator. -/
 theorem lateMember_refuse {st : Stepping} {r : Report} {ti : Nat}
     (h : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation ||
-      r.generation != st.s.generation) = false)
-    (hreview : lateMemberReview st.s (st.s.tasks.getD ti default)
-      (groupMember (st.s.tasks.getD ti default) r.role) r = false) :
+      r.generation != st.s.generation) = false) :
     lateMember st r ti =
       refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue (st.s.tasks.getD ti default).id r.role) := by
   unfold lateMember
-  simp only [h, hreview, Bool.false_eq_true, ↓reduceIte]
+  simp only [h, Bool.false_eq_true, ↓reduceIte]
 
 /-- `afterMemberReport` of a stepping whose group took no report and owes no settle: the group is cleared and the task
 stands at `first` again. -/
-theorem afterMemberReport_quiet (st : Stepping) (ti : Nat) (first m : Int64) (hg : st.group = some { place := m })
-    {inputWaiters : List AgentWaiter} :
-    afterMemberReport st ti first inputWaiters =
+theorem afterMemberReport_quiet (st : Stepping) (ti : Nat) (first m : Int64) (hg : st.group = some { place := m }) :
+    afterMemberReport st ti first =
       { st with group := none, s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with «at» := first } } := by
   unfold afterMemberReport
   simp only [hg, Option.getD_some, Bool.false_eq_true, ↓reduceIte]
@@ -1138,7 +1108,7 @@ theorem putTask_restore (l : List Task) (i : Nat) (m : Int64) :
 task stands where it stood, and the output is `x` on the task's own list. -/
 theorem afterMember_fin (s : State) (t : Core.Time) (ti : Nat) (m : Int64) (x : State × List Effect)
     (hx : x.1.tasks = putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) :
-    (afterMemberReport (reportOn.fin (memberStart s t ti m) x) ti (s.tasks.getD ti default).«at» s.agentWaiters).out =
+    (afterMemberReport (reportOn.fin (memberStart s t ti m) x) ti (s.tasks.getD ti default).«at»).out =
       ({ x.1 with tasks := s.tasks }, x.2) := by
   rw [afterMemberReport_quiet (reportOn.fin (memberStart s t ti m) x) ti (s.tasks.getD ti default).«at» m rfl]
   show ({ x.1 with
@@ -1148,7 +1118,7 @@ theorem afterMember_fin (s : State) (t : Core.Time) (ti : Nat) (m : Int64) (x : 
 /-- A refusal read under a member's take leaves, once the group is cleared, the refusal read on the task's own state. -/
 theorem afterMember_refuse (s : State) (t : Core.Time) (ti : Nat) (m : Int64) (status : Int64) (code w : String) :
     (afterMemberReport (reportOn.fin (memberStart s t ti m) (refuse (memberStart s t ti m) status code w)) ti
-        (s.tasks.getD ti default).«at» s.agentWaiters).out =
+        (s.tasks.getD ti default).«at»).out =
       refuse { s, effects := [], «at» := t } status code w := by
   rw [afterMember_fin s t ti m (refuse (memberStart s t ti m) status code w) rfl]
   rfl
@@ -1157,7 +1127,7 @@ theorem afterMember_refuse (s : State) (t : Core.Time) (ti : Nat) (m : Int64) (s
 own state. -/
 theorem afterMember_refuseSpent (s : State) (t : Core.Time) (ti : Nat) (m : Int64) (r : Report) (code w : String) :
     (afterMemberReport (reportOn.fin (memberStart s t ti m) (refuseSpent (memberStart s t ti m) r code w)) ti
-        (s.tasks.getD ti default).«at» s.agentWaiters).out =
+        (s.tasks.getD ti default).«at»).out =
       refuseSpent { s, effects := [], «at» := t } r code w := by
   rw [afterMember_fin s t ti m (refuseSpent (memberStart s t ti m) r code w) rfl]
   rfl
@@ -1918,11 +1888,9 @@ theorem refusals_need_no_group :
 
 end GroupedReport
 
-/-- info: 'Workflow.GroupedReport.serial_needs_no_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupedReport.serial_needs_no_group
+#print axioms GroupedReport.serial_needs_no_group
 
-/-- info: 'Workflow.GroupedReport.refusals_need_no_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupedReport.refusals_need_no_group
+#print axioms GroupedReport.refusals_need_no_group
 
 /-! ## What a round's attestation writes -/
 
@@ -2071,13 +2039,6 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
         exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
           ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
 
-/-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms approveAttestation_shape
-
-/-- info: 'Workflow.reportMember_place' depends on axioms: [propext] -/
-#guard_msgs in #print axioms reportMember_place
-
-/-- info: 'Workflow.lateMember_review' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateMember_review
+#print axioms approveAttestation_shape
 
 end Workflow

@@ -8,7 +8,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A report without a commit must follow its own run, not the earlier handoff's head.
+// A tester's report of a join that names no commit is of the head its run started at
+// (joinedStep.head). The plugin sends such a report wherever the tester's handoff record names no
+// readable head (pi-shared's handoff-record.ts), and the route takes a tester's completion with no
+// commit (api's handoff.go requires one of the implementer, the merger and the deployment's roles
+// alone). So once a push moved the pull request's head, the first such report, from the run the
+// move into the join started at the implementer's head, is stale, and the tester runs again on the
+// new head; the next such report, from that run, is of the new head, so the join moves on it: on to
+// the owner's acceptance on a pass, and back once to the implementer on a fail. The tester starts
+// no third time. Its control is told read from the step the work came from alone (workFrom), under
+// which every such report is of the implementer's head and the tester starts again on each.
 func TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt(t *testing.T) {
 	t.Parallel()
 	for _, verdict := range []string{"pass", "fail"} {

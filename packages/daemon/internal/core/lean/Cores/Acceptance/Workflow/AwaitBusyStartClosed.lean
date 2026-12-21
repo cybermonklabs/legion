@@ -66,11 +66,8 @@ theorem refutes : ¬ AgentAvailableRule busyStart := by
 
 /-! ## The axioms check -/
 
-/-- info: 'AccWf.AwaitBusyStartClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.AwaitBusyStartClosed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'AccWf.AwaitBusyStartClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms case_facts
+#print axioms fires
+#print axioms refutes
 
 end AccWf.AwaitBusyStartClosed

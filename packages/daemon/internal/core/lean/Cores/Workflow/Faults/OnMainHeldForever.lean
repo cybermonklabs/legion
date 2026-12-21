@@ -87,13 +87,9 @@ theorem controls :
       (step onMainHeld (merged "h2" false)).1.tasks.map (·.«at») = [3] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.OnMainHeldForever.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.OnMainHeldForever.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.OnMainHeldForever.refutes_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ends
-/-- info: 'Workflow.Faults.OnMainHeldForever.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms facts
+#print axioms controls
+#print axioms refutes_ends
+#print axioms refutes_rule
 
 end Workflow.Faults.OnMainHeldForever

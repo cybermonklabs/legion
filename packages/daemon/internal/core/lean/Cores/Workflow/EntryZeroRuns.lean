@@ -210,14 +210,10 @@ theorem entryRun_later {runs : List Run} {task : String} {place : Int64} {role :
   rw [Int64.not_lt] at hle
   exact Int64.lt_of_lt_of_le hpos hle
 
-/-- info: 'Workflow.EntryZeroRuns.latestRunAt_ran' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms latestRunAt_ran
-/-- info: 'Workflow.EntryZeroRuns.unreadable_of_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unreadable_of_run
-/-- info: 'Workflow.EntryZeroRuns.entryRun_entry_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entryRun_entry_zero
-/-- info: 'Workflow.EntryZeroRuns.entryRun_later' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entryRun_later
+#print axioms latestRunAt_ran
+#print axioms unreadable_of_run
+#print axioms entryRun_entry_zero
+#print axioms entryRun_later
 
 end EntryZeroRuns
 

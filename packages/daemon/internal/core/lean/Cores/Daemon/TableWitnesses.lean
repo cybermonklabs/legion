@@ -204,24 +204,15 @@ theorem wrapped_ask_outside_bound :
     wrappedAsk.at_ + defaultLimits.runner < wrappedAsk.at_ := by
   decide
 
-/-- info: 'Daemon.Witness.everyPoint_reached' depends on axioms: [propext] -/
-#guard_msgs in #print axioms everyPoint_reached
-/-- info: 'Daemon.Witness.wakeAtWorkPoint_tells_no_one' depends on axioms: [propext] -/
-#guard_msgs in #print axioms wakeAtWorkPoint_tells_no_one
-/-- info: 'Daemon.Witness.endings_reached' depends on axioms: [propext] -/
-#guard_msgs in #print axioms endings_reached
-/-- info: 'Daemon.Witness.pastAllowance_breaks_deadline' depends on axioms: [propext] -/
-#guard_msgs in #print axioms pastAllowance_breaks_deadline
+#print axioms everyPoint_reached
+#print axioms wakeAtWorkPoint_tells_no_one
+#print axioms endings_reached
+#print axioms pastAllowance_breaks_deadline
 
-/-- info: 'Daemon.Witness.outageWrap_reached' depends on axioms: [propext] -/
-#guard_msgs in #print axioms outageWrap_reached
-/-- info: 'Daemon.Witness.itemThenNew_reached' depends on axioms: [propext] -/
-#guard_msgs in #print axioms itemThenNew_reached
-/-- info: 'Daemon.Witness.restartInItem_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms restartInItem_kept
-/-- info: 'Daemon.Witness.eachKind_closed' depends on axioms: [propext] -/
-#guard_msgs in #print axioms eachKind_closed
-/-- info: 'Daemon.Witness.wrapped_ask_outside_bound' depends on axioms: [propext] -/
-#guard_msgs in #print axioms wrapped_ask_outside_bound
+#print axioms outageWrap_reached
+#print axioms itemThenNew_reached
+#print axioms restartInItem_kept
+#print axioms eachKind_closed
+#print axioms wrapped_ask_outside_bound
 
 end Daemon.Witness

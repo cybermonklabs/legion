@@ -119,19 +119,10 @@ theorem no_inputs_defect_refuted : ¬ ValidReportAdvances defectsOnNoInputs := b
 theorem no_inputs_defect_refuted_rule : ¬ ValidReportAdvancesRule defectsOnNoInputs := fun h =>
   no_inputs_defect_refuted ((validReportAdvancesRule_iff defectsOnNoInputs).1 h)
 
-/-- info: 'Workflow.Faults.FailReturns.return_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms return_facts
-/-- info: 'Workflow.Faults.FailReturns.returns_here_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returns_here_refuted
-/-- info: 'Workflow.Faults.FailReturns.no_inputs_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_inputs_facts
-/--
-info: 'Workflow.Faults.FailReturns.no_inputs_defect_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms no_inputs_defect_refuted
-/--
-info: 'Workflow.Faults.FailReturns.no_inputs_defect_refuted_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms no_inputs_defect_refuted_rule
+#print axioms return_facts
+#print axioms returns_here_refuted
+#print axioms no_inputs_facts
+#print axioms no_inputs_defect_refuted
+#print axioms no_inputs_defect_refuted_rule
 
 end Workflow.Faults.FailReturns

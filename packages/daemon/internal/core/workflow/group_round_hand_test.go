@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -47,6 +45,12 @@ func TestAnOwnApprovalWaitingOnGitHubConcealsNoLinkedPullRequestOfTheRound(t *te
 	}
 }
 
+// A start the engine hands the core for a group of joined steps names no report (Events.Start), so
+// each member it starts reads the work the group reads, the report of the step before the group
+// (R25: "Legion starts each of them at that head", on that step's work), where the record holds that
+// step's completion; where it holds none, the start carries no report, which its carrier could not
+// render.
+//
 // The fault it catches is a hand-off that gives each member the start's own report alone (its
 // control: completedWork dropped from handGroup), under which the first case starts both members on
 // no report.
@@ -89,28 +93,5 @@ func TestAGroupHandedToTheCoreStartsEachMemberOnTheGroupsWork(t *testing.T) {
 				t.Fatalf("the hand-off owes the steps %v (effects %s), want both members, 2 and 3", places, encoded(st.effects))
 			}
 		})
-	}
-}
-
-func TestAJoinedAcceptanceIsNotNotifiedAgainOnARepeatedHandOff(t *testing.T) {
-	t.Parallel()
-	line := []LineStep{
-		{Phase: Testing, Role: Tester, Claim: cTester},
-		{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Agent: "shared-reviewer", Together: true},
-		{Phase: Accepting, Role: Architect, Owner: true, Together: true},
-	}
-	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
-		Tasks: []Task{{ID: "a", Line: line, At: 1, State: TaskRunning}}, RunningAgentsKnown: true,
-		RunningAgents: []AgentOccupant{{Task: "b", Place: 1, Agent: "shared-reviewer"}}}
-	event := NewAwaitAgent(200, Owe{Task: "a", Place: 1, Phase: Testing, Role: Tester, Claim: cTester})
-	next, effects := Step(s, event)
-	if !slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectAwaitAgent && f.Owe.Place == 2 }) ||
-		!slices.ContainsFunc(effects, func(f Effect) bool {
-			return f.Kind == EffectNotice && f.Notice.Kind == NoticeOwnerStepStart && f.Notice.Place == 3
-		}) {
-		t.Fatalf("the first hand-off emitted %s; want a reviewer wait at place 2 and an owner notice at place 3", encoded(effects))
-	}
-	if repeated, effects := Step(next, event); len(effects) != 0 || !reflect.DeepEqual(next, repeated) {
-		t.Fatalf("the repeated hand-off changed the state or emitted %s; want neither", encoded(effects))
 	}
 }

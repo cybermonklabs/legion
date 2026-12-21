@@ -193,6 +193,14 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
 | ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
+| [ProgressEntryMoves](ProgressEntryMoves.lean) `enterRest_keeps` | `grouped t && isStepPlace t t.at` | t-progress-groups: entry | `HeldChain.GH.reached`, `GH.control` |
+| [ProgressEvents](ProgressEvents.lean) `awaitAgent_keeps_of` | `grouped t` at the start's hand-off | t-progress-groups: hand-off | `HeldChain.GH.reached`, `GH.control` |
+| [ProgressEvents](ProgressEvents.lean) `eventKeeps_pullRequest_of` | `groupEvent` | t-progress-groups: pull request settle | `HeldChain.GH.reached`, `GH.control` |
+| [ProgressReport](ProgressReport.lean) `report_invAt` | the standing-member report branch (`afterMemberReport`, which can call `settleGroup`) | t-progress-groups: report settle | `HeldChain.GH.reached`, `GH.control` |
+
+`Progress.GroupHeadWaits` is the configuration where a task's first joined member waits for its agent.
+In [ProgressHeldChain.lean](ProgressHeldChain.lean), `HeldChain.GH.reached` reaches it from `Inv` in one core step, with no `IdleCarried` at the task's place; `GH.control` gives the first member a free agent and the task gets its move.
+`GH.cycle` shows why widening `Carried` alone cannot prove progress: each group's first member waits for an agent held by the other group's second member, and neither task has a `NextMove`.
 
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082

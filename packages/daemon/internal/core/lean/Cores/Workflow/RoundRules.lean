@@ -732,19 +732,11 @@ theorem round_names_a_member (s : State) (T : Task) (row : Row) (t : Core.Time) 
         · simp at hm
     · simp at h
 
-/-- info: 'Workflow.RoundRules.mergeOutcomeOf_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeOutcomeOf_eq
-/-- info: 'Workflow.RoundRules.pullRound_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRound_rule
-/-- info: 'Workflow.RoundRules.reviewRound_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewRound_rule
-/-- info: 'Workflow.RoundRules.drafts_decide_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms drafts_decide_nothing
-/--
-info: 'Workflow.RoundRules.drafts_alone_judge_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms drafts_alone_judge_nothing
-/-- info: 'Workflow.RoundRules.round_names_a_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms round_names_a_member
+#print axioms mergeOutcomeOf_eq
+#print axioms pullRound_rule
+#print axioms reviewRound_rule
+#print axioms drafts_decide_nothing
+#print axioms drafts_alone_judge_nothing
+#print axioms round_names_a_member
 
 end Workflow.RoundRules

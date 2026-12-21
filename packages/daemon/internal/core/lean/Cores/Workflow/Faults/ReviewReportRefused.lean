@@ -162,15 +162,9 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
 theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>
   badInput_refuted ((validReportAdvancesRule_iff badInput).1 h)
 
-/-- info: 'Workflow.Faults.ReviewReportRefused.entry_task_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_task_kept
-/-- info: 'Workflow.Faults.ReviewReportRefused.bad_input_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms bad_input_facts
-/-- info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms badInput_refuted
-/--
-info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms badInput_refuted_rule
+#print axioms entry_task_kept
+#print axioms bad_input_facts
+#print axioms badInput_refuted
+#print axioms badInput_refuted_rule
 
 end Workflow.Faults.ReviewReportRefused

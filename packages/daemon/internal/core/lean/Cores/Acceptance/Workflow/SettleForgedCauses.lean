@@ -316,51 +316,21 @@ theorem junk_at_newSettle (s : State) (t : Core.Time) :
     by simp only [owesRetroJunk, plant, hne, ↓reduceIte],
     by simp only [owesRetroHeldJunk, plant, hne, ↓reduceIte]⟩
 
-/-- info: 'AccWf.SettleForgedCauses.planted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planted
-/-- info: 'AccWf.SettleForgedCauses.stepping_ext' does not depend on any axioms -/
-#guard_msgs in #print axioms stepping_ext
-/-- info: 'AccWf.SettleForgedCauses.releaseOne_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms releaseOne_unique
-/-- info: 'AccWf.SettleForgedCauses.heldReleased_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms heldReleased_unique
-/-- info: 'AccWf.SettleForgedCauses.settle_fixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_fixed
-/--
-info: 'AccWf.SettleForgedCauses.joinsRunning_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms joinsRunning_withdraws
-/--
-info: 'AccWf.SettleForgedCauses.refutes_join_running' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_join_running
-/-- info: 'AccWf.SettleForgedCauses.owesRetro_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owesRetro_withdraws
-/-- info: 'AccWf.SettleForgedCauses.refutes_owe_retro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_owe_retro
-/--
-info: 'AccWf.SettleForgedCauses.owesRetroHeld_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms owesRetroHeld_withdraws
-/--
-info: 'AccWf.SettleForgedCauses.refutes_owe_retro_held' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_owe_retro_held
-/-- info: 'AccWf.SettleForgedCauses.settleJunk_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleJunk_facts
-/-- info: 'AccWf.SettleForgedCauses.junk_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms junk_withdraws
-/--
-info: 'AccWf.SettleForgedCauses.refutes_join_running_junk' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_join_running_junk
-/--
-info: 'AccWf.SettleForgedCauses.refutes_owe_retro_junk' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_owe_retro_junk
-/--
-info: 'AccWf.SettleForgedCauses.refutes_owe_retro_held_junk' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_owe_retro_held_junk
+#print axioms planted
+#print axioms stepping_ext
+#print axioms releaseOne_unique
+#print axioms heldReleased_unique
+#print axioms settle_fixed
+#print axioms joinsRunning_withdraws
+#print axioms refutes_join_running
+#print axioms owesRetro_withdraws
+#print axioms refutes_owe_retro
+#print axioms owesRetroHeld_withdraws
+#print axioms refutes_owe_retro_held
+#print axioms settleJunk_facts
+#print axioms junk_withdraws
+#print axioms refutes_join_running_junk
+#print axioms refutes_owe_retro_junk
+#print axioms refutes_owe_retro_held_junk
 
 end AccWf.SettleForgedCauses

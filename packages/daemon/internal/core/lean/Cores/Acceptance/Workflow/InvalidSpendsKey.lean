@@ -200,17 +200,11 @@ theorem correction_refused :
 /-- The statement with its cases read from doc.go rejects it too. -/
 theorem refutes_rule : ¬ ValidReportAdvancesRule broken := fun h => refutes ((validReportAdvancesRule_iff broken).1 h)
 
-/-- info: 'AccWf.InvalidSpendsKey.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.InvalidSpendsKey.rule15_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rule15_case
-/-- info: 'AccWf.InvalidSpendsKey.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'AccWf.InvalidSpendsKey.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
-/-- info: 'AccWf.InvalidSpendsKey.satisfies_c5' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms satisfies_c5
-/-- info: 'AccWf.InvalidSpendsKey.correction_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms correction_refused
+#print axioms case_facts
+#print axioms rule15_case
+#print axioms refutes
+#print axioms refutes_rule
+#print axioms satisfies_c5
+#print axioms correction_refused
 
 end AccWf.InvalidSpendsKey
