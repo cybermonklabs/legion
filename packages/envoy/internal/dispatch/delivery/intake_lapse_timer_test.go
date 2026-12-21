@@ -230,6 +230,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 			leftPre, renewalLead, intakeHoldTTL)
 	}
 	passHoldRowTime(t, pool, renewalLead)
+	time.Sleep(14 * time.Second) // CONTROL ONLY: a loaded machine's 14 s stall before the standby's clock moves to the lapse
 	standbyTries.clock.Set(lapse)
 	if standbyTries.ended(t, "the standby's lapse timer's try") {
 		t.Fatalf("two holders: the standby's lapse timer took the durable over from the holder, whose renewal landed after the standby's read: the hold's row names %+v, the holder is %s; %s",
