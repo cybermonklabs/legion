@@ -44,11 +44,12 @@ func TestTheDaemonsOwnReadOfAMovedHeadClassifiesAMergeOfMain(t *testing.T) {
 			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
 			seedObservationMerge(t, pool)
+			seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
 			if _, err := pool.Exec(ctx, `update issues set default_branch = 'feature' where key = 'CAPTURE-1'`); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `update pull_requests set base = $1,
-				approval = '{"yes":true,"head":"code","mergerTold":"merge@code"}' where issue = 'CAPTURE-1'`, tc.target); err != nil {
+				approval = approval || '{"mergerTold":"merge@code"}' where issue = 'CAPTURE-1'`, tc.target); err != nil {
 				t.Fatal(err)
 			}
 			if tc.attributed {
