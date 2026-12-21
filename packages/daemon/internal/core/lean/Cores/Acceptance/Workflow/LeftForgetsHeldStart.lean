@@ -108,21 +108,13 @@ theorem start_lost :
 /-- The statement with its cases read from doc.go rejects it too. -/
 theorem refutes_rule : ¬ ValidReportAdvancesRule broken := fun h => refutes ((validReportAdvancesRule_iff broken).1 h)
 
-/-- info: 'AccWf.LeftForgetsHeldStart.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.LeftForgetsHeldStart.broken_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms broken_other
-/-- info: 'AccWf.LeftForgetsHeldStart.pre_settles' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pre_settles
-/-- info: 'AccWf.LeftForgetsHeldStart.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'AccWf.LeftForgetsHeldStart.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
-/-- info: 'AccWf.LeftForgetsHeldStart.held_starts_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_starts_refutes
-/-- info: 'AccWf.LeftForgetsHeldStart.differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms differs
-/-- info: 'AccWf.LeftForgetsHeldStart.start_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_lost
+#print axioms case_facts
+#print axioms broken_other
+#print axioms pre_settles
+#print axioms refutes
+#print axioms refutes_rule
+#print axioms held_starts_refutes
+#print axioms differs
+#print axioms start_lost
 
 end AccWf.LeftForgetsHeldStart

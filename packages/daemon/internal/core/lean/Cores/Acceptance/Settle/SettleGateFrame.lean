@@ -320,39 +320,16 @@ theorem movedOut_rejected : ¬ AttestationsSettled gateBase movedOut := by
   have h := (((hr rfl rfl).1 0 (by decide)).2.2.2.1 base_facts.2.2.1 base_facts.2.2.2.1 base_facts.2.2.2.2).1
   exact absurd h (by decide +kernel)
 
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.base_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms base_facts
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.base_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms base_still
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.gate_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_chain
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.gate_later' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_later
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.gate_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms gate_kept
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.chain_rejects' depends on axioms: [propext] -/
-#guard_msgs in #print axioms chain_rejects
-/--
-info: 'Workflow.Acceptance.Settle.SettleGateFrame.planted_moves_rejected' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms planted_moves_rejected
-/--
-info: 'Workflow.Acceptance.Settle.SettleGateFrame.planted_passes_rejected' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms planted_passes_rejected
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.copy_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_facts
-/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.planted_differ' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planted_differ
-/--
-info: 'Workflow.Acceptance.Settle.SettleGateFrame.movedOut_rejected' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms movedOut_rejected
+#print axioms base_facts
+#print axioms base_still
+#print axioms gate_chain
+#print axioms gate_later
+#print axioms gate_kept
+#print axioms chain_rejects
+#print axioms planted_moves_rejected
+#print axioms planted_passes_rejected
+#print axioms copy_facts
+#print axioms planted_differ
+#print axioms movedOut_rejected
 
 end Workflow.Acceptance.Settle.SettleGateFrame

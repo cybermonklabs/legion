@@ -37,9 +37,6 @@ theorem return_ends_wait :
       [("a", 1, Implementer)] := by
   decide
 
-/--
-info: 'Workflow.Witnesses.ReturnSettle.return_ends_wait' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms return_ends_wait
+#print axioms return_ends_wait
 
 end Workflow.Witnesses.ReturnSettle

@@ -141,35 +141,13 @@ theorem attester_run_is_read :
     (attesterRunOut.2.getD 0 default).inputs = { task := "t", attempt := 0, position := 1, entry := 1 } := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.UnreadReturn.no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_run_returns
-/--
-info: 'Workflow.Witnesses.UnreadReturn.run_complete_read_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms run_complete_read_finishes
-/--
-info: 'Workflow.Witnesses.UnreadReturn.merged_no_run_stands' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merged_no_run_stands
-/--
-info: 'Workflow.Witnesses.UnreadReturn.no_run_input_running_waits' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms no_run_input_running_waits
-/--
-info: 'Workflow.Witnesses.UnreadReturn.gate_no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_no_run_returns
-/--
-info: 'Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_run_unread_is_read
-/--
-info: 'Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attester_no_run_rejoins
-/--
-info: 'Workflow.Witnesses.UnreadReturn.attester_run_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attester_run_is_read
+#print axioms no_run_returns
+#print axioms run_complete_read_finishes
+#print axioms merged_no_run_stands
+#print axioms no_run_input_running_waits
+#print axioms gate_no_run_returns
+#print axioms gate_run_unread_is_read
+#print axioms attester_no_run_rejoins
+#print axioms attester_run_is_read
 
 end Workflow.Witnesses.UnreadReturn

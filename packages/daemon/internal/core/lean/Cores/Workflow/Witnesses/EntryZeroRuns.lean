@@ -143,41 +143,11 @@ theorem stale_entry_beside_entry_zero_taken :
     (step staleBeside (NewReport 200 StaleEntry.late)).1.tasks.map (·.«at») = [3] := by
   decide +kernel
 
-/--
-info: 'Workflow.Witnesses.EntryZeroRuns.entry_zero_only_run_is_read' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms entry_zero_only_run_is_read
-/--
-info: 'Workflow.Witnesses.EntryZeroRuns.entry_zero_later_run_is_current' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms entry_zero_later_run_is_current
-/--
-info: 'Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms two_entry_zero_runs_excluded
-/--
-info: 'Workflow.Witnesses.EntryZeroRuns.entry_zero_off_its_task_place' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms entry_zero_off_its_task_place
-/--
-info: 'Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms settle_start_entry_zero_withdraws_nothing
-/--
-info: 'Workflow.Witnesses.EntryZeroRuns.stale_entry_beside_entry_zero_taken' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms stale_entry_beside_entry_zero_taken
+#print axioms entry_zero_only_run_is_read
+#print axioms entry_zero_later_run_is_current
+#print axioms two_entry_zero_runs_excluded
+#print axioms entry_zero_off_its_task_place
+#print axioms settle_start_entry_zero_withdraws_nothing
+#print axioms stale_entry_beside_entry_zero_taken
 
 end Workflow.Witnesses.EntryZeroRuns

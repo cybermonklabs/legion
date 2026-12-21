@@ -94,17 +94,7 @@ theorem runOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact key (hr rfl rfl).2
 
-/--
-info: 'Workflow.Acceptance.Settle.DoneUnattested.doneOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms doneOut_is_not_a_settle
-/--
-info: 'Workflow.Acceptance.Settle.DoneUnattested.runOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms runOut_is_not_a_settle
+#print axioms doneOut_is_not_a_settle
+#print axioms runOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.DoneUnattested

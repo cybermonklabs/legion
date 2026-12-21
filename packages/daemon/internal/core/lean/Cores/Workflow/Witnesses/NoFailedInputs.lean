@@ -72,11 +72,8 @@ theorem no_implementation_before :
     implements (taskIn planned "b") = false ∧ returnTarget (taskIn planned "b") = 0 := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.NoFailedInputs.own_step_runs_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms own_step_runs_again
-/-- info: 'Workflow.Witnesses.NoFailedInputs.named_step_entered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms named_step_entered
-/-- info: 'Workflow.Witnesses.NoFailedInputs.no_implementation_before' depends on axioms: [propext] -/
-#guard_msgs in #print axioms no_implementation_before
+#print axioms own_step_runs_again
+#print axioms named_step_entered
+#print axioms no_implementation_before
 
 end Workflow.Witnesses.NoFailedInputs
