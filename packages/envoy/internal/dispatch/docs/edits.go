@@ -559,9 +559,11 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // itself, which lands the markdown or the block outside it; for a reading, on the decision or the
 // ask holding it, since an anchor on a reading lands among the readings that block closes with;
 // and, where it lands after those readings and the rule holds it ahead of them, on the first of
-// them, which writes it there (pmdoc.BreakOf), where the route's ask check takes that write too
-// (AheadRefused). No anchor outside the parent writes markdown holding a reading, which stands
-// only inside a decision or an ask (StandsInside).
+// them (pmdoc.BreakOf). The refusal names such an anchor only where the identical batch sent with
+// it is taken: the batch's own operations and tree checks pass it (tryPlacementRetries), and so
+// do the guard and the store checks of the write it leaves (qualifyPlacementRetries). No anchor
+// outside the parent writes markdown holding a reading, which stands only inside a decision or an
+// ask (StandsInside).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
@@ -572,10 +574,18 @@ type ErrInsertDoesNotFit struct {
 	// that block after its own content: the decision or the ask holding a reading (pmdoc.OuterOf).
 	pmdoc.RuleBreak
 	pmdoc.OuterBlock
-	// AheadRefused is why the same edit is refused on the anchor before RuleBreak's reading, which
-	// writes it ahead of the readings (aheadOfReadings), such as an ask over its length limit
-	// there. The refusal names that anchor only where AheadRefused is nil.
-	AheadRefused error
+	// AheadRefused is why the identical batch with this operation anchored before RuleBreak's
+	// reading is refused, and OutsideRefused why it is refused with the anchor outsideAnchor names:
+	// its own trial's refusal (tryPlacementRetries); for a trial that passed, the guard's, the
+	// store's or the decode cap's refusal of what that trial leaves; or, for both, a block id the
+	// document does not keep (ErrUnkeptBlockIDs, qualifyPlacementRetries). The refusal names an
+	// anchor only where its cause is nil.
+	AheadRefused, OutsideRefused error
+	// aheadRetry and outsideRetry are the trials that passed the batch's own checks, kept for the
+	// guard and the store checks; tried is whether the anchors were tried at all, since a refusal
+	// met inside a trial tries none and so names none.
+	aheadRetry, outsideRetry *placementRetry
+	tried                    bool
 	// StandsInside is the type of a block of the markdown that stands only inside the block it
 	// lands in, after that block's content (pmdoc.AdmitsAfterContent): a reading of a decision or
 	// an ask. The refusal names no anchor outside that block where it is set.
@@ -592,37 +602,75 @@ func (e *ErrInsertDoesNotFit) Error() string {
 	case "blockquote":
 		holder = "blockquote"
 	}
-	writes, rewrite := "write the markdown", "write what that rule holds there, or "
+	writes, rewrite := "write the markdown", "write what that rule holds there"
 	if e.Op == "move" {
 		writes, rewrite = "land the block", ""
 	}
-	var itself string
-	if e.StandsInside == "" {
-		itself = fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(e.Field, e.HolderID), writes, outside)
+	refusal := fmt.Sprintf("%s%s %s %q lands inside the %s %q, %s", e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Clause())
+	if !e.tried {
+		return refusal
 	}
-	var fix string
+	field, outsideID := e.outsideAnchor()
+	var outsideFix, outsideCause string
+	switch {
+	case outsideID == "":
+	case e.ReadingType == "" && e.OuterType != "" && e.OutsideRefused == nil:
+		outsideFix = fmt.Sprintf("anchor the %s on the %s block holding it%s to %s beside that block",
+			e.Op, pmdoc.BlockNoun(e.OuterType), blockAnchor(field, outsideID), writes)
+	case e.ReadingType == "" && e.OuterType != "":
+		outsideCause = fmt.Sprintf("beside the %s block holding it, %v", pmdoc.BlockNoun(e.OuterType), e.OutsideRefused)
+	case e.OutsideRefused == nil:
+		outsideFix = fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(field, outsideID), writes, outside)
+	default:
+		outsideCause = fmt.Sprintf("%s, %v", outside, e.OutsideRefused)
+	}
+	var fixes []string
 	switch {
 	case e.ReadingType != "" && e.AheadRefused == nil:
-		fix = fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them",
-			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes)
-		if itself != "" {
-			fix += ", or " + itself
+		fixes = append(fixes, fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them",
+			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes))
+		if outsideFix != "" {
+			fixes[0] += ", or " + outsideFix
 		}
 	case e.ReadingType != "":
-		fix = fmt.Sprintf("ahead of them, %v", e.AheadRefused)
-		if itself != "" {
-			fix += "; " + itself
+		fixes = append(fixes, fmt.Sprintf("ahead of them, %v", e.AheadRefused))
+		if outsideFix != "" {
+			fixes = append(fixes, outsideFix)
 		}
-	case e.OuterType != "":
-		fix = fmt.Sprintf("%sanchor the %s on the %s block holding it%s to %s beside that block",
-			rewrite, e.Op, pmdoc.BlockNoun(e.OuterType), blockAnchor(e.Field, e.OuterID), writes)
-	case itself != "":
-		fix = rewrite + itself
+	case outsideFix != "" && rewrite != "":
+		fixes = append(fixes, rewrite+", or "+outsideFix)
+	case outsideFix != "":
+		fixes = append(fixes, outsideFix)
+	case e.StandsInside != "":
+		fixes = append(fixes, fmt.Sprintf("write what that rule holds there; a %s stands only at the end of the %s, after its content, and nowhere outside it",
+			pmdoc.BlockNoun(e.StandsInside), holder))
 	default:
-		fix = fmt.Sprintf("write what that rule holds there; a %s stands only at the end of the %s, after its content, and nowhere outside it",
-			pmdoc.BlockNoun(e.StandsInside), holder)
+		if rewrite != "" {
+			fixes = append(fixes, rewrite)
+		}
+		if outsideCause != "" {
+			fixes = append(fixes, outsideCause)
+		}
 	}
-	return fmt.Sprintf("%s%s %s %q lands inside the %s %q, %s; %s", e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Clause(), fix)
+	if len(fixes) == 0 {
+		return refusal
+	}
+	return refusal + "; " + strings.Join(fixes, "; ")
+}
+
+// outsideAnchor is the field and the block id of the anchor that writes the operation outside the
+// block it lands in: on the decision or the ask holding that block where it is a reading
+// (OuterBlock), and otherwise on that block itself, unless the markdown holds a block that stands
+// only inside it (StandsInside). The id is "" where no such anchor exists or its block carries no
+// id, which no batch can name.
+func (e *ErrInsertDoesNotFit) outsideAnchor() (field, id string) {
+	switch {
+	case e.ReadingType == "" && e.OuterType != "":
+		return e.Field, e.OuterID
+	case e.StandsInside == "":
+		return e.Field, e.HolderID
+	}
+	return "", ""
 }
 
 // blockAnchor is ` (<field>: "block:<id>")`, the anchor a refusal names on the block carrying id,
@@ -639,10 +687,9 @@ func blockAnchor(field, id string) string {
 // where pmdoc.IntroducedContentBreak finds nothing the insert breaks: where the rule holds them,
 // where the block holds the insert by no rule - a list that list content joins
 // (pmdoc.ValidDocument.ListBoundary) - and where the block already broke its rule, an ask a browser
-// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks). valid is the
-// tree the insert writes, on which the insert anchored before the reading the refusal would name
-// is tried (aheadOfReadings).
-func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
+// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks). The anchors the
+// refusal names are tried by the batch it stops (tryPlacementRetries).
+func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
 	holder := boundary.Holder
 	rule, broken := pmdoc.IntroducedContentBreak(holder, func() []*pmdoc.Node {
 		return slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
@@ -650,39 +697,12 @@ func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragme
 	if broken == "" {
 		return nil
 	}
-	refusal := &ErrInsertDoesNotFit{
+	return &ErrInsertDoesNotFit{
 		Op: "insert", Field: field, Anchor: anchor,
 		RuleBreak:    pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
 		OuterBlock:   pmdoc.OuterOf(boundary),
 		StandsInside: standsInside(holder, fragment),
 	}
-	if refusal.ReadingID != "" {
-		refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
-			ahead, err := valid.BlockBoundary(target, false)
-			if err != nil {
-				return nil, err
-			}
-			return landInsert(valid, ahead, pmdoc.Range{From: ahead.Position, To: ahead.Position}, fragment)
-		})
-	}
-	return refusal
-}
-
-// aheadOfReadings is why the edit a refusal of it would send on the anchor before readingID, the
-// first of the readings a block closes with (pmdoc.RuleBreak), is refused there: by write, the
-// edit's own write on that reading's range over valid, or by the ask check the route runs over
-// the tree that write leaves (validateEditedAskBlocks), which holds an ask to its length limit. It
-// is nil where both take it.
-func aheadOfReadings(valid pmdoc.ValidDocument, readingID string, write func(target pmdoc.Range) (*pmdoc.Node, error)) error {
-	target, err := valid.BlockRange(readingID)
-	if err != nil {
-		return err
-	}
-	out, err := write(target)
-	if err != nil {
-		return err
-	}
-	return validateEditedAskBlocks(valid.Node(), out)
 }
 
 // standsInside is the type of the first of fragment's blocks that stands only inside holder, the
@@ -703,19 +723,49 @@ func standsInside(holder, fragment *pmdoc.Node) string {
 // landInsert writes with, an insert's blocks, at at, the position of boundary, where they land
 // (pmdoc.ValidDocument.BlockBoundary), or over the whole of an empty document. Splice validates
 // with as a document of its own, where a block that stands only inside its parent - a decision's
-// reading - stands nowhere, so with holding one is written among the children of the typed block
-// it lands in instead (pmdoc.SetBlockBody). That write finds the block by its id, so where another
-// block carries the id ahead of it, Splice refuses with instead.
+// reading - stands nowhere, so with holding one is written among the children of the block it
+// lands in, found by the boundary's place in the tree (pmdoc.ValidDocument.InsertAt).
 func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node) (*pmdoc.Node, error) {
-	holder := boundary.Holder
-	if standsInside(holder, with) == "" {
+	if standsInside(boundary.Holder, with) == "" {
 		return valid.Splice(at, with)
 	}
-	id := holder.ID()
-	if held, err := valid.BlockRange(id); err != nil || at.From <= held.From || at.From >= held.To {
-		return valid.Splice(at, with)
+	return valid.InsertAt(boundary, with)
+}
+
+// writeInsert is an insert's write of with, its blocks, at at, the position of boundary
+// (landInsert), held to every check that write is held to. The edit's write runs it, and so does
+// the trial of the anchor a refusal of the edit names (insertDoesNotFit), so that anchor is named
+// only where the same edit sent there is taken. backs is its run's read-backs (runBatch).
+func writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks) (*pmdoc.Node, error) {
+	tree := valid.Node()
+	out, err := landInsert(valid, boundary, at, with)
+	if err != nil {
+		return nil, invalidSchemaOp("markdown", err)
 	}
-	return pmdoc.SetBlockBody(valid.Node(), id, slices.Concat(holder.Children[:boundary.Index], with.Children, holder.Children[boundary.Index:]), nil)
+	// A list item that takes a block beside its text is written with a blank line between the
+	// two, which reads back as a spread item in a spread list, so the lists and items of the
+	// document-level block the insert landed in take the spread their markdown reads back with
+	// (pmdoc.AgreeWithReadBack), as the blocks a block replacement writes do (settleAccepted).
+	if boundary.Holder != nil && boundary.Holder.Type == "list_item" {
+		index, _, err := valid.BlockIndexes(at)
+		if err != nil {
+			return nil, err
+		}
+		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false)
+	}
+	if err := pmdoc.RepeatedBlockID(tree, out, with); err != nil {
+		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
+	}
+	// What is stored is the document's rendering, so an insert that leaves it reading back
+	// otherwise than it did would store another document than the one it wrote. A run that
+	// judges nothing (nil backs) leaves the read-back to the run that did.
+	if backs == nil {
+		return out, nil
+	}
+	if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+		return nil, invalidSchemaOp("markdown", err)
+	}
+	return out, nil
 }
 
 // stampOperation gives index to an error that renders its own operation, and falls back to
@@ -1956,7 +2006,74 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 // refused naming that delete (removedBlockError); one whose block, quote or heading is gone
 // otherwise is refused as a target the document does not hold.
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	return runBatch(start, ops, validate, before, blockReadBacks{})
+	batch, err := runBatch(start, ops, validate, before, blockReadBacks{})
+	if err == nil {
+		return batch, nil
+	}
+	var refusal *ErrInsertDoesNotFit
+	if errors.As(err, &refusal) && refusal.operation != nil {
+		refusal.tryPlacementRetries(start, ops, *refusal.operation, before)
+	}
+	return batch, err
+}
+
+// placementRetry is the trial of one anchor a placement refusal names that passed the batch's own
+// checks (tryPlacementRetries): the batch with the refused operation anchored there, what that
+// batch wrote, and the written tree validated, as the route stores it.
+type placementRetry struct {
+	ops   []model.EditOp
+	batch editBatch
+	valid pmdoc.ValidDocument
+}
+
+// tryPlacementRetries gives each anchor an independent batch budget and read-backs. The original
+// validator may record snapshots or advance an index, so trials leave its state untouched; the
+// service repeats the applicable guard checks independently in qualifyPlacementRetries. Calling
+// runBatch rather than applyBatch prevents a trial refusal from recursively generating advice.
+func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, before string) {
+	e.tried = true
+	try := func(field, id string) (*placementRetry, error) {
+		retry := slices.Clone(ops)
+		retry[index].Before, retry[index].After = "", ""
+		if field == "before" {
+			retry[index].Before = "block:" + id
+		} else {
+			retry[index].After = "block:" + id
+		}
+		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{})
+		if err != nil {
+			return nil, err
+		}
+		if batch, err = settleBatchTree(batch); err != nil {
+			return nil, err
+		}
+		valid, err := pmdoc.ValidateDocument(batch.tree, "EncodeTokenJSON")
+		if err != nil {
+			return nil, err
+		}
+		return &placementRetry{ops: retry, batch: batch, valid: valid}, nil
+	}
+	if e.ReadingID != "" {
+		e.aheadRetry, e.AheadRefused = try("before", e.ReadingID)
+	}
+	if field, id := e.outsideAnchor(); id != "" {
+		e.outsideRetry, e.OutsideRefused = try(field, id)
+	}
+}
+
+// settleBatchTree is batch with the tree it wrote as the route stores it, the derived attributes
+// of its changed lists and table cells settled from the read-backs its checks made
+// (pmdoc.SettleDerived) and its blocks given ids, or the refusal of an ask that tree leaves
+// breaking its rules (validateEditedAskBlocks), compared with the tree the batch started from.
+// The write of a batch (finishBatch) and the trial of an anchor its refusal names
+// (tryPlacementRetries) both settle a batch here.
+func settleBatchTree(batch editBatch) (editBatch, error) {
+	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.of)
+	pmdoc.EnsureBlockIDs(batch.tree)
+	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
+		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
+	}
+	return batch, nil
 }
 
 // runBatch is applyBatch with backs, the read-back of each document-level block the run's checks
@@ -2156,17 +2273,13 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
+// prevalidateOperations runs ops over tree, the document as a conditional edit's table check reads
+// it, keeping a snapshot of each table operation's anchor marks.
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
 	snapshots := make([]tableAnchorSnapshot, 0)
 	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
-		snapshot, marks, table, err := tableAnchorCheck(current, op)
+		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil || !table {
-			return err
-		}
-		if err := s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
-			return err
-		}
-		if err := s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
 			return err
 		}
 		snapshots = append(snapshots, snapshot)
@@ -2176,6 +2289,17 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 		return nil, err
 	}
 	return snapshots, nil
+}
+
+func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) (tableAnchorSnapshot, bool, error) {
+	snapshot, marks, table, err := tableAnchorCheck(tree, op)
+	if err != nil || !table {
+		return snapshot, table, err
+	}
+	if err := s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
+		return snapshot, true, err
+	}
+	return snapshot, true, s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks)
 }
 
 // tableAnchorRecordsQuery lists the mark ids that the asks and comments anchored on the document
@@ -2239,9 +2363,13 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
+// verifyTableAnchorSnapshots re-derives each table operation's anchor marks on tree, the live
+// write's read, and refuses the batch where they differ from the prevalidation's snapshots. It
+// makes no placement trials (runBatch, not applyBatch): a placement refusal here means the document
+// changed between the two reads, so no anchor can be promised under unchanged state.
 func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string) error {
 	index := 0
-	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
 		if err != nil || !table {
 			return err
@@ -2251,7 +2379,7 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		}
 		index++
 		return nil
-	}, before)
+	}, before, blockReadBacks{})
 	if err != nil {
 		return err
 	}
@@ -2446,37 +2574,20 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 				at = pmdoc.Range{From: boundary.Position, To: boundary.Position}
 			}
 		}
-		if err := insertDoesNotFit(valid, boundary, with, anchorField(after), anchor); err != nil {
+		// An id the markdown names on a block the document already carries is refused wherever the
+		// markdown lands, so it is refused before the anchor is weighed, and no refusal of the
+		// anchor names one where the same edit is refused for that id. Outside an empty document,
+		// whose one paragraph the markdown takes the place of (writeInsert judges that write), the
+		// write holds the document's blocks and the markdown's beside them.
+		if !empty {
+			if err := pmdoc.RepeatedBlockID(tree.node, &pmdoc.Node{Type: "doc", Children: slices.Concat(tree.node.Children, with.Children)}, with); err != nil {
+				return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
+			}
+		}
+		if err := insertDoesNotFit(boundary, with, anchorField(after), anchor); err != nil {
 			return nil, err
 		}
-		out, err := landInsert(valid, boundary, at, with)
-		if err != nil {
-			return nil, invalidSchemaOp("markdown", err)
-		}
-		// A list item that takes a block beside its text is written with a blank line between the
-		// two, which reads back as a spread item in a spread list, so the lists and items of the
-		// document-level block the insert landed in take the spread their markdown reads back with
-		// (pmdoc.AgreeWithReadBack), as the blocks a block replacement writes do (settleAccepted).
-		if boundary.Holder != nil && boundary.Holder.Type == "list_item" {
-			index, _, err := valid.BlockIndexes(at)
-			if err != nil {
-				return nil, err
-			}
-			out = pmdoc.AgreeWithReadBack(tree.node, out, index, index, false)
-		}
-		if err := pmdoc.RepeatedBlockID(tree.node, out, with); err != nil {
-			return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
-		}
-		// What is stored is the document's rendering, so an insert that leaves it reading back
-		// otherwise than it did would store another document than the one it wrote. A run that
-		// judges nothing (nil backs) leaves the read-back to the run that did.
-		if backs == nil {
-			return out, nil
-		}
-		if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
-			return nil, invalidSchemaOp("markdown", err)
-		}
-		return out, nil
+		return writeInsert(valid, boundary, at, with, backs)
 	case "delete_row":
 		if op.Block == "" {
 			return nil, invalidOp("block")
@@ -2536,18 +2647,12 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			out, err = valid.MoveBlock(op.Block, target, after)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
-		// A moved block that parent's content rule cannot hold there is refused as an insert of it
-		// there is (insertDoesNotFit), and the anchor before a reading is named only where the move
-		// is taken there (aheadOfReadings).
+		// A move and an insert share placement refusals, so both receive the batch's operation
+		// trials and the service's store qualification.
 		var doesNotFit *pmdoc.MoveDoesNotFitError
 		if errors.As(err, &doesNotFit) {
 			refusal := &ErrInsertDoesNotFit{
 				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak, OuterBlock: doesNotFit.OuterBlock,
-			}
-			if refusal.ReadingID != "" {
-				refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
-					return valid.MoveBlock(op.Block, target, false)
-				})
 			}
 			return nil, refusal
 		}
@@ -2724,9 +2829,12 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 		return nil, invalidSchemaOp(target.field, err)
 	}
 	out, err := valid.DeleteBlockKeeping(target.block, target.held)
-	if errors.Is(err, pmdoc.ErrKeptBlocksDoNotFit) {
+	// A kept block that stands only inside the block that held it - a decision's or an ask's
+	// reading - stands nowhere outside such a block, so no write puts it there.
+	var kept *pmdoc.KeptBlocksDoNotFitError
+	if errors.As(err, &kept) {
 		advice := "delete those blocks by an operation of their own, or write them outside that block"
-		if keepsBlockStandingInside(tree.node, target) {
+		if kept.StandsInside {
 			advice = "delete those blocks by an operation of their own"
 		}
 		return nil, &ErrInvalidOp{Field: target.field, Reason: fmt.Sprintf(
@@ -2735,40 +2843,6 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 		)}
 	}
 	return out, invalidSchemaOp(target.field, blockNotFound(tree, op, target.field, target.block, err))
-}
-
-// keepsBlockStandingInside reports whether a block the delete of target keeps where target's block
-// stood stands only inside the block holding it (pmdoc.AdmitsAfterContent): a decision's or an
-// ask's reading, which no write puts outside that block. The kept blocks are the delete's own
-// (pmdoc.ValidDocument.DeleteBlockKeeping): each block inside target's that target.held does not
-// name, whole, found inside the blocks it does name.
-func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
-	var block *pmdoc.Node
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.ID() == target.block {
-			block = node
-		}
-		return block == nil
-	})
-	return block != nil && keptStandsInside(block, target.held)
-}
-
-// keptStandsInside is keepsBlockStandingInside below node, a block the delete removes.
-func keptStandsInside(node *pmdoc.Node, held map[string]struct{}) bool {
-	for _, child := range node.Children {
-		if id := child.ID(); id != "" {
-			if _, removed := held[id]; !removed {
-				if pmdoc.AdmitsAfterContent(node.Type, child.Type) {
-					return true
-				}
-				continue
-			}
-		}
-		if keptStandsInside(child, held) {
-			return true
-		}
-	}
-	return false
 }
 
 // anchorOf returns the one anchor beside a block an insert or a move names, after or before. An

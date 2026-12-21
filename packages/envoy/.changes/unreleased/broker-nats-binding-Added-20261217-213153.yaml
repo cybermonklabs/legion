@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The broker's NATS auth service now holds a session's token to its `BROKER_EXCHANGE_INTROSPECTORS`
+  binding. The word `nats` among an entry's accounts names that service: a session whose token's
+  entry leaves `nats` out is refused at the hub, logged at WARN with the account `nats:auth`, and one
+  whose entry names `nats`, or whose entry is bound to nothing, is admitted as before. The boot
+  refuses `nats` on a broker that runs no NATS auth service.
+time: 2026-12-17T21:31:53Z
+custom:
+  Issue: pr10194

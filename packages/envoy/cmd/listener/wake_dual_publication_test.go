@@ -92,7 +92,7 @@ func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 		t.Fatalf("connect the test's client: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the test's JetStream context: %v", err)
 	}

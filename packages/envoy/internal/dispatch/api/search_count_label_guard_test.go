@@ -11,8 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// countedCTE is the capped count of statement, a statement of the present (searchBM25Totals): its
-// text from `counted as (` to the totals CTE after it. It fails t unless statement holds one count.
+// countedCTE is the counted CTE of statement, a statement of the present (searchBM25Totals): its
+// text from `counted as (` to the totals CTE after it, which binds the count statement's answer or,
+// while the count's GIN index is missing, holds the count. It fails t unless statement holds one.
 func countedCTE(t testing.TB, statement string) string {
 	t.Helper()
 	start, end := strings.Index(statement, "counted as ("), strings.Index(statement, "\ntotals as (")
@@ -57,10 +58,10 @@ var searchCountLabelPrecedes = []struct{ test, opens string }{
 	{"the visibility test", refs.VisibilityMarker},
 }
 
-// countLabelFaults is each way count, the capped count of a statement of scope (countedCTE), fails
-// to test its row's project label once and before each test of searchCountLabelPrecedes, and none
-// where it tests it so. A test the count does not make is a fault too: a count with none of them
-// would pass the order unread.
+// countLabelFaults is each way count, a capped count of scope (a count statement, or the counted
+// CTE of a page statement that counts inside itself), fails to test its row's project label once
+// and before each test of searchCountLabelPrecedes, and none where it tests it so. A test the count
+// does not make is a fault too: a count with none of them would pass the order unread.
 func countLabelFaults(count string, scope searchProjectScope) []string {
 	label := searchBM25Label(scope)
 	if labels := strings.Count(count, label); labels != 1 {
@@ -79,24 +80,46 @@ func countLabelFaults(count string, scope searchProjectScope) []string {
 	return faults
 }
 
-// The capped count of every statement of the present tests its row's own project label before
-// the match of the words and before every owner, access and visibility test (searchBM25Totals), as
+// The capped count of every search of the present tests its row's own project label before the
+// match of the words and before every owner, access and visibility test (searchBM25Counted), as
 // each scan of the bm25 read does (searchBM25Label), so a row of another project that holds a word
-// of the query costs the count one comparison rather than its probes: for each kinds set, in the
-// count's GIN form and in its form over the fused hits alone while the GIN index is missing, in the
-// keyword statement and every meaning statement, from its start alone or to its end, over several
-// projects and over one project, whose form is every project's too ($2 empty).
+// of the query costs the count one comparison rather than its probes: for each kinds set, in each
+// form of the count statement, from its start alone or to its end, over several projects and over
+// one project, whose form is every project's too ($2 empty), and in the count of the fused hits
+// inside each page statement, keyword and meaning, while the GIN index is missing. With the index
+// built, each page statement's counted CTE binds the count statement's answer and reads no row.
 func TestTheCappedCountTestsItsRowsProjectLabelFirst(t *testing.T) {
 	t.Parallel()
 	shown := false
+	refuse := func(kinds searchKinds, missing store.SearchIndexSet, name, count string, faults []string) {
+		t.Errorf("kinds %d, missing %b: %s's count %s", kinds, missing, name, strings.Join(faults, "; "))
+		if !shown {
+			t.Logf("the first count refused:\n%s", count)
+			shown = true
+		}
+	}
+	type text struct {
+		name  string
+		scope searchProjectScope
+		text  string
+	}
 	for _, missing := range []store.SearchIndexSet{0, countIndexMissing(t)} {
+		counts := missing == 0
 		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
 			statements := kinds.statementsAround(missing)
-			for _, statement := range []struct {
-				name  string
-				scope searchProjectScope
-				text  string
-			}{
+			for _, count := range []text{
+				{"bm25Count", searchOneProject, statements.bm25Count},
+				{"bm25CountUntil", searchOneProject, statements.bm25CountUntil},
+				{"bm25CountSeveral", searchSeveralProjects, statements.bm25CountSeveral},
+				{"bm25CountSeveralUntil", searchSeveralProjects, statements.bm25CountSeveralUntil},
+			} {
+				if (count.text != "") != counts {
+					t.Errorf("kinds %d, missing %b: %s = %q, want a count statement: %t", kinds, missing, count.name, count.text, counts)
+				} else if faults := countLabelFaults(count.text, count.scope); counts && len(faults) > 0 {
+					refuse(kinds, missing, count.name, count.text, faults)
+				}
+			}
+			for _, page := range []text{
 				{"keyword", searchOneProject, statements.keyword},
 				{"keywordUntil", searchOneProject, statements.keywordUntil},
 				{"keywordSeveral", searchSeveralProjects, statements.keywordSeveral},
@@ -109,13 +132,15 @@ func TestTheCappedCountTestsItsRowsProjectLabelFirst(t *testing.T) {
 				{"meaningSeveralJoined", searchSeveralProjects, statements.meaningSeveralJoined},
 				{"meaningSeveralJoinedUntil", searchSeveralProjects, statements.meaningSeveralJoinedUntil},
 			} {
-				count := countedCTE(t, statement.text)
-				if faults := countLabelFaults(count, statement.scope); len(faults) > 0 {
-					t.Errorf("kinds %d, missing %b: %s's count %s", kinds, missing, statement.name, strings.Join(faults, "; "))
-					if !shown {
-						t.Logf("the first count refused:\n%s", count)
-						shown = true
+				count := countedCTE(t, page.text)
+				if counts {
+					if strings.Contains(count, "search_items") {
+						t.Errorf("kinds %d, missing %b: %s counts inside itself beside the count statement:\n%s", kinds, missing, page.name, count)
 					}
+					continue
+				}
+				if faults := countLabelFaults(count, page.scope); len(faults) > 0 {
+					refuse(kinds, missing, page.name, count, faults)
 				}
 			}
 		}
@@ -123,20 +148,20 @@ func TestTheCappedCountTestsItsRowsProjectLabelFirst(t *testing.T) {
 }
 
 // TestTheCountLabelGuardSeesALabelOutOfPlace plants the counts the guard must refuse, each made
-// from the keyword statement's count: one with no label, one that tests the label after the
-// match of the words, the owner probes and their access tests, and one that tests it twice. It
-// checks the guard names each fault, and none in the count this build writes.
+// from the count statement of the set that leaves nothing out: one with no label, one that tests
+// the label after the match of the words, the owner probes and their access tests, and one that
+// tests it twice. It checks the guard names each fault, and none in the count this build writes.
 func TestTheCountLabelGuardSeesALabelOutOfPlace(t *testing.T) {
 	t.Parallel()
-	count := countedCTE(t, searchKinds(0).statements().keyword)
+	count := searchKinds(0).statements().bm25Count
 	if faults := countLabelFaults(count, searchOneProject); len(faults) > 0 {
-		t.Fatalf("the guard refuses the keyword statement's count: %s:\n%s", strings.Join(faults, "; "), count)
+		t.Fatalf("the guard refuses the count statement: %s:\n%s", strings.Join(faults, "; "), count)
 	}
 	label := searchBM25Label(searchOneProject) + " and "
 	unlabelled := strings.Replace(count, label, "", 1)
 	visibility := strings.Index(unlabelled, refs.VisibilityMarker)
 	if unlabelled == count || visibility < 0 {
-		t.Fatalf("the keyword statement's count holds no %q and no visibility test to plant around:\n%s", label, count)
+		t.Fatalf("the count statement holds no %q and no visibility test to plant around:\n%s", label, count)
 	}
 	for _, planted := range []struct {
 		name, count string

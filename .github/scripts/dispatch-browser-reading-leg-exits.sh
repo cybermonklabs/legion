@@ -4,9 +4,7 @@
 # reads apart from a leg whose rows failed.
 #
 # Who runs it: the step "Reading three, the leg exits with no failed row" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#why-a-leg-that-exits-red-with-no-failed-row-is-named-apart
-# says why that difference is worth a reading of its own. It takes no argument: it reads
+# .github/workflows/dispatch-browser.yaml's merge job. It takes no argument: it reads
 # $RUNNER_TEMP/jobs.json, which reading one wrote, and the legs' blob reports in
 # $RUNNER_TEMP/selected-blobs/blob-report: an alone leg's is named for the leg, and a shard leg's
 # are its groups', one for each identity (<lane>-shard-<n>) its manifest

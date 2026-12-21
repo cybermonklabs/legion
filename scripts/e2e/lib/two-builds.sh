@@ -5,10 +5,10 @@
 # one PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
 # them — the --base-commit argument, the sweep of what a pane exports, the teardown, the HTTP call,
 # the prerequisites, the build of both binaries (stamped with their commits for the
-# historical-search proof, which reads each build's commit back), the reset of the database's
-# `public` schema, the fake Envoy and the start of a server — so a fix to the loopback guard or
-# to the reset lands in one place. Each proof keeps its own header, its own ports, its own seed
-# and its own cases.
+# historical-search and cosine-retirement proofs, which read each build's commit back), the reset
+# of the database's `public` schema, the fake Envoy and the start of a server — so a fix to the
+# loopback guard or to the reset lands in one place. Each proof keeps its own header, its own
+# ports, its own seed and its own cases.
 #
 # Each build presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
 # Envoy, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
@@ -90,6 +90,8 @@ two_builds_setup() {
   head_pid=''
   target_url=''
   agent_token=''
+  # A proof sets this to its own teardown function before anything can fail; cleanup runs it first.
+  cleanup_hook=${cleanup_hook:-}
 
   trap 'cleanup "$?"' EXIT
   trap 'cleanup 130' INT
@@ -100,10 +102,15 @@ two_builds_setup() {
 # which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
 # TERM. PASS needs rc 0 and the caller's run_end, so a run that a HUP ended, whose EXIT trap reads
 # 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
+#
+# A proof that starts processes of its own beyond the base, the head and the fake Envoy names a
+# function in cleanup_hook, which runs first, before this stops those three: the retirement proof's
+# reader release and maintenance session go that way (empty by default, like timeout_hook).
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  [ -z "$cleanup_hook" ] || "$cleanup_hook"
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
