@@ -2337,6 +2337,38 @@ func TestAChangeAgainstARetirementWhoseRecordsLeftIsRefusedAtOnce(t *testing.T) 
 	}
 }
 
+// A follow against a retirement whose own-record lookup fails answers unavailable with its retry
+// and writes nothing: only a lookup that read the head subject to its end, or found it empty with
+// no source progress to check, takes the change as found nowhere. The lookup's first read of
+// ENVOY_NOTIFICATIONS' state is held on the pinned connection, which is then cut.
+func TestAChangeAgainstARetirementWhoseOwnRecordLookupFailsAnswersUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, recoveryReplicaConfig())
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.retired()
+	waits, before := landingWaitsOf(t, a, "step2"), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	held := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
+	defer held.Release()
+	following := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{gammaTopic}}))
+	testwait.Receive(t, "the follow's own-record lookup to read ENVOY_NOTIFICATIONS' state", held.Held())
+	a.pinned.Cut()
+	got := testwait.Receive(t, "the follow's answer", following)
+	if got.err != nil {
+		t.Fatalf("the follow whose lookup failed: %v", got.err)
+	}
+	refusal := contextRefusedAs(t, "the follow whose own-record lookup failed", native.ContextRefusalUnavailable, got.answer.Result, got.answer.Refusal)
+	if refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		t.Errorf("the follow whose own-record lookup failed carries retry_after_ms %d, want %d", refusal.RetryAfterMs, listenerwire.CatchupUnavailableRetryAfterMs)
+	}
+	if got := landingWaitsOf(t, a, "step2") - waits; got != 0 {
+		t.Errorf("the follow whose own-record lookup failed counted %d landing waits, want none", got)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("the follow whose own-record lookup failed moved the bucket's last sequence from %d to %d", before, after)
+	}
+}
+
 // A follow G held between its step 1 and its step 2 while a retirement commits is refused retired
 // (case 23, third run): G's first read finds the registration in force, its step 1 stores gamma's
 // text, and G is held there, before its step 2, until the retirement has committed and landed; G
