@@ -78,6 +78,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -1005,6 +1006,7 @@ async function claimPane(options: {
   readonly role: LegionStepRole;
   readonly tree?: IssueKey;
   readonly issue?: IssueKey;
+  readonly claimToken?: string;
   readonly sessionId?: string;
   readonly sessionFile?: string;
   readonly workspace?: string;
@@ -1049,7 +1051,7 @@ async function claimPane(options: {
   const issue = options.issue ?? "REPO-43";
   const sessionId = options.sessionId ?? `ses_${options.role}`;
   const workspace = options.workspace ?? paneWorkspaceDirectory();
-  const claimToken = roleToken("omp", issue, options.role);
+  const claimToken = options.claimToken ?? roleToken("omp", issue, options.role);
   const registration = {
     claimToken,
     tree,
@@ -2113,6 +2115,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const bootStalling = async (options: {
       readonly role?: LegionRole;
       readonly issue?: IssueKey;
+      readonly claimToken?: string;
       /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
       readonly phase?: string;
       readonly branch?: readonly unknown[];
@@ -2176,6 +2179,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const booted = await bootPane({
         role: options.role ?? "implementer",
         issue: options.issue,
+        claimToken: options.claimToken,
         sessionId: "ses_stall",
         workspace,
         branch: options.branch,
@@ -2357,6 +2361,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(wake.activity.phase.nextReminderAt).toBe(
         new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString()
       );
+    });
+
+    test("an agent-named worker reports activity under its registered claim", async () => {
+      const worker = await bootStalling({ claimToken: "legion-omp-repo-43-implementer-2" });
+      await worker.arrives(assignment);
+      delete process.env.LEGION_PROJECT;
+
+      await worker.settles("Pushed.");
+
+      expect(activityReports(worker)).toEqual([
+        expect.objectContaining({
+          claimToken: "legion-omp-repo-43-implementer-2",
+          sessionId: "ses_stall",
+          secret: worker.registration.secret,
+        }),
+      ]);
     });
 
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to
@@ -3500,9 +3520,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // timer of this process (`withBound` in @legion/pi-shared/daemon-client), so the row holds the
     // clock they run on (Bun's fake timers) and moves it bound by bound: each request is still open
     // a millisecond before its bound and is cut off at it, so a raised bound fails the row.
+    const stopRowGuardMs = OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000;
     test(
       "a phase worker's session_stop finishes inside its bound when the daemon answers no route",
       async () => {
+        useRowGuard(stopRowGuardMs);
         const owed = answersNever();
         const activity = answersNever();
         const worker = await bootStalling({ owed: owed.route, activity: activity.route });
@@ -3578,7 +3600,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             .map((warning) => warning.context?.error)
         ).toEqual([`no answer within ${ACTIVITY_REPORT_BOUND_MS}ms`]);
       },
-      OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000
+      stopRowGuardMs
     );
 
     // No handler waits for a report sent between turns, so the turn-end bound does not cut it

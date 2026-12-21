@@ -49,8 +49,7 @@ function patchOf(page: Page, key: string) {
 
 // SLOW(>=2s): four whole-card drags, each paying dnd-kit's own 200 ms landing, plus the board's
 // two fresh renders.
-// @pr: Create through answer to close: the board is where a person moves an issue's status, and the drag has to order List and Board alike.
-test("the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle @pr", async ({
+test("the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -136,10 +135,10 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     expect((await getIssue(third.key)).closed_at).not.toBeNull();
 
     // The toggle expands both edges, persists per login across a reload...
-    const showEdges = page.getByRole("button", { name: "Show Icebox & Done" });
+    const showEdges = page.getByRole("button", { name: "Show Icebox and Done" });
     await expect(showEdges).toHaveAttribute("aria-pressed", "false");
     await showEdges.click();
-    const hideEdges = page.getByRole("button", { name: "Hide Icebox & Done" });
+    const hideEdges = page.getByRole("button", { name: "Hide Icebox and Done" });
     await expect(hideEdges).toHaveAttribute("aria-pressed", "true");
     await expect(board.getByTestId("board-column-header")).toHaveCount(9);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(0);
@@ -908,10 +907,10 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     // A reload keeps the filter, on the Board.
     await page.reload();
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
-    await expect(page.getByRole("button", { name: "Filters · 1", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
 
     // Removing the chip on the Board shows every card again. The chip is the bar's own: its
-    // Filters panel, which the Board opens by itself while a narrowing is on, lists it again at
+    // Filter panel, which the Board opens by itself while a narrowing is on, lists it again at
     // its top (R8).
     await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
     await expect(board.getByRole("article")).toHaveCount(3);
@@ -1075,7 +1074,7 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
     const boardToggle = page.getByRole("button", { name: "Board" });
     await expect(boardToggle).toHaveCSS("min-height", "44px");
     await boardToggle.click();
-    for (const name of ["Show lanes", "Show Icebox & Done"]) {
+    for (const name of ["Show lanes", "Show Icebox and Done"]) {
       await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
     }
   } finally {
