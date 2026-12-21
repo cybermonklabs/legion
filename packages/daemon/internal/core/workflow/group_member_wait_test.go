@@ -62,3 +62,42 @@ func TestAMemberWhoseAgentIsBusyWaitsInTheAgentQueue(t *testing.T) {
 		t.Fatalf("the agent queue after the reviewer started = %+v, want it empty", freed.AgentWaiters)
 	}
 }
+
+// A stale report of a step whose start waits for its agent is refused alone, also where the step
+// is a group's first member, whose task waits for nothing while the member's start waits in the
+// agent queue: rule 8c owes the entry again only to a step that runs free, and the release of the
+// member's wait owes the fresh entry. Without the member's wait the same report owes the entry
+// again.
+func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
+	t.Parallel()
+	// waiting is staleTester with the reviewer joined to the tester, so task a stands at its group
+	// [3, 4], and the tester's start of entry 2 held in the agent queue.
+	waiting := with(staleTester(), func(s *State) {
+		s.Tasks[0].Line[3].Together = true
+		s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "a", Place: 3, Role: Tester, Claim: cTester, ClaimAgent: cTester,
+			Since: 150, Episode: 1, Start: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 2}}}
+		s.LastEffect = 1
+	})
+	free := with(waiting, func(s *State) { s.AgentWaiters = nil })
+	stale := testerReport(func(r *Report) { r.Commit = "h1" })
+	for _, c := range []struct {
+		name, control string
+		start         State
+		reowes        bool
+	}{
+		{"the first member's start waits for its agent: the refusal alone", "rule 8c reads only the task's wait and owes a start beside the held one", waiting, false},
+		{"the first member runs free: the entry is owed again", "a stale report owes nothing where its step runs free", free, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, effects := Step(c.start, NewReport(200, stale))
+			reowes := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectOweEntry && f.Owe.Task == "a" })
+			refused := slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectRefuse && f.Refuse.Code == "HANDOFF_STALE_ENTRY"
+			})
+			if reowes != c.reowes || !refused {
+				t.Fatalf("the stale report emitted %s, want the entry owed again %v and HANDOFF_STALE_ENTRY\nthis case catches: %s", encoded(effects), c.reowes, c.control)
+			}
+		})
+	}
+}
