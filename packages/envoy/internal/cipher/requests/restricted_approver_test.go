@@ -763,6 +763,34 @@ func untrustedCertificate(t *testing.T) string {
 	return server.URL
 }
 
+// slowUntrustedCertificate is untrustedCertificate whose every connection is accepted only once
+// the read's bound (projectaccess.RelayedReadBound) and a second more have passed on the real
+// clock: a Dispatch whose certificate does not verify, reached on a machine so loaded that the
+// handshake takes longer than the bound.
+func slowUntrustedCertificate(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.Listener = slowAccept{Listener: server.Listener, delay: projectaccess.RelayedReadBound + time.Second}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// slowAccept is a listener whose Accept answers each connection only after delay.
+type slowAccept struct {
+	net.Listener
+	delay time.Duration
+}
+
+func (l slowAccept) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		time.Sleep(l.delay)
+	}
+	return conn, err
+}
+
 // resolvedAs is an HTTP client whose every dial fails as the dialer fails on a name it could not
 // resolve, with failure: a Dispatch whose name the broker cannot look up.
 func resolvedAs(failure *net.DNSError) *http.Client {
@@ -958,6 +986,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"Dispatch answers 503 GITHUB_APP_UNCONFIGURED", answers(http.StatusServiceUnavailable, `{"code":"GITHUB_APP_UNCONFIGURED","error":"no GitHub App is configured"}`), nil, cannotRead},
 		{"Dispatch's answer does not decode", answers(http.StatusOK, `{"person":"second@example.com","member_kind":`), nil, cannotRead},
 		{"Dispatch's certificate does not verify", reads(untrustedCertificate), nil, cannotRead},
+		{"Dispatch's certificate does not verify, its handshake past the read's bound", reads(slowUntrustedCertificate), nil, cannotRead},
 		{"Dispatch's name does not resolve", readsThrough(resolvedAs(&net.DNSError{Err: "no such host", Name: "dispatch.example", IsNotFound: true})), nil, cannotRead},
 	} {
 		t.Run("the named approver's revoke is refused: "+fault.name, func(t *testing.T) {
