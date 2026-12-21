@@ -17,7 +17,7 @@ def reasonNoResult : String := "no_result"
 def reasonReadFailed : String := "read_failed"
 
 /-- Go's `causeReport`: the cause of the decision the tester's report makes itself. -/
-def causeReport : String := "report"
+def testingCauseReport : String := "report"
 
 def ToldTestingOnMain : String := "testing-failure-on-main"
 def ToldTestingBound : String := "testing-wait-bound"
@@ -29,6 +29,7 @@ def WaitsForHead : String := "head"
 def WaitsForHeadUnread : String := "head-unread"
 def WaitsForFenceUnmet : String := "fence-unmet"
 def WaitsForTestedHead : String := "tested-head"
+def WaitsForTaskWait : String := "task-wait"
 
 /-- Go's `testingMove`: one wait or one move back of the testing move at the tested head. -/
 structure TestingMove where
@@ -71,6 +72,8 @@ def unboundSentence (m : TestingMove) : String :=
   else if m.waitsFor == WaitsForTestedHead then
     s!"the move holds the task in testing: the tester's report on test record {m.record} named no commit, and the task's own pull request " ++
       "named no head when it was taken, so no head holds the check states that decide the step, and nothing moves the task"
+  else if m.waitsFor == WaitsForTaskWait then
+    s!"the task waits for {m.recorded}, and the check states at {m.head} decide the tester's report once it no longer does"
   else
     "these checks do not pass at " ++ m.head ++ ": " ++ "; ".intercalate (m.failing.map failingWords)
 
@@ -152,10 +155,11 @@ def formerHead (t : Task) (row : Row) (tested : String) : String × Bool :=
   if t.pullState != PullRequestOpen || t.pullHead == "" || t.pullHead == tested then ("", false)
   else (t.pullHead, t.pullReadAt > row.completed)
 
-/-- Go's `waitingTester`. -/
-def waitingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
+/-- Go's `standingTester`: the tester's row and run of the step `t` stands at where its report waits on the check
+states, whatever else `t` waits for but its attestation. -/
+def standingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
   let (step, ok) := stepAt t t.«at»
-  if !ok || t.state != TaskRunning || t.wait != "" || step.phase != Testing then
+  if !ok || t.state != TaskRunning || t.wait == WaitAttestation || step.phase != Testing then
     return (default, default, false)
   let (row, held) := rowOf s.rows t.id t.«at» step.role
   if !held || row.completed == 0 || !row.serialKnown || row.verdict != "" then
@@ -163,10 +167,20 @@ def waitingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
   let (entry, _) := entryRun s.runs t.id t.«at» step.role
   return (row, entry, true)
 
+/-- Go's `waitingTester`: a standing report whose task waits on nothing else. -/
+def waitingTester (s : State) (t : Task) : Row × Run × Bool :=
+  let (row, entry, ok) := standingTester s t
+  if !ok || t.wait != "" then (default, default, false) else (row, entry, true)
+
 /-- Go's `testingWaitOf`. -/
 def testingWaitOf (t : Task) (row : Row) (entry : Run) (head : String) : TestingWait :=
   { task := t.id, entry := entry.entry, completed := row.completed, record := row.record, serial := row.serial,
     tested := head, repo := t.pullRepo, number := t.pullNumber }
+
+/-- Go's `askTestingBound`: the bound of the report `w` names, asked and held pending. -/
+def askTestingBound (st : Stepping) (w : TestingWait) : Stepping :=
+  let st := (emit st { (default : Effect) with kind := EffectWaitBound, wait := w }).2
+  { st with s.waitBounds := st.s.waitBounds ++ [w] }
 
 /-- The move Go's `decideTesting` computes from the states held at `head` for a waiting report's `row`: a wait (its
 `waitsFor`), a return (its `failing`), or a pass (neither). Go computes it inline; the copy names it so that
@@ -198,23 +212,27 @@ def tellTestingWait (st : Stepping) (t : Task) (row : Row) (move : TestingMove) 
       summary := row.summary, why := move.sentence, head := move.head, waitsFor := move.waitsFor,
       waiting := move.waiting } }).2
 
-/-- Go's `testingReportKey`: one tester's report of `t`'s step, for a once-only notice. -/
-def testingReportKey (s : State) (t : Task) (row : Row) (entry : Run) : String :=
-  s!"{s.issue}:{s.generation}:{t.id}:{entry.entry}:{row.completed}"
+/-- Go's `testingReportKey`: one tester's report of `t`'s step, for a once-only notice. It names no run's entry: a new
+run of the step leaves the report that waits as it is. -/
+def testingReportKey (s : State) (t : Task) (row : Row) : String :=
+  s!"{s.issue}:{s.generation}:{t.id}:{row.completed}"
 
-/-- Go's `testingWaits`: the bound tells once per report (`ToldTestingBound`). -/
+/-- Go's `tellTestingBoundOnce`: the tell of the wait's bound, or the tell at a report that has no tested head, which
+stands in for it, once per report (`ToldTestingBound`). -/
+def tellTestingBoundOnce (st : Stepping) (t : Task) (row : Row) (_entry : Run) (move : TestingMove) : Stepping :=
+  let told : Told := { kind := ToldTestingBound, key := testingReportKey st.s t row }
+  if st.s.told.contains told then st
+  else tellTestingWait { st with s.told := putTold st.s.told told } t row move
+
+/-- Go's `testingWaits`. -/
 def testingWaits (st : Stepping) (t : Task) (row : Row) (entry : Run) (cause : String) (move : TestingMove) :
     Stepping :=
-  if cause == causeReport then tellTestingWait st t row move
+  if cause == testingCauseReport then tellTestingWait st t row move
   else if cause == CauseHeadUnread && move.waitsFor == WaitsForHead then
     tellTestingWait st t row { move with waitsFor := WaitsForHeadUnread }
   else if cause == CauseWaitBound then
-    let told : Told := { kind := ToldTestingBound, key := testingReportKey st.s t row entry }
-    if st.s.told.contains told then st
-    else
-      let st := { st with s.told := putTold st.s.told told }
-      if move.waitsFor == WaitsForFence then tellTestingWait st t row { move with waitsFor := WaitsForFenceUnmet }
-      else tellTestingWait st t row { move with bound := true }
+    if move.waitsFor == WaitsForFence then tellTestingBoundOnce st t row entry { move with waitsFor := WaitsForFenceUnmet }
+    else tellTestingBoundOnce st t row entry { move with bound := true }
   else st
 
 /-- Go's `failedOnMain`: a fail of the check states sends back only work already on main, the task's own (no failed
@@ -227,9 +245,9 @@ def failedOnMain (st : Stepping) (t : Task) (row : Row) : List String × Bool :=
     (failed, onMainFailure st.s failed)
 
 /-- Go's `tellTestingOnMain`. -/
-def tellTestingOnMain (st : Stepping) (t : Task) (row : Row) (entry : Run) (move : TestingMove)
+def tellTestingOnMain (st : Stepping) (t : Task) (row : Row) (_entry : Run) (move : TestingMove)
     (failed : List String) : Stepping :=
-  let told : Told := { kind := ToldTestingOnMain, key := testingReportKey st.s t row entry }
+  let told : Told := { kind := ToldTestingOnMain, key := testingReportKey st.s t row }
   if st.s.told.contains told then st
   else
     let st := { st with s.told := putTold st.s.told told }

@@ -90,7 +90,7 @@ func (g *codecGen) state() workflow.State {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
 		RunningAgents: codecList(g, (*codecGen).agentOccupant), LeavesCI: g.flag(),
-		Tested: codecList(g, (*codecGen).testedStates)}
+		Tested: codecList(g, (*codecGen).testedStates), WaitBounds: codecList(g, (*codecGen).testingWait)}
 }
 
 func (g *codecGen) testedStates() workflow.TestedStates {

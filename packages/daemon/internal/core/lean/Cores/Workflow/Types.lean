@@ -438,6 +438,19 @@ structure FailingCheck where
   movedTo : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.TestingWait`: the tester's report a testing move waits on, and the pull request a read of it is asked
+of. -/
+structure TestingWait where
+  task : String
+  entry : Int64
+  completed : Core.Time
+  record : String
+  serial : Int64
+  tested : String
+  repo : String
+  number : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -477,6 +490,9 @@ structure State where
   mergeCannotLand : Bool := false
   leavesCI : Bool := false
   tested : List TestedStates := []
+  /-- The bounds of testing moves' waits that are pending: each report whose move asked its bound and whose bound
+  event has not been applied, in the order they were asked. -/
+  waitBounds : List TestingWait := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
@@ -566,19 +582,6 @@ structure PullRequestEvent where
   pullRequest : PullRequest
   own : Bool
   tells : Bool
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.TestingWait`: the tester's report a testing move waits on, and the pull request a read of it is asked
-of. -/
-structure TestingWait where
-  task : String
-  entry : Int64
-  completed : Core.Time
-  record : String
-  serial : Int64
-  tested : String
-  repo : String
-  number : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.TestingEvent`: a testing event's cause and, for the end of a read and a wait's bound, the wait it ends. -/

@@ -665,27 +665,32 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
       return true
   return false
 
-/-- Go's `decideTesting` (`testing.go`): the testing move of the task at `ti`, whose tester's report waits on the check
-states, for `cause`. It answers whether it moved the task. -/
+/-- Go's `decideTesting` (`testing.go`): the testing move of the task at `ti`, whose tester's report stands on the check
+states, for `cause`; a report taken while its task waits for its agent or its join decides nothing and asks its bound.
+It answers whether it moved the task. -/
 def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping := Id.run do
   let t := st.s.tasks.getD ti default
-  let (row, entry, ok) := waitingTester st.s t
+  let (row, entry, ok) := standingTester st.s t
   if !ok then
     return (false, st)
   let head := row.testedHead
   if head == "" then
-    if cause == causeReport then
-      return (false, tellTestingWait st t row { waitsFor := WaitsForTestedHead, record := row.record })
+    if cause == testingCauseReport then
+      return (false, tellTestingBoundOnce st t row entry { waitsFor := WaitsForTestedHead, record := row.record })
+    return (false, st)
+  if t.wait != "" then
+    if cause == testingCauseReport then
+      return (false, askTestingBound st (testingWaitOf t row entry head))
     return (false, st)
   let (former, observed) := formerHead t row head
   let owesRead := former != "" && !observed && !st.s.leavesCI
   let move := testingMoveOf st.s t row head
   let mut st := st
-  if owesRead && (cause == causeReport || cause == CauseHeadMove) then
+  if owesRead && (cause == testingCauseReport || cause == CauseHeadMove) then
     st := (emit st { (default : Effect) with kind := EffectReadTestedHead, wait := testingWaitOf t row entry head }).2
   if move.waitsFor != "" then
-    if cause == causeReport then
-      st := (emit st { (default : Effect) with kind := EffectWaitBound, wait := testingWaitOf t row entry head }).2
+    if cause == testingCauseReport then
+      st := askTestingBound st (testingWaitOf t row entry head)
     return (false, testingWaits st t row entry cause move)
   if move.failing.length > 0 then
     let (failed, main) := failedOnMain st t row
@@ -703,28 +708,48 @@ def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping
   return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
     worked)
 
-/-- Go's `testingEvent` (`testing.go`): the end of a read and a wait's bound act only on the task their wait names,
-while that wait's report still stands; attestations settle only where a decision moved a task. -/
-def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect := Id.run do
+/-- Go's `testingEvent` (`testing.go`) for the task at `ti`: the end of a read and a wait's bound act only on the task
+their wait names, while that wait's report still stands (a later run of the step leaves the report as it is); a report
+stands through its task's wait for its agent or its join, which no cause decides, and its bound then tells the owner
+once what the task waits for. Go writes this inline in `testingEvent`'s loop; the copy names it so that
+`TestingRules` can state it. -/
+def testingEventStep (st : Stepping) (ti : Nat) (e : TestingEvent) : Bool × Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let (row, entry, ok) := standingTester st.s t
+  if !ok then
+    return (false, st)
+  if e.cause == CauseHeadUnread || e.cause == CauseWaitBound then
+    let w := e.wait
+    if w.task != t.id || w.completed != row.completed || w.record != row.record || w.serial != row.serial then
+      return (false, st)
+  if t.wait != "" then
+    if e.cause == CauseWaitBound then
+      return (false, tellTestingBoundOnce st t row entry
+        { head := row.testedHead, waitsFor := WaitsForTaskWait, recorded := t.wait, bound := true })
+    return (false, st)
+  return decideTesting st ti e.cause
+
+/-- Go's `testingEvent` (`testing.go`) up to its drop: each task's step (`testingEventStep`) in task order, and the
+attestations settled where a decision moved a task. Go writes this inline in `testingEvent`; the copy names it so that
+`TestingRules.wait_bound_drops_its_wait` reads the drop alone. -/
+def testingDecisions (s : State) («at» : Core.Time) (e : TestingEvent) : Stepping := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   let mut moved := false
   for ti in [0:st.s.tasks.length] do
-    let t := st.s.tasks.getD ti default
-    let (row, entry, ok) := waitingTester st.s t
-    if !ok then
-      continue
-    if e.cause == CauseHeadUnread || e.cause == CauseWaitBound then
-      let w := e.wait
-      if w.task != t.id || w.entry != entry.entry || w.completed != row.completed || w.record != row.record ||
-          w.serial != row.serial then
-        continue
-    let (decided, next) := decideTesting st ti e.cause
+    let (decided, next) := testingEventStep st ti e
     st := next
     if decided then
       moved := true
   if moved then
     st := settleAttestations st
-  return (st.s, st.effects)
+  return st
+
+/-- Go's `testingEvent` (`testing.go`): the decisions (`testingDecisions`), then a wait's bound drops that wait from the
+pending bounds, last. -/
+def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect :=
+  let st := testingDecisions s «at» e
+  let st := if e.cause == CauseWaitBound then { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) } else st
+  (st.s, st.effects)
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -886,7 +911,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if stands == Testing && statesRecord then
-      st := (decideTesting st ti causeReport).2
+      st := (decideTesting st ti testingCauseReport).2
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then

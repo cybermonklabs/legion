@@ -28,12 +28,13 @@ theorem fence_unmet : ∀ ts, entryAt belowFence.s.tested (belowFence.s.tasks.ge
   rfl
 
 /-- Below the fence the copy holds `a` in testing, and the plant moves it on. -/
-theorem controls : (decideTesting belowFence 0 causeReport).1 = false ∧ (plant belowFence 0 causeReport).1 = true := by
+theorem controls :
+    (decideTesting belowFence 0 testingCauseReport).1 = false ∧ (plant belowFence 0 testingCauseReport).1 = true := by
   decide +kernel
 
 theorem refutes : ¬ FenceUnmetMovesNothing plant := by
   intro h
-  have := (h belowFence 0 causeReport fence_unmet).1
+  have := (h belowFence 0 testingCauseReport fence_unmet).1
   revert this
   decide +kernel
 

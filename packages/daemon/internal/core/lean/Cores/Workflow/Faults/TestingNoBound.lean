@@ -18,8 +18,8 @@ def plant (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping :=
 
 /-- At the report the copy asks for the bound of `a`'s wait; the plant asks for none. -/
 theorem controls :
-    (decideTesting belowFence 0 causeReport).2.effects.any (·.kind == EffectWaitBound) = true ∧
-    (plant belowFence 0 causeReport).2.effects.any (·.kind == EffectWaitBound) = false := by
+    (decideTesting belowFence 0 testingCauseReport).2.effects.any (·.kind == EffectWaitBound) = true ∧
+    (plant belowFence 0 testingCauseReport).2.effects.any (·.kind == EffectWaitBound) = false := by
   decide +kernel
 
 theorem refutes : ¬ ReportAsksBound plant := by

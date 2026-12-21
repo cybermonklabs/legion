@@ -159,7 +159,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if stands == Testing && statesRecord then
-      st := (decideTesting st ti causeReport).2
+      st := (decideTesting st ti testingCauseReport).2
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -547,7 +547,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if stands == Testing && statesRecord then
-      st := (decideTesting st ti causeReport).2
+      st := (decideTesting st ti testingCauseReport).2
     else if r.verdict == VerdictPass then
       st := moveOnMovedBack st ti carried ended worked
     else if r.verdict == VerdictFail then

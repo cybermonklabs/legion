@@ -166,12 +166,17 @@ def reportRow (s : State) (t : Task) : Row := (rowOf s.rows t.id t.«at» (stepO
 /-- doc.go: "the Entry of the tester's run": the run of `T`'s step of the highest entry, `entryRun`. -/
 def reportRun (s : State) (t : Task) : Run := (entryRun s.runs t.id t.«at» (stepOf t).role).1
 
-/-- doc.go: "A tester's report of T waits on the check states where T runs at a step of testing and waits on nothing
-(Wait ""), and that step's row is completed, SerialKnown and with no Verdict." -/
-def Waits (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).2 = true ∧ t.state = TaskRunning ∧ t.wait = "" ∧ (stepOf t).phase = Testing ∧
+/-- doc.go: "A tester's report of T stands on the check states where T runs at a step of testing and does not wait for
+its attestation, and that step's row is completed, SerialKnown and with no Verdict". -/
+def Stands (s : State) (t : Task) : Prop :=
+  (stepAt t t.«at»).2 = true ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ (stepOf t).phase = Testing ∧
     (rowOf s.rows t.id t.«at» (stepOf t).role).2 = true ∧ (reportRow s t).completed ≠ 0 ∧
     (reportRow s t).serialKnown = true ∧ (reportRow s t).verdict = ""
+
+instance (s : State) (t : Task) : Decidable (Stands s t) := by unfold Stands; infer_instance
+
+/-- doc.go: a standing report "waits on them where T, besides, waits on nothing (Wait "")". -/
+def Waits (s : State) (t : Task) : Prop := Stands s t ∧ t.wait = ""
 
 instance (s : State) (t : Task) : Decidable (Waits s t) := by unfold Waits; infer_instance
 
@@ -248,6 +253,16 @@ def ruleMove (s : State) (t : Task) (row : Row) (head : String) : TestingMove :=
 def asked (st : Stepping) (kind : EffectKind) (w : TestingWait) : Stepping :=
   (emit st { (default : Effect) with kind, wait := w }).2
 
+/-- doc.go: "At the report it emits wait_bound with the report's wait, adds that wait to WaitBounds". -/
+def boundAsked (st : Stepping) (w : TestingWait) : Stepping :=
+  let st := asked st EffectWaitBound w
+  { st with s.waitBounds := st.s.waitBounds ++ [w] }
+
+/-- doc.go: while T waits for its agent or its join, "at the first wait-bound of the report, notice (phase-finished)
+tells Owner, WaitsFor task-wait, what T waits for, in the bound's words". -/
+def taskWaitMove (t : Task) (row : Row) : TestingMove :=
+  { head := row.testedHead, waitsFor := WaitsForTaskWait, recorded := t.wait, bound := true }
+
 /-- doc.go: "carrying the row's report with no verdict". -/
 def carriedOf (row : Row) : Handoff :=
   { word := (handoffOf Testing).1, version := row.version, role := row.role, session := row.session, head := row.commit,
@@ -255,17 +270,17 @@ def carriedOf (row : Row) : Handoff :=
 
 /-- What doc.go says the decision does with `move`, for a report of `T` (its `row`, the tester's run `entry`) that
 waits and names a head: first the read it owes "at the report and at a head-move"; then "A wait moves nothing. At the
-report it emits wait_bound with the report's wait", its notices told as `testingWaits` tells them; a fail whose work
-is on main moves nothing and tells once (`tellTestingOnMain`); a pass and a return "first decide the evidence the
-report kept pending", then MovedAt is t and T moves on, or goes back to the ReturnTo the walk still takes, the
-decision's words its reason, its notice naming head and each failing check. -/
+report it emits wait_bound with the report's wait, adds that wait to WaitBounds", its notices told as `testingWaits`
+tells them; a fail whose work is on main moves nothing and tells once (`tellTestingOnMain`); a pass and a return
+"first decide the evidence the report kept pending", then MovedAt is t and T moves on, or goes back to the ReturnTo
+the walk still takes, the decision's words its reason, its notice naming head and each failing check. -/
 def actOn (st : Stepping) (ti : Nat) (cause : String) (t : Task) (row : Row) (entry : Run) (move : TestingMove) :
     Bool × Stepping :=
   let head := row.testedHead
-  let read := if OwesRead st.s t row head ∧ (cause = causeReport ∨ cause = CauseHeadMove) then
+  let read := if OwesRead st.s t row head ∧ (cause = testingCauseReport ∨ cause = CauseHeadMove) then
       asked st EffectReadTestedHead (testingWaitOf t row entry head) else st
   if move.waitsFor ≠ "" then
-    (false, testingWaits (if cause = causeReport then asked read EffectWaitBound (testingWaitOf t row entry head)
+    (false, testingWaits (if cause = testingCauseReport then boundAsked read (testingWaitOf t row entry head)
       else read) t row entry cause move)
   else if move.failing ≠ [] ∧ FailsOnMain st.s t row then
     (false, tellTestingOnMain read t row entry move (mainNames st.s t row))
@@ -277,15 +292,21 @@ def actOn (st : Stepping) (ti : Nat) (cause : String) (t : Task) (row : Row) (en
     else (true, returnWork moved ti (namedReturn moved.s.issue (moved.s.tasks.getD ti default) row) (carriedOf row)
       move.sentence { ended with why := move.sentence, head := move.head, failing := move.failing } worked)
 
-/-- doc.go's "The testing decision" for the report of the task at `ti`, for `cause`: a report that does not wait is
-not decided; at "head is """ only the report tells; otherwise the move the states at head decide is acted on. -/
+/-- doc.go's "The testing decision" for the report of the task at `ti`, for `cause`: a report that does not stand is
+not decided; at "head is """ only the report tells, and Told marks that tell as the bound's; while T waits for its agent
+or its join "nothing is decided", and at the report the bound of the report's wait is asked and held pending; otherwise
+the move the states at head decide is acted on. -/
 def decision (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping :=
   let t := st.s.tasks.getD ti default
   let row := reportRow st.s t
-  if ¬ Waits st.s t then (false, st)
+  if ¬ Stands st.s t then (false, st)
   else if row.testedHead = "" then
-    (false, if cause = causeReport then
-      tellTestingWait st t row { waitsFor := WaitsForTestedHead, record := row.record } else st)
+    (false, if cause = testingCauseReport then
+      tellTestingBoundOnce st t row (reportRun st.s t) { waitsFor := WaitsForTestedHead, record := row.record }
+      else st)
+  else if t.wait ≠ "" then
+    (false, if cause = testingCauseReport then boundAsked st (testingWaitOf t row (reportRun st.s t) row.testedHead)
+      else st)
   else actOn st ti cause t row (reportRun st.s t) (ruleMove st.s t row row.testedHead)
 
 end TestingRules
@@ -332,10 +353,10 @@ def FenceUnmetMovesNothing (decideFn : Stepping → Nat → String → Bool × S
       (reportRow st.s (st.s.tasks.getD ti default)).testedHead = some ts → ts.fenceReached = false) →
     (decideFn st ti cause).1 = false ∧ (decideFn st ti cause).2.s.tasks = st.s.tasks
 
-/-- doc.go: only a tester's report that is completed, SerialKnown and with no verdict waits on the states, so a fail
+/-- doc.go: only a tester's report that is completed, SerialKnown and with no verdict stands on the states, so a fail
 state that arrives before the tester's report moves nothing and changes nothing. -/
 def EarlyFailMovesNothing (decideFn : Stepping → Nat → String → Bool × Stepping) : Prop :=
-  ∀ (st : Stepping) (ti : Nat) (cause : String), ¬ Waits st.s (st.s.tasks.getD ti default) →
+  ∀ (st : Stepping) (ti : Nat) (cause : String), ¬ Stands st.s (st.s.tasks.getD ti default) →
     decideFn st ti cause = (false, st)
 
 /-- doc.go: the decision "reads the states at head, the row's TestedHead": states held at any other head do not
@@ -353,7 +374,7 @@ def ReportAsksBound (decideFn : Stepping → Nat → String → Bool × Stepping
     (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "" →
     (ruleMove st.s (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
       (reportRow st.s (st.s.tasks.getD ti default)).testedHead).waitsFor ≠ "" →
-    ∃ e ∈ (decideFn st ti causeReport).2.effects, e.kind = EffectWaitBound ∧
+    ∃ e ∈ (decideFn st ti testingCauseReport).2.effects, e.kind = EffectWaitBound ∧
       e.wait.task = (st.s.tasks.getD ti default).id ∧
       e.wait.entry = (reportRun st.s (st.s.tasks.getD ti default)).entry ∧
       e.wait.completed = (reportRow st.s (st.s.tasks.getD ti default)).completed ∧
@@ -377,28 +398,85 @@ def SerialReportKeepsNoVerdict (recordFn : Task → Report → Phase → Row →
   ∀ (t : Task) (r : Report) (row : Row) (kept : List Attestation), r.role = Tester → r.serialKnown = true →
     (recordFn t r Testing row kept).1.verdict = "" ∧ ∀ a ∈ (recordFn t r Testing row kept).2, a.verdict = ""
 
+/-- doc.go: at the report a wait "emits wait_bound with the report's wait, adds that wait to WaitBounds": the report's
+wait is the last pending bound, after every bound pending before. -/
+def ReportHoldsBound (decideFn : Stepping → Nat → String → Bool × Stepping) : Prop :=
+  ∀ (st : Stepping) (ti : Nat), Waits st.s (st.s.tasks.getD ti default) →
+    (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "" →
+    (ruleMove st.s (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+      (reportRow st.s (st.s.tasks.getD ti default)).testedHead).waitsFor ≠ "" →
+    (decideFn st ti testingCauseReport).2.s.waitBounds =
+      st.s.waitBounds ++ [testingWaitOf (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+        (reportRun st.s (st.s.tasks.getD ti default)) (reportRow st.s (st.s.tasks.getD ti default)).testedHead]
+
+/-- doc.go: "head is "": at the report, notice (phase-finished) tells Owner ..., and Told marks it under
+"testing-wait-bound" for the report (its key)". -/
+def NoHeadMarksBound (decideFn : Stepping → Nat → String → Bool × Stepping) : Prop :=
+  ∀ (st : Stepping) (ti : Nat), Stands st.s (st.s.tasks.getD ti default) →
+    (reportRow st.s (st.s.tasks.getD ti default)).testedHead = "" →
+    ({ kind := ToldTestingBound,
+       key := testingReportKey st.s (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default)) } :
+      Told) ∈ (decideFn st ti testingCauseReport).2.s.told
+
+/-- doc.go: "A wait-bound also drops every entry of WaitBounds equal to its Wait": after a wait-bound event no pending
+bound equal to its wait stays, whatever the event decided. -/
+def WaitBoundDropsItsWait (eventFn : State → Core.Time → TestingEvent → State × List Effect) : Prop :=
+  ∀ (s : State) («at» : Core.Time) (w : TestingWait),
+    w ∉ (eventFn s «at» { cause := CauseWaitBound, wait := w }).1.waitBounds
+
+/-- doc.go: "T waits for its agent or its join: nothing is decided. At the report the decision emits wait_bound with the
+report's wait and adds it to WaitBounds": no cause moves T or changes a task, and only the report holds a bound. -/
+def TaskWaitDecidesNothing (decideFn : Stepping → Nat → String → Bool × Stepping) : Prop :=
+  ∀ (st : Stepping) (ti : Nat) (cause : String), Stands st.s (st.s.tasks.getD ti default) →
+    (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "" → (st.s.tasks.getD ti default).wait ≠ "" →
+    (decideFn st ti cause).1 = false ∧ (decideFn st ti cause).2.s.tasks = st.s.tasks ∧
+    (decideFn st ti cause).2.s.waitBounds = st.s.waitBounds ++
+      (if cause = testingCauseReport then
+        [testingWaitOf (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+          (reportRun st.s (st.s.tasks.getD ti default)) (reportRow st.s (st.s.tasks.getD ti default)).testedHead]
+      else [])
+
+/-- doc.go: while T waits for its agent or its join, "at the first wait-bound of the report, notice (phase-finished)
+tells Owner, WaitsFor task-wait, what T waits for ..., and Told marks it under "testing-wait-bound" for the report": the
+wait-bound of a standing report moves nothing and changes no task, leaves that mark, and a second one changes nothing.
+-/
+def TaskWaitBoundMarks (stepFn : Stepping → Nat → TestingEvent → Bool × Stepping) : Prop :=
+  ∀ (st : Stepping) (ti : Nat) (w : TestingWait), Stands st.s (st.s.tasks.getD ti default) →
+    (st.s.tasks.getD ti default).wait ≠ "" → w.task = (st.s.tasks.getD ti default).id →
+    w.completed = (reportRow st.s (st.s.tasks.getD ti default)).completed →
+    w.record = (reportRow st.s (st.s.tasks.getD ti default)).record →
+    w.serial = (reportRow st.s (st.s.tasks.getD ti default)).serial →
+    (stepFn st ti { cause := CauseWaitBound, wait := w }).1 = false ∧
+    (stepFn st ti { cause := CauseWaitBound, wait := w }).2.s.tasks = st.s.tasks ∧
+    ({ kind := ToldTestingBound,
+       key := testingReportKey st.s (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default)) } :
+      Told) ∈ (stepFn st ti { cause := CauseWaitBound, wait := w }).2.s.told ∧
+    stepFn (stepFn st ti { cause := CauseWaitBound, wait := w }).2 ti { cause := CauseWaitBound, wait := w } =
+      (false, (stepFn st ti { cause := CauseWaitBound, wait := w }).2)
+
 namespace TestingRules
 
 /-! ## The copy meets the rule -/
 
-theorem waitingTester_pos {s : State} {t : Task} (h : Waits s t) :
-    waitingTester s t = (reportRow s t, reportRun s t, true) := by
-  unfold waitingTester
-  unfold Waits reportRow reportRun stepOf at *
+theorem standingTester_pos {s : State} {t : Task} (h : Stands s t) :
+    standingTester s t = (reportRow s t, reportRun s t, true) := by
+  unfold standingTester
+  unfold Stands reportRow reportRun stepOf at *
   generalize hs : stepAt t t.«at» = p at h ⊢
   rcases p with ⟨step, ok⟩
   dsimp only at h ⊢
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩ := h
+  have a3' : (t.wait == WaitAttestation) = false := by simpa using a3
   rcases hr : rowOf s.rows t.id t.«at» step.role with ⟨row, held⟩
   rw [hr] at a5 a6 a7 a8
   simp only at a5 a6 a7 a8
-  simp [Id.run, a1, a2, a3, a4, a5, a6, a7, a8]
-  rfl
+  simp [Id.run, a1, a2, a3', a4, a5, a6, a7, a8]
+  all_goals try rfl
 
-theorem waitingTester_neg {s : State} {t : Task} (h : ¬ Waits s t) :
-    waitingTester s t = (default, default, false) := by
-  unfold waitingTester
-  simp only [Waits, reportRow, stepOf] at h
+theorem standingTester_neg {s : State} {t : Task} (h : ¬ Stands s t) :
+    standingTester s t = (default, default, false) := by
+  unfold standingTester
+  simp only [Stands, reportRow, stepOf] at h
   generalize hs : stepAt t t.«at» = p at h ⊢
   rcases p with ⟨step, ok⟩
   dsimp only at h ⊢
@@ -406,7 +484,7 @@ theorem waitingTester_neg {s : State} {t : Task} (h : ¬ Waits s t) :
   rw [hr] at h
   simp only at h
   simp only [Id.run, hr]
-  by_cases h1 : (!ok || t.state != TaskRunning || t.wait != "" || step.phase != Testing) = true
+  by_cases h1 : (!ok || t.state != TaskRunning || t.wait == WaitAttestation || step.phase != Testing) = true
   · simp only [h1, ↓reduceIte]; rfl
   · simp only [h1, Bool.false_eq_true, ↓reduceIte]
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
@@ -415,8 +493,68 @@ theorem waitingTester_neg {s : State} {t : Task} (h : ¬ Waits s t) :
     · exfalso
       simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, beq_iff_eq, not_or,
         Decidable.not_not] at h2
-      exact h ⟨by simpa using h1.1.1.1, h1.1.1.2, h1.1.2, h1.2, by simpa using h2.1.1.1, h2.1.1.2,
+      exact h ⟨by simpa using h1.1.1.1, h1.1.1.2, by simpa using h1.1.2, h1.2, by simpa using h2.1.1.1, h2.1.1.2,
         by simpa using h2.1.2, h2.2⟩
+
+theorem waitingTester_pos {s : State} {t : Task} (h : Waits s t) :
+    waitingTester s t = (reportRow s t, reportRun s t, true) := by
+  unfold waitingTester
+  rw [standingTester_pos h.1]
+  simp [h.2]
+
+theorem waitingTester_neg {s : State} {t : Task} (h : ¬ Waits s t) :
+    waitingTester s t = (default, default, false) := by
+  unfold waitingTester
+  by_cases hS : Stands s t
+  · have hw : t.wait ≠ "" := fun hw => h ⟨hS, hw⟩
+    rw [standingTester_pos hS]
+    simp [hw]
+  · rw [standingTester_neg hS]
+    simp
+
+/-! The four cases of `decision`. -/
+
+theorem decision_not_stands {st : Stepping} {ti : Nat} {cause : String}
+    (h : ¬ Stands st.s (st.s.tasks.getD ti default)) : decision st ti cause = (false, st) := by
+  unfold decision
+  dsimp only
+  rw [if_pos h]
+
+theorem decision_no_head {st : Stepping} {ti : Nat} {cause : String}
+    (hS : Stands st.s (st.s.tasks.getD ti default))
+    (hH : (reportRow st.s (st.s.tasks.getD ti default)).testedHead = "") :
+    decision st ti cause = (false, if cause = testingCauseReport then
+      tellTestingBoundOnce st (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+        (reportRun st.s (st.s.tasks.getD ti default))
+        { waitsFor := WaitsForTestedHead, record := (reportRow st.s (st.s.tasks.getD ti default)).record }
+      else st) := by
+  unfold decision
+  dsimp only
+  rw [if_neg (not_not_intro hS), if_pos hH]
+
+theorem decision_task_wait {st : Stepping} {ti : Nat} {cause : String}
+    (hS : Stands st.s (st.s.tasks.getD ti default))
+    (hH : (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "")
+    (hw : (st.s.tasks.getD ti default).wait ≠ "") :
+    decision st ti cause = (false, if cause = testingCauseReport then
+      boundAsked st (testingWaitOf (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+        (reportRun st.s (st.s.tasks.getD ti default)) (reportRow st.s (st.s.tasks.getD ti default)).testedHead)
+      else st) := by
+  unfold decision
+  dsimp only
+  rw [if_neg (not_not_intro hS), if_neg hH, if_pos hw]
+
+theorem decision_waits {st : Stepping} {ti : Nat} {cause : String}
+    (hW : Waits st.s (st.s.tasks.getD ti default))
+    (hH : (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "") :
+    decision st ti cause =
+      actOn st ti cause (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+        (reportRun st.s (st.s.tasks.getD ti default))
+        (ruleMove st.s (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+          (reportRow st.s (st.s.tasks.getD ti default)).testedHead) := by
+  unfold decision
+  dsimp only
+  rw [if_neg (not_not_intro hW.1), if_neg hH, if_neg (not_not_intro hW.2)]
 
 theorem formerHead_eq (t : Task) (row : Row) (head : String) :
     formerHead t row head = (former t head, decide (Observed t row head)) := by
@@ -498,10 +636,10 @@ theorem owes_eq (s : State) (t : Task) (row : Row) (head : String) :
 
 theorem readOwed_eq (s : State) (t : Task) (row : Row) (head cause : String) :
     (former t head != "" && !decide (Observed t row head) && !s.leavesCI &&
-      (cause == causeReport || cause == CauseHeadMove)) =
-      decide (OwesRead s t row head ∧ (cause = causeReport ∨ cause = CauseHeadMove)) := by
+      (cause == testingCauseReport || cause == CauseHeadMove)) =
+      decide (OwesRead s t row head ∧ (cause = testingCauseReport ∨ cause = CauseHeadMove)) := by
   rw [owes_eq]
-  by_cases h : OwesRead s t row head <;> by_cases h3 : cause = causeReport <;>
+  by_cases h : OwesRead s t row head <;> by_cases h3 : cause = testingCauseReport <;>
     by_cases h4 : cause = CauseHeadMove <;> simp [h, h3, h4]
 
 /-- The copy's move is the rule's: `testingMoveOf` decides as `ruleMove` does. -/
@@ -530,24 +668,46 @@ theorem failedOnMain_emit (st : Stepping) (e : Effect) (t : Task) (row : Row) :
 
 theorem testing_rule : TestingRule decideTesting := by
   intro st ti cause
-  unfold decideTesting decision
-  generalize ht : st.s.tasks.getD ti default = t
-  by_cases hW : ¬ Waits st.s t
-  · simp only [Id.run, waitingTester_neg hW, hW, not_false_eq_true, ↓reduceIte, Bool.not_false]
-    rfl
-  have hW : Waits st.s t := Classical.not_not.mp hW
-  simp only [Id.run, waitingTester_pos hW, hW, not_true_eq_false, ↓reduceIte, Bool.not_true, Bool.false_eq_true]
-  generalize hrow : reportRow st.s t = row
-  generalize hent : reportRun st.s t = entry
-  by_cases hH : row.testedHead = ""
-  · by_cases hc : cause = causeReport
-    · simp only [hH, hc, beq_self_eq_true, ↓reduceIte]; rfl
-    · simp only [hH, hc, beq_self_eq_true, beq_iff_eq, ↓reduceIte]; rfl
-  simp only [hH, beq_iff_eq, ↓reduceIte, formerHead_eq, testingMoveOf_rule, readOwed_eq, decide_eq_true_eq]
+  by_cases hS : Stands st.s (st.s.tasks.getD ti default)
+  rotate_left
+  · rw [decision_not_stands hS]
+    unfold decideTesting
+    simp only [Id.run, standingTester_neg hS, Bool.not_false, ↓reduceIte]
+    all_goals try rfl
+  by_cases hH : (reportRow st.s (st.s.tasks.getD ti default)).testedHead = ""
+  · rw [decision_no_head hS hH]
+    unfold decideTesting
+    by_cases hc : cause = testingCauseReport
+    · simp only [Id.run, standingTester_pos hS, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hH, hc,
+        beq_self_eq_true]
+      all_goals try rfl
+    · simp only [Id.run, standingTester_pos hS, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hH, hc,
+        beq_self_eq_true, beq_iff_eq]
+      all_goals try rfl
+  by_cases hw : (st.s.tasks.getD ti default).wait = ""
+  rotate_left
+  · rw [decision_task_wait hS hH hw]
+    unfold decideTesting
+    have hb : ((st.s.tasks.getD ti default).wait != "") = true := by simpa using hw
+    by_cases hc : cause = testingCauseReport
+    · simp only [Id.run, standingTester_pos hS, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hH, hb, hc,
+        beq_self_eq_true, beq_iff_eq]
+      all_goals try rfl
+    · simp only [Id.run, standingTester_pos hS, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hH, hb, hc,
+        beq_iff_eq]
+      all_goals try rfl
+  rw [decision_waits ⟨hS, hw⟩ hH]
+  unfold decideTesting
+  have hb : ((st.s.tasks.getD ti default).wait != "") = false := by rw [hw]; decide
+  simp only [Id.run, standingTester_pos hS, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hH, hb, beq_iff_eq,
+    formerHead_eq, testingMoveOf_rule, readOwed_eq, decide_eq_true_eq]
+  generalize st.s.tasks.getD ti default = t at hS hH hw ⊢
+  generalize reportRow st.s t = row at hH ⊢
+  generalize reportRun st.s t = entry
   generalize ruleMove st.s t row row.testedHead = move
-  unfold actOn asked
+  unfold actOn boundAsked asked
   simp only [failedOnMain_emit]
-  by_cases hR : OwesRead st.s t row row.testedHead ∧ (cause = causeReport ∨ cause = CauseHeadMove)
+  by_cases hR : OwesRead st.s t row row.testedHead ∧ (cause = testingCauseReport ∨ cause = CauseHeadMove)
   all_goals first | simp only [hR, and_self, ↓reduceIte] | simp only [hR, ↓reduceIte]
   all_goals
     by_cases hw : move.waitsFor = ""
@@ -558,7 +718,7 @@ theorem testing_rule : TestingRule decideTesting := by
       · cases hfl : move.failing <;> simp [failedOnMain_snd, hm] <;> rfl
     · have hb : (move.waitsFor != "") = true := by simpa using hw
       simp only [hb, hw, ne_eq, not_false_eq_true, ↓reduceIte]
-      by_cases hc : cause = causeReport
+      by_cases hc : cause = testingCauseReport
       · simp only [hc, ↓reduceIte]; rfl
       · simp only [hc, ↓reduceIte]; rfl
 
@@ -651,26 +811,44 @@ theorem judge_former_head_fails_not_ended : JudgeFormerHeadFailsNotEnded judgeSt
 
 /-! ## What a decision leaves -/
 
+theorem tellTestingBoundOnce_shape (st : Stepping) (t : Task) (row : Row) (entry : Run) (m : TestingMove) :
+    ∃ (told : List Told) (le : Core.EffectID) (extra : List Effect),
+      tellTestingBoundOnce st t row entry m =
+        { st with s := { st.s with told, lastEffect := le }, effects := st.effects ++ extra } := by
+  unfold tellTestingBoundOnce
+  by_cases h : st.s.told.contains { kind := ToldTestingBound, key := testingReportKey st.s t row } = true
+  · simp only [h, ↓reduceIte]
+    exact ⟨st.s.told, st.s.lastEffect, [], by simp⟩
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨_, _, _, rfl⟩
+
 theorem testingWaits_shape (st : Stepping) (t : Task) (row : Row) (entry : Run) (cause : String) (m : TestingMove) :
     ∃ (told : List Told) (le : Core.EffectID) (extra : List Effect),
       testingWaits st t row entry cause m =
         { st with s := { st.s with told, lastEffect := le }, effects := st.effects ++ extra } := by
   unfold testingWaits
-  by_cases h1 : (cause == causeReport) = true
+  by_cases h1 : (cause == testingCauseReport) = true
   · simp only [h1, ↓reduceIte]
     exact ⟨st.s.told, _, _, rfl⟩
   by_cases h2 : (cause == CauseHeadUnread && m.waitsFor == WaitsForHead) = true
   · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
     exact ⟨st.s.told, _, _, rfl⟩
   by_cases h3 : (cause == CauseWaitBound) = true
-  · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    by_cases h4 : st.s.told.contains { kind := ToldTestingBound, key := testingReportKey st.s t row entry } = true
-    · simp only [h4, ↓reduceIte]
-      exact ⟨st.s.told, st.s.lastEffect, [], by simp⟩
-    · simp only [h4, Bool.false_eq_true, ↓reduceIte]
-      split <;> exact ⟨_, _, _, rfl⟩
+  · by_cases hf : (m.waitsFor == WaitsForFence) = true <;>
+      simp only [h1, h2, h3, hf, Bool.false_eq_true, ↓reduceIte] <;>
+      exact tellTestingBoundOnce_shape _ _ _ _ _
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
     exact ⟨st.s.told, st.s.lastEffect, [], by simp⟩
+
+theorem tellTestingBoundOnce_tasks (st : Stepping) (t : Task) (row : Row) (entry : Run) (m : TestingMove) :
+    (tellTestingBoundOnce st t row entry m).s.tasks = st.s.tasks := by
+  obtain ⟨told, le, extra, h⟩ := tellTestingBoundOnce_shape st t row entry m
+  rw [h]
+
+theorem testingWaits_waitBounds (st : Stepping) (t : Task) (row : Row) (entry : Run) (cause : String)
+    (m : TestingMove) : (testingWaits st t row entry cause m).s.waitBounds = st.s.waitBounds := by
+  obtain ⟨told, le, extra, h⟩ := testingWaits_shape st t row entry cause m
+  rw [h]
 
 theorem testingWaits_tasks (st : Stepping) (t : Task) (row : Row) (entry : Run) (cause : String) (m : TestingMove) :
     (testingWaits st t row entry cause m).s.tasks = st.s.tasks := by
@@ -687,6 +865,10 @@ theorem mem_asked (st : Stepping) (kind : EffectKind) (w : TestingWait) :
     ∃ e ∈ (asked st kind w).effects, e.kind = kind ∧ e.wait = w :=
   ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl⟩
 
+theorem mem_boundAsked (st : Stepping) (w : TestingWait) :
+    ∃ e ∈ (boundAsked st w).effects, e.kind = EffectWaitBound ∧ e.wait = w :=
+  mem_asked st EffectWaitBound w
+
 theorem mem_put_self {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) : v ∈ put l v cmp := by
   unfold put
   have hb : (binarySearchFunc l v cmp).2 = true → (binarySearchFunc l v cmp).1 < l.length := by
@@ -702,51 +884,72 @@ theorem mem_put_self {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α
   · simp only [↓reduceIte]
     exact List.mem_iff_getElem.mpr ⟨i, by simpa using hb rfl, by simp⟩
 
+/-- The once-only tell of a report marks it (`ToldTestingBound`, the report's key). -/
+theorem tellTestingBoundOnce_marks (st : Stepping) (t : Task) (row : Row) (entry : Run) (m : TestingMove) :
+    ({ kind := ToldTestingBound, key := testingReportKey st.s t row } : Told) ∈
+      (tellTestingBoundOnce st t row entry m).s.told := by
+  unfold tellTestingBoundOnce
+  by_cases h : st.s.told.contains { kind := ToldTestingBound, key := testingReportKey st.s t row } = true
+  · simp only [h, ↓reduceIte]
+    exact List.contains_iff_mem.mp h
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    show _ ∈ putTold st.s.told _
+    exact mem_put_self _ _ _
+
+/-- A report's once-only tell that marked it tells nothing a second time. -/
+theorem tellTestingBoundOnce_twice (st : Stepping) (t : Task) (row : Row) (entry : Run) (m : TestingMove) :
+    tellTestingBoundOnce (tellTestingBoundOnce st t row entry m) t row entry m = tellTestingBoundOnce st t row entry m := by
+  have hin := tellTestingBoundOnce_marks st t row entry m
+  obtain ⟨told, le, extra, h⟩ := tellTestingBoundOnce_shape st t row entry m
+  have hkey : testingReportKey (tellTestingBoundOnce st t row entry m).s t row = testingReportKey st.s t row := by
+    rw [h]
+    rfl
+  generalize tellTestingBoundOnce st t row entry m = q at hin hkey ⊢
+  unfold tellTestingBoundOnce
+  simp only [hkey, List.contains_iff_mem.mpr hin, ↓reduceIte]
+
 /-- A wait-bound of a report marks it once, so a second wait-bound of the same report tells nothing. -/
 theorem testingWaits_bound_twice (st : Stepping) (t : Task) (row : Row) (entry : Run) (m : TestingMove) :
     testingWaits (testingWaits st t row entry CauseWaitBound m) t row entry CauseWaitBound m =
       testingWaits st t row entry CauseWaitBound m := by
-  have h1 : (CauseWaitBound == causeReport) = false := by decide
+  have h1 : (CauseWaitBound == testingCauseReport) = false := by decide
   have h2 : (CauseWaitBound == CauseHeadUnread && m.waitsFor == WaitsForHead) = false := by
     simp only [Bool.and_eq_false_iff]; left; decide
   have h3 : (CauseWaitBound == CauseWaitBound) = true := by decide
-  generalize hk : ({ kind := ToldTestingBound, key := testingReportKey st.s t row entry } : Told) = told
-  conv => lhs; arg 1; unfold testingWaits
-  conv => rhs; unfold testingWaits
-  simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte, hk]
-  by_cases h4 : st.s.told.contains told = true
-  · simp only [h4, ↓reduceIte]
-    unfold testingWaits
-    simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte, hk, h4]
-  · simp only [h4, Bool.false_eq_true, ↓reduceIte]
-    unfold testingWaits
-    simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    split <;> simp [tellTestingWait, emit, ← hk, testingReportKey] <;> exact mem_put_self _ _ _
+  by_cases hf : (m.waitsFor == WaitsForFence) = true <;>
+    simp only [testingWaits, h1, h2, h3, hf, Bool.false_eq_true, ↓reduceIte, tellTestingBoundOnce_twice]
 
 theorem early_fail_moves_nothing : EarlyFailMovesNothing decideTesting := by
   intro st ti cause h
-  rw [testing_rule]
-  unfold decision
-  simp only [h, not_false_eq_true, ↓reduceIte]
+  rw [testing_rule, decision_not_stands h]
 
 theorem fence_unmet_moves_nothing : FenceUnmetMovesNothing decideTesting := by
   intro st ti cause hf
   rw [testing_rule]
-  unfold decision
-  dsimp only
-  generalize st.s.tasks.getD ti default = t at hf ⊢
-  by_cases hW : ¬ Waits st.s t
-  · simp [hW]
-  simp only [hW, ↓reduceIte]
-  generalize hrow : reportRow st.s t = row at hf ⊢
-  by_cases hH : row.testedHead = ""
-  · simp only [hH, ↓reduceIte]
-    by_cases hc : cause = causeReport
-    · simp only [hc, ↓reduceIte]
-      exact ⟨trivial, rfl⟩
-    · simp only [hc, ↓reduceIte]
-      exact ⟨trivial, trivial⟩
-  simp only [hH, ↓reduceIte]
+  by_cases hS : Stands st.s (st.s.tasks.getD ti default)
+  rotate_left
+  · rw [decision_not_stands hS]
+    exact ⟨rfl, rfl⟩
+  by_cases hH : (reportRow st.s (st.s.tasks.getD ti default)).testedHead = ""
+  · rw [decision_no_head hS hH]
+    by_cases hc : cause = testingCauseReport
+    · rw [if_pos hc]
+      exact ⟨rfl, tellTestingBoundOnce_tasks st (st.s.tasks.getD ti default)
+        (reportRow st.s (st.s.tasks.getD ti default)) (reportRun st.s (st.s.tasks.getD ti default))
+        { waitsFor := WaitsForTestedHead, record := (reportRow st.s (st.s.tasks.getD ti default)).record }⟩
+    · rw [if_neg hc]
+      exact ⟨rfl, rfl⟩
+  by_cases hw : (st.s.tasks.getD ti default).wait = ""
+  rotate_left
+  · rw [decision_task_wait hS hH hw]
+    by_cases hc : cause = testingCauseReport
+    · rw [if_pos hc]
+      exact ⟨rfl, rfl⟩
+    · rw [if_neg hc]
+      exact ⟨rfl, rfl⟩
+  rw [decision_waits ⟨hS, hw⟩ hH]
+  generalize st.s.tasks.getD ti default = t at hf hS hH hw ⊢
+  generalize reportRow st.s t = row at hf hH ⊢
   have hm : ruleMove st.s t row row.testedHead = fenceMove row row.testedHead := by
     unfold ruleMove
     cases he : entryAt st.s.tested t.id row.testedHead with
@@ -754,9 +957,9 @@ theorem fence_unmet_moves_nothing : FenceUnmetMovesNothing decideTesting := by
     | some ts => simp [hf ts he]
   rw [hm]
   unfold actOn
-  have hw : ((fenceMove row row.testedHead).waitsFor = "") = False := by
+  have hw' : ((fenceMove row row.testedHead).waitsFor = "") = False := by
     simp only [fenceMove, eq_iff_iff, iff_false]; decide
-  simp only [hw, ne_eq, not_false_eq_true, ↓reduceIte, testingWaits_tasks]
+  simp only [hw', ne_eq, not_false_eq_true, ↓reduceIte, testingWaits_tasks]
   refine ⟨trivial, ?_⟩
   split <;> split <;> rfl
 
@@ -774,37 +977,39 @@ theorem actOn_fst (st : Stepping) (ti : Nat) (cause : String) (t : Task) (row : 
 theorem tested_head_only : TestedHeadOnly decideTesting := by
   intro st ti cause tested h
   rw [testing_rule, testing_rule]
-  unfold decision
+  by_cases hs : Stands st.s (st.s.tasks.getD ti default)
+  rotate_left
+  · rw [decision_not_stands hs, decision_not_stands (st := { st with s.tested := tested }) hs]
+  by_cases hH : (reportRow st.s (st.s.tasks.getD ti default)).testedHead = ""
+  · rw [decision_no_head hs hH, decision_no_head (st := { st with s.tested := tested }) hs hH]
+  by_cases hw : (st.s.tasks.getD ti default).wait = ""
+  rotate_left
+  · rw [decision_task_wait hs hH hw, decision_task_wait (st := { st with s.tested := tested }) hs hH hw]
+  rw [decision_waits ⟨hs, hw⟩ hH, decision_waits (st := { st with s.tested := tested }) ⟨hs, hw⟩ hH, actOn_fst,
+    actOn_fst]
   dsimp only
   generalize st.s.tasks.getD ti default = t at h ⊢
-  have hW : Waits { st.s with tested := tested } t = Waits st.s t := rfl
   have hR : reportRow { st.s with tested := tested } t = reportRow st.s t := rfl
-  have hE : reportRun { st.s with tested := tested } t = reportRun st.s t := rfl
-  simp only [hW, hR, hE]
+  simp only [hR]
   generalize reportRow st.s t = row at h ⊢
   have hM : ruleMove { st.s with tested := tested } t row row.testedHead = ruleMove st.s t row row.testedHead := by
     unfold ruleMove judgedMove OwesRead
     dsimp only
     rw [h]
   simp only [hM]
-  by_cases hw : Waits st.s t <;> by_cases hH : row.testedHead = "" <;> simp only [hw, hH, not_true_eq_false,
-    not_false_eq_true, ↓reduceIte, actOn_fst]
-  rfl
+  all_goals try rfl
 
 theorem report_asks_bound : ReportAsksBound decideTesting := by
   intro st ti hW hH hw
-  rw [testing_rule]
-  unfold decision
-  dsimp only
+  rw [testing_rule, decision_waits hW hH]
   generalize st.s.tasks.getD ti default = t at hW hH hw ⊢
-  simp only [hW, hH, not_true_eq_false, ↓reduceIte]
   unfold actOn
   simp only [hw, ne_eq, not_false_eq_true, ↓reduceIte]
-  obtain ⟨e, he, hk, hwt⟩ := mem_asked
+  obtain ⟨e, he, hk, hwt⟩ := mem_boundAsked
     (if OwesRead st.s t (reportRow st.s t) (reportRow st.s t).testedHead ∧
-        (causeReport = causeReport ∨ causeReport = CauseHeadMove) then
+        (testingCauseReport = testingCauseReport ∨ testingCauseReport = CauseHeadMove) then
       asked st EffectReadTestedHead (testingWaitOf t (reportRow st.s t) (reportRun st.s t) (reportRow st.s t).testedHead)
-    else st) EffectWaitBound (testingWaitOf t (reportRow st.s t) (reportRun st.s t) (reportRow st.s t).testedHead)
+    else st) (testingWaitOf t (reportRow st.s t) (reportRun st.s t) (reportRow st.s t).testedHead)
   refine ⟨e, ?_, hk, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [true_or, and_true] at he ⊢
     exact mem_testingWaits he
@@ -812,7 +1017,7 @@ theorem report_asks_bound : ReportAsksBound decideTesting := by
 
 theorem bound_told_once : BoundToldOnce decideTesting := by
   intro st ti hW hH hw
-  have hc1 : ¬ (CauseWaitBound = causeReport) := by decide
+  have hc1 : ¬ (CauseWaitBound = testingCauseReport) := by decide
   have first : ∀ (q : Stepping), q.s.tasks = st.s.tasks → Waits q.s (st.s.tasks.getD ti default) →
       reportRow q.s (st.s.tasks.getD ti default) = reportRow st.s (st.s.tasks.getD ti default) →
       reportRun q.s (st.s.tasks.getD ti default) = reportRun st.s (st.s.tasks.getD ti default) →
@@ -830,8 +1035,8 @@ theorem bound_told_once : BoundToldOnce decideTesting := by
     dsimp only
     rw [hq]
     have hc3 : ¬ (CauseWaitBound = CauseHeadMove) := by decide
-    simp only [hWq, hRq, hEq, hMq, hH, hw, hc1, hc3, false_or, or_false, and_false, not_true_eq_false, ne_eq,
-      not_false_eq_true, ↓reduceIte]
+    simp only [hWq.1, hWq.2, hRq, hEq, hMq, hH, hw, hc1, hc3, false_or, or_false, and_false, not_true_eq_false,
+      ne_eq, eq_self_iff_true, not_false_eq_true, ↓reduceIte]
   rw [testing_rule, testing_rule, first st rfl hW rfl rfl rfl]
   dsimp only
   obtain ⟨told, le, extra, hs⟩ := testingWaits_shape st (st.s.tasks.getD ti default)
@@ -846,6 +1051,95 @@ theorem serial_report_keeps_no_verdict : SerialReportKeepsNoVerdict testerRecord
   have h : (statesDecide r && Testing == Testing) = true := by simp [statesDecide, hr, hk]
   simp only [testerRecord, h, ↓reduceIte]
   exact ⟨trivial, fun a ha => by obtain ⟨b, -, rfl⟩ := List.mem_map.mp ha; rfl⟩
+
+theorem report_holds_bound : ReportHoldsBound decideTesting := by
+  intro st ti hW hH hw
+  rw [testing_rule, decision_waits hW hH]
+  generalize st.s.tasks.getD ti default = t at hW hH hw ⊢
+  unfold actOn
+  simp only [hw, ne_eq, not_false_eq_true, ↓reduceIte, testingWaits_waitBounds, eq_self_iff_true]
+  unfold boundAsked asked
+  split <;> rfl
+
+theorem no_head_marks_bound : NoHeadMarksBound decideTesting := by
+  intro st ti hS hH
+  rw [testing_rule, decision_no_head hS hH, if_pos (rfl : testingCauseReport = testingCauseReport)]
+  exact tellTestingBoundOnce_marks st (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+    (reportRun st.s (st.s.tasks.getD ti default))
+    { waitsFor := WaitsForTestedHead, record := (reportRow st.s (st.s.tasks.getD ti default)).record }
+
+theorem task_wait_decides_nothing : TaskWaitDecidesNothing decideTesting := by
+  intro st ti cause hS hH hw
+  rw [testing_rule, decision_task_wait hS hH hw]
+  by_cases hc : cause = testingCauseReport
+  · rw [if_pos hc, if_pos hc]
+    exact ⟨rfl, rfl, rfl⟩
+  · rw [if_neg hc, if_neg hc, List.append_nil]
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- The wait-bound of a standing report whose task waits tells, once, what the task waits for. -/
+theorem testingEventStep_taskWait (st : Stepping) (ti : Nat) (w : TestingWait)
+    (hS : Stands st.s (st.s.tasks.getD ti default)) (hw : (st.s.tasks.getD ti default).wait ≠ "")
+    (h1 : w.task = (st.s.tasks.getD ti default).id)
+    (h2 : w.completed = (reportRow st.s (st.s.tasks.getD ti default)).completed)
+    (h3 : w.record = (reportRow st.s (st.s.tasks.getD ti default)).record)
+    (h4 : w.serial = (reportRow st.s (st.s.tasks.getD ti default)).serial) :
+    testingEventStep st ti { cause := CauseWaitBound, wait := w } =
+      (false, tellTestingBoundOnce st (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
+        (reportRun st.s (st.s.tasks.getD ti default))
+        (taskWaitMove (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default)))) := by
+  have hc : (CauseWaitBound == CauseHeadUnread || CauseWaitBound == CauseWaitBound) = true := by decide
+  have hwb : (CauseWaitBound == CauseWaitBound) = true := by decide
+  have hs : (w.task != (st.s.tasks.getD ti default).id ||
+      w.completed != (reportRow st.s (st.s.tasks.getD ti default)).completed ||
+      w.record != (reportRow st.s (st.s.tasks.getD ti default)).record ||
+      w.serial != (reportRow st.s (st.s.tasks.getD ti default)).serial) = false := by
+    simp [h1, h2, h3, h4]
+  have hb : ((st.s.tasks.getD ti default).wait != "") = true := by simpa using hw
+  unfold testingEventStep
+  simp only [Id.run, standingTester_pos hS, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hc, hwb, Bool.or_true,
+    hs, hb, eq_self_iff_true]
+  all_goals try rfl
+
+/-- A standing report's wait-bound, while its task waits and the report is marked, changes nothing. -/
+theorem testingEventStep_marked (q : Stepping) (ti : Nat) (w : TestingWait)
+    (hS : Stands q.s (q.s.tasks.getD ti default)) (hw : (q.s.tasks.getD ti default).wait ≠ "")
+    (h1 : w.task = (q.s.tasks.getD ti default).id)
+    (h2 : w.completed = (reportRow q.s (q.s.tasks.getD ti default)).completed)
+    (h3 : w.record = (reportRow q.s (q.s.tasks.getD ti default)).record)
+    (h4 : w.serial = (reportRow q.s (q.s.tasks.getD ti default)).serial)
+    (hin : ({ kind := ToldTestingBound,
+              key := testingReportKey q.s (q.s.tasks.getD ti default) (reportRow q.s (q.s.tasks.getD ti default)) } :
+      Told) ∈ q.s.told) :
+    testingEventStep q ti { cause := CauseWaitBound, wait := w } = (false, q) := by
+  rw [testingEventStep_taskWait q ti w hS hw h1 h2 h3 h4]
+  unfold tellTestingBoundOnce
+  simp only [List.contains_iff_mem.mpr hin, ↓reduceIte, eq_self_iff_true]
+
+theorem task_wait_bound_marks : TaskWaitBoundMarks testingEventStep := by
+  intro st ti w hS hw h1 h2 h3 h4
+  rw [testingEventStep_taskWait st ti w hS hw h1 h2 h3 h4]
+  obtain ⟨told, le, extra, h⟩ := tellTestingBoundOnce_shape st (st.s.tasks.getD ti default)
+    (reportRow st.s (st.s.tasks.getD ti default)) (reportRun st.s (st.s.tasks.getD ti default))
+    (taskWaitMove (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default)))
+  have hin := tellTestingBoundOnce_marks st (st.s.tasks.getD ti default)
+    (reportRow st.s (st.s.tasks.getD ti default)) (reportRun st.s (st.s.tasks.getD ti default))
+    (taskWaitMove (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default)))
+  refine ⟨rfl, tellTestingBoundOnce_tasks st (st.s.tasks.getD ti default)
+    (reportRow st.s (st.s.tasks.getD ti default)) (reportRun st.s (st.s.tasks.getD ti default))
+    (taskWaitMove (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))), hin, ?_⟩
+  exact testingEventStep_marked _ ti w (by rw [h]; exact hS) (by rw [h]; exact hw) (by rw [h]; exact h1)
+    (by rw [h]; exact h2) (by rw [h]; exact h3) (by rw [h]; exact h4) (by rw [h]; rw [h] at hin; exact hin)
+
+theorem wait_bound_drops_its_wait : WaitBoundDropsItsWait testingEvent := by
+  intro s «at» w
+  have hc : (CauseWaitBound == CauseWaitBound) = true := by decide
+  have key : ∀ l : List TestingWait, w ∉ l.filter (· != w) := by
+    intro l hl
+    simp [List.mem_filter] at hl
+  unfold testingEvent
+  simp only [hc, ↓reduceIte]
+  exact key _
 
 /-- info: 'Workflow.TestingRules.testing_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms testing_rule
@@ -875,5 +1169,15 @@ info: 'Workflow.TestingRules.judge_former_head_fails_not_ended' depends on axiom
 info: 'Workflow.TestingRules.serial_report_keeps_no_verdict' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms serial_report_keeps_no_verdict
+/-- info: 'Workflow.TestingRules.report_holds_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_holds_bound
+/-- info: 'Workflow.TestingRules.no_head_marks_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms no_head_marks_bound
+/-- info: 'Workflow.TestingRules.wait_bound_drops_its_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wait_bound_drops_its_wait
+/-- info: 'Workflow.TestingRules.task_wait_decides_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms task_wait_decides_nothing
+/-- info: 'Workflow.TestingRules.task_wait_bound_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms task_wait_bound_marks
 
 end Workflow.TestingRules
