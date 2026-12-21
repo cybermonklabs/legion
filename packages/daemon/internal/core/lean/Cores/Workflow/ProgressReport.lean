@@ -169,7 +169,7 @@ theorem testingKeeps_of (parts : Parts) (P : List (String × Int64)) (st : Stepp
     obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
     rw [← hq] at hlt hok hrun
     exact parts.moveOn P q ti c n w h hlt hrun hok
-  returnWork := fun q rt c reason n w hq hS _ hr h => by
+  returnWork := fun q rt c reason n w hq hS _ hr _ h => by
     have hlt := TestingFrame.standing_lt hS
     obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
     rw [← hq] at hlt hok hrun

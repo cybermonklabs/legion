@@ -61,6 +61,7 @@ structure Keeps (K : Stepping → Prop) (st : Stepping) (ti : Nat) : Prop where
     q.s.tasks = st.s.tasks → (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true →
     (st.s.tasks.getD ti default).wait = "" →
     (0 < rt → returnRefusal q.s.issue (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at» Testing rt = "") →
+    onMain (st.s.tasks.getD ti default) = false →
     K q → K (returnWork q ti rt c reason n w)
 
 /-! ## What a standing report says of its task -/
@@ -88,6 +89,17 @@ theorem standing_lt {s : State} {l : List Task} {ti : Nat} (h : (standingTester 
 theorem of_not_not_bool {b : Bool} (h : ¬ (!b) = true) : b = true := by simpa using h
 
 theorem eq_of_not_bne {a b : String} (h : ¬ (a != b) = true) : a = b := by simpa using h
+
+/-- The decision sends back no task on main: `failedOnMain` holds every task on main. -/
+theorem off_of_failedOnMain {st : Stepping} {t : Task} {row : Row} (h : ¬ (failedOnMain st t row).2 = true) :
+    onMain t = false := by
+  cases hm : onMain t
+  · rfl
+  · exact absurd (by simp [failedOnMain, hm]) h
+
+/-- The branch past a fail test that found no fail, and a zero test that found some. -/
+theorem absurd_fails {n : Nat} {P : Prop} (h1 : ¬ n > 0) (h2 : ¬ (n == 0) = true) : P :=
+  absurd (Nat.pos_of_ne_zero fun e => h2 (by simp [e])) h1
 
 /-! ## The writes beside the move -/
 
@@ -172,26 +184,55 @@ theorem moved_moveOn (hS : (standingTester st.s (st.s.tasks.getD ti default)).2.
     (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
 
 theorem moved_returnWork (hS : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true)
-    (hw : (st.s.tasks.getD ti default).wait = "") {R : Stepping} (hR : K R) (hRt : R.s.tasks = st.s.tasks)
-    (row : Row) (entry : Run) (fails : Bool) (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+    (hw : (st.s.tasks.getD ti default).wait = "") (hm : onMain (st.s.tasks.getD ti default) = false) {R : Stepping}
+    (hR : K R) (hRt : R.s.tasks = st.s.tasks) (row : Row) (entry : Run) (fails : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (w : StepRecord) :
     K (returnWork { settleTesterEvidence R ti row entry fails with
       s.movedAt := (settleTesterEvidence R ti row entry fails).«at» } ti
       (namedReturn (settleTesterEvidence R ti row entry fails).s.issue
         ((settleTesterEvidence R ti row entry fails).s.tasks.getD ti default) row) c reason n w) :=
   hk.returnWork _ _ c reason n w ((settleTesterEvidence_tasks R ti row entry fails).trans hRt) hS hw
-    (namedReturn_pos _ _ _) (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
+    (namedReturn_pos _ _ _) hm (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
+
+open Lean Elab Tactic Meta in
+/-- One write of the testing decision, chosen by the head of the stepping `x` of the goal `K x`, with the section's
+`hk : Keeps K st ti`; `exact h` where no write applies. Choosing by the head keeps each step from unfolding the copy. -/
+elab "testing_step" : tactic => do
+  let tgt ← instantiateMVars (← getMainTarget)
+  let x := tgt.appArg!
+  let inner : Option Expr := match x with
+    | .proj ``Prod 1 e => some e
+    | _ => if x.isAppOfArity ``Prod.snd 3 then some x.appArg! else none
+  let head := match inner with
+    | some e => e.getAppFn.constName?
+    | none => x.getAppFn.constName?
+  let hk := mkIdent `hk
+  let lemma (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n) $hk)
+  let tac ← (match inner.isSome, head with
+    | true, some ``Workflow.decideTesting => lemma `Workflow.TestingFrame.decideTesting_keeps
+    | true, some ``Workflow.emit => lemma `Workflow.TestingFrame.Keeps.emit
+    | false, some ``Workflow.tellTestingBoundOnce => lemma `Workflow.TestingFrame.tellTestingBoundOnce_keeps
+    | false, some ``Workflow.askTestingBound => lemma `Workflow.TestingFrame.askTestingBound_keeps
+    | false, some ``Workflow.testingWaits => lemma `Workflow.TestingFrame.testingWaits_keeps
+    | false, some ``Workflow.tellTestingOnMain => lemma `Workflow.TestingFrame.tellTestingOnMain_keeps
+    | false, some ``Workflow.moveOn => lemma `Workflow.TestingFrame.moved_moveOn
+    | false, some ``Workflow.returnWork => lemma `Workflow.TestingFrame.moved_returnWork
+    | _, _ => `(tactic| exact $(mkIdent `h)) : TacticM (TSyntax `tactic))
+  evalTactic tac
 
 set_option hygiene false in
-/-- Closes a side goal of a write of the decision: `K q` where `q` is `st`, the read of the tested head emitted from
-it, or a bound asked of either; `q`'s tasks are `st`'s; and the facts the branches that reach a move tested. -/
-macro "testing_kp" : tactic => `(tactic| first
-  | exact h
+/-- Closes every goal the writes of the decision leave: the facts the branches that reach a move tested, an emitted
+effect's kind, a stepping's tasks, and `K` of each write by its head (`testing_step`). -/
+macro "testing_close" : tactic => `(tactic| repeat' (first
   | exact of_not_not_bool ‹_›
   | exact eq_of_not_bne ‹_›
+  | exact Or.inl rfl
+  | exact Or.inr (Or.inl rfl)
+  | exact Or.inr (Or.inr rfl)
   | rfl
-  | exact hk.emit _ _ (Or.inr (Or.inl rfl)) h
-  | exact askTestingBound_keeps hk h _
-  | exact askTestingBound_keeps hk (hk.emit _ _ (Or.inr (Or.inl rfl)) h) _)
+  | exact off_of_failedOnMain ‹_›
+  | exact absurd_fails ‹_› ‹_›
+  | testing_step))
 
 /-- The testing decision keeps every property each of its writes keeps. -/
 theorem decideTesting_keeps (h : K st) (cause : String) : K (decideTesting st ti cause).2 := by
@@ -199,14 +240,7 @@ theorem decideTesting_keeps (h : K st) (cause : String) : K (decideTesting st ti
   simp only [Id.run_bind, Id.run_pure, ↓pairMatchT]
   repeat' split
   all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact h
-    | (apply tellTestingBoundOnce_keeps hk; testing_kp)
-    | (apply askTestingBound_keeps hk; testing_kp)
-    | (apply testingWaits_keeps hk; testing_kp)
-    | (apply tellTestingOnMain_keeps hk; testing_kp)
-    | (apply moved_moveOn hk <;> testing_kp)
-    | (apply moved_returnWork hk <;> testing_kp)
+  all_goals testing_close
 
 /-- One task's step of the `testing` event keeps every property each write of its decision keeps. -/
 theorem testingEventStep_keeps (h : K st) (e : TestingEvent) : K (testingEventStep st ti e).2 := by
@@ -214,14 +248,14 @@ theorem testingEventStep_keeps (h : K st) (e : TestingEvent) : K (testingEventSt
   simp only [Id.run_bind, Id.run_pure, ↓pairMatchT]
   repeat' split
   all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact h
-    | exact tellTestingBoundOnce_keeps hk h _ _ _ _
-    | exact decideTesting_keeps hk h _
+  all_goals testing_close
 
 end
 
 /-! ## The `testing` event -/
+
+theorem val_pure_yield {β : Type} (b : β) : Rows.ForInStep.val (pure (ForInStep.yield b) : Id (ForInStep β)) = b :=
+  rfl
 
 /-- A loop whose every pass keeps `K` of its stepping keeps it. -/
 theorem keeps_forIn {α β : Type} {K : Stepping → Prop} {l : List α} {init : Stepping × β}
@@ -246,6 +280,7 @@ theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Cor
     | (intro i y hy
        try simp only [↓pairMatchT]
        repeat' split
+       all_goals try simp only [val_pure_yield]
        all_goals first
          | exact hy
          | exact testingEventStep_keeps (hdec _ i hy) hy _)
