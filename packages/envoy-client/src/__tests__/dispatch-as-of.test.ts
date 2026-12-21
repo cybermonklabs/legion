@@ -335,7 +335,7 @@ describe("each read command with and without --as-of", () => {
 
   test("the stand-in answers a search at a cut with the query reading Dispatch sends, broadened false", () => {
     // Dispatch's model.SearchQueryReading has no omitempty: every answer, at a cut too, carries
-    // `broadened`, false since search runs no broadened statement.
+    // `broadened`, false for this query, which writes no operator, and false at every cut.
     const query = (cut: string | undefined) => {
       const { body } = searchResults({ ms: Date.parse(CUT), cut });
       return typeof body === "object" && body !== null && "query" in body ? body.query : undefined;

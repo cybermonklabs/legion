@@ -7,8 +7,8 @@ body: |-
   query that ranks by no word (`the -ferry`), of the items that meet its conditions. The refusal
   `503 SEARCH_ITEMS_NOT_FILLED` is new too, which a search of the present answers until the search
   table's fill has finished and while its search indexes are still being built after a deploy.
-  `query.broadened` stays in the answer and is false in every one, since
-  search no longer runs a second, broadened statement; clients built before still read it. The
+  `query.broadened` stays in the answer, though search no longer runs a second statement over a
+  query's rarest words; clients built before still read it. The
   `dispatch_search` tool's description says how search ranks now: a query of plain words matches any
   of them, BM25 weighs a rare word above a common one, and a query with a phrase, a `-word` or `OR`
   matches what Postgres's `websearch_to_tsquery` matches; its `as_of` says a search at a past time
