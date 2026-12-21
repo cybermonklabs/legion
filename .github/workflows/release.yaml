@@ -730,6 +730,10 @@ jobs:
       # The legion release this run made; empty unless legion released in this run.
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
+      # The section-sha256 of legion's changelog section, set before its write into that release's
+      # body whether the write succeeds or not, and empty when no changelog was written: the
+      # content worker_image_release's section write must find in the body before it writes.
+      legion_changelog: ${{ steps.legion_changelog.outputs.sha256 }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
@@ -1115,11 +1119,16 @@ jobs:
           path: ${{ runner.temp }}/legion-notes
 
       - name: "legion: Write the changelog into the release body"
+        id: legion_changelog
         if: ${{ !cancelled() && steps.legion_notes.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.legion_assets.outputs.tag }}
         run: |
+          # The digest first, so worker_image_release waits for this content even when the write
+          # below reports a failure after GitHub took it.
+          sha256=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" section-sha256 "$RUNNER_TEMP/legion-notes/release-notes.md")
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           # legion_build's one rendered file, written into the body as the plugins' are above.
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
@@ -1166,7 +1175,7 @@ jobs:
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 
   worker_image_release:
-    needs: [worker_image, worker_image_attest, publish]
+    needs: [worker_image, worker_image_attest, publish, legion_build]
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
@@ -1212,16 +1221,40 @@ jobs:
           test -n "$DIGEST"
           test -n "$VERSION"
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
-          if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
-            exit 1
-          fi
+          # A registry can answer "not found", or the digest a tag named before, for a moment after
+          # it wrote the tag, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+          # seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION") || tagged=''
+            if [ "$tagged" = "$DIGEST" ]; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::$IMAGE:$VERSION names ${tagged:-nothing buildx could read (its words are above)}, not $DIGEST, the digest worker_image gave"
+              exit 1
+            fi
+            echo "$IMAGE:$VERSION names ${tagged:-nothing buildx could read} yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
           echo "$IMAGE:$VERSION names $DIGEST"
 
+      # After the publish job's write of legion's changelog section, when it made one: a read of the
+      # body that does not show that section's content yet would write the body back without it.
+      # The publish job was to write legion's changelog and leave its digest unless legion_build's
+      # notes output says it rendered none (false); with no digest otherwise, what the body should
+      # hold is unknown, so the step writes nothing.
       - name: Name the worker image on the legion release
+        env:
+          CHANGELOG: ${{ needs.publish.outputs.legion_changelog }}
+          NOTES: ${{ needs.legion_build.outputs.notes }}
         run: |
           test -n "$REF"
+          after=()
+          if [ -n "$CHANGELOG" ]; then
+            after=(--after '## Changelog' "$CHANGELOG")
+          elif [ "$NOTES" != false ]; then
+            echo "::error::The publish job left no digest of legion's changelog, and legion_build's notes output is '$NOTES', not false: release $RELEASE_TAG's body may hold a changelog a read of it cannot be checked for, so nothing was written. Re-run the publish job, then this one."
+            exit 1
+          fi
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
-            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$RELEASE_TAG" '## Worker image' -
+            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "${after[@]}" "$RELEASE_TAG" '## Worker image' -
